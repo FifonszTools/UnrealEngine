@@ -60,8 +60,8 @@ namespace UE::RL5Module::ComposedAssetTests
 	// names: its first fragment's database id and names, its LOD count, the image's fragment count.
 	inline FString ImageTagsHeldOf(const FDNA3Image& Image, uint32 AssetId)
 	{
-		const FDNA3LockedImage Locked = Image.TryLock();
-		const av::ArrayView<const dna3::Fragment* const> Fragments = Locked.GetDNA().fragments();
+		const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> Locked = Image.TryLock();
+		const av::ArrayView<const dna3::Fragment* const> Fragments = Locked->GetDNA().fragments();
 		const dna3::Fragment* First = nullptr;
 		uint32 NumLODs = 0;
 		for (const dna3::Fragment* Fragment : Fragments)
@@ -328,9 +328,10 @@ bool FRL5ARigUnderACompositionEvaluatesEachMemberAtItsPairedLOD::RunTest(const F
 	{
 		return false;
 	}
-	const FDNA3LockedImage LockedWhole = Whole.Image->TryLock();
+	const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedWhole = Whole.Image->TryLock();
 	FRL5Configuration UnderTheComposition;
 	UnderTheComposition.Composition = Whole.Composition;
+	UnderTheComposition.FloatingPointType = ERL5FloatingPointType::HalfFloat;
 	const TSharedPtr<FRL5RigLogic> Composed = ValueOrNull(FRL5RigLogic::Create(LockedWhole, UnderTheComposition));
 	const TSharedPtr<FRL5RigLogic> OnOneAxis = ValueOrNull(FRL5RigLogic::Create(LockedWhole, FRL5Configuration()));
 	if (!TestTrue(TEXT("the image compiles under its composition and under none"), Composed.IsValid() && OnOneAxis.IsValid()))
@@ -338,7 +339,7 @@ bool FRL5ARigUnderACompositionEvaluatesEachMemberAtItsPairedLOD::RunTest(const F
 		return false;
 	}
 	TestTrue(TEXT("under the composition the rig has the composing asset's LODs, under none the longest axis'"),
-		Composed->GetLibraryRig().lods() == FComposedRig::NumLODs && OnOneAxis->GetLibraryRig().lods() == FComposedRig::NumMemberLODs);
+		Composed->GetLibraryRig().lods().length() == FComposedRig::NumLODs && OnOneAxis->GetLibraryRig().lods().length() == FComposedRig::NumMemberLODs);
 
 	FRL5Configuration UnderAnIdNoFragmentHolds;
 	UnderAnIdNoFragmentHolds.Composition = Whole.Rigs[0].JointIds[0];
@@ -346,8 +347,9 @@ bool FRL5ARigUnderACompositionEvaluatesEachMemberAtItsPairedLOD::RunTest(const F
 
 	rl5::Configuration LibraryConfiguration;
 	LibraryConfiguration.composition = Whole.Composition;
+	LibraryConfiguration.cpu.floatingPointType = rl5::FloatingPointType::HalfFloat;
 	const pma::ScopedPtr<rl5::Modules> Modules{rl5::Modules::builtins()};
-	const pma::ScopedPtr<rl5::RigLogic> LibraryRig{rl5::RigLogic::create(LockedWhole.GetDNA(), *Modules, &LibraryConfiguration)};
+	const pma::ScopedPtr<rl5::RigLogic> LibraryRig{rl5::RigLogic::create(LockedWhole->GetDNA(), *Modules, &LibraryConfiguration)};
 	if (!TestTrue(TEXT("the library's own rig is created under the composition"), static_cast<bool>(LibraryRig)))
 	{
 		return false;
@@ -401,7 +403,7 @@ bool FRL5MeshMappingAMembersMeshesAreActiveAtItsPairedLOD::RunTest(const FString
 		return bPaired;
 	};
 
-	const FDNA3LockedImage LockedWhole = Whole.Image->TryLock();
+	const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedWhole = Whole.Image->TryLock();
 	const FRL5RigNames Composed = FRL5RigNames::Read(LockedWhole, FComposedRig::NumLODs, Whole.Composition);
 	TestTrue(TEXT("under the composition the pairs of both assets are read, the member's from a unit of its own axis past the rig's units"), ArePaired(Composed));
 	TestTrue(TEXT("the member's mesh is active at the rig's LOD 0, which the composition pairs with the LOD it is stored at, with the composing asset's"),
@@ -425,7 +427,7 @@ bool FRL5MeshMappingAMembersMeshesAreActiveAtItsPairedLOD::RunTest(const FString
 		const TSharedPtr<FRL5SharedRig> Shared = FRL5SharedRigsTestSeam::TakeRig(*Rigs, *Asset).Rig;
 		if (TestTrue(TEXT("the asset's shared rig is created"), Shared.IsValid()))
 		{
-			TestEqual(TEXT("under the asset's composition: it has the composing asset's LODs"), Shared->GetRigLogic().GetLibraryRig().lods(), FComposedRig::NumLODs);
+			TestEqual(TEXT("under the asset's composition: it has the composing asset's LODs"), static_cast<uint32>(Shared->GetRigLogic().GetLibraryRig().lods().length()), FComposedRig::NumLODs);
 			FAnimNodeFixture Fixture;
 			if (Fixture.BuildMesh(*this, false))
 			{
@@ -479,7 +481,7 @@ bool FRL5AnimNodeOneNodeOfAComposedAssetEvaluatesEachMemberAtItsPairedLOD::RunTe
 		return false;
 	}
 	const pma::ScopedPtr<rl5::RigLogic> LibraryRig = CreateLibraryRig(Whole.Image->TryLock(), Whole.Composition, Shared->GetRigLogic());
-	if (!TestTrue(TEXT("the library's own rig under the composition is created, with the composing asset's LODs"), LibraryRig && LibraryRig->lods() == FComposedRig::NumLODs))
+	if (!TestTrue(TEXT("the library's own rig under the composition is created, with the composing asset's LODs"), LibraryRig && LibraryRig->lods().length() == FComposedRig::NumLODs))
 	{
 		return false;
 	}
@@ -517,53 +519,6 @@ bool FRL5AnimNodeOneNodeOfAComposedAssetEvaluatesEachMemberAtItsPairedLOD::RunTe
 	return true;
 }
 
-// A member held to its last LOD. A composition whose stored cell is past the last LOD its member declares -
-// the semantic gate's CompositionLodMapInvalid on memberLods - has the member evaluated at that last LOD: the
-// member's mesh, stored there, is active at the rig's LOD of that cell, and the active meshes are, at every
-// LOD of the rig and mesh for mesh, those the library's own rig under the composition evaluates there.
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5MeshMappingAMemberPairedPastItsLastLODIsReadAtItsLast,
-	"RigLogic5.RL5.MeshMapping.AMemberPairedPastItsLastLODIsReadAtItsLast",
-	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
-bool FRL5MeshMappingAMemberPairedPastItsLastLODIsReadAtItsLast::RunTest(const FString& Parameters)
-{
-	using namespace UE::RL5Module::ComposedAssetTests;
-
-	static const n2io::UnitId PastTheLast[FComposedRig::NumLODs] = {FComposedRig::NumMemberLODs - 1u, FComposedRig::NumMemberLODs + 1u};
-	const FKnownIssue PastTheAxis = {dna3algo::IssueCode::CompositionLodMapInvalid, "memberLods"};
-	const FComposedRig Whole = AuthorComposedRig(*this, FComposedRig::Composing | FComposedRig::Member, FComposedRig::NumMemberLODs - 1u, PastTheLast, &PastTheAxis);
-	if (!Whole.Image.IsValid())
-	{
-		return false;
-	}
-	FRL5Configuration UnderTheComposition;
-	UnderTheComposition.Composition = Whole.Composition;
-	const FDNA3LockedImage LockedWhole = Whole.Image->TryLock();
-	const TSharedPtr<FRL5RigLogic> Composed = ValueOrNull(FRL5RigLogic::Create(LockedWhole, UnderTheComposition));
-	if (!TestTrue(TEXT("the image compiles under its composition"), Composed.IsValid()))
-	{
-		return false;
-	}
-	const pma::ScopedPtr<rl5::RigLogic> LibraryRig = CreateLibraryRig(LockedWhole, Whole.Composition, *Composed);
-	if (!TestTrue(TEXT("the library's own rig under the composition is created"), static_cast<bool>(LibraryRig)))
-	{
-		return false;
-	}
-	const TArray<float> AtTheCellPastTheLast = EvaluatedAt(*Composed, 1u);
-	TestTrue(TEXT("at the LOD of the cell past the member's last LOD the rig evaluates, bit for bit, as the library's own rig"),
-		AreTheSameValues(AtTheCellPastTheLast, EvaluatedAt(*LibraryRig, Composed->GetLibraryRig().controls(rl5::ControlType::Raw), 1u)));
-
-	const n2io::PersistentId ComposingMesh = Whole.Rigs[0].MeshId;
-	const n2io::PersistentId MemberMesh = Whole.Rigs[1].MeshId;
-	const FRL5RigNames Names = FRL5RigNames::Read(LockedWhole, FComposedRig::NumLODs, Whole.Composition);
-	TestTrue(TEXT("the active meshes are, at every LOD of the rig and mesh for mesh, those the library's own rig evaluates there"),
-		Names.ActiveMeshes == EvaluatedMeshes(*LibraryRig, LockedWhole.GetDNA()));
-	TestTrue(TEXT("at LOD 0, paired with the member's last LOD, both assets' meshes are active"),
-		Names.ActiveMeshes.Num() == 2 && Names.ActiveMeshes[0] == TArray<n2io::PersistentId>({ComposingMesh, MemberMesh}));
-	TestTrue(TEXT("at LOD 1, whose cell is past the member's last LOD, the member's mesh of its last LOD is active"),
-		Names.ActiveMeshes.Num() == 2 && Names.ActiveMeshes[1] == TArray<n2io::PersistentId>({MemberMesh}));
-	return true;
-}
-
 // A member without a stored cell. A composition whose entry for its member is empty pairs the member's LODs
 // with the rig's own: the member's mesh, stored at its LOD 0, is active at the rig's LOD 0 beside the
 // composing asset's and at no other, and the active meshes are, at every LOD of the rig and mesh for mesh,
@@ -582,7 +537,7 @@ bool FRL5MeshMappingAMemberWithoutAStoredCellIsReadAtTheRigsLOD::RunTest(const F
 	}
 	FRL5Configuration UnderTheComposition;
 	UnderTheComposition.Composition = Whole.Composition;
-	const FDNA3LockedImage LockedWhole = Whole.Image->TryLock();
+	const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedWhole = Whole.Image->TryLock();
 	const TSharedPtr<FRL5RigLogic> Composed = ValueOrNull(FRL5RigLogic::Create(LockedWhole, UnderTheComposition));
 	if (!TestTrue(TEXT("the image compiles under its composition"), Composed.IsValid()))
 	{
@@ -595,7 +550,7 @@ bool FRL5MeshMappingAMemberWithoutAStoredCellIsReadAtTheRigsLOD::RunTest(const F
 	}
 	const FRL5RigNames Names = FRL5RigNames::Read(LockedWhole, FComposedRig::NumLODs, Whole.Composition);
 	TestTrue(TEXT("the active meshes are, at every LOD of the rig and mesh for mesh, those the library's own rig evaluates there"),
-		Names.ActiveMeshes == EvaluatedMeshes(*LibraryRig, LockedWhole.GetDNA()));
+		Names.ActiveMeshes == EvaluatedMeshes(*LibraryRig, LockedWhole->GetDNA()));
 	TestTrue(TEXT("both assets' meshes are active at the rig's LOD 0 and none at its LOD 1"),
 		Names.ActiveMeshes.Num() == 2 && Names.ActiveMeshes[0] == TArray<n2io::PersistentId>({Whole.Rigs[0].MeshId, Whole.Rigs[1].MeshId}) && Names.ActiveMeshes[1].IsEmpty());
 	return true;

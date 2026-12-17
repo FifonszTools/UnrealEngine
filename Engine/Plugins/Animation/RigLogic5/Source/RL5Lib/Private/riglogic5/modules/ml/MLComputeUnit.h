@@ -233,14 +233,14 @@ static_assert((sizeof(MLRotationGroup) == 20ul) && (alignof(MLRotationGroup) == 
 // differs from the rig's: translation and scale rows were relabeled at compile, a quaternion's vector
 // part is remapped per frame, Euler angles remapped where the rig's sequence is the operation's
 // remapped one (`remap`) and re-expressed through the full conversion otherwise. Its Euler rows are numbers
-// of the operation's rotation measure whatever the rig's (`degrees`). `flushBefore` when a
-// rotation-family row of this scatter lands on a joint a group of an earlier scatter of the chunk may
-// still hold in the lane's MLRotationBlock, or this scatter's convention is not that earlier scatter's:
-// judged over every group since the last flagged scatter, whatever the block's size and whether a mask
-// weight skips a scatter in between, so a block written before its flagged point (full, or at a kind
-// change) only ever writes sooner. The convention is held in fixed-width scalars, the same bytes on every platform and
-// whatever tdm's types: `ml::basisMapOf`, `ml::sequenceOf` and `ml::signsOf` read it as tdm's, `ml::setConvention`
-// writes it.
+// of the operation's rotation measure whatever the rig's (`degrees`). `flushBefore` when this
+// scatter's convention is not that of an earlier scatter of the chunk whose groups the lane's
+// MLRotationBlock may still hold: set over every group since the last flagged scatter, whatever the
+// block's size and whether a mask weight skips a scatter in between, so a block written before its
+// flagged point (full, or at a kind change) only ever writes sooner. A joint's rotation has one ML
+// writer on validated data, so no held group names a joint this scatter rotates. The convention is held in fixed-width scalars,
+// the same bytes on every platform and whatever tdm's types: `ml::basisMapOf`, `ml::sequenceOf` and `ml::signsOf` read it as
+// tdm's, `ml::setConvention` writes it.
 struct MLTransformScatter {
     std::uint32_t additive;          // (address) its rows in `additiveRows`, `numAdditives` of them         [0]
     std::uint32_t numAdditives;      //                                                                        [3]

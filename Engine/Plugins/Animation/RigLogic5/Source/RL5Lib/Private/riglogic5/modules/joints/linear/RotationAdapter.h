@@ -37,6 +37,7 @@ struct NoRotation {
     }
 };
 
+RL5_FORCE_MSVC_PRECISE_FP_BEGIN
 // A quaternion rig: each converted rotation's Euler angles, read from its rows (zero for an element without one) in the
 // rig's unit, become the quad at its output, one rotation at a time through tdm over TLane, the kernel's one-lane lane
 // of the same tag, so the whole conversion runs inside the kernel TU's model region and the tag reaches every symbol. A
@@ -157,6 +158,7 @@ struct EulerToQuaternion {
         }
     }
 };
+RL5_FORCE_MSVC_PRECISE_FP_END
 
 }  // namespace linear
 

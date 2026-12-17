@@ -6,6 +6,7 @@
 #include "dna3algo/ValidationContext.h"
 
 #include <dna3/Fragment.h>
+#include <dna3/Types.h>
 
 #include <n2io/Buffer.h>
 #include <n2io/Macros.h>
@@ -14,6 +15,7 @@
 
 N2IO_IGNORE_STDLIB_WARNINGS_PUSH
 #include <algorithm>
+#include <cstddef>
 N2IO_IGNORE_STDLIB_WARNINGS_POP
 
 namespace dna3algo {
@@ -62,6 +64,59 @@ struct LodMapScratch {
 // CompositionLodMapInvalid's and CompositionLodMapDefaulted's checks
 // of one composition; the reporter is left on `owner`.
 void checkCompositionLodMap(const Context& ctx, Reporter& reporter, const CompositionLodMap& map, LodMapScratch& scratch);
+
+// One composition's edge and pair columns, the inner lists of its slot:
+// parents / children one length, followers / providers / modes another.
+struct CompositionCells {
+    n2io::Buffer<const PersistentId> parents;
+    n2io::Buffer<const PersistentId> children;
+    n2io::Buffer<const PersistentId> followers;
+    n2io::Buffer<const PersistentId> providers;
+    n2io::Buffer<const dna3::CorrespondenceMode> modes;
+};
+
+// Orders held roles by type, a Plain role then by its word: two roles
+// neither orders before the other are one role.
+bool roleBefore(const RoleRead& a, const RoleRead& b);
+
+// An edge whose parent is `parent` hanging the parts whose part chains'
+// enter `[enter, leave)` holds.
+struct Hang {
+    PersistentId parent;
+    std::size_t enter;
+    std::size_t leave;
+};
+
+// checkCompositionBindings' scratch; `firstPair` maps each non-null
+// follower cell to the first pair holding it, `followerChains` each
+// part's chain through the providers of the first pairs it follows in,
+// `hangs` the composition's edges by parent with no hang inside another,
+// `followed` each follower joint of the composition's checked pairs to the
+// provider joint it copies.
+struct BindingScratch {
+    PidToLength firstPair;
+    ChainIndex followerChains;
+    pma::Vector<Hang> hangs;
+    PidToPid followed;
+};
+
+BindingScratch makeBindingScratch(const pma::PolyAllocator<char>& alloc);
+
+// One composition as the binding checks read it: the reporter left on its
+// fragment, `slot` its slot there.
+struct BindingCheck {
+    const Context& ctx;
+    Reporter& reporter;
+    PersistentId composition;
+    LengthType slot;
+    const CompositionCells& cells;
+    BindingScratch& scratch;
+};
+
+// The checks of what binds one composition's members:
+// CompositionFollowerCycle, CompositionDoubleTransform,
+// CompositionEndpointUndecided, CompositionFollowerCorrespondence.
+void checkCompositionBindings(BindingCheck& check);
 
 }  // namespace validation
 

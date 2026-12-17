@@ -186,22 +186,9 @@ TSharedRef<SWidget> SDNA3ImportDialog::MakeValidationSummary() const
 			.AutoWrapText(true)
 			.ColorAndOpacity(Source.Image.IsValid() ? FSlateColor::UseForeground() : FSlateColor(FStyleColors::Error))
 			.Text(Source.Image.IsValid()
-				? FText::Format(LOCTEXT("Passed", "Passed: 0 errors, {0} {0}|plural(one=warning,other=warnings)"), FText::AsNumber(Source.Report.NumWarnings))
-				: Source.Report.Refusal == EDNA3ImportRefusal::Semantic
-					? FText::Format(LOCTEXT("Failed", "Failed, the file cannot be imported: {0} {0}|plural(one=error,other=errors), {1} {1}|plural(one=warning,other=warnings)"), FText::AsNumber(Model->GetNumErrors()), FText::AsNumber(Source.Report.NumWarnings))
-					: LOCTEXT("Unreadable", "Refused, the file cannot be imported or listed")), 0.0f)
+				? LOCTEXT("Passed", "Passed the load and structural gates: the semantic validation judges each asset as it is imported")
+				: LOCTEXT("Unreadable", "Refused, the file cannot be imported or listed")), 0.0f)
 	];
-	for (const FDNA3IssueStats& Stats : Source.Report.IssueStats)
-	{
-		const bool bError = Stats.Severity == EDNA3IssueSeverity::Error;
-		Summary->AddSlot().AutoHeight()
-		[
-			MakeDetailRow(SNew(STextBlock)
-				.ColorAndOpacity(bError ? FSlateColor(FStyleColors::Error) : FSlateColor(FStyleColors::Warning))
-				.Text(FText::Format(bError ? LOCTEXT("ErrorFinding", "Error: {0} x {1}") : LOCTEXT("WarningFinding", "Warning: {0} x {1}"),
-					FText::FromName(Stats.Code), FText::AsNumber(Stats.NumIssues))), 12.0f)
-		];
-	}
 	return Summary;
 }
 

@@ -72,7 +72,7 @@ void compareMLBehavior(Report& report,
 // normalisation needs (see cmpMLPParameters); `rigB` the round trip's
 // descriptor convention an incomplete source convention must come back as.
 void compareMLBehaviorExt(Report& report,
-                          const dna::MachineLearnedBehaviorExtReader& a,
+                          const dna::Reader& a,
                           const dna::MachineLearnedBehaviorExtReader& b,
                           const dna::MachineLearnedBehaviorReader& netA,
                           const dna::MachineLearnedBehaviorReader& netB,

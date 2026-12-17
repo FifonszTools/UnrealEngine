@@ -132,7 +132,7 @@ FDNA3CookedImage FRL5ImageExtension::CookImage(const FDNA3Image& SourceImage, n2
 FString FRL5ImageExtension::ValidateCookedImage(const FDNA3Image& Cooked, n2io::PersistentId Composition, const ITargetPlatform* Target) const
 {
 	check(IsInGameThread());
-	const FDNA3LockedImage Locked = Cooked.TryLock();
+	const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> Locked = Cooked.TryLock();
 	// The target as stated, never as this machine resolves it: the library judges the image against the statement.
 	const FRL5Configuration Stated = GetDumpConfiguration(Composition, Target);
 	const rl5::Result Whole = UE::RL5Module::Private::ValidateCompiledUnits(Locked, Stated, rl5::CompiledUnitCheck::Restore);
@@ -154,7 +154,7 @@ TUniquePtr<const n2io::ImageFilter> FRL5ImageExtension::MakeCompiledRigUnits(con
 
 FRL5Configuration FRL5ImageExtension::GetDumpConfiguration(n2io::PersistentId Composition, const ITargetPlatform* Target)
 {
-	FRL5Configuration Result = FRL5Configuration::OfPlatform(Composition, Target);
+	FRL5Configuration Result = FRL5Configuration(Composition, Target);
 	Result.InstructionSet = GetDefault<URL5Settings>()->GetCookedInstructionSet(FName(*(Target != nullptr ? Target : GetTargetPlatformManagerRef().GetRunningTargetPlatform())->IniPlatformName()));
 	Result.FloatingPointModel = FRL5Configuration().FloatingPointModel;
 	return Result;
@@ -177,7 +177,7 @@ FString FRL5ImageExtension::GetCookKey(const ITargetPlatform* Target) const
 TArray<uint8> FRL5ImageExtension::GetCookedConfiguration(const ITargetPlatform* Target) const
 {
 	check(IsInGameThread());
-	return FRL5Configuration::OfPlatform(n2io::PersistentId(), Target).ToCookedConfiguration();
+	return FRL5Configuration(n2io::PersistentId(), Target).ToCookedConfiguration();
 }
 
 TUniquePtr<const IDNA3MeshDataInputs> FRL5ImageExtension::ReadMeshDataInputs(const USkeletalMesh& Mesh, const UDNA3Asset& Asset) const
@@ -190,7 +190,7 @@ TUniquePtr<const IDNA3MeshDataInputs> FRL5ImageExtension::ReadMeshDataInputs(con
 	{
 		return nullptr;
 	}
-	FDNA3LockedImage Locked = Image->TryLock();
+	FDNA3ImageLock<UE::DNA3Module::FFixedResidency> Locked = Image->TryLock();
 	if (!Locked.IsValid())
 	{
 		return nullptr;
@@ -217,7 +217,7 @@ TUniquePtr<const IDNA3MeshDataInputs> FRL5ImageExtension::ReadMeshDataInputs(con
 TArray<uint8> FRL5ImageExtension::CookMeshData(const IDNA3MeshDataInputs& Inputs) const
 {
 	const UE::RL5Module::Private::FMeshRecordInputs& Record = UE::RL5Module::Private::RecordInputsOf(Inputs);
-	const FDNA3LockedImage Locked = Record.Image->TryLock();
+	const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> Locked = Record.Image->TryLock();
 	if (!Locked.IsValid())
 	{
 		return TArray<uint8>();
@@ -277,7 +277,7 @@ void FRL5ImageExtension::HashCookDependency(FCbFieldViewIterator Args, UE::Cook:
 	Context.Update(DNA3LIB_RIGLOGIC5_REVISION, sizeof(DNA3LIB_RIGLOGIC5_REVISION) - 1);
 	const uint8 Form = FRL5Configuration::CookedConfigurationForm;
 	Context.Update(&Form, sizeof(Form));
-	HashCookResolution(GetDumpConfiguration(n2io::PersistentId(), Target), FRL5Configuration::OfPlatform(n2io::PersistentId(), Target), Context);
+	HashCookResolution(GetDumpConfiguration(n2io::PersistentId(), Target), FRL5Configuration(n2io::PersistentId(), Target), Context);
 }
 
 void FRL5ImageExtension::HashCookResolution(const FRL5Configuration& Dumped, const FRL5Configuration& Carried, UE::Cook::FCookDependencyContext& Context)

@@ -152,9 +152,20 @@ namespace UE::DNA3Editor::Private
 	}
 
 	// The image re-expressed under Convention: a mutable load, dna3algo's conversion in place, a Canonical
-	// save. Empty, with the refusal said through Warn, when a step refuses. ImageBytes hold at least one fragment.
-	static TArray<uint8> ConvertCoordinateSystem(const FString& Filename, TConstArrayView<uint8> ImageBytes, const FCoordinateConvention& Convention, pma::MemoryResource* MemRes, FFeedbackContext* Warn, const UObject* Asset)
+	// save. Empty when a step refuses, the refusal said through Warn and, where Report is not null, set in it as
+	// CoordinateSystem with the step's verdict. ImageBytes hold at least one fragment.
+	static TArray<uint8> ConvertCoordinateSystem(const FString& Filename, TConstArrayView<uint8> ImageBytes, const FCoordinateConvention& Convention, pma::MemoryResource* MemRes, FFeedbackContext* Warn, const UObject* Asset, FDNA3ImportReport* Report)
 	{
+		const auto Refused = [&Filename, Warn, Asset, Report](const TCHAR* Step, const char* Verdict)
+		{
+			LogImportLine(Warn, ELogVerbosity::Error, FString::Printf(TEXT("%s: %s: %s"), *Filename, Step, UTF8_TO_TCHAR(Verdict)), Asset);
+			if (Report != nullptr)
+			{
+				Report->Refusal = EDNA3ImportRefusal::CoordinateSystem;
+				Report->Verdict = UTF8_TO_TCHAR(Verdict);
+			}
+			return TArray<uint8>();
+		};
 		pma::ScopedPtr<trio::MemoryStream> Source = pma::makeScoped<trio::MemoryStream>(MemRes);
 		pma::ScopedPtr<dna3::DNA> DNA = pma::makeScoped<dna3::DNA>(MemRes);
 		dna3::Result Result(dna3::Status::LoadFailed, 0);
@@ -164,8 +175,7 @@ namespace UE::DNA3Editor::Private
 		}
 		if (!Result)
 		{
-			LogImportLine(Warn, ELogVerbosity::Error, FString::Printf(TEXT("%s: the image does not load for the coordinate system conversion: %s"), *Filename, UTF8_TO_TCHAR(dna3::statusName(Result.status))), Asset);
-			return TArray<uint8>();
+			return Refused(TEXT("the image does not load for the coordinate system conversion"), dna3::statusName(Result.status));
 		}
 
 		const dna3::DNA& Loaded = *DNA;
@@ -173,8 +183,7 @@ namespace UE::DNA3Editor::Private
 		const dna3algo::Result Converted = dna3algo::convertCoordinateSystem(DNA.get(), Convention.Axes, Sequence, Convention.Signs, Convention.Winding, MemRes);
 		if (!Converted)
 		{
-			LogImportLine(Warn, ELogVerbosity::Error, FString::Printf(TEXT("%s: the coordinate system conversion refused the image: %s"), *Filename, UTF8_TO_TCHAR(dna3algo::statusName(Converted.status))), Asset);
-			return TArray<uint8>();
+			return Refused(TEXT("the coordinate system conversion refused the image"), dna3algo::statusName(Converted.status));
 		}
 
 		pma::ScopedPtr<trio::MemoryStream> Target = pma::makeScoped<trio::MemoryStream>(MemRes);
@@ -187,7 +196,7 @@ namespace UE::DNA3Editor::Private
 		}
 		if (!Result)
 		{
-			LogImportLine(Warn, ELogVerbosity::Error, FString::Printf(TEXT("%s: the converted image does not save: %s"), *Filename, UTF8_TO_TCHAR(dna3::statusName(Result.status))), Asset);
+			return Refused(TEXT("the converted image does not save"), dna3::statusName(Result.status));
 		}
 		return ConvertedBytes;
 	}
@@ -228,39 +237,42 @@ namespace UE::DNA3Editor::Private
 	}
 
 	// The refusing gate's line of an FDNA3Image::Import, under the semantic validation with the findings
-	// counted by code; empty where the image was made. Stage names the image: as read or as stored.
-	static FString RefusalOf(const FString& Filename, const TCHAR* Stage, const FDNA3ImportReport& Report)
+	// counted by code; empty where the image was made. Subject names the file, and the asset taken of it where
+	// one is; Stage names the image: as read or as stored.
+	static FString RefusalOf(const FString& Subject, const TCHAR* Stage, const FDNA3ImportReport& Report)
 	{
 		switch (Report.Refusal)
 		{
 		case EDNA3ImportRefusal::None:
+		// FDNA3Image::Import reports no conversion; ConvertCoordinateSystem says its own line.
+		case EDNA3ImportRefusal::CoordinateSystem:
 			break;
 		case EDNA3ImportRefusal::Load:
-			return FString::Printf(TEXT("%s: the image failed the load gates: %s"), *Filename, *Report.Verdict);
+			return FString::Printf(TEXT("%s: the image failed the load gates: %s"), *Subject, *Report.Verdict);
 		case EDNA3ImportRefusal::Structural:
-			return FString::Printf(TEXT("%s: the image %s failed the structural validation gates: %s"), *Filename, Stage, *Report.Verdict);
+			return FString::Printf(TEXT("%s: the image %s failed the structural validation gates: %s"), *Subject, Stage, *Report.Verdict);
 		case EDNA3ImportRefusal::Semantic:
-			return FString::Printf(TEXT("%s: the image %s failed the semantic validation: %s, %s, %s"), *Filename, Stage, *Report.Verdict,
+			return FString::Printf(TEXT("%s: the image %s failed the semantic validation: %s, %s, %s"), *Subject, Stage, *Report.Verdict,
 				*Summarize(Report.IssueStats, EDNA3IssueSeverity::Error), *Summarize(Report.IssueStats, EDNA3IssueSeverity::Warning));
 		}
 		return FString();
 	}
 
-	// FDNA3Image::Import of Bytes, a refusal said through Warn: RefusalOf's line, then under the semantic
-	// validation the first Error finding.
-	static FDNA3ImportedImage Import(const FString& Filename, const TCHAR* Stage, TArray<uint8>&& Bytes, FFeedbackContext* Warn, const UObject* Asset)
+	// FDNA3Image::Import of Bytes under every tier, dna3algo::validate where bSemantic, a refusal said through Warn:
+	// RefusalOf's line, then under the semantic validation the first Error finding.
+	static FDNA3ImportedImage Import(const FString& Subject, const TCHAR* Stage, TArray<uint8>&& Bytes, bool bSemantic, FFeedbackContext* Warn, const UObject* Asset)
 	{
 		// The findings FDNA3Image::Import logs name no file: this line tells whose they are.
-		UE_LOGF(LogDNA3Editor, Verbose, "%ls: importing the image %ls", *Filename, Stage);
-		FDNA3ImportedImage Imported = FDNA3Image::Import(MoveTemp(Bytes));
-		const FString Refusal = RefusalOf(Filename, Stage, Imported.Report);
+		UE_LOGF(LogDNA3Editor, Verbose, "%ls: importing the image %ls", *Subject, Stage);
+		FDNA3ImportedImage Imported = FDNA3Image::Import(MoveTemp(Bytes), dna3::ValidationTier::All, bSemantic);
+		const FString Refusal = RefusalOf(Subject, Stage, Imported.Report);
 		if (!Refusal.IsEmpty())
 		{
 			LogImportLine(Warn, ELogVerbosity::Error, Refusal, Asset);
 		}
 		if (Imported.Report.Refusal == EDNA3ImportRefusal::Semantic && !Imported.Report.FirstError.IsEmpty())
 		{
-			LogImportLine(Warn, ELogVerbosity::Error, FString::Printf(TEXT("%s: the image %s: the first error: %s"), *Filename, Stage, *Imported.Report.FirstError), Asset);
+			LogImportLine(Warn, ELogVerbosity::Error, FString::Printf(TEXT("%s: the image %s: the first error: %s"), *Subject, Stage, *Imported.Report.FirstError), Asset);
 		}
 		return Imported;
 	}
@@ -272,8 +284,8 @@ namespace UE::DNA3Editor::Private
 		const UDNA3AssetImportData* Recorded = Asset.AssetImportData;
 		if (Source.Image.IsValid() && Recorded != nullptr && static_cast<int64>(Recorded->AssetId) == Options.AssetId && Asset.GetComposition() == Options.Composition.GetId())
 		{
-			const FDNA3LockedImage Locked = Source.Image->TryLock();
-			for (const dna3::Fragment* Fragment : FragmentsOf(Locked.GetDNA()))
+			const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> Locked = Source.Image->TryLock();
+			for (const dna3::Fragment* Fragment : FragmentsOf(Locked->GetDNA()))
 			{
 				if (Fragment->assetId() == Recorded->AssetId)
 				{
@@ -316,7 +328,7 @@ namespace UE::DNA3Editor::Private
 		{
 			Asset = NewObject<UDNA3Asset>(Outer, Class, Name, Flags | RF_Public | RF_Standalone | RF_Transactional);
 		}
-		if (!UDNA3AssetFactory::ImportSource(Source, Options, Asset, Warn))
+		if (!UDNA3AssetFactory::ImportSource(Source, Options, Asset, Warn, &Imported.Report))
 		{
 			if (bCreated)
 			{
@@ -383,7 +395,7 @@ namespace UE::DNA3Editor::Private
 	void ImportAsRead(FDNA3ImportSource& Source, TArray<uint8>&& ImageBytes, double ReadStart, FFeedbackContext* Warn)
 	{
 		const double ValidationStart = FPlatformTime::Seconds();
-		FDNA3ImportedImage Imported = Import(Source.Filename, TEXT("as read"), MoveTemp(ImageBytes), Warn, nullptr);
+		FDNA3ImportedImage Imported = Import(Source.Filename, TEXT("as read"), MoveTemp(ImageBytes), false, Warn, nullptr);
 		Source.Image = MoveTemp(Imported.Image);
 		Source.Report = MoveTemp(Imported.Report);
 		Source.Refusal = RefusalOf(Source.Filename, TEXT("as read"), Source.Report);
@@ -622,10 +634,14 @@ FDNA3ImportSource UDNA3AssetFactory::ReadSource(const FString& Filename, FFeedba
 // LogDNA3Editor gets one line an asset imported (where it went, what it holds in numbers, the warnings counted
 // by code), one Warning more where the image stored lacks a fragment its composition names, which is imported,
 // not refused; every finding at Verbose alone.
-bool UDNA3AssetFactory::ImportSource(const FDNA3ImportSource& Source, const UDNA3ImportOptions& Options, UDNA3Asset* Asset, FFeedbackContext* Warn)
+bool UDNA3AssetFactory::ImportSource(const FDNA3ImportSource& Source, const UDNA3ImportOptions& Options, UDNA3Asset* Asset, FFeedbackContext* Warn, FDNA3ImportReport* Report)
 {
 	using namespace UE::DNA3Editor::Private;
 
+	if (Report != nullptr)
+	{
+		*Report = FDNA3ImportReport();
+	}
 	if (Asset == nullptr || !Source.Image.IsValid())
 	{
 		return false;
@@ -640,11 +656,8 @@ bool UDNA3AssetFactory::ImportSource(const FDNA3ImportSource& Source, const UDNA
 	const double ImportStart = FPlatformTime::Seconds();
 	const FString& Filename = Source.Filename;
 	pma::MemoryResource* MemRes = FDNA3Module::Get().GetMemoryResources()->Get(EDNA3MemoryCategory::Scratch);
-	TSharedPtr<FDNA3Image> Image = Source.Image;
-	FDNA3ImportedImage AsStored;
-	double AsStoredSeconds = 0.0;
-	const FDNA3LockedImage LockedAsRead = Image->TryLock();
-	const dna3::DNA& AsRead = LockedAsRead.GetDNA();
+	const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedAsRead = Source.Image->TryLock();
+	const dna3::DNA& AsRead = LockedAsRead->GetDNA();
 
 	const TArray<uint32> AssetIds = AssetIdsOf(AsRead);
 	if (AssetIds.Num() == 0)
@@ -671,13 +684,14 @@ bool UDNA3AssetFactory::ImportSource(const FDNA3ImportSource& Source, const UDNA
 		return Refused(FString::Printf(TEXT("%s: %s is taken with its DNA3 assets whole; UDNA3ImportOptions::FragmentIds names fragments (%s) beside it"), *Filename, *Describe(Composition), *Join(Options.FragmentIds)));
 	}
 
-	const TArray<uint32> ComposedAssetIds = bComposed && static_cast<uint32>(Composition.assetId()) == TakenAssetId ? LockedAsRead.GetCompositionAssetIds(Composition) : TArray<uint32>();
+	const TArray<uint32> ComposedAssetIds = bComposed && static_cast<uint32>(Composition.assetId()) == TakenAssetId ? UE::DNA3Module::GetCompositionAssetIds(LockedAsRead, Composition) : TArray<uint32>();
 	if (bComposed && ComposedAssetIds.IsEmpty())
 	{
 		return Refused(FString::Printf(TEXT("%s: no fragment of asset %u holds %s"), *Filename, TakenAssetId, *Describe(Composition)));
 	}
 
-	// The image is stored as read where it holds the taken fragments alone, and extracted otherwise.
+	// The image is stored as read where it holds the taken fragments alone, and extracted otherwise: the semantic
+	// validation judges the image as stored alone, so a finding of an asset not taken refuses nothing.
 	const FFragmentsFilter Taken(TakenAssetId, Options.FragmentIds, ComposedAssetIds);
 	TArray<uint32> Absent = Options.FragmentIds;
 	TArray<const dna3::Fragment*> Kept;
@@ -693,12 +707,14 @@ bool UDNA3AssetFactory::ImportSource(const FDNA3ImportSource& Source, const UDNA
 	{
 		return Refused(FString::Printf(TEXT("%s: the asset holds no fragment %s"), *Filename, *Join(Absent)));
 	}
-	// The bytes the steps below change the image to; empty while they change nothing.
+	// The bytes stored: the extraction's or the conversion's, else a copy of those as read, since the import as stored
+	// alone sets the image's mark.
+	const FDNA3Image& AsReadImage = *Source.Image;
 	TArray<uint8> Changed;
 	Progress.EnterProgressFrame(1.0f, LOCTEXT("Extracting", "Extracting the fragments and converting the coordinate system"));
 	if (Kept.Num() != FragmentsOf(AsRead).Num())
 	{
-		TValueOrError<TArray<uint8>, dna3::Result> Extracted = ExtractFragments(Image->GetBytes(), Taken, MemRes);
+		TValueOrError<TArray<uint8>, dna3::Result> Extracted = ExtractFragments(AsReadImage.GetBytes(), Taken, MemRes);
 		if (Extracted.HasError())
 		{
 			return Refused(FString::Printf(TEXT("%s: extracting the fragments refused: %s"), *Filename, UTF8_TO_TCHAR(dna3::statusName(Extracted.GetError().status))));
@@ -710,7 +726,7 @@ bool UDNA3AssetFactory::ImportSource(const FDNA3ImportSource& Source, const UDNA
 	const FCoordinateConvention Convention = ConventionOf(Options.CoordinateSystem);
 	if (!AreStoredIn(Kept, Convention))
 	{
-		Changed = ConvertCoordinateSystem(Filename, Changed.IsEmpty() ? Image->GetBytes() : TConstArrayView<uint8>(Changed), Convention, MemRes, Warn, Asset);
+		Changed = ConvertCoordinateSystem(Filename, Changed.IsEmpty() ? AsReadImage.GetBytes() : TConstArrayView<uint8>(Changed), Convention, MemRes, Warn, Asset, Report);
 		if (Changed.IsEmpty())
 		{
 			return false;
@@ -718,26 +734,30 @@ bool UDNA3AssetFactory::ImportSource(const FDNA3ImportSource& Source, const UDNA
 	}
 
 	Progress.EnterProgressFrame(1.0f, LOCTEXT("ValidatingAsStored", "Validating the DNA3 image as stored"));
-	if (!Changed.IsEmpty())
+	if (Changed.IsEmpty())
 	{
-		const double StoredStart = FPlatformTime::Seconds();
-		AsStored = Import(Filename, TEXT("as stored"), MoveTemp(Changed), Warn, Asset);
-		Image = AsStored.Image;
-		if (!Image.IsValid())
-		{
-			return false;
-		}
-		AsStoredSeconds = FPlatformTime::Seconds() - StoredStart;
+		Changed = TArray<uint8>(AsReadImage.GetBytes());
 	}
-	const FDNA3ImportReport& Report = Image == Source.Image ? Source.Report : AsStored.Report;
+	const double StoredStart = FPlatformTime::Seconds();
+	FDNA3ImportedImage AsStored = Import(FString::Printf(TEXT("%s: asset %u"), *Filename, TakenAssetId), TEXT("as stored"), MoveTemp(Changed), true, Warn, Asset);
+	const double AsStoredSeconds = FPlatformTime::Seconds() - StoredStart;
+	if (Report != nullptr)
+	{
+		*Report = AsStored.Report;
+	}
+	const TSharedPtr<FDNA3Image> Image = AsStored.Image;
+	if (!Image.IsValid())
+	{
+		return false;
+	}
 
 	Progress.EnterProgressFrame(1.0f, LOCTEXT("Storing", "Storing the DNA3 image in the asset"));
 	if (!Asset->Import(Image.ToSharedRef(), Composition))
 	{
 		return Refused(FString::Printf(TEXT("%s: the asset refuses the image"), *Filename));
 	}
-	const FDNA3LockedImage LockedStored = Image->TryLock();
-	const dna3::DNA& StoredDNA = LockedStored.GetDNA();
+	const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedStored = Image->TryLock();
+	const dna3::DNA& StoredDNA = LockedStored->GetDNA();
 	UDNA3AssetImportData* ImportData = Asset->AssetImportData;
 	const dna3::Fragment* Own = nullptr;
 	for (const dna3::Fragment* Fragment : FragmentsOf(StoredDNA))
@@ -756,7 +776,7 @@ bool UDNA3AssetFactory::ImportSource(const FDNA3ImportSource& Source, const UDNA
 	ImportData->DNA3Revision = TEXT(DNA3LIB_DNA3_REVISION);
 	ImportData->ConvertedFrom = Source.ConvertedFrom;
 	ImportData->DNA3ToolsRevision = Source.DNA3ToolsRevision;
-	const FString Imported = DescribeImport(Source, *Asset, *Image, StoredDNA, TakenAssetId, Composition, Report);
+	const FString Imported = DescribeImport(Source, *Asset, *Image, StoredDNA, TakenAssetId, Composition, AsStored.Report);
 	UE_LOGF(LogDNA3Editor, Log, "%ls; %.0f ms", *Imported, (Source.ReadSeconds + FPlatformTime::Seconds() - ImportStart) * 1000.0);
 	UE_LOGF(LogDNA3Editor, Verbose, "%ls: of the import's time %.0f ms in the validation as read and %.0f ms as stored", *Filename, Source.ValidationSeconds * 1000.0, AsStoredSeconds * 1000.0);
 	if (bComposed)

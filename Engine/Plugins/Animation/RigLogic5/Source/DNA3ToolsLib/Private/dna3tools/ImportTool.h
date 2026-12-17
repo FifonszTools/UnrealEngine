@@ -267,11 +267,21 @@ inline int runImport(const ImportTool& tool, const ImportOptions& options) {
         std::fprintf(stderr, "%s: conversion failed\n", tool.name);
         return 1;
     }
+    const ValidationVerdict verdict = validationVerdictOf(*target.fragment, &report, nullptr);
     if (!(options.merge ? part.moveOnto(output.get()) : writeFileFromStream(outputPath, output.get()))) {
         std::fprintf(stderr, "%s: cannot write %s\n", tool.name, outputPath.c_str());
         return 1;
     }
     print(report, tool.name, stderr);
+    if (!verdict.validated()) {
+        std::fprintf(stderr,
+                     "%s: dna3algo::validate reports %u Error(s) of %s, the first %s; it is written as imported and no "
+                     "export reads it until a merge completes it\n",
+                     tool.name,
+                     verdict.errors,
+                     outputPath.c_str(),
+                     verdict.firstError != nullptr ? verdict.firstError : "none (no verdict)");
+    }
 
     N2IO_IGNORE_USELESS_CAST_PUSH
     const std::size_t written = static_cast<std::size_t>(output->size());

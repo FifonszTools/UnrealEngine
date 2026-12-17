@@ -118,10 +118,10 @@ bool partitionHasSurvivor(const n2io::IndexTable& indexTable,
 
 namespace impl {
 
-// evictDerivedUnits of the partition `image` holds, under the extensions
-// attached to the fragment it backs; the keys on `memRes`. Returns the
-// units evicted.
-n2io::SizeType evictDerivedUnits(n2io::ResidentImage* image, MemoryResource* memRes);
+// Fragment::evict's eviction of the units of the partition `image` holds,
+// under the extensions attached to the fragment it backs, with no Derived
+// unit taken beside them. Returns the units evicted.
+n2io::SizeType evictPartitionUnits(n2io::ResidentImage* image, const n2io::ImageFilter* filter);
 
 }  // namespace impl
 
@@ -139,7 +139,8 @@ void cleanMutableSources(av::ArrayView<n2io::ResidentImage*> sources, MemoryReso
 // clean, which clears the mark: a save whose write fails marks them Dirty
 // again, so it leaves the changed state as it was; a unit the clean evicted
 // stays evicted. `sources` outlives the object. No allocation where no
-// source holds a Dirty unit.
+// source holds a Dirty unit, else one of the exact length: the sources are
+// walked twice, the first walk counting.
 class DirtyUnits {
 public:
     DirtyUnits(av::ArrayView<n2io::ResidentImage*> sources, MemoryResource* memRes);

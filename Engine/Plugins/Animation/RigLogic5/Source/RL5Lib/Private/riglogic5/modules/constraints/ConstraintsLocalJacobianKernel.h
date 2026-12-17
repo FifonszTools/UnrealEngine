@@ -54,12 +54,12 @@ struct JacobianSolve {
     // mark or its value is not finite, else the ones that are not finite. Out of line, as `takeBack` is: such a slot is
     // rare, and inlined the two cost every request.
     static RL5_NOINLINE std::uint32_t slopesNotFinite(const SlopedLane& stored) {
-        if ((stored.lengthless != 0.0f) || !std::isfinite(stored.dual.value)) {
+        if ((stored.lengthless != 0.0f) || !isFinite(stored.dual.value)) {
             return kEverySlope;
         }
         std::uint32_t slopes = 0u;
         for (std::size_t i = 0ul; i < kSlopes; ++i) {
-            slopes |= std::isfinite(stored.dual.tangents[i]) ? 0u : (std::uint32_t{1u} << i);
+            slopes |= isFinite(stored.dual.tangents[i]) ? 0u : (std::uint32_t{1u} << i);
         }
         return slopes;
     }
@@ -173,7 +173,7 @@ struct JacobianSolve {
             bool number = true;
             for (std::size_t k = 0ul; k < 4ul; ++k) {
                 rotation[k] = transforms[(std::size_t{quad.first} + k) * kLaneFloats];
-                number = number && std::isfinite(rotation[k]);
+                number = number && isFinite(rotation[k]);
             }
             if (!number) {
                 std::fill(rotation, rotation + 4, 0.0f);

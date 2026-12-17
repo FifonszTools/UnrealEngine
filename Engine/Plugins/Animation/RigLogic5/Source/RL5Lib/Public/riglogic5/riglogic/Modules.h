@@ -10,6 +10,8 @@
 #include "riglogic5/types/Aliases.h"
 #include "riglogic5/types/Status.h"
 
+#include <n2io/TypeDefs.h>
+
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -19,6 +21,7 @@ namespace rl5 {
 
 class ComputeUnit;
 class ResidentUnits;
+struct ModuleUnits;
 class RigInstance;
 
 // The unit types a declared read or write stands after, at most `capacity`; none where default-made,
@@ -92,34 +95,28 @@ enum class StorePolicy : std::uint8_t {
 enum class ChunkType : std::uint8_t {
     // A Compute step (`StepType::Compute`).
     Compute,
-    // A Prepare step (`StepType::Prepare`): what the unit's chunks declared behind it at a LOD share is formed once
-    // a frame by it and left in the state for them. At each LOD a chunk follows the nearest Prepare chunk declared
-    // ahead of it whose LODs hold that LOD, a Prepare chunk included. It writes no slot: one declaring a write refuses the rig
-    // (ModuleRefused) when the plan is built.
+    // A Prepare step (`StepType::Prepare`): what the unit's chunks declared behind it at a LOD share is formed by it
+    // and left in the state for them. At each LOD a chunk follows the nearest Prepare chunk declared ahead of it whose
+    // LODs hold that LOD, a Prepare chunk included. It writes no slot: one declaring a write refuses the rig
+    // (ModuleRefused) when the plan is built. One declaring reads whose writers it would follow on a cycle is placed
+    // apart from them and dispatched again ahead of a chunk following it that reads a slot both read written behind
+    // its latest dispatch, so it may run more than once a frame: what it forms is formed again from what it reads. A
+    // chunk following it uses what it formed from a slot only where it declares a read of that slot itself.
     Prepare
 };
 
-// LODs [first, end), the rig's or a fragment's own.
-struct LODRange {
-    std::uint32_t first;
-    std::uint32_t end;
-};
-
-// The range of no LOD: a chunk configured with it is not configured. CompileContext::lods() gives it for a chunk whose
-// stated set is dna3::kNoLOD ({1, 0}, inclusive).
-constexpr LODRange kNoLOD{0u, 0u};
-
 // The authored settings of one chunk beside its ports.
 struct ChunkConfig {
-    explicit ChunkConfig(LODRange lods_) :
+    explicit ChunkConfig(dna3::LODRange lods_) :
         lods{lods_} {
     }
 
-    // The LODs of the unit's own fragment the chunk evaluates the unit at: a chunk the same at several of them is
+    // The source LODs the chunk evaluates the unit at: a chunk the same at several of them is
     // declared once, stating them all. Where the rig's plans list the compilation the chunk is in the plan of every LOD
     // of the rig at which the rig evaluates the fragment at one of its LODs (`Configuration::composition`) that the
     // set its chunk states holds: at none inside a gap of that set, and in no plan where no LOD of the rig is such.
-    LODRange lods;
+    // dna3::kNoLOD: the chunk is not configured.
+    dna3::LODRange lods;
     // The module's measure of the chunk's work (`Step::size`), comparable within one unit and LOD only.
     std::uint32_t size = 1u;
     StorePolicy store = StorePolicy::Compose;
@@ -128,20 +125,28 @@ struct ChunkConfig {
 
 // What the rig knows about the (fragment, LOD) a compile is of, beside the fragment's data.
 struct CompilationMetadata {
-    // Every dispatch of the unit names a LOD of the rig below it (`Chunk::lod`): one past the last LOD of the rig at
-    // which the rig evaluates the fragment at a LOD of the span of the chunk's stated set, zero for a chunk holding
-    // none. Lanes at several of those LODs are
-    // evaluated in one frame, on as many threads, on the unit's one state: what a state keeps per LOD - the lanes of
-    // a dispatch, what a Prepare chunk leaves - it keeps per LOD of the rig, `numLODs` of them, found by `Chunk::lod`.
+    // The id of the unit the compile fills (`CompilationId::unitId`): a chunk, or 0 for the Singleton unit.
+    UnitId unitId;
+    // The span of the set the fragment states for the chunk `unitId`, in its source LODs; dna3::kNoLOD for a chunk stating
+    // none and for the Singleton unit.
+    dna3::LODRange lods;
+    // A count of the rig's LODs, not of the source LODs in `lods`: every dispatch of the unit names a LOD of the rig below it
+    // (`Chunk::lod`): the number of the rig's LODs from LOD 0 through the last at which the rig evaluates the fragment at a LOD
+    // of the span of the chunk's stated set, zero for a chunk holding none, at any LOD of the fragment for the Singleton unit.
+    // Lanes at several of those LODs are evaluated in one frame, on as many threads, on the unit's one state: what a state keeps
+    // per LOD - the lanes of a dispatch, what a Prepare chunk leaves - it keeps per LOD of the rig, `numLODs` of them, found by
+    // `Chunk::lod`.
     std::uint32_t numLODs;
 };
 
 // Everything a module tells the plan about one (fragment, LOD), per chunk: its reads and writes by
 // PersistentId, resolved to slots as they are declared so the module bakes them into its unit or, behind
-// `commit`, keeps views of their lists for the unit's life, and its ChunkConfig. The chunks are the independent pieces the unit's
-// evaluation splits into, numbered 0..N-1 by the module, each a step of the plan of every LOD it serves: none reads what another
-// writes and no two of one LOD write one slot, so another unit's step may run between any two of them. A
-// declaration names a chunk already declared or the next one. The plan is built from these
+// `commit`, keeps views of their lists for the unit's life, and its ChunkConfig. The chunks are the smallest pieces the module
+// evaluates on its own, numbered 0..N-1 by the module in evaluation order, each a step of the plan of every LOD it is active
+// at: a chunk may read what an earlier one writes, which it then follows, and two of one LOD may write one Transform slot,
+// the later composing after the earlier; one reading what a later one writes, or two of one LOD writing one slot of
+// another space, refuse the unit (ModuleRefused). Another unit's step may run between two chunks no such read or write
+// ties. A declaration names a chunk already declared or the next one. The plan is built from these
 // declarations alone: it calls no module and reads no unit. Joints are addressed per attribute. Made
 // by the rig for each compile and handed to the module.
 class RL5API_TYPE Ports {
@@ -203,8 +208,8 @@ public:
                                ConstArrayView<JointAttribute> attributes,
                                After after = After{});
     // Declares `chunk`'s settings, the whole ChunkConfig at once: a second call replaces the first. It is refused
-    // (ModuleRefused) and declares nothing unless `context.lods().first <= config.lods.first < config.lods.end <=
-    // context.lods().end`, `context` the compile's (`CompileContext::lods`), and where `chunk` is past the next one or a
+    // (ModuleRefused) and declares nothing unless `lods.first <= config.lods.first <= config.lods.last <= lods.last`,
+    // `lods` the compile's (`CompilationMetadata::lods`), and where `chunk` is past the next one or a
     // Prepare chunk states a store policy other than Compose.
     RL5API_MEMBER Result configure(std::uint32_t chunk, const ChunkConfig& config);
     // Packs every list of this compile to its final place, once: a read, a write or a configure behind it is refused
@@ -226,7 +231,7 @@ public:
     // fragment, kInvalidSlot where it holds none or an empty one: the table's entries follow it in table order, a
     // repeated id's slots too, which `slotOf` never answers. A base a reservation answers, every reservation of the
     // rig filled after it answers too.
-    RL5API_MEMBER Slot slotBaseOf(AddressSpace addressSpace, ObjectType kind, n2io::UnitId unitId) const;
+    RL5API_MEMBER Slot slotBaseOf(AddressSpace addressSpace, ObjectType kind, UnitId unitId) const;
 
 private:
     friend class RigLogic;
@@ -245,23 +250,20 @@ public:
     CompileContext(const CompileContext&) = delete;
     CompileContext& operator=(const CompileContext&) = delete;
     RL5API_MEMBER const Fragment& fragment() const;
-    // The id of the unit the compile fills: its chunk, whose stated set holds its LODs (`lods`).
-    RL5API_MEMBER n2io::UnitId unitId() const;
-    // The span of the set the fragment states for the chunk `unitId`, in its own LODs: {first, last + 1}, empty for
-    // a chunk stating none.
-    RL5API_MEMBER LODRange lods() const;
-    RL5API_MEMBER const CompilationMetadata& metadata() const;
+    // The type of the unit the compile fills (`CompilationId`): the module's registered type at a chunk, or its
+    // `ModuleMetadata::compiledSingletonUnitType` at id 0, its Singleton unit. The type alone tells the Singleton unit from
+    // chunk 0, both at id 0 (`CompilationMetadata::unitId`).
+    RL5API_MEMBER UnitType unitType() const;
+    RL5API_MEMBER CompilationMetadata metadata() const;
     RL5API_MEMBER Ports* ports();
-    // The units of this compile's module the rig held published in the fragment when the reservation was filled,
-    // indexed by unit id, null where it held none; those at `unitId` and at the chunks whose sets hold no LOD outside
-    // `unitId`'s are the units this compile and theirs replace, never read. Read in place: the rig drops no unit of the fragment
-    // while the reservation is open
-    // (`RigLogic::discard`).
-    RL5API_MEMBER ConstArrayView<const ComputeUnit*> published() const;
-    // The unit of this compile's module the rig held at `kSingletonUnitId` of the fragment when the reservation was filled,
-    // or boot compiled ahead of the fragment's chunks; null where it holds none. Read in place, as `published`.
-    RL5API_MEMBER const ComputeUnit* singleton() const;
-    // Whether every unit of `unitTypes` the fragment lists at `unitId` is loaded; true where it lists none.
+    // The unit of this compile's module the rig held published at (`unitType`, `unitId`) of the fragment when the
+    // reservation was filled (`CompilationId`), its Singleton unit also where a compile of the same call made it ahead of the
+    // fragment's chunks; null where it holds none, past the fragment's chunks and of any type but the two the module's units
+    // are named by. The units at the compile's own `CompilationMetadata::unitId` and at the chunks whose sets hold no LOD
+    // outside its set are the units this compile and theirs replace, never read. Read in place: the rig drops no unit of the
+    // fragment while the reservation is open (`RigLogic::discard`).
+    RL5API_MEMBER const ComputeUnit* published(UnitType unitType, UnitId unitId) const;
+    // Whether every unit of `unitTypes` the fragment lists at `CompilationMetadata::unitId` is loaded; true where it lists none.
     RL5API_MEMBER bool loaded(ConstArrayView<UnitType> unitTypes) const;
 
 private:
@@ -269,38 +271,34 @@ private:
     friend struct CompileContextAccess;
 
     CompileContext(const Fragment& fragment,
-                   n2io::UnitId unitId,
+                   UnitType unitType,
                    const CompilationMetadata& metadata,
                    Ports* ports,
-                   ConstArrayView<const ComputeUnit*> publishedRow,
-                   UnitRepresentation singletonRepresentation,
+                   const ModuleUnits& published,
                    const ResidentUnits& units);
 
     const Fragment* fragment_;
-    n2io::UnitId unitId_;
+    UnitType unitType_;
     const CompilationMetadata* metadata_;
     Ports* ports_;
-    // `published`, then the Singleton unit.
-    ConstArrayView<const ComputeUnit*> publishedRow_;
-    // What the compilation that made the Singleton unit stated of it; Source where there is none.
-    UnitRepresentation singletonRepresentation_;
+    const ModuleUnits* published_;
     const ResidentUnits* units_;
 };
 
-// What the rig tells a module about one dispatch: the unit's consecutive chunks [begin, end) to evaluate - one step
-// of the plan, or steps standing directly behind one another, which the one call hands whole -, the
+// What the rig tells a module about one dispatch: the unit's consecutive chunks [begin, end) to evaluate in ascending
+// order - one step of the plan, or steps standing directly behind one another, which the one call hands whole -, the
 // LOD of the rig whose plan the dispatch is of, `lod`: the lanes to evaluate are those at it (`RigInstance::lod(lane) == lod`),
 // `exclusive`, the plan's answer that each of the chunks, declaring a `StorePolicy` other than Compose, is in plan
 // order the first writer at the LOD of every slot it writes (one writing none answers as the chunks beside it), so no slot it
 // writes holds an earlier value of the frame: the same of every chunk of the call, telling nothing of the unit's chunks outside
-// it or of writers behind them, and `ownLod`, the LOD of the unit's own fragment the rig evaluates it at there, one of the LODs
-// the chunks declared (`ChunkConfig::lods`).
+// it or of writers behind them.
 struct Chunk {
     std::uint32_t begin;
     std::uint32_t end;
     std::uint32_t lod;
     bool exclusive;
-    std::uint32_t ownLod;
+    // The LOD on the axis of the unit's source fragment, one of the LODs the chunks declared (`ChunkConfig::lods`).
+    std::uint32_t sourceLOD;
 };
 
 // What one caller of an instance evaluates with, formed by the rig once an evaluate call: the `instance`, the
@@ -547,8 +545,8 @@ struct ModuleMetadata {
     ConstArrayView<UnitType> unitTypes;
     // The unit type the module dumps and restores; zero: none, and neither `dump` nor `restore` is called.
     UnitType compiledUnitType;
-    // Stepped on any change of the module's compile output or of a record it dumps: a unit dumped at another number is
-    // refused and compiles from source. It steps once between two engine submissions: a number that reached the engine in a
+    // The version of the module's compile output and of the records it dumps: a unit dumped at another number is refused
+    // and compiles from source. It steps once between two engine submissions: a number that reached the engine in a
     // submitted changelist is never declared again with another record, and until then a changed declaration replaces the
     // record at the same number.
     std::uint32_t compiledFormat;
@@ -559,7 +557,10 @@ struct ModuleMetadata {
     // The DNA3 Singleton unit types the module reads into its Singleton unit of a fragment, what its compiles there read
     // of them, the same at every LOD; empty: it reads none so.
     ConstArrayView<UnitType> singletonUnitTypes;
-    // The unit type the module dumps and restores its Singleton unit under, at `compiledFormat`; zero: none.
+    // The unit type naming the module's Singleton unit of a fragment, at unit id 0 (`CompilationId`), and the one it dumps and
+    // restores that unit under, at `compiledFormat`; zero: none. A module stating `singletonUnitTypes` states one, the type
+    // of no registered module and of no other module's Singleton unit: a rig over one that does not is refused at create
+    // (`RigLogic::validate`: ModuleRefused, `data` = the module's unit type).
     UnitType compiledSingletonUnitType;
 };
 
@@ -615,16 +616,18 @@ public:
     // Fills `unit` from the fragment's views, valid only inside the call, and declares its chunks: what
     // the plan is built from. A compile that reads a unit that is not Ready, at the context's `unitId` or at any
     // other id, answers NotResident: its unit stays uncompiled and is asked again once that unit arrives. A chunk's
-    // ModuleRefused whose `data` names one of `ModuleMetadata::singletonUnitTypes` states that the unit at kSingletonUnitId it
-    // read (`CompileContext::singleton`) lacks what the chunk names; any other refusal states nothing of that unit.
+    // ModuleRefused whose `data` names one of `ModuleMetadata::singletonUnitTypes` states that the module's Singleton unit it
+    // read (`CompileContext::published`) lacks what the chunk names; any other refusal states nothing of that unit.
     virtual Result compile(CompileContext* context, ComputeUnit* unit) const = 0;
-    // Writes the module's compiled unit `unit` into `fragment` at `unitId`, replacing one held. `ports` holds what the
+    // Writes the module's compiled unit `unit` into `fragment` as the compiled unit `key`, at unit version 0 (its
+    // `compiledUnitType` at the chunk, or its `compiledSingletonUnitType` at id 0), replacing one held. `ports` holds what the
     // unit's compile declared, read through the same Ports a `restore` declares through: restore's mirror; it declares
     // nothing (each declaration refused as the call states it). Null `fragment` is NullArgument. A refusal may leave the
     // unit inserted and part written; `RigLogic::dump`, its caller, then reverts the fragment's image. The default
     // writes nothing and returns Ok.
-    RL5API_MEMBER virtual Result dump(const ComputeUnit* unit, const Ports& ports, Fragment* fragment, n2io::UnitId unitId) const;
-    // Fills `unit` from the compiled unit Ready at `context->unitId()`, copied out of it, and declares its chunks as its
+    RL5API_MEMBER virtual Result dump(const ComputeUnit* unit, const Ports& ports, Fragment* fragment, n2io::UnitKey key) const;
+    // Fills `unit` from the compiled unit Ready at `context->metadata().unitId` (of `compiledSingletonUnitType` where
+    // `context->unitType()` is it, else of `compiledUnitType`), copied out of it, and declares its chunks as its
     // `compile` does, by slot; it reads no other unit, and the unit equals, byte for byte, the one `compile` of the
     // library that dumped it fills under the Configuration the compiled unit was compiled under, an Adapted unit at the
     // rig's block layout and storage type. The rig asks it in place of `compile` where the
@@ -707,6 +710,12 @@ public:
     RL5API_MEMBER void setBackend(Backend backend);
     RL5API_MEMBER void setBackend(UnitType unitType, Backend backend);
     RL5API_MEMBER Backend backend(UnitType unitType) const;
+    // The representation a rig created over the table makes the units of `unitType`'s module in, for the rig's life:
+    // Compiled, restored where the fragment's compiled form stands (`ComputeModule::restore`), else compiled from source;
+    // Source, every unit compiled from source, a unit Ready only in its compiled form waiting (NotResident) for its source,
+    // which the host fetches. A second call replaces the first; a type never set is Compiled.
+    RL5API_MEMBER void setRepresentation(UnitType unitType, UnitRepresentation representation);
+    RL5API_MEMBER UnitRepresentation representation(UnitType unitType) const;
 
 private:
     friend class RigLogic;

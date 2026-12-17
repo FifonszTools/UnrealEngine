@@ -31,6 +31,12 @@ constexpr std::uint32_t kMaxNumLODs = 256u;
 struct LODRange {
     std::uint32_t first;
     std::uint32_t last;
+
+    // The number of LODs in the range: 0 where first > last (kNoLOD
+    // included), never wrapping; in 64 bits, so {0, UINT32_MAX} is exact.
+    constexpr n2io::LengthType length() const {
+        return (first > last) ? n2io::LengthType{0u} : static_cast<n2io::LengthType>(last) - first + 1u;
+    }
 };
 
 // Returned in `Result` by value (no thread-local errno) so async callbacks
@@ -102,12 +108,15 @@ enum class Status : std::uint16_t {
     Unaddressable,
     // The Padding tier found a byte no field occupies that is not zero - in
     // the padding of a described type, in the alignment tail behind a
-    // unit's root or behind one of its slots -, bytes behind a unit's last
-    // slot, or a slot not starting where the one before it ends or reaching
-    // outside its unit. A by-value write leaves the caller's bytes in padding, and a
+    // unit's root or behind one of its slots, or between the IndexTable and
+    // the Index entries -, bytes behind a unit's last slot, a slot not
+    // starting where the one before it ends or reaching outside its unit, or
+    // Index entries starting off the aligned manifest head. A by-value
+    // write leaves the caller's bytes in padding, and a
     // Pointer cleared where no dispatcher claimed its unit leaves the target
     // behind the last slot, until a Canonical save or compact under a schema
-    // declaring the unit; so a live image or a Verbatim save may answer it
+    // declaring the unit; a Mutable load carries the stream's manifest head as
+    // it is until either; so a live image or a Verbatim save may answer it
     // with nothing wrong in its content. The tiers checked after Padding
     // (OrdinalCounters, Hash, an extension's gates) are not checked.
     PaddingNotZero,
@@ -224,8 +233,10 @@ enum class ResolvePolicy : std::uint8_t {
 //                  (CorruptUnit), every unit of a declared type at a declared
 //                  version, the metadata unit included (UnknownUnit); linear
 //                  in the kept id tables' ids.
-//   - Padding    : every byte of a unit no field occupies is zero and a
-//                  unit ends where its last slot ends, the stored form a
+//   - Padding    : every byte of a unit or of the manifest head no field
+//                  occupies is zero, the Index entries start at the
+//                  aligned manifest head and a unit ends where its last
+//                  slot ends, the stored form a
 //                  Canonical save leaves (PaddingNotZero); each slot it
 //                  walks is checked to start where the one before it ends
 //                  and to end inside its unit before a byte of it is read.

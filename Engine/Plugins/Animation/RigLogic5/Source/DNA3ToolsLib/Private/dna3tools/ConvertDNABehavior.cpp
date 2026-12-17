@@ -112,6 +112,7 @@ std::size_t scatterOutputsAtLod(const dna::Reader& reader,
                                 std::uint16_t mlType,
                                 std::uint16_t opSet,
                                 std::uint16_t op,
+                                std::uint32_t offset,
                                 std::uint16_t lod,
                                 std::size_t numOutputs) {
     std::uint16_t mlpSet = 0;
@@ -119,7 +120,6 @@ std::size_t scatterOutputsAtLod(const dna::Reader& reader,
     if (!firstMLPDependencyOf(reader, mlType, opSet, op, mlpSet, mlpOp)) {
         return numOutputs;
     }
-    const std::size_t offset = scatterConcatenationOffset(reader, mlType, opSet, op);
     const std::size_t rows = mlpOutputRowsAtLod(reader, mlType, mlpSet, mlpOp, lod, offset + numOutputs);
     return rows > offset ? std::min(rows - offset, numOutputs) : 0u;
 }
@@ -189,6 +189,10 @@ ControlOwnerLods computeControlOwnerLods(const dna::Reader& reader, const pma::P
             active[b] = L;
         }
     };
+    // A network or scatter writes an ML control alone: the import leaves an
+    // output naming another kind out (buildScatterGroup), so it writes and
+    // places nothing.
+    auto writesMLControl = [&](std::uint32_t b) { return b >= mlBase && b < rbfBase; };
 
     const LODPrefixTables lodPrefixTables{reader};
     // Joint groups: a column is live at the coarsest LOD the group has any
@@ -315,9 +319,10 @@ ControlOwnerLods computeControlOwnerLods(const dna::Reader& reader, const pma::P
                                                                                       L,
                                                                                       out.size());
             for (std::size_t c = 0; c < out.size(); ++c) {
-                if (out[c] < total) {
-                    mlWritten[out[c]] = 1u;
+                if (!writesMLControl(out[c])) {
+                    continue;
                 }
+                mlWritten[out[c]] = 1u;
                 if (c < live) {
                     advance(out[c], static_cast<std::int32_t>(L));
                 }
@@ -418,8 +423,9 @@ ControlOwnerLods computeControlOwnerLods(const dna::Reader& reader, const pma::P
                     opType == dna::MachineLearnedBehaviorOperationType::MLP && params[0] < numNets && netMasked[params[0]] != 0u;
                 if (opType == dna::MachineLearnedBehaviorOperationType::Scatter) {
                     outputsAt[S][o].resize(numLODs);
+                    const std::uint32_t offset = scatterConcatenationOffset(reader, T, S, o);
                     for (std::uint16_t L = 0; L < numLODs; ++L) {
-                        outputsAt[S][o][L] = scatterOutputsAtLod(reader, T, S, o, L, params.size());
+                        outputsAt[S][o][L] = scatterOutputsAtLod(reader, T, S, o, offset, L, params.size());
                     }
                 }
                 for (std::uint16_t L = 0; L < numLODs; ++L) {
@@ -522,7 +528,10 @@ ControlOwnerLods computeControlOwnerLods(const dna::Reader& reader, const pma::P
                     const bool scatter = opType == dna::MachineLearnedBehaviorOperationType::Scatter;
                     const std::size_t live = scatter ? outputsAt[S][o][L] : params.size();
                     for (std::size_t c = 0; c < params.size(); ++c) {
-                        if (scatter && params[c] < total) {
+                        if (scatter && !writesMLControl(params[c])) {
+                            continue;
+                        }
+                        if (scatter) {
                             mlWritten[params[c]] = 1u;
                         }
                         if (c < live) {
@@ -730,11 +739,11 @@ ControlOwnerLods computeControlOwnerLods(const dna::Reader& reader, const pma::P
         }
     }
 
-    owners.mlOutput.assign(total, std::uint8_t{0});
+    owners.mlOutput.assign(numMLs, std::uint8_t{0});
     for (std::uint16_t net = 0; net < reader.getNeuralNetworkCount(); ++net) {
         for (const auto output : reader.getNeuralNetworkOutputIndices(net)) {
-            if (output < total) {
-                owners.mlOutput[output] = 1u;
+            if (writesMLControl(output)) {
+                owners.mlOutput[static_cast<std::size_t>(output - mlBase)] = 1u;
             }
         }
     }
@@ -745,8 +754,8 @@ ControlOwnerLods computeControlOwnerLods(const dna::Reader& reader, const pma::P
                     continue;
                 }
                 for (const auto output : reader.getMLOperationParameters(T, S, o)) {
-                    if (output < total) {
-                        owners.mlOutput[output] = 1u;
+                    if (writesMLControl(output)) {
+                        owners.mlOutput[static_cast<std::size_t>(output - mlBase)] = 1u;
                     }
                 }
             }
@@ -965,18 +974,16 @@ pma::Vector<std::uint8_t> deadSharedPoseOutputsOf(const dna::Reader& reader,
 
 namespace {
 
-// placeAtOwnerLod over the controls of one flavour an ML network names as
-// an output; `base` is the flavour's first runtime-buffer index.
+// placeAtOwnerLod over the ML controls an ML network names as an output.
 template<class ViewFn, class ConstViewFn>
 bool placeMLOutputControls(const PidVec& pids,
                            const pma::Vector<std::uint16_t>& ownerLods,
-                           std::size_t base,
                            const pma::Vector<std::uint8_t>& mlOutput,
                            n2io::UnitId span,
                            ViewFn getView,
                            ConstViewFn getConstView) {
-    for (std::size_t i = 0; i < pids.size() && i < ownerLods.size() && base + i < mlOutput.size(); ++i) {
-        if (mlOutput[base + i] != 0u && !placeAtOwnerLod(pids[i], ownerLods[i], span, getView, getConstView)) {
+    for (std::size_t i = 0; i < pids.size() && i < ownerLods.size() && i < mlOutput.size(); ++i) {
+        if (mlOutput[i] != 0u && !placeAtOwnerLod(pids[i], ownerLods[i], span, getView, getConstView)) {
             return false;
         }
     }
@@ -986,6 +993,7 @@ bool placeMLOutputControls(const PidVec& pids,
 }  // namespace
 
 bool dnaControlIdentitiesToDNA3(const dna::Reader& reader,
+                                const LegacyMLControlRoles& roles,
                                 const ControlOwnerLods& owners,
                                 const pma::Vector<std::uint8_t>& deadPoseOutputs,
                                 dna3::Fragment& fragment,
@@ -1052,7 +1060,7 @@ bool dnaControlIdentitiesToDNA3(const dna::Reader& reader,
     auto mlPids = impl::makeVec<n2io::PersistentId>(alloc);
     {
         const std::uint16_t numMLs = reader.getMLControlCount();
-        const auto fused = fusedMLControlsOf(reader, cfrag, alloc);
+        const auto fused = fusedMLControlsOf(reader, roles, cfrag, alloc);
         auto kept = impl::makeVec<std::uint16_t>(alloc);
         auto keptOwners = impl::makeVec<std::uint16_t>(alloc);
         for (std::uint16_t i = 0; i < numMLs; ++i) {
@@ -1117,41 +1125,13 @@ bool dnaControlIdentitiesToDNA3(const dna::Reader& reader,
         }
     }
     {
-        const std::size_t psdBase = reader.getRawControlCount();
-        const std::size_t mlBase = psdBase + reader.getPSDCount();
-        const std::size_t rbfBase = mlBase + reader.getMLControlCount();
         const bool placed = placeMLOutputControls(
-                                rawPids,
-                                owners.raw,
-                                0u,
-                                owners.mlOutput,
-                                chunkSpanOf(cfrag),
-                                [&](std::uint16_t L) { return fragment.rawControls(L); },
-                                [&](std::uint32_t L) { return cfrag.rawControls(L); }) &&
-                            placeMLOutputControls(
-                                psdPids,
-                                owners.psd,
-                                psdBase,
-                                owners.mlOutput,
-                                chunkSpanOf(cfrag),
-                                [&](std::uint16_t L) { return fragment.psdControls(L); },
-                                [&](std::uint32_t L) { return cfrag.psdControls(L); }) &&
-                            placeMLOutputControls(
-                                mlPids,
-                                owners.ml,
-                                mlBase,
-                                owners.mlOutput,
-                                chunkSpanOf(cfrag),
-                                [&](std::uint16_t L) { return fragment.mlControls(L); },
-                                [&](std::uint32_t L) { return cfrag.mlControls(L); }) &&
-                            placeMLOutputControls(
-                                rbfPids,
-                                owners.rbf,
-                                rbfBase,
-                                owners.mlOutput,
-                                chunkSpanOf(cfrag),
-                                [&](std::uint16_t L) { return fragment.rbfControls(L); },
-                                [&](std::uint32_t L) { return cfrag.rbfControls(L); });
+            mlPids,
+            owners.ml,
+            owners.mlOutput,
+            chunkSpanOf(cfrag),
+            [&](std::uint16_t L) { return fragment.mlControls(L); },
+            [&](std::uint32_t L) { return cfrag.mlControls(L); });
         if (!placed) {
             return passRefused("dnaControlIdentitiesToDNA3", "moving a control an ML network writes to its owner LOD");
         }
@@ -1213,14 +1193,16 @@ bool dnaBehaviorToDNA3(const dna::BehaviorReader& reader,
         const std::size_t numTuples = ins.size();
         auto stated = impl::makeVec<dna3::GUIToRawMapping>(alloc);
         stated.reserve(numTuples);
+        impl::DroppedIndices swapped;
         for (std::size_t k = 0; k < numTuples; ++k) {
             dna3::GUIToRawMapping row{};
             const std::uint16_t gi = ins[k];
             const std::uint16_t ri = (k < outs.size()) ? outs[k] : static_cast<std::uint16_t>(0);
             row.guiControlId = (gi < guiPids.size()) ? guiPids[gi] : n2io::PersistentId{};
             row.rawControlId = (ri < rawPids.size()) ? rawPids[ri] : n2io::PersistentId{};
-            row.fromValue = (k < froms.size()) ? froms[k] : 0.0f;
-            row.toValue = (k < tos.size()) ? tos[k] : 0.0f;
+            if (setBand(&row, (k < froms.size()) ? froms[k] : 0.0f, (k < tos.size()) ? tos[k] : 0.0f)) {
+                swapped.add(k);
+            }
             row.slope = (k < slopes.size()) ? slopes[k] : 0.0f;
             row.cut = (k < cuts.size()) ? cuts[k] : 0.0f;
             stated.push_back(row);
@@ -1273,6 +1255,7 @@ bool dnaBehaviorToDNA3(const dna::BehaviorReader& reader,
                 return passRefused("dnaBehaviorToDNA3", "authoring the GUI-to-raw record's entries");
             }
         }
+        reportBandsStatedReversed(report, "guiToRawMapping", swapped);
     }
 
     // PSDs: DNA's triplets (rowIdx, colIdx, value) group by row in
@@ -1869,6 +1852,7 @@ bool dnaBehaviorToDNA3(const dna::BehaviorReader& reader,
         for (n2io::UnitId chunk = 0u; chunk < chunkSpanOf(cfrag); ++chunk) {
             numStored += cfrag.animatedMapMappings(chunk).mappings().length();
         }
+        impl::DroppedIndices swapped;
         if (numStored != 0u) {
             auto dnaRows = impl::makeVec<dna3::AnimatedMapMapping>(alloc);
             auto dnaKeys = impl::makeVec<AnimatedMapRowPlacement>(alloc);
@@ -1885,8 +1869,9 @@ bool dnaBehaviorToDNA3(const dna::BehaviorReader& reader,
                     dna3::AnimatedMapMapping row{};
                     row.controlId = controlOf(ins[i]);
                     row.animatedMapId = mapOf(outs[i]);
-                    row.fromValue = froms[i];
-                    row.toValue = tos[i];
+                    if (setBand(&row, froms[i], tos[i])) {
+                        swapped.add(i);
+                    }
                     row.slope = slopes[i];
                     row.cut = cuts[i];
                     const auto key = animatedMapRowKeyOf(row);
@@ -1964,14 +1949,16 @@ bool dnaBehaviorToDNA3(const dna::BehaviorReader& reader,
                     dna3::AnimatedMapMapping row{};
                     row.controlId = controlOf(ins[i]);
                     row.animatedMapId = mapOf(outs[i]);
-                    row.fromValue = froms[i];
-                    row.toValue = tos[i];
+                    if (setBand(&row, froms[i], tos[i])) {
+                        swapped.add(i);
+                    }
                     row.slope = slopes[i];
                     row.cut = cuts[i];
                     rows[k] = row;
                 }
             }
         }
+        reportBandsStatedReversed(report, "animatedMaps", swapped);
     }
     N2IO_IGNORE_USELESS_CAST_POP
     return true;

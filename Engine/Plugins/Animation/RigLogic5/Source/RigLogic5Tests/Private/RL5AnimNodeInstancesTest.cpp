@@ -43,6 +43,7 @@
 #include "Logging/MessageLog.h"
 #include "Logging/TokenizedMessage.h"
 #include "MessageLogModule.h"
+#include "Misc/App.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/MemStack.h"
 #include "Misc/UObjectToken.h"
@@ -439,10 +440,12 @@ bool FRL5AnimNodeNamesItsBindOutcome::RunTest(const FString& Parameters)
 	FBindLog Log;
 	int32 NumLogged = 0;
 
-	// The outcome as it stands after two more binds through Instance, and, where Instance is the fixture's anim
-	// instance, behind two evaluations through its proxy.
+	// The outcome as it stands after the node's CacheBones, behind which a bind finds the mesh's user data as it now
+	// stands, and two more binds through Instance, and, where Instance is the fixture's anim instance, behind two
+	// evaluations through its proxy.
 	const auto TestOutcome = [this, &Fixture, &Node, &Log, &NumLogged, Mesh](const TCHAR* What, const UAnimInstance* Instance, bool bBound, const FString& Line, const FString& Logged)
 	{
+		Node.CacheBones_AnyThread(FAnimationCacheBonesContext(&Fixture.Proxy));
 		Node.PreUpdate(Instance);
 		Node.PreUpdate(Instance);
 		TestTrue(*FString::Printf(TEXT("%s: the node is bound exactly when it should be, and its binds make no rig instance"), What), Node.IsBound() == bBound && FRL5SharedRigsTestSeam::GetRigInstance(Node) == nullptr);
@@ -502,12 +505,36 @@ bool FRL5AnimNodeNamesItsBindOutcome::RunTest(const FString& Parameters)
 		NumLogged = Log.Lines.Num();
 	}
 
+	// A mesh carrying no DNA3 asset is also the load errors' warning, one an outcome, naming the mesh and the cure.
+	FMessageLog LoadErrors(TEXT("LoadErrors"));
+	const int32 NumLoadErrors = LoadErrors.NumMessages(EMessageSeverity::Warning);
+	const auto TestLoadErrorsWarned = [this, &LoadErrors, Mesh](const TCHAR* What, int32 NumExpected, const TCHAR* Cure)
+	{
+		TestEqual(*FString::Printf(TEXT("%s: the binds and evaluations write that many warnings to the load errors"), What), LoadErrors.NumMessages(EMessageSeverity::Warning), NumExpected);
+		const TArray<TSharedRef<FTokenizedMessage>>& Messages = FModuleManager::LoadModuleChecked<FMessageLogModule>(TEXT("MessageLog")).GetLogListing(TEXT("LoadErrors"))->GetFilteredMessages();
+		bool bMeshToken = false;
+		if (Messages.Num() != 0)
+		{
+			for (const TSharedRef<IMessageToken>& Token : Messages.Last()->GetMessageTokens())
+			{
+				bMeshToken = bMeshToken || (Token->GetType() == EMessageToken::Object && StaticCastSharedRef<FUObjectToken>(Token)->GetObject().Get() == Mesh);
+			}
+		}
+		TestTrue(*FString::Printf(TEXT("%s: the last names the mesh and the cure"), What),
+			bMeshToken && Messages.Last()->ToText().ToString().Contains(Cure));
+	};
+
 	UDNA3AssetUserData* UserData = Fixture.Mesh->GetAssetUserData<UDNA3AssetUserData>();
 	UserData->DNA3Asset = nullptr;
 	TestPassThrough(TEXT("user data without an asset"), TEXT("the mesh's DNA3 asset user data names no asset"));
+	TestLoadErrorsWarned(TEXT("user data without an asset"), NumLoadErrors + 1,
+		TEXT("names no DNA3 asset: on it the node passes the pose through. Pick the DNA3 asset in the mesh's DNA3 Data."));
 
+	// Its own words, so the listing, which discards an entry whose text its page holds, keeps it beside the one before.
 	Fixture.Mesh->RemoveUserDataOfClass(UDNA3AssetUserData::StaticClass());
 	TestPassThrough(TEXT("no user data"), TEXT("no DNA3 asset user data on the mesh"));
+	TestLoadErrorsWarned(TEXT("no user data"), NumLoadErrors + 2,
+		TEXT("has no DNA3 Data: on it the node passes the pose through. Add DNA3 Data to the mesh's Asset User Data and pick the DNA3 asset in it."));
 
 	// An anim instance of a component without a mesh: its binds alone.
 	{
@@ -603,8 +630,8 @@ bool FRL5AnimNodeNamesItsBindOutcome::RunTest(const FString& Parameters)
 
 // A Bind that returns at once on its key finds what a Bind read whole finds: two nodes on one anim instance, the first
 // keyed, the second binding whole as an anim instance's initialization does, through the changes the key and the
-// residency's generation stand for - the asset off the mesh's user data, the user data off the mesh, new user data, a
-// mesh LOD past the threshold and back, a morph target added to the mesh and the publish of its new mapping, a garbage
+// residency's generation stand for - the asset off the mesh's user data, the user data off the mesh, new user data, each
+// behind the keyed node's CacheBones, a mesh LOD past the threshold and back, a morph target added to the mesh and the publish of its new mapping, a garbage
 // collection, the asset's image replaced in place - have the same debug line and a rig instance or none alike behind
 // each; and a keyed Bind in steady state looks no residency up.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5AnimNodeKeyedBindFindsTheWholeOutcome,
@@ -648,14 +675,19 @@ bool FRL5AnimNodeKeyedBindFindsTheWholeOutcome::RunTest(const FString& Parameter
 	Keyed.PreUpdate(AnimInstance);
 	TestEqual(TEXT("a keyed Bind in steady state looks no residency up"), FRL5SharedRigsTestSeam::GetNumResidencyLookups(*Rigs), NumLookups);
 
+	// A change of the mesh's user data reaches the keyed node through the bind behind its next CacheBones.
+	const FAnimationCacheBonesContext CacheBones(&Fixture.Proxy);
 	UDNA3AssetUserData* UserData = Fixture.Mesh->GetAssetUserData<UDNA3AssetUserData>();
 	UserData->DNA3Asset = nullptr;
+	Keyed.CacheBones_AnyThread(CacheBones);
 	TestTheSame(TEXT("the asset off the user data"));
 	Fixture.Mesh->RemoveUserDataOfClass(UDNA3AssetUserData::StaticClass());
+	Keyed.CacheBones_AnyThread(CacheBones);
 	TestTheSame(TEXT("the user data off the mesh"));
 	UserData = NewObject<UDNA3AssetUserData>(Fixture.Mesh.Get(), NAME_None, RF_Transient);
 	UserData->DNA3Asset = Fixture.Asset.Get();
 	Fixture.Mesh->AddAssetUserData(UserData);
+	Keyed.CacheBones_AnyThread(CacheBones);
 	TestTheSame(TEXT("new user data naming the asset"));
 
 	Keyed.LODThreshold = 0;
@@ -714,8 +746,12 @@ bool FRL5AnimNodeAResidencyWakesItsOwnNodesAlone::RunTest(const FString& Paramet
 		return false;
 	}
 	URL5SharedRigs* Rigs = GEngine->GetEngineSubsystem<URL5SharedRigs>();
-	const TSharedPtr<FRL5Residency> FirstResidency = Rigs != nullptr ? Rigs->GetResidency(*First.Asset) : nullptr;
-	const TSharedPtr<FRL5Residency> SecondResidency = Rigs != nullptr ? Rigs->GetResidency(*Second.Asset) : nullptr;
+	if (!TestNotNull(TEXT("the shared rigs subsystem"), Rigs))
+	{
+		return false;
+	}
+	const TSharedPtr<FRL5Residency> FirstResidency = Rigs->GetResidency(*First.Asset);
+	const TSharedPtr<FRL5Residency> SecondResidency = Rigs->GetResidency(*Second.Asset);
 	if (!TestTrue(TEXT("each asset has a residency of its own"), FirstResidency.IsValid() && SecondResidency.IsValid() && FirstResidency != SecondResidency))
 	{
 		return false;
@@ -755,6 +791,204 @@ bool FRL5AnimNodeAResidencyWakesItsOwnNodesAlone::RunTest(const FString& Paramet
 	PublishAPass(*SecondResidency, TEXT("the second residency"));
 	TestLookups(TEXT("behind the second residency's publish"), 0u, 1u);
 	TestTrue(TEXT("both nodes are bound behind the publishes"), OnFirst.IsBound() && OnSecond.IsBound());
+	return true;
+}
+
+// A keyed Bind leaves its key on each change it follows while the mesh keeps its asset - the threshold, the mesh LOD,
+// new user data naming the asset behind the node's CacheBones, the node's CacheBones alone, the residency's bind
+// generation, a morph target added to the mesh, an undo on the asset, the asset's image replaced and handed back, the
+// node's re-initialization, the mesh swapped for one of the same skeleton and for one of another - and looks its
+// residency up behind each, once but behind the re-initialization on a host that cannot render, where the update's bind
+// finds the LOD real the initialization's left unreal; the unchanged Bind behind each looks none up.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5AnimNodeAKeyedBindLooksUpOnEachChangeItFollows,
+	"RigLogic5.RL5.AnimNode.AKeyedBindLooksItsResidencyUpOnceOnEachChangeItFollowsAndNotOnAnUnchangedFrame",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FRL5AnimNodeAKeyedBindLooksUpOnEachChangeItFollows::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::InstanceTests;
+
+	FMemMark MemMark(FMemStack::Get());
+	FMeshOfTheAuthoredRig Fixture;
+	FMeshOfTheAuthoredRig OfAnotherSkeleton;
+	if (!Fixture.Build(*this) || !OfAnotherSkeleton.Build(*this))
+	{
+		return false;
+	}
+	URL5SharedRigs* Rigs = GEngine->GetEngineSubsystem<URL5SharedRigs>();
+	if (!TestNotNull(TEXT("the shared rigs subsystem"), Rigs))
+	{
+		return false;
+	}
+	const TSharedPtr<FRL5Residency> Residency = Rigs->GetResidency(*Fixture.Asset);
+	const FAuthoredRig Another = AuthorRig(*this, 1u);
+	if (!TestTrue(TEXT("the asset has a residency, and a second image of its rig stands"), Residency.IsValid() && Another.Image.IsValid()))
+	{
+		return false;
+	}
+	const UAnimInstance* AnimInstance = Fixture.AnimInstance.Get();
+	FPoseAndCurves Source;
+	Source.Pose = Fixture.ReferencePose();
+	FAnimNode_RL5 Node;
+	Fixture.Start(Node, Source);
+	Node.PreUpdate(AnimInstance);
+	TestTrue(TEXT("the node is bound"), Node.IsBound());
+
+	USkeletalMesh* Mesh = Fixture.Mesh.Get();
+	UDNA3Asset* Asset = Fixture.Asset.Get();
+	const TSharedRef<FDNA3Image> Original = Asset->GetImage().ToSharedRef();
+	// A mesh of Skeleton's bones and the fixture's morph targets carrying the fixture's asset.
+	const auto MeshOn = [Mesh, Asset](USkeleton& Skeleton)
+	{
+		TStrongObjectPtr<USkeletalMesh> Made(NewObject<USkeletalMesh>(GetTransientPackage(), NAME_None, RF_Transient));
+		Made->SetSkeleton(&Skeleton);
+		Made->SetRefSkeleton(Skeleton.GetReferenceSkeleton());
+		Made->SetMorphTargetNames(Mesh->GetMorphTargetNames());
+		UDNA3AssetUserData* UserData = NewObject<UDNA3AssetUserData>(Made.Get(), NAME_None, RF_Transient);
+		UserData->DNA3Asset = Asset;
+		Made->AddAssetUserData(UserData);
+		return Made;
+	};
+	// Made at their swaps, behind the morph target added: a swap the capture's counts would report pins no mesh key.
+	TStrongObjectPtr<USkeletalMesh> OfTheSameSkeleton;
+	TStrongObjectPtr<USkeletalMesh> OnAnotherSkeleton;
+	const FAnimationCacheBonesContext CacheBones(&Fixture.Proxy);
+	struct FChange
+	{
+		const TCHAR* Name;
+		TFunction<void()> Make;
+		uint32 NumLookups;
+	};
+	const FChange Changes[] = {
+		{TEXT("the threshold"), [&Node]() { Node.LODThreshold = 4; }, 1u},
+		{TEXT("the mesh LOD"), [&Fixture]() { Fixture.Component->SetPredictedLODLevel(1); }, 1u},
+		{TEXT("new user data naming the asset, behind the node's CacheBones"), [&Node, &CacheBones, Mesh, Asset]()
+			{
+				Mesh->RemoveUserDataOfClass(UDNA3AssetUserData::StaticClass());
+				UDNA3AssetUserData* UserData = NewObject<UDNA3AssetUserData>(Mesh, NAME_None, RF_Transient);
+				UserData->DNA3Asset = Asset;
+				Mesh->AddAssetUserData(UserData);
+				Node.CacheBones_AnyThread(CacheBones);
+			}, 1u},
+		{TEXT("the node's CacheBones"), [&Node, &CacheBones]() { Node.CacheBones_AnyThread(CacheBones); }, 1u},
+		{TEXT("the residency's bind generation"), [&Residency]() { Residency->AdvanceBindGeneration(); }, 1u},
+		{TEXT("a morph target added to the mesh"), [Mesh]()
+			{
+				TArray<FName> MorphTargetNames(Mesh->GetMorphTargetNames());
+				MorphTargetNames.Add(FName(TEXT("AddedMorphTarget")));
+				Mesh->SetMorphTargetNames(MoveTemp(MorphTargetNames));
+			}, 1u},
+		{TEXT("an undo on the asset"), [Asset]() { Asset->PostEditUndo(nullptr); }, 1u},
+		{TEXT("the asset's image replaced and handed back"), [Asset, &Another, &Original]()
+			{
+				FDNA3AssetTestSeam::HandOut(*Asset, Another.Image.ToSharedRef());
+				FDNA3AssetTestSeam::HandOut(*Asset, Original);
+			}, 1u},
+		{TEXT("the node's re-initialization"), [&Node, &Fixture, AnimInstance]() { Node.OnInitializeAnimInstance(&Fixture.Proxy, AnimInstance); }, FApp::CanEverRender() ? 1u : 2u},
+		{TEXT("the mesh swapped for one of the same skeleton"), [&Fixture, &OfTheSameSkeleton, &MeshOn]() { OfTheSameSkeleton = MeshOn(*Fixture.Skeleton); Fixture.Component->SetSkinnedAssetAndUpdate(OfTheSameSkeleton.Get(), true); }, 1u},
+		{TEXT("the mesh swapped for one of another skeleton"), [&Fixture, &OfAnotherSkeleton, &OnAnotherSkeleton, &MeshOn]() { OnAnotherSkeleton = MeshOn(*OfAnotherSkeleton.Skeleton); Fixture.Component->SetSkinnedAssetAndUpdate(OnAnotherSkeleton.Get(), true); }, 1u},
+	};
+	for (const FChange& Change : Changes)
+	{
+		const uint32 Before = FRL5SharedRigsTestSeam::GetNumResidencyLookups(*Rigs);
+		Node.PreUpdate(AnimInstance);
+		const uint32 Unchanged = FRL5SharedRigsTestSeam::GetNumResidencyLookups(*Rigs);
+		TestEqual(*FString::Printf(TEXT("ahead of %s: the unchanged Bind's residency lookups"), Change.Name), Unchanged - Before, 0u);
+		Change.Make();
+		Node.PreUpdate(AnimInstance);
+		TestEqual(*FString::Printf(TEXT("%s: the Bind's residency lookups"), Change.Name), FRL5SharedRigsTestSeam::GetNumResidencyLookups(*Rigs) - Unchanged, Change.NumLookups);
+	}
+	const uint32 BehindTheLast = FRL5SharedRigsTestSeam::GetNumResidencyLookups(*Rigs);
+	Node.PreUpdate(AnimInstance);
+	TestEqual(TEXT("behind the last change: the unchanged Bind's residency lookups"), FRL5SharedRigsTestSeam::GetNumResidencyLookups(*Rigs) - BehindTheLast, 0u);
+	return true;
+}
+
+// A steady frame binds nothing whole: a bound node's Bind, frame after frame with nothing changed, looks no residency
+// up, keeps its rig instance and leaves its residency's bind generation and its asset's image generation where they were.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5AnimNodeASteadyFrameBindsNothingWhole,
+	"RigLogic5.RL5.AnimNode.ASteadyFrameLooksNoResidencyUpAndKeepsWhatItHolds",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FRL5AnimNodeASteadyFrameBindsNothingWhole::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::InstanceTests;
+
+	FMemMark MemMark(FMemStack::Get());
+	FMeshOfTheAuthoredRig Fixture;
+	if (!Fixture.Build(*this))
+	{
+		return false;
+	}
+	URL5SharedRigs* Rigs = GEngine->GetEngineSubsystem<URL5SharedRigs>();
+	if (!TestNotNull(TEXT("the shared rigs subsystem"), Rigs))
+	{
+		return false;
+	}
+	const TSharedPtr<FRL5Residency> Residency = Rigs->GetResidency(*Fixture.Asset);
+	if (!TestTrue(TEXT("the asset has a residency"), Residency.IsValid()))
+	{
+		return false;
+	}
+	const UAnimInstance* AnimInstance = Fixture.AnimInstance.Get();
+	FPoseAndCurves Source;
+	Source.Pose = Fixture.ReferencePose();
+	FAnimNode_RL5 Node;
+	Fixture.Start(Node, Source);
+	Node.PreUpdate(AnimInstance);
+	Fixture.Evaluate(Node);
+	const FRL5RigInstance* Instance = FRL5SharedRigsTestSeam::GetRigInstance(Node);
+	if (!TestTrue(TEXT("the node is bound and holds its rig instance"), Node.IsBound() && Instance != nullptr))
+	{
+		return false;
+	}
+	const uint32 NumLookups = FRL5SharedRigsTestSeam::GetNumResidencyLookups(*Rigs);
+	const uint32 BindGeneration = FRL5SharedRigsTestSeam::GetBindGeneration(*Residency);
+	const uint32 ImageGeneration = Fixture.Asset->GetImageGeneration();
+	for (int32 Frame = 0; Frame < 16; ++Frame)
+	{
+		Node.PreUpdate(AnimInstance);
+		Fixture.Evaluate(Node);
+	}
+	TestEqual(TEXT("sixteen steady frames look no residency up"), FRL5SharedRigsTestSeam::GetNumResidencyLookups(*Rigs), NumLookups);
+	TestTrue(TEXT("and keep the rig instance, the residency's bind generation and the asset's image generation"),
+		FRL5SharedRigsTestSeam::GetRigInstance(Node) == Instance && FRL5SharedRigsTestSeam::GetBindGeneration(*Residency) == BindGeneration
+		&& Fixture.Asset->GetImageGeneration() == ImageGeneration);
+	return true;
+}
+
+// User data added to a live mesh, with no initialization and no LOD change, is not found by the next frame's Bind and is
+// by the Bind behind the node's next CacheBones, as the legacy node finds it: a node on the mesh with its user data
+// removed passes the source pose through; the user data added back leaves it so for a frame, and its CacheBones binds it.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5AnimNodeUserDataAddedToALiveMeshIsFoundBehindTheNextCacheBones,
+	"RigLogic5.RL5.AnimNode.UserDataAddedToALiveMeshIsFoundBehindTheNextCacheBonesNotOnTheNextFrame",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FRL5AnimNodeUserDataAddedToALiveMeshIsFoundBehindTheNextCacheBones::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::InstanceTests;
+
+	FMemMark MemMark(FMemStack::Get());
+	FMeshOfTheAuthoredRig Fixture;
+	if (!Fixture.Build(*this))
+	{
+		return false;
+	}
+	const UAnimInstance* AnimInstance = Fixture.AnimInstance.Get();
+	FPoseAndCurves Source;
+	Source.Pose = Fixture.ReferencePose();
+	FAnimNode_RL5 Node;
+	const TStrongObjectPtr<UDNA3AssetUserData> UserData(Fixture.Mesh->GetAssetUserData<UDNA3AssetUserData>());
+	Fixture.Mesh->RemoveUserDataOfClass(UDNA3AssetUserData::StaticClass());
+	Fixture.Start(Node, Source);
+	Node.PreUpdate(AnimInstance);
+	if (!TestFalse(TEXT("on the mesh without its user data the node is not bound"), Node.IsBound()))
+	{
+		return false;
+	}
+	Fixture.Mesh->AddAssetUserData(UserData.Get());
+	Node.PreUpdate(AnimInstance);
+	TestFalse(TEXT("the user data added back: the next frame's Bind does not find it"), Node.IsBound());
+	Node.CacheBones_AnyThread(FAnimationCacheBonesContext(&Fixture.Proxy));
+	Node.PreUpdate(AnimInstance);
+	TestTrue(TEXT("the Bind behind the node's CacheBones finds it and binds the node"), Node.IsBound());
 	return true;
 }
 
@@ -970,16 +1204,20 @@ bool FRL5AnimNodeOfNoAssetClaimsNothing::RunTest(const FString& Parameters)
 
 	UDNA3AssetUserData* UserData = Fixture.Mesh->GetAssetUserData<UDNA3AssetUserData>();
 	UserData->DNA3Asset = nullptr;
+	// A change of the mesh's user data reaches the node through the bind behind its next CacheBones.
+	Node.CacheBones_AnyThread(FAnimationCacheBonesContext(&Fixture.Proxy));
 	Node.PreUpdate(AnimInstance);
 	TestTrue(TEXT("user data of no asset: not bound, no rig instance, no LOD told"),
 		!Node.IsBound() && FRL5SharedRigsTestSeam::GetRigInstance(Node) == nullptr && FinestLODInUseAt(*Residency, Now + 2.0) == INDEX_NONE);
 	TestTrue(TEXT("user data of no asset: the source pose passes through"), SameBits(Fixture.Evaluate(Node), Fixture.ReferencePose()));
 
 	UserData->DNA3Asset = Fixture.Asset.Get();
+	Node.CacheBones_AnyThread(FAnimationCacheBonesContext(&Fixture.Proxy));
 	Node.PreUpdate(AnimInstance);
 	TestTrue(TEXT("the asset named again: bound and telling LOD 0"), Node.IsBound() && FinestLODInUseAt(*Residency, Now + 3.0) == 0);
 
 	Fixture.Mesh->RemoveUserDataOfClass(UDNA3AssetUserData::StaticClass());
+	Node.CacheBones_AnyThread(FAnimationCacheBonesContext(&Fixture.Proxy));
 	Node.PreUpdate(AnimInstance);
 	TestTrue(TEXT("no user data: not bound, no rig instance, no LOD told"),
 		!Node.IsBound() && FRL5SharedRigsTestSeam::GetRigInstance(Node) == nullptr && FinestLODInUseAt(*Residency, Now + 4.0) == INDEX_NONE);
@@ -1025,8 +1263,8 @@ bool FRL5AnimNodeBehindItsRigsGeneration::RunTest(const FString& Parameters)
 
 	// Its second fragment declares one LOD, as many as the rig has: a fragment declaring more is refused.
 	const TSharedPtr<FDNA3Image> Other = FDNA3ImageTestSeam::Load(AuthorLODImageBytes(*this, 0u, 2u)).Image;
-	const FDNA3LockedImage LockedOther = Other.IsValid() ? Other->TryLock() : FDNA3LockedImage();
-	if (!TestTrue(TEXT("an image of two fragments the rig does not hold"), Other.IsValid() && LockedOther.GetDNA().fragments().size() == 2u))
+	const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedOther = Other.IsValid() ? Other->TryLock() : FDNA3ImageLock<UE::DNA3Module::FFixedResidency>();
+	if (!TestTrue(TEXT("an image of two fragments the rig does not hold"), Other.IsValid() && LockedOther->GetDNA().fragments().size() == 2u))
 	{
 		return false;
 	}
@@ -1039,7 +1277,7 @@ bool FRL5AnimNodeBehindItsRigsGeneration::RunTest(const FString& Parameters)
 	FRL5RigLogic& Rig = *Changed;
 	const uint64 Generation = Rig.GetLibraryRig().generation();
 	const pma::ScopedPtr<rl5::Reservation> Reservation = pma::makeScoped<rl5::Reservation>(FDNA3ImageTestSeam::GetMemoryResources()->Get(EDNA3MemoryCategory::Scratch));
-	const dna3::Fragment& Arriving = *LockedOther.GetDNA().fragments()[1];
+	const dna3::Fragment& Arriving = *LockedOther->GetDNA().fragments()[1];
 	const rl5::CompilationId JointsOfItsOneLOD{Arriving.assetId(), Arriving.fragmentId(), 0u, rl5::modules::Joints::unitType()};
 	const rl5::Result Reserved = Rig.Reserve(Arriving, TConstArrayView<rl5::CompilationId>(&JointsOfItsOneLOD, 1), Reservation.get());
 	if (!TestTrue(TEXT("the reserve of a fragment the rig did not hold advances the rig's generation"), static_cast<bool>(Reserved) && Rig.GetLibraryRig().generation() != Generation))
@@ -1078,7 +1316,7 @@ bool FRL5AnimNodeARebindRefreshesThePoseCache::RunTest(const FString& Parameters
 	}
 	const TSharedPtr<FRL5Residency> Residency = Rigs->GetResidency(*Fixture.Asset);
 	if (!TestTrue(TEXT("the asset's residency and its rig of two LODs"), Residency.IsValid() && Residency->GetRig().Rig.IsValid()
-		&& Residency->GetRig().Rig->GetRigLogic().GetLibraryRig().lods() == 2u))
+		&& Residency->GetRig().Rig->GetRigLogic().GetLibraryRig().lods().length() == 2u))
 	{
 		return false;
 	}
@@ -1682,7 +1920,7 @@ bool FRL5AnimNodeFollowsTheResidencyOfAComposedCharacter::RunTest(const FString&
 	pma::ScopedPtr<rl5::RigLogic> LibraryRig;
 	{
 		const TSharedPtr<FRL5SharedRig> Shared = Residency->GetRig().Rig;
-		if (!TestTrue(TEXT("behind the fetch and its read the residency has the rig, with the composing asset's LODs"), Shared.IsValid() && Shared->GetRigLogic().GetLibraryRig().lods() == FComposedRig::NumLODs))
+		if (!TestTrue(TEXT("behind the fetch and its read the residency has the rig, with the composing asset's LODs"), Shared.IsValid() && Shared->GetRigLogic().GetLibraryRig().lods().length() == FComposedRig::NumLODs))
 		{
 			return false;
 		}
@@ -1911,8 +2149,8 @@ bool FRL5ResidencyANodeOnAComposedCharacterAcrossAnArrival::RunTest(const FStrin
 }
 
 // What a LOD window holds, on the mesh: a composed character whose member is stored finer than every LOD its
-// composition pairs it at - no LOD of the character evaluates the member's objects, and its window holds no slot of
-// them, where the whole character's rig does - streamed and claimed at each LOD, coarsest first, puts on every bone
+// composition pairs it at - no LOD of the character evaluates the member's objects, so neither its window nor the
+// whole character's rig holds a slot of them - streamed and claimed at each LOD, coarsest first, puts on every bone
 // and every curve, bit for bit, what the same character whole puts there: a node writes what its rig's LOD evaluates
 // and nothing else.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5ResidencyAWindowedComposedCharacterIsTheWholeOneOnTheMesh,
@@ -1996,8 +2234,10 @@ bool FRL5ResidencyAWindowedComposedCharacterIsTheWholeOneOnTheMesh::RunTest(cons
 		return false;
 	}
 	const TSharedPtr<FRL5SharedRig> Shared = Residency->GetRig().Rig;
-	if (!TestTrue(TEXT("claimed at mesh LOD 1, the windowed rig stands from LOD 1 and the member's objects do not bind to it, where each binds to the whole rig"),
-		Shared.IsValid() && Shared->GetFirstLOD().Value == 1u && OutputsByIdAt(Shared->GetRigLogic(), Whole.Rigs[1], 1u).Num() == 0 && OutputsByIdAt(WholeShared->GetRigLogic(), Whole.Rigs[1], 1u).Num() > 0))
+	// The member's objects are stored at a chunk whose set holds neither LOD the composition pairs: the library leaves
+	// that chunk out of every rig of the character, the whole one's included.
+	if (!TestTrue(TEXT("claimed at mesh LOD 1, the windowed rig stands from LOD 1 and the member's objects bind neither to it nor to the whole rig"),
+		Shared.IsValid() && Shared->GetFirstLOD().Value == 1u && OutputsByIdAt(Shared->GetRigLogic(), Whole.Rigs[1], 1u).Num() == 0 && OutputsByIdAt(WholeShared->GetRigLogic(), Whole.Rigs[1], 1u).Num() == 0))
 	{
 		return false;
 	}
@@ -3174,8 +3414,24 @@ bool FRL5AnimNodeTheCachedPosesGuard::RunTest(const FString& Parameters)
 		return false;
 	}
 	const int32 NumNeutral = Shared->GetRigLogic().GetValues(rl5::AddressSpace::Transform).Num();
-	if (!TestTrue(TEXT("the rig's Transform values"), NumNeutral > 0)
-		|| !TestTrue(TEXT("a written joint placed at the rig's last Transform slot"), FRL5SharedRigsTestSeam::PlaceAWrittenJointAt(Node, static_cast<rl5::Slot>(NumNeutral - 1))))
+	// The first written joint's span ending at LastSlot.
+	const auto PlaceAWrittenJointAt = [&Node](int32 LastSlot)
+	{
+		bool bPlaced = false;
+		return FRL5SharedRigsTestSeam::RewriteTheBoundJoints(Node, [LastSlot, &bPlaced](TArray<FRL5JointMapping>& Joints)
+		{
+			for (FRL5JointMapping& Joint : Joints)
+			{
+				if (!bPlaced && Joint.Written != 0)
+				{
+					Joint.Base = static_cast<rl5::Slot>(LastSlot - (FRL5JointMapping::NumAttributes - 1));
+					bPlaced = true;
+				}
+			}
+		}) && bPlaced;
+	};
+	if (!TestTrue(TEXT("the rig's Transform values"), NumNeutral >= FRL5JointMapping::NumAttributes)
+		|| !TestTrue(TEXT("a written joint placed at the rig's last Transform slot"), PlaceAWrittenJointAt(NumNeutral - 1)))
 	{
 		return false;
 	}
@@ -3185,7 +3441,7 @@ bool FRL5AnimNodeTheCachedPosesGuard::RunTest(const FString& Parameters)
 	TestTrue(TEXT("at the rig's last slot the pose is cached again and evaluated: the bound is the values' own"),
 		Inside.NumCachePoses == AtTheLast.NumCachePoses + 1u && Inside.NumEvaluations == AtTheLast.NumEvaluations + 1u);
 
-	if (!TestTrue(TEXT("a written joint placed one slot past the rig's values"), FRL5SharedRigsTestSeam::PlaceAWrittenJointAt(Node, static_cast<rl5::Slot>(NumNeutral))))
+	if (!TestTrue(TEXT("a written joint placed one slot past the rig's values"), PlaceAWrittenJointAt(NumNeutral)))
 	{
 		return false;
 	}
@@ -3200,6 +3456,140 @@ bool FRL5AnimNodeTheCachedPosesGuard::RunTest(const FString& Parameters)
 	const auto RefusedAgain = FRL5SharedRigsTestSeam::GetEvaluationRecord(Node);
 	TestTrue(TEXT("the pose stays stale: the next evaluation tries the guard again, passes the source pose through and evaluates nothing"),
 		SameBits(Again, Fixture.ReferencePose()) && RefusedAgain.NumCachePoses == Refused.NumCachePoses + 1u && RefusedAgain.NumEvaluations == Refused.NumEvaluations);
+	return true;
+}
+
+namespace UE::RL5Module::InstanceTests
+{
+	// Source with every joint of Joints composed in turn, in their order, by the per-joint rule written out here.
+	static TArray<FTransform> ComposedJointByJoint(TConstArrayView<FRL5JointMapping> Joints, const TArray<FTransform>& Source, TConstArrayView<float> Neutral, TConstArrayView<float> Delta, uint32 LaneStride)
+	{
+		TArray<FTransform> Pose = Source;
+		for (const FRL5JointMapping& Joint : Joints)
+		{
+			const auto N = [&Neutral, &Joint](int32 Attribute) { return Neutral[Joint.Base + Attribute]; };
+			const auto D = [&Delta, &Joint, LaneStride](int32 Attribute) { return Delta[static_cast<int32>(rl5::address(static_cast<rl5::Slot>(Joint.Base + Attribute), 0, LaneStride))]; };
+			FTransform& Transform = Pose[Joint.Bone.GetInt()];
+			FVector Translation = Transform.GetTranslation();
+			FVector Scale = Transform.GetScale3D();
+			for (int32 Axis = 0; Axis < 3; ++Axis)
+			{
+				if ((Joint.Written & (1 << Axis)) != 0)
+				{
+					Translation[Axis] = N(Axis) + D(Axis);
+				}
+				const int32 ScaleAttribute = FRL5JointMapping::FirstScaleAttribute + Axis;
+				if ((Joint.Written & (1 << ScaleAttribute)) != 0)
+				{
+					Scale[Axis] = N(ScaleAttribute) + D(ScaleAttribute);
+				}
+			}
+			Transform.SetTranslation(Translation);
+			Transform.SetScale3D(Scale);
+			if ((Joint.Written & FRL5JointMapping::Rotation) != 0)
+			{
+				Transform.SetRotation(FQuat(N(3), N(4), N(5), N(6)) * FQuat(D(3), D(4), D(5), D(6)));
+			}
+		}
+		return Pose;
+	}
+}
+
+// The node's pose write against a composition joint by joint in the mapping's order, bit for bit, over the authored rig's
+// bound joints rewritten to masks of every kind - all attributes, translation only, rotation only, none - and to a second
+// joint on one bone, of another mask and another joint's span: before its bone's own joint, then behind it, so a write
+// that takes a bone's two joints out of the mapping's order is told apart. Each rewrite is a mapping the next evaluation
+// caches its joints from, once, ahead of its write, and only then: its pose is the whole rewrite's, never part of the last.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5AnimNodeThePoseWriteIsTheMappingsJointByJoint,
+	"RigLogic5.RL5.AnimNode.ThePoseWriteIsTheMappingsCompositionJointByJointInItsOrder",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FRL5AnimNodeThePoseWriteIsTheMappingsJointByJoint::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::InstanceTests;
+
+	FMemMark MemMark(FMemStack::Get());
+	FMeshOfTheAuthoredRig Fixture;
+	URL5SharedRigs* Rigs = GEngine->GetEngineSubsystem<URL5SharedRigs>();
+	if (!TestNotNull(TEXT("the shared rigs"), Rigs) || !Fixture.Build(*this))
+	{
+		return false;
+	}
+	FPoseAndCurves Source;
+	Source.Curves.Emplace(FAuthoredRig::ControlCurves()[0], 0.5f);
+	Source.Curves.Emplace(FAuthoredRig::ControlCurves()[1], 0.25f);
+	FAnimNode_RL5 Node;
+	Fixture.Start(Node, Source);
+	Fixture.Evaluate(Node);
+	const TSharedPtr<FRL5Residency> Residency = Rigs->GetResidency(*Fixture.Asset);
+	const TSharedPtr<FRL5SharedRig> Shared = Residency.IsValid() ? Residency->GetRig().Rig : nullptr;
+	if (!TestTrue(TEXT("the node is bound and evaluated once"), Shared.IsValid() && FRL5SharedRigsTestSeam::GetEvaluationRecord(Node).NumEvaluations == 1u))
+	{
+		return false;
+	}
+
+	constexpr int32 Jaw = 1;
+	constexpr int32 Brow = 2;
+	constexpr int32 Twist = 4;
+	// The mapping's own joints, each rewrite made from them.
+	TArray<FRL5JointMapping> Mapped;
+	const auto TestWritesJointByJoint = [this, &Fixture, &Node, &Shared, &Mapped](const TCHAR* What, uint16 JawMask, uint16 BrowMask, uint16 TwistMask, int32 SecondOn, int32 SpanOf, uint16 SecondMask, bool bSecondFirst)
+	{
+		TArray<FRL5JointMapping> Rewritten;
+		const bool bRewritten = FRL5SharedRigsTestSeam::RewriteTheBoundJoints(Node, [&](TArray<FRL5JointMapping>& Joints)
+		{
+			if (Mapped.IsEmpty())
+			{
+				Mapped = Joints;
+			}
+			Joints = Mapped;
+			FRL5JointMapping Second;
+			for (FRL5JointMapping& Joint : Joints)
+			{
+				const int32 Bone = Joint.Bone.GetInt();
+				Joint.Written = Bone == Jaw ? JawMask : Bone == Brow ? BrowMask : Bone == Twist ? TwistMask : uint16{0};
+				Second.Base = Bone == SpanOf ? Joint.Base : Second.Base;
+			}
+			Second.Bone = FMeshPoseBoneIndex(SecondOn);
+			Second.Written = SecondMask;
+			Joints.Insert(Second, bSecondFirst ? 0 : Joints.Num());
+			Rewritten = Joints;
+		});
+		const auto Before = FRL5SharedRigsTestSeam::GetEvaluationRecord(Node);
+		const TArray<FTransform> Written = Fixture.Evaluate(Node);
+		const auto After = FRL5SharedRigsTestSeam::GetEvaluationRecord(Node);
+		const FRL5RigInstance* Instance = FRL5SharedRigsTestSeam::GetRigInstance(Node);
+		if (!TestTrue(FString::Printf(TEXT("%s: the bound joints are rewritten"), What), bRewritten) || !TestNotNull(*FString::Printf(TEXT("%s: the node holds its instance"), What), Instance))
+		{
+			return;
+		}
+		TestTrue(FString::Printf(TEXT("%s: the evaluation caches the rewritten joints once, then writes the four written ones"), What),
+			After.NumCachePoses == Before.NumCachePoses + 1u && After.NumEvaluations == Before.NumEvaluations + 1u && After.NumWrittenJoints == Before.NumWrittenJoints + 4u);
+		const TConstArrayView<float> Neutral = Shared->GetRigLogic().GetValues(rl5::AddressSpace::Transform);
+		const TConstArrayView<float> Delta = Instance->GetValues(rl5::AddressSpace::Transform);
+		const uint32 LaneStride = Instance->GetLibraryInstance().laneStride();
+		const TArray<FTransform> Expected = ComposedJointByJoint(Rewritten, Fixture.ReferencePose(), Neutral, Delta, LaneStride);
+		TestTrue(FString::Printf(TEXT("%s: the pose is the joint by joint composition in the mapping's order, bit for bit"), What), SameBits(Written, Expected));
+
+		// The bone's two joints the other way round: a pose of its own, so the order of the two is what the pin above sees.
+		TArray<FRL5JointMapping> Swapped = Rewritten;
+		const int32 SecondAt = bSecondFirst ? 0 : Swapped.Num() - 1;
+		const FRL5JointMapping Second = Swapped[SecondAt];
+		Swapped.RemoveAt(SecondAt);
+		Swapped.Insert(Second, bSecondFirst ? Swapped.Num() : 0);
+		TestFalse(FString::Printf(TEXT("%s: the bone's two joints composed the other way round give another pose"), What),
+			SameBits(ComposedJointByJoint(Swapped, Fixture.ReferencePose(), Neutral, Delta, LaneStride), Expected));
+
+		const TArray<FTransform> Again = Fixture.Evaluate(Node);
+		const auto Steady = FRL5SharedRigsTestSeam::GetEvaluationRecord(Node);
+		TestTrue(FString::Printf(TEXT("%s: the next evaluation caches nothing and writes the same pose"), What),
+			Steady.NumCachePoses == After.NumCachePoses && Steady.NumEvaluations == After.NumEvaluations + 1u && SameBits(Again, Written));
+	};
+	// A mask-only order would take the jaw's second joint, a mask below all attributes, ahead of its first.
+	TestWritesJointByJoint(TEXT("the jaw's second joint behind its first"), FRL5JointMapping::AllAttributes, FRL5JointMapping::Translation, FRL5JointMapping::Rotation,
+		Jaw, Brow, static_cast<uint16>(0x001 | FRL5JointMapping::Scale), false);
+	// A mask-only order would take the twist's own joint, translation only, ahead of the second one, all attributes.
+	TestWritesJointByJoint(TEXT("the twist's second joint ahead of its first"), FRL5JointMapping::Rotation, FRL5JointMapping::AllAttributes, FRL5JointMapping::Translation,
+		Twist, Jaw, FRL5JointMapping::AllAttributes, true);
 	return true;
 }
 

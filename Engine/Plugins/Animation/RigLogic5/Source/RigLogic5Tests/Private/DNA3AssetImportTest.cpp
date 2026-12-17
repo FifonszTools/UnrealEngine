@@ -251,7 +251,7 @@ bool FDNA3AssetImportsASuiteDNA3Image::RunTest(const FString& Parameters)
 	{
 		return false;
 	}
-	const FDNA3LockedImage LockedDirect = Direct->TryLock();
+	const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedDirect = Direct->TryLock();
 
 	UDNA3Asset* Asset = ImportThroughFactory(*this, Path, TEXT("SuiteImage"));
 	if (Asset == nullptr)
@@ -262,21 +262,21 @@ bool FDNA3AssetImportsASuiteDNA3Image::RunTest(const FString& Parameters)
 	TestTrue(TEXT("import data source"), Asset->AssetImportData != nullptr && Asset->AssetImportData->ConvertedFrom.IsNull());
 	TestEqual(TEXT("import data library revision"), Asset->AssetImportData != nullptr ? Asset->AssetImportData->DNA3Revision : FString(), FString(TEXT(DNA3LIB_DNA3_REVISION)));
 	TestTrue(TEXT("import data converter revision is empty for a DNA3 source"), Asset->AssetImportData != nullptr && Asset->AssetImportData->DNA3ToolsRevision.IsEmpty());
-	TestEqual(TEXT("fragment count"), FCString::Atoi(*UE::RL5Module::Tests::RegistryTag(*Asset, TEXT("NumFragments"))), static_cast<int32>(LockedDirect.GetDNA().fragments().size()));
+	TestEqual(TEXT("fragment count"), FCString::Atoi(*UE::RL5Module::Tests::RegistryTag(*Asset, TEXT("NumFragments"))), static_cast<int32>(LockedDirect->GetDNA().fragments().size()));
 	TestTrue(TEXT("import data coordinate system is the default options'"), Asset->AssetImportData != nullptr && Asset->AssetImportData->CoordinateSystem == FDNA3CoordinateSystem());
 	const TSharedPtr<const FDNA3Image> Stored = Asset->GetImage();
 	TestEqual(TEXT("image size"), Stored.IsValid() ? static_cast<int64>(Stored->GetBytes().Num()) : int64(-1), static_cast<int64>(Converted.Num()));
 	if (TestTrue(TEXT("the asset's image loads"), Stored.IsValid()))
 	{
 		TestTrue(TEXT("the stored bytes are the source's as the library converts them"), Converted.Num() > 0 && SameBytes(Stored->GetBytes(), Converted));
-		const FDNA3LockedImage LockedStored = Stored->TryLock();
+		const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedStored = Stored->TryLock();
 		TestTrue(TEXT("the stored image declares the default options' system"), Declares(LockedStored, DefaultSystem));
 
-		const int32 StoredJoints = CountDefinedObjects(LockedStored.GetDNA(), dna3::objects::Joint);
+		const int32 StoredJoints = CountDefinedObjects(LockedStored->GetDNA(), dna3::objects::Joint);
 		TestTrue(TEXT("the rig defines joints"), StoredJoints > 0);
-		TestEqual(TEXT("joints through the asset and through the direct load"), StoredJoints, CountDefinedObjects(LockedDirect.GetDNA(), dna3::objects::Joint));
+		TestEqual(TEXT("joints through the asset and through the direct load"), StoredJoints, CountDefinedObjects(LockedDirect->GetDNA(), dna3::objects::Joint));
 
-		const dna3::Fragment* First = LockedStored.GetDNA().fragments()[0];
+		const dna3::Fragment* First = LockedStored->GetDNA().fragments()[0];
 		const dna3::Descriptor<dna3::ReadOnly> Descriptor = First->descriptor();
 		TestEqual(TEXT("the database id tag is the image's"), UE::RL5Module::Tests::RegistryTag(*Asset, TEXT("DatabaseId")), FString::Printf(TEXT("%u"), static_cast<uint32>(First->databaseId())));
 		TestEqual(TEXT("the asset id tag is the image's"), UE::RL5Module::Tests::RegistryTag(*Asset, TEXT("AssetId")), FString::Printf(TEXT("%u"), static_cast<uint32>(First->assetId())));
@@ -346,14 +346,14 @@ bool FDNA3AssetImportsALegacyDNAThroughDNA3Tools::RunTest(const FString& Paramet
 	{
 		TestEqual(TEXT("fragment count"), UE::RL5Module::Tests::RegistryTag(*Converted, TEXT("NumFragments")), UE::RL5Module::Tests::RegistryTag(*Twin, TEXT("NumFragments")));
 		TestEqual(TEXT("LOD count"), UE::RL5Module::Tests::RegistryTag(*Converted, TEXT("NumLODs")), UE::RL5Module::Tests::RegistryTag(*Twin, TEXT("NumLODs")));
-		const FDNA3LockedImage LockedConverted = ConvertedImage->TryLock();
-		const FDNA3LockedImage LockedTwin = TwinImage->TryLock();
-		TestTrue(TEXT("the converted rig defines joints"), CountDefinedObjects(LockedConverted.GetDNA(), dna3::objects::Joint) > 0);
+		const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedConverted = ConvertedImage->TryLock();
+		const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedTwin = TwinImage->TryLock();
+		TestTrue(TEXT("the converted rig defines joints"), CountDefinedObjects(LockedConverted->GetDNA(), dna3::objects::Joint) > 0);
 		for (const n2io::ObjectType CensusType : CensusTypes)
 		{
 			TestEqual(*FString::Printf(TEXT("objects of type 0x%02X"), static_cast<uint32>(CensusType.value)),
-				CountDefinedObjects(LockedConverted.GetDNA(), CensusType),
-				CountDefinedObjects(LockedTwin.GetDNA(), CensusType));
+				CountDefinedObjects(LockedConverted->GetDNA(), CensusType),
+				CountDefinedObjects(LockedTwin->GetDNA(), CensusType));
 		}
 	}
 	Release(Converted);
@@ -440,7 +440,7 @@ bool FDNA3AssetABrokenUnitLayoutIsRefusedAsRead::RunTest(const FString& Paramete
 		TArray<uint8> Candidate = Bytes;
 		FMemory::Memset(Candidate.GetData() + Word * 4, 0xF0, 4);
 		const TSharedPtr<FDNA3Image> Image = FDNA3ImageTestSeam::Load(MoveTemp(Candidate)).Image;
-		if (Image.IsValid() && !Image->TryLock().Validate(dna3::ValidationTier::UnitLayout))
+		if (Image.IsValid() && !Image->TryLock()->GetDNA().validate(dna3::ValidationTier::UnitLayout))
 		{
 			BrokenAt = Word * 4;
 		}
@@ -470,12 +470,12 @@ bool FDNA3AssetABrokenUnitLayoutIsRefusedAsRead::RunTest(const FString& Paramete
 	return true;
 }
 
-// A suite image the semantic validation finds Errors in is refused as read: every error line of the import
-// names the image as read, none the conversion or the image as stored; the file and the asset are as they were.
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDNA3AssetAnImageWithSemanticErrorsIsRefusedAsRead,
-	"RigLogic5.DNA3.Import.AnImageWithSemanticErrorsIsRefusedAsRead",
+// A suite image of one asset the semantic validation finds Errors in passes as read and is refused as stored:
+// the import's verdict names the image as stored; the file and the asset are as they were.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDNA3AssetAnImageWithSemanticErrorsIsRefusedAsStored,
+	"RigLogic5.DNA3.Import.AnImageWithSemanticErrorsIsRefusedAsStored",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
-bool FDNA3AssetAnImageWithSemanticErrorsIsRefusedAsRead::RunTest(const FString& Parameters)
+bool FDNA3AssetAnImageWithSemanticErrorsIsRefusedAsStored::RunTest(const FString& Parameters)
 {
 	using namespace UE::DNA3Editor::Tests;
 
@@ -494,8 +494,17 @@ bool FDNA3AssetAnImageWithSemanticErrorsIsRefusedAsRead::RunTest(const FString& 
 		{
 			TArray<uint8> Copy = Bytes;
 			const TSharedPtr<FDNA3Image> Image = FDNA3ImageTestSeam::Load(MoveTemp(Copy)).Image;
-			const FDNA3LockedImage LockedImage = Image.IsValid() ? Image->TryLock() : FDNA3LockedImage();
-			if (Image.IsValid() && LockedImage.Validate(dna3::ValidationTier::All) && !dna3algo::validate(LockedImage.GetDNA()))
+			const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedImage = Image.IsValid() ? Image->TryLock() : FDNA3ImageLock<UE::DNA3Module::FFixedResidency>();
+			// The default options take an image of one asset alone.
+			bool bOneAsset = Image.IsValid();
+			if (bOneAsset)
+			{
+				for (const dna3::Fragment* Fragment : LockedImage->GetDNA().fragments())
+				{
+					bOneAsset = bOneAsset && Fragment->assetId() == LockedImage->GetDNA().fragments()[0]->assetId();
+				}
+			}
+			if (bOneAsset && LockedImage->GetDNA().validate(dna3::ValidationTier::All) && !dna3algo::validate(LockedImage->GetDNA()))
 			{
 				Refused = Path;
 				RefusedBytes = MoveTemp(Bytes);
@@ -505,7 +514,7 @@ bool FDNA3AssetAnImageWithSemanticErrorsIsRefusedAsRead::RunTest(const FString& 
 	}
 	if (Refused.IsEmpty())
 	{
-		AddWarning(TEXT("skipped: the suite holds no image that passes the structural gates and fails the semantic validation"));
+		AddWarning(TEXT("skipped: the suite holds no image of one asset that passes the structural gates and fails the semantic validation"));
 		return true;
 	}
 
@@ -515,7 +524,8 @@ bool FDNA3AssetAnImageWithSemanticErrorsIsRefusedAsRead::RunTest(const FString& 
 		return false;
 	}
 	const TArray<uint8> Before = SerializedState(*Asset);
-	AddExpectedError(TEXT("the image as read"), EAutomationExpectedErrorFlags::Contains, 0);
+	AddExpectedError(TEXT("the image as stored failed the semantic validation"), EAutomationExpectedErrorFlags::Contains, 1);
+	AddExpectedError(TEXT("the image as stored: the first error"), EAutomationExpectedErrorFlags::Contains, 1);
 	TestFalse(TEXT("the image is refused"), UDNA3AssetFactory::ImportFile(Refused, *GetDefault<UDNA3ImportOptions>(), Asset));
 	TestTrue(TEXT("and leaves the asset as it was"), SerializedState(*Asset) == Before);
 	TArray<uint8> After;
@@ -586,14 +596,14 @@ bool FDNA3AssetIsStoredInTheOptionsCoordinateSystem::RunTest(const FString& Para
 		const TSharedPtr<const FDNA3Image> InOtherImage = Other->GetImage();
 		if (TestTrue(TEXT("the source and the two stored images load"), Source.IsValid() && InDefaultImage.IsValid() && InOtherImage.IsValid()))
 		{
-			const FDNA3LockedImage LockedSource = Source->TryLock();
-			const FDNA3LockedImage LockedInDefault = InDefaultImage->TryLock();
-			const FDNA3LockedImage LockedInOther = InOtherImage->TryLock();
-			const dna3::Descriptor<dna3::ReadOnly> Declared = LockedSource.GetDNA().fragments()[0]->descriptor();
+			const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedSource = Source->TryLock();
+			const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedInDefault = InDefaultImage->TryLock();
+			const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedInOther = InOtherImage->TryLock();
+			const dna3::Descriptor<dna3::ReadOnly> Declared = LockedSource->GetDNA().fragments()[0]->descriptor();
 			const tdm::coord_sys SourceAxes = Declared.coordinateSystem();
 			const tdm::rot_seq SourceSequence = Declared.rotationSequence();
-			const tdm::rot_seq DefaultSequence = LockedInDefault.GetDNA().fragments()[0]->descriptor().rotationSequence();
-			const tdm::rot_seq OtherSequence = LockedInOther.GetDNA().fragments()[0]->descriptor().rotationSequence();
+			const tdm::rot_seq DefaultSequence = LockedInDefault->GetDNA().fragments()[0]->descriptor().rotationSequence();
+			const tdm::rot_seq OtherSequence = LockedInOther->GetDNA().fragments()[0]->descriptor().rotationSequence();
 			AddInfo(FString::Printf(TEXT("rotation sequences [0 xyz, 1 xzy, 2 yxz, 3 yzx, 4 zxy, 5 zyx]: the source declares %d in axes (%d, %d, %d); stored in the default system %d, in the other %d"),
 				static_cast<int32>(SourceSequence), static_cast<int32>(SourceAxes.x), static_cast<int32>(SourceAxes.y), static_cast<int32>(SourceAxes.z),
 				static_cast<int32>(DefaultSequence), static_cast<int32>(OtherSequence)));
@@ -856,13 +866,13 @@ bool FDNA3AssetALegacyAssetConvertsBesideItself::RunTest(const FString& Paramete
 	{
 		TestEqual(TEXT("fragment count"), UE::RL5Module::Tests::RegistryTag(*Converted, TEXT("NumFragments")), UE::RL5Module::Tests::RegistryTag(*OfTheFile, TEXT("NumFragments")));
 		TestEqual(TEXT("LOD count"), UE::RL5Module::Tests::RegistryTag(*Converted, TEXT("NumLODs")), UE::RL5Module::Tests::RegistryTag(*OfTheFile, TEXT("NumLODs")));
-		const FDNA3LockedImage LockedStored = Stored->TryLock();
-		const FDNA3LockedImage LockedFile = FileImage->TryLock();
+		const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedStored = Stored->TryLock();
+		const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedFile = FileImage->TryLock();
 		for (const n2io::ObjectType CensusType : CensusTypes)
 		{
 			TestEqual(*FString::Printf(TEXT("objects of type 0x%02X in the asset's conversion and in the file's"), static_cast<uint32>(CensusType.value)),
-				CountDefinedObjects(LockedStored.GetDNA(), CensusType),
-				CountDefinedObjects(LockedFile.GetDNA(), CensusType));
+				CountDefinedObjects(LockedStored->GetDNA(), CensusType),
+				CountDefinedObjects(LockedFile->GetDNA(), CensusType));
 		}
 	}
 
@@ -895,7 +905,7 @@ bool FDNA3AssetALegacyAssetConvertsBesideItself::RunTest(const FString& Paramete
 		const TSharedPtr<const FDNA3Image> OlderImage = OfTheOlder != nullptr ? OfTheOlder->GetImage() : nullptr;
 		if (TestTrue(TEXT("the older legacy object's legacy DNA converts"), OlderImage.IsValid() && FileImage.IsValid()))
 		{
-			TestEqual(TEXT("to the joints the file's bytes define"), CountDefinedObjects(OlderImage->TryLock().GetDNA(), dna3::objects::Joint), CountDefinedObjects(FileImage->TryLock().GetDNA(), dna3::objects::Joint));
+			TestEqual(TEXT("to the joints the file's bytes define"), CountDefinedObjects(OlderImage->TryLock()->GetDNA(), dna3::objects::Joint), CountDefinedObjects(FileImage->TryLock()->GetDNA(), dna3::objects::Joint));
 		}
 		Release(OfTheOlder);
 	}
@@ -1130,7 +1140,7 @@ bool FDNA3AssetTheDetailsOfAStreamedImageCountNoObject::RunTest(const FString& P
 	// Every unit resident, as behind a fetch no residency's task has validated yet.
 	const auto FetchEveryUnit = [&Image]()
 	{
-		FDNA3FetchLock Locked = Image->TryLockToFetch();
+		FDNA3ImageLock<UE::DNA3Module::FMutableResidency> Locked = Image->TryLockToFetch();
 		const UE::Tasks::FTaskEvent Fetched(UE_SOURCE_LOCATION);
 		if (Locked.IsValid())
 		{
@@ -1189,7 +1199,7 @@ bool FDNA3AssetALockedImageShowsOneRowAndItsCapturedTags::RunTest(const FString&
 	const TArray<FString> Unlocked = TagsOf(*Streamed.Asset);
 	TestTrue(TEXT("with no locked image standing the details show the fragment rows"), !IsTheReadingRow(FDNA3AssetDetails::MakeRows(*Streamed.Asset)));
 	{
-		const FDNA3LockedImage Held = Image->TryLock();
+		const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> Held = Image->TryLock();
 		TestTrue(TEXT("while the image is locked the details panel shows its one row"), Held.IsValid() && IsTheReadingRow(FDNA3AssetDetails::MakeRows(*Streamed.Asset)));
 		const FString Locked = FString::Join(TagsOf(*Streamed.Asset), TEXT(", "));
 		TestEqual(TEXT("and the registry tags answer the import data, as with no locked image standing"), Locked, FString::Join(Unlocked, TEXT(", ")));

@@ -12,13 +12,18 @@
 #include "Animation/AnimBlueprint.h"
 #include "Animation/AnimCurveTypes.h"
 #include "Animation/AnimNode_LinkedInputPose.h"
+#include "Animation/Skeleton.h"
 #include "BoneContainer.h"
 #include "Containers/ArrayView.h"
 #include "Kismet2/CompilerResultsLog.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "Logging/TokenizedMessage.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/CoreDelegates.h"
+#include "UObject/SoftObjectPath.h"
+#include "UObject/SoftObjectPtr.h"
 #include "UObject/StrongObjectPtr.h"
+#include "UObject/UnrealType.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5AnimGraphNodeEvaluatesInACompiledAnimBlueprint,
 	"RigLogic5.RL5.AnimGraphNode.EvaluatesInACompiledAnimBlueprint",
@@ -86,48 +91,63 @@ bool FRL5AnimGraphNodeEvaluatesInACompiledAnimBlueprint::RunTest(const FString& 
 	return true;
 }
 
-// A compile warns once, naming the mesh, where the mesh the blueprint previews on carries no DNA3 asset; it warns
-// not where the mesh carries one, nor where the blueprint previews on no mesh.
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5AnimGraphNodeACompileWarnsWhereTheMeshNamesNoDNA3Asset,
-	"RigLogic5.RL5.AnimGraphNode.ACompileWarnsWhereTheMeshNamesNoDNA3Asset",
+// A compile reads no mesh: on a blueprint previewing on a mesh that carries no DNA3 asset it warns of none, and on a
+// skeleton naming a preview mesh no package in memory holds it asks no load of it and leaves it unloaded.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5AnimGraphNodeACompileReadsNoMesh,
+	"RigLogic5.RL5.AnimGraphNode.ACompileReadsNoMesh",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
-bool FRL5AnimGraphNodeACompileWarnsWhereTheMeshNamesNoDNA3Asset::RunTest(const FString& Parameters)
+bool FRL5AnimGraphNodeACompileReadsNoMesh::RunTest(const FString& Parameters)
 {
 	using namespace UE::RL5Module::Tests;
 
-	// The node's warnings of one compile over a mesh built with or without its DNA3 asset, previewed on or not;
-	// INDEX_NONE where the blueprint is not made.
-	const auto NumNodeWarnings = [this](bool bAttachAsset, bool bPreviewed)
+	FAnimNodeFixture Fixture;
+	if (!Fixture.BuildMesh(*this, false))
 	{
-		FAnimNodeFixture Fixture;
-		if (!Fixture.BuildMesh(*this, bAttachAsset))
-		{
-			return int32(INDEX_NONE);
-		}
-		const TStrongObjectPtr<UAnimBlueprint> Blueprint(UE::RL5Developer::Tests::MakeBlueprint(*this, Fixture.Skeleton.Get(), UAnimGraphNode_RL5::StaticClass()));
-		if (!Blueprint.IsValid())
-		{
-			return int32(INDEX_NONE);
-		}
-		if (bPreviewed)
-		{
-			Blueprint->SetPreviewMesh(Fixture.Mesh.Get(), false);
-		}
+		return false;
+	}
+	const TStrongObjectPtr<UAnimBlueprint> Blueprint(UE::RL5Developer::Tests::MakeBlueprint(*this, Fixture.Skeleton.Get(), UAnimGraphNode_RL5::StaticClass()));
+	if (!Blueprint.IsValid())
+	{
+		return false;
+	}
+	// The warnings of one compile that speak of a mesh carrying no DNA3 asset, or name the fixture's mesh; the compile
+	// is held to no error, which would count no warning.
+	const FString MeshName = Fixture.Mesh->GetName();
+	const auto NumMeshWarnings = [this, &Blueprint, &MeshName]()
+	{
 		FCompilerResultsLog Results;
 		Results.bSilentMode = true;
 		FKismetEditorUtilities::CompileBlueprint(Blueprint.Get(), EBlueprintCompileOptions::None, &Results);
+		TestEqual(TEXT("the compile reports no error"), Results.NumErrors, 0);
 		int32 Num = 0;
 		for (const TSharedRef<FTokenizedMessage>& Message : Results.Messages)
 		{
 			const FString Text = Message->ToText().ToString();
-			Num += Message->GetSeverity() == EMessageSeverity::Warning && Text.Contains(TEXT("carries none")) && Text.Contains(Fixture.Mesh->GetName()) ? 1 : 0;
+			Num += Message->GetSeverity() == EMessageSeverity::Warning && (Text.Contains(TEXT("on it the node passes the pose through")) || Text.Contains(MeshName)) ? 1 : 0;
 		}
 		return Num;
 	};
-	TestEqual(TEXT("a mesh carrying no DNA3 asset is warned of once, by name"), NumNodeWarnings(false, true), 1);
-	TestEqual(TEXT("a mesh carrying one is not"), NumNodeWarnings(true, true), 0);
-	TestEqual(TEXT("nor is a blueprint that previews on no mesh"), NumNodeWarnings(false, false), 0);
+
+	Blueprint->SetPreviewMesh(Fixture.Mesh.Get(), false);
+	TestEqual(TEXT("a preview mesh carrying no DNA3 asset is not warned of"), NumMeshWarnings(), 0);
+	Blueprint->SetPreviewMesh(nullptr, false);
+
+	const FSoftObjectProperty* Property = FindFProperty<FSoftObjectProperty>(USkeleton::StaticClass(), TEXT("PreviewSkeletalMesh"));
+	if (!TestNotNull(TEXT("the skeleton holds its preview mesh in PreviewSkeletalMesh"), Property))
+	{
+		return false;
+	}
+	const FSoftObjectPath Unloaded(TEXT("/Engine/RL5AnimGraphNodeTest/UnloadedPreviewMesh.UnloadedPreviewMesh"));
+	Property->SetPropertyValue_InContainer(Fixture.Skeleton.Get(), FSoftObjectPtr(Unloaded));
+	const FString PackageName = Unloaded.GetLongPackageName();
+	int32 NumLoads = 0;
+	const FDelegateHandle Handle = FCoreDelegates::OnSyncLoadPackage.AddLambda([&NumLoads, &PackageName](const FString& Loaded) { NumLoads += Loaded == PackageName ? 1 : 0; });
+	const int32 NumUnloadedWarnings = NumMeshWarnings();
+	FCoreDelegates::OnSyncLoadPackage.Remove(Handle);
+	TestEqual(TEXT("the compile asks no load of the skeleton's preview mesh"), NumLoads, 0);
+	TestNull(TEXT("the skeleton's preview mesh stays unloaded"), Property->GetPropertyValue_InContainer(Fixture.Skeleton.Get()).Get());
+	TestEqual(TEXT("nor is it warned of"), NumUnloadedWarnings, 0);
 	return true;
 }
 

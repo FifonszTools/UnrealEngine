@@ -6,12 +6,17 @@
 #include "dna3algo/Validation.h"
 
 #include "dna3algo/Analysis.h"
+#include "dna3algo/ChainIndex.h"
 #include "dna3algo/Common.h"
+#include "dna3algo/DeltaRows.h"
 #include "dna3algo/PhaseChains.h"
 
 #include <dna3/Fragment.h>
 #include <dna3/Types.h>
+#include <dna3/types/Objects.h>
 #include <dna3/views/Descriptor.h>
+#include <dna3/views/RBFPoses.h>
+#include <dna3/views/RBFSolvers.h>
 
 #include <n2io/Buffer.h>
 #include <n2io/Hash.h>
@@ -22,6 +27,7 @@
 #include <tdm/Types.h>
 
 N2IO_IGNORE_STDLIB_WARNINGS_PUSH
+#include <algorithm>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -53,6 +59,12 @@ using impl::combineHash;
 using impl::makeIssue;
 using impl::sameAsset;
 using impl::sameDatabase;
+
+// The control flavours a control cell drives through; a GUI control is none.
+inline bool isDrivingControl(n2io::ObjectType type) {
+    return type == dna3::objects::RawControl || type == dna3::objects::PSDControl || type == dna3::objects::MLControl ||
+           type == dna3::objects::RBFControl || type == dna3::objects::ExtensionControl;
+}
 
 // A defined object's activity: the unit its entry is read at and the LODs
 // that unit is active at; and its need: the greatest LOD a reference held to
@@ -102,12 +114,16 @@ struct MeshPayload {
     bool uvsResident;
     LengthType widestInfluence;
     bool skinResident;
+    bool geometryResident;
+    bool targetsResident;
 };
 
 using PidToMeshPayload = pma::UnorderedMap<PersistentId, MeshPayload>;
 
 struct MeshPayloads {
     PidToMeshPayload byMesh;
+    // Some mesh is named by two entries of one kind.
+    bool repeated;
     // Per frame: some loaded fragment of the frame's asset holds a mapping
     // entry, so its targets have a mapping to be held to.
     pma::Vector<std::uint8_t> mappingsInAsset;
@@ -147,14 +163,16 @@ struct CorrectiveTriplet {
 using PidToCorrective = pma::UnorderedMap<PersistentId, CorrectiveTriplet>;
 
 // The phases a PSD triplet gives a role, per role - a corrective with the
-// first triplet holding it, in frame order and as psdDefinitionOf derives
+// first triplet holding it, in frame order and as psdDefinitions derives
 // it - and the phases some function names as an input, over the asset's
 // fragments. A fragment past kMaxNumPSDStepsByPosition gives the sets its
-// stated triplets alone.
+// stated triplets alone. `holdsDefinition`: some fragment holds a PSD
+// definition with an id.
 struct ExpressionIndex {
     PidSet complexListed;
     PidSet targetListed;
     PidToCorrective correctiveToDefinition;
+    bool holdsDefinition;
     PidSet consumed;
     // Per frame, the steps the walk by position makes over its PSD
     // definitions, and the triplets by position it visits, none past
@@ -197,6 +215,55 @@ struct RoleMemberKeyHash {
 };
 
 using RoleMemberSet = impl::Set<RoleMemberKey, RoleMemberKeyHash>;
+
+// A role as a role entry gives it: `held` false where no validated
+// fragment keys the role, whose word and type are then unread.
+struct RoleRead {
+    bool held;
+    n2io::Buffer<const char> word;
+    dna3::PartRoleType type;
+};
+
+// A joint a part's role entry gives a role.
+struct JointRole {
+    PersistentId joint;
+    RoleRead role;
+};
+
+struct CensusSpan {
+    std::size_t begin;
+    std::size_t length;
+};
+
+// One part's reads the composition binding checks take, in the fragment
+// holding it: its Joint role entries, `roles` of roleEntries in stored
+// order, the held ones' positions in heldOrder from `roles.begin` on,
+// sorted by role and stored order; its Joint listing, `listing` of
+// listedJoints.
+struct PartBindings {
+    CensusSpan roles;
+    std::size_t numHeld;
+    std::size_t numPlain;
+    bool repeatsAPlainRole;
+    bool endpointUndecided;
+    CensusSpan listing;
+};
+
+using PidToBindings = pma::UnorderedMap<PersistentId, PartBindings>;
+
+// What the composition binding checks read of the parts: `parts` and its
+// tables where CompositionEndpointUndecided or
+// CompositionFollowerCorrespondence is selected, `partChains` (each part's
+// authored parent chain) where CompositionDoubleTransform is.
+struct CompositionCensus {
+    PidToBindings parts;
+    pma::Vector<JointRole> roleEntries;
+    pma::Vector<std::size_t> heldOrder;
+    pma::Vector<PersistentId> listedJoints;
+    ChainIndex partChains;
+};
+
+CompositionCensus makeCompositionCensus(const pma::PolyAllocator<char>& alloc);
 
 struct Context;
 
@@ -367,6 +434,7 @@ struct Context : impl::ObjectIndex {
     mutable Census<PhaseOwners> cachedPhaseOwners;
     mutable Census<ExpressionIndex> cachedExpressionIndex;
     mutable Census<pma::Vector<const Frame*>> cachedDeclaringFrames;
+    mutable Census<CompositionCensus> cachedCompositionCensus;
 
     Context(const ValidationConfig& config_, const Reporter& reporter, dna3::MemoryResource* memRes) :
         impl::ObjectIndex{memRes},
@@ -384,6 +452,7 @@ struct Context : impl::ObjectIndex {
         cachedVertexLengths{impl::makeHashed<PidToLength>(alloc)},
         cachedUVSetUse{UVSetUse{impl::makeHashed<PidToIds>(alloc), impl::makeHashed<PidToIds>(alloc)}},
         cachedMeshPayloads{MeshPayloads{impl::makeHashed<PidToMeshPayload>(alloc),
+                                        false,
                                         impl::makeVec<std::uint8_t>(alloc),
                                         impl::makeHashed<PidToIds>(alloc)}},
         cachedMLIndex{MLIndex{impl::makeHashed<PidMap>(alloc),
@@ -397,10 +466,12 @@ struct Context : impl::ObjectIndex {
         cachedExpressionIndex{ExpressionIndex{impl::makeHashed<PidSet>(alloc),
                                               impl::makeHashed<PidSet>(alloc),
                                               impl::makeHashed<PidToCorrective>(alloc),
+                                              false,
                                               impl::makeHashed<PidSet>(alloc),
                                               impl::makeVec<std::uint64_t>(alloc),
                                               impl::makeVec<pma::Vector<impl::Triplet>>(alloc)}},
-        cachedDeclaringFrames{impl::makeVec<const Frame*>(alloc)} {
+        cachedDeclaringFrames{impl::makeVec<const Frame*>(alloc)},
+        cachedCompositionCensus{makeCompositionCensus(alloc)} {
     }
 
     const ActivityMap& activity() const;
@@ -419,6 +490,7 @@ struct Context : impl::ObjectIndex {
     // The frames that declare a numLODs, sorted by (database, asset), an
     // asset's in frame order.
     const pma::Vector<const Frame*>& declaringFrames() const;
+    const CompositionCensus& compositionCensus() const;
 };
 
 std::size_t frameIndexOf(const Context& ctx, const Frame& frame);
@@ -530,6 +602,22 @@ inline bool foreignAsset(PersistentId id, n2io::DatabaseId databaseId, n2io::Ass
     return id.databaseId() != databaseId || id.assetId() != assetId;
 }
 
+// The identity a fragment stamps its ids with.
+struct FragmentStamp {
+    n2io::DatabaseId databaseId;
+    n2io::AssetId assetId;
+    n2io::FragmentId fragmentId;
+};
+
+inline FragmentStamp stampOf(const dna3::Fragment& f) {
+    return FragmentStamp{f.databaseId(), f.assetId(), f.fragmentId()};
+}
+
+// `id` is stamped by another fragment of the asset `home` stamps.
+inline bool ofAnotherFragment(const FragmentStamp& home, PersistentId id) {
+    return !foreignAsset(id, home.databaseId, home.assetId) && id.fragmentId() != home.fragmentId;
+}
+
 // The frames of `ctx` sharing the asset of its frame `frame` are that
 // asset whole: the caller does not call the set a part
 // (ForeignReferences::Ignore) and the structural gate refused no fragment
@@ -555,6 +643,10 @@ struct RowKinds {
 
     bool tracked() const {
         return duplicate || mismatch;
+    }
+
+    bool any() const {
+        return unknown || tracked();
     }
 };
 
@@ -685,16 +777,116 @@ void checkOwnership(const Context& ctx, Reporter& reporter);
 // constructs the inner Vector with the map's resource by itself.
 using AdjacencyMap = pma::UnorderedMap<PersistentId, pma::Vector<PersistentId>>;
 
+// The walk detectCycles runs: per node its colour - absent white, `finished`
+// black, grey `walked` for a reportable node and its stack position for a
+// relay - the stack, and the stack positions of the reportable nodes on it,
+// ascending, so a back edge names its pair in log time however many relays
+// the stack holds.
+template<class TEdges, class TReportable>
+class CycleWalk {
+public:
+    using Node = typename TEdges::key_type;
+
+    CycleWalk(const TEdges& edges, TReportable reportable, const pma::PolyAllocator<char>& alloc) :
+        edges_{edges},
+        reportable_{reportable},
+        state_{impl::makeHashed<impl::Map<Node, std::size_t, typename TEdges::hasher>>(alloc)},
+        stack_{impl::makeVec<WalkItem>(alloc)},
+        reportables_{impl::makeVec<std::size_t>(alloc)} {
+    }
+
+    bool entered(const Node& node) const {
+        return state_.count(node) != 0u;
+    }
+
+    // Walks what `seed` reaches, `report(object, reference)` per back edge,
+    // while `reporter` keeps walking.
+    template<class TReport>
+    void walkFrom(Reporter& reporter, const Node& seed, TReport& report) {
+        push(seed);
+        while (!stack_.empty() && reporter.keepWalking()) {
+            WalkItem& top = stack_.back();
+            const auto adjacent = edges_.find(top.node);
+            const auto numAdjacent = adjacent != edges_.end() ? adjacent->second.size() : std::size_t{0};
+            if (top.next >= numAdjacent) {
+                pop();
+                continue;
+            }
+            const Node target = adjacent->second[top.next++];
+            const auto targetState = state_.find(target);
+            if (targetState == state_.end()) {
+                push(target);
+            } else if (targetState->second != finished()) {
+                closeBackEdge(target, targetState->second, report);
+            }
+        }
+    }
+
+private:
+    static std::size_t finished() {
+        return ~std::size_t{0};
+    }
+
+    static std::size_t walked() {
+        return finished() - 1u;
+    }
+
+    struct WalkItem {
+        Node node;
+        std::size_t next;
+    };
+
+    void push(const Node& node) {
+        const bool named = reportable_(node);
+        state_[node] = named ? walked() : stack_.size();
+        if (named) {
+            reportables_.push_back(stack_.size());
+        }
+        stack_.push_back(WalkItem{node, 0u});
+    }
+
+    void pop() {
+        state_[stack_.back().node] = finished();
+        if (!reportables_.empty() && reportables_.back() + 1u == stack_.size()) {
+            reportables_.pop_back();
+        }
+        stack_.pop_back();
+    }
+
+    // `object` the last reportable node on the stack; `reference` the
+    // target or, for a relay at stack position `grey`, the first reportable
+    // node above it.
+    template<class TReport>
+    void closeBackEdge(const Node& target, std::size_t grey, TReport& report) {
+        Node reference = target;
+        if (!reportable_(target)) {
+            const auto above = std::lower_bound(reportables_.begin(), reportables_.end(), grey);
+            assert(above != reportables_.end());
+            if (above == reportables_.end()) {
+                return;
+            }
+            reference = stack_[*above].node;
+        }
+        report(stack_[reportables_.back()].node, reference);
+    }
+
+    const TEdges& edges_;
+    TReportable reportable_;
+    impl::Map<Node, std::size_t, typename TEdges::hasher> state_;
+    pma::Vector<WalkItem> stack_;
+    pma::Vector<std::size_t> reportables_;
+};
+
 // Iterative three-color DFS over `edges` seeded in table order
 // (deterministic issue order): report(object, reference) per back edge; a
 // cycle spans arbitrary frames, so findings carry no fragment identity. A
 // node `reportable` refuses is a relay, walked through and never named:
 // `object` is the last reportable node on the stack and `reference` the
 // edge's target or, for a relay, the first reportable node above it, so
-// `object` reaches `reference` through relays alone. The graph is REQUIRED
-// to pass a reportable node on every cycle - a cycle of relays alone is
-// skipped and would hide a cycle sharing its relays - and to bound the
-// relays between two reportable nodes, which each back edge passes.
+// `object` reaches `reference` through relays alone. Every seed is
+// reportable, and the graph is REQUIRED to pass a reportable node on every
+// cycle - a cycle of relays alone is skipped and would hide a cycle sharing
+// its relays.
 template<class TEdges, class TReportable, class TReport>
 void detectCycles(Reporter& reporter,
                   const pma::Vector<typename TEdges::key_type>& seeds,
@@ -702,60 +894,11 @@ void detectCycles(Reporter& reporter,
                   TReportable reportable,
                   TReport report,
                   const pma::PolyAllocator<char>& alloc) {
-    using Node = typename TEdges::key_type;
     reporter.clearFrame();
-    // absent = white, finished = black; grey is `walked` for a reportable
-    // node and its stack position for a relay
-    const auto finished = static_cast<std::size_t>(-1);
-    const auto walked = finished - 1u;
-    auto state = impl::makeHashed<impl::Map<Node, std::size_t, typename TEdges::hasher>>(alloc);
-    struct WalkItem {
-        Node node;
-        std::size_t next;
-    };
-    auto stack = impl::makeVec<WalkItem>(alloc);
+    CycleWalk<TEdges, TReportable> walk{edges, reportable, alloc};
     for (std::size_t s = 0; s < seeds.size() && reporter.keepWalking(); ++s) {
-        if (state.count(seeds[s]) != 0u) {
-            continue;
-        }
-        state[seeds[s]] = reportable(seeds[s]) ? walked : stack.size();
-        stack.push_back(WalkItem{seeds[s], 0u});
-        while (!stack.empty() && reporter.keepWalking()) {
-            WalkItem& top = stack.back();
-            const auto adjacent = edges.find(top.node);
-            const auto numAdjacent = adjacent != edges.end() ? adjacent->second.size() : std::size_t{0};
-            if (top.next >= numAdjacent) {
-                state[top.node] = finished;
-                stack.pop_back();
-                continue;
-            }
-            const Node target = adjacent->second[top.next++];
-            const auto targetState = state.find(target);
-            if (targetState == state.end()) {
-                state[target] = reportable(target) ? walked : stack.size();
-                stack.push_back(WalkItem{target, 0u});
-                continue;
-            }
-            if (targetState->second == finished) {
-                continue;
-            }
-            Node reference = target;
-            if (!reportable(target)) {
-                std::size_t above = targetState->second;
-                while (above < stack.size() && !reportable(stack[above].node)) {
-                    ++above;
-                }
-                assert(above < stack.size());
-                if (above == stack.size()) {
-                    continue;
-                }
-                reference = stack[above].node;
-            }
-            std::size_t object = stack.size() - 1u;
-            while (!reportable(stack[object].node)) {
-                --object;
-            }
-            report(stack[object].node, reference);
+        if (!walk.entered(seeds[s])) {
+            walk.walkFrom(reporter, seeds[s], report);
         }
     }
 }
@@ -823,6 +966,69 @@ void checkMLScatterOutputs(const Context& ctx, Reporter& reporter);
 void checkMLControlCycles(const Context& ctx, Reporter& reporter);
 
 void checkRBFSolvers(const Context& ctx, Reporter& reporter);
+
+// The frame holding `pose`: `own` first, then the frame the pose's
+// partition names (its slot map answers in O(1)), then the other frames of
+// the set in order; nullptr for a pose no frame holds.
+const Frame* poseFrameOf(const Context& ctx, const Frame& own, PersistentId pose, std::uint32_t& poseChunk, LengthType& slot);
+
+// A pose a solver lists, where the walk found it: the frame holding it, its
+// unit and slot there, and that unit's control columns.
+struct ListedPose {
+    PersistentId id;
+    const Frame* holder;
+    std::uint32_t chunk;
+    LengthType slot;
+    n2io::Buffer<n2io::Buffer<const PersistentId>> inputControlIds;
+    n2io::Buffer<n2io::Buffer<const PersistentId>> outputRBFControlIds;
+};
+
+// visit(solver, s, p, pose) for every pose the keyed solvers of `chunk`
+// of `frame` list, in solver slot and rbfPoseIds order, until it returns
+// false. A chunk stating no LOD lists nothing, and a pose no
+// validated fragment holds is not visited. The columns are fetched when the
+// walk enters a unit, not per pose.
+template<class TVisit>
+void forEachListedPose(const Context& ctx, const Frame& frame, std::uint32_t chunk, TVisit&& visit) {
+    if (!activeAnywhere(frame, chunk)) {
+        return;
+    }
+    const auto solvers = frame.fragment->rbfSolvers(chunk);
+    const auto ids = solvers.ids();
+    const auto rbfPoseIds = solvers.rbfPoseIds();
+    const auto length = ids.length();
+    ListedPose pose{};
+    for (LengthType s = 0; s < length; ++s) {
+        const auto solver = ids[s];
+        if (isNull(solver)) {
+            continue;
+        }
+        const auto poses = impl::rowOf(rbfPoseIds, s);
+        const auto numPoses = poses.length();
+        for (LengthType p = 0; p < numPoses; ++p) {
+            std::uint32_t poseChunk = 0u;
+            LengthType slot = n2io::kInvalidSlot;
+            const Frame* holder = poseFrameOf(ctx, frame, poses[p], poseChunk, slot);
+            if (holder == nullptr) {
+                continue;
+            }
+            if (holder != pose.holder || poseChunk != pose.chunk) {
+                const auto unit = holder->fragment->rbfPoses(poseChunk);
+                pose.inputControlIds = unit.inputControlIds();
+                pose.outputRBFControlIds = unit.outputRBFControlIds();
+            }
+            pose.id = poses[p];
+            pose.holder = holder;
+            pose.chunk = poseChunk;
+            pose.slot = slot;
+            if (!visit(solver, s, p, pose)) {
+                return;
+            }
+        }
+    }
+}
+
+void checkEvaluationDependencyCycles(const Context& ctx, Reporter& reporter);
 
 void checkAnimatedMapWriters(const Context& ctx, Reporter& reporter);
 

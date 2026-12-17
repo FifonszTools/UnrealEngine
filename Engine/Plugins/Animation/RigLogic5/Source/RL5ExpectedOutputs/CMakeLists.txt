@@ -44,5 +44,5 @@ set(RL5_BUILD_WITH_FP_REGIONS ON CACHE BOOL "" FORCE)
 add_subdirectory("${RL5_SOURCE_DIR}" riglogic5)
 
 add_executable(rl5-expected-outputs Main.cpp)
-target_include_directories(rl5-expected-outputs PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../RL5Module/Private/Tests")
+target_include_directories(rl5-expected-outputs PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../RigLogic5Tests/Private")
 target_link_libraries(rl5-expected-outputs PRIVATE RigLogic5::riglogic5 DNA3::dna3algo)

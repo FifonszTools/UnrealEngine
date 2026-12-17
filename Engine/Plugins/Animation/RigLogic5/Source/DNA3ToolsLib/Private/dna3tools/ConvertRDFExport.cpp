@@ -2703,6 +2703,8 @@ void dna3PSDNetToRDF(const dna3::Fragment& fragment,
     // phases' driving controls.
     impl::sizeLegacyTable<std::uint16_t>(entries.size(), [&](std::uint16_t last) { writer.setPSDNetName(last, ""); });
     const auto unnumbered = unnumberedObjects(fragment, Format::RDF, kBufferControlTypes, alloc);
+    DerivedPSDDefinitions derivedDefinitions{alloc};
+    dna3algo::psdDefinitions(fragment, &derivedDefinitions, alloc.getMemoryResource());
     for (std::size_t gi = 0; gi < entries.size(); ++gi) {
         const auto& e = entries[gi];
         const std::uint16_t g = static_cast<std::uint16_t>(gi);
@@ -2749,7 +2751,7 @@ void dna3PSDNetToRDF(const dna3::Fragment& fragment,
             const PhaseRef r = phaseExport.refOfControl(e.pid, RefSite{"psdNet", g, "output", kSingularSlot, nullptr, 0u, false});
             writer.setPSDNetOutputExpressionIndex(g, phaseExport.indexOf(r));
         }
-        const auto derived = dna3algo::psdDefinitionOf(fragment, e.pid);
+        const auto derived = derivedDefinitions.of(e.pid);
         const auto dit = psdDefPidToGlobal.find(derived);
         if (lostReference(dit != psdDefPidToGlobal.end(), derived, !psdDefPidToGlobal.empty())) {
             char note[160];
@@ -3098,7 +3100,7 @@ private:
 
 // What the solvers state that RDF's solver record has no place for: each
 // fact tallied over the solvers stating it otherwise than an RDF import
-// leaves it - Invalid, 0, every driver value 0.
+// leaves it - Invalid, 0, no deltas.
 struct UnheldSolverFacts {
     impl::DroppedIndices normalizeMethods;
     impl::DroppedIndices automaticRadiusModes;
@@ -3125,12 +3127,7 @@ struct UnheldSolverFacts {
         if (entryAt(columns.weightThresholds, slot, 0.0f) != 0.0f) {
             weightThresholds.add(index);
         }
-        const auto values = entryAt(columns.deltas, slot, n2io::Buffer<const float>{});
-        n2io::LengthType v = 0;
-        while (v < values.length() && values[v] == 0.0f) {
-            ++v;
-        }
-        if (v < values.length()) {
+        if (entryAt(columns.deltas, slot, n2io::Buffer<const float>{}).length() != 0u) {
             driverValues.add(index);
         }
     }
@@ -3162,7 +3159,7 @@ struct UnheldSolverFacts {
                          Report::Code::RBFSolverDriverValuesUnheld,
                          kind,
                          driverValues,
-                         "driver values other than 0; RDF holds none, so they are dropped");
+                         "driver values; RDF holds none, so they are dropped");
     }
 };
 

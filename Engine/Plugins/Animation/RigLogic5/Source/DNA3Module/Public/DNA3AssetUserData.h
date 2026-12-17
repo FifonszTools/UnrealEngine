@@ -26,8 +26,9 @@ public:
 	TObjectPtr<UDNA3Asset> DNA3Asset;
 
 	// The image extension's CookMeshData the cooked package this was loaded from carries; null for one no cook wrote, a
-	// package cooked with none, or bytes its archive does not hold. Immutable once loaded. Game thread.
-	DNA3MODULE_API TSharedPtr<const TArray<uint8>> GetCookedMeshData() const;
+	// package cooked with none, or bytes its archive does not hold. Immutable once loaded. Game thread. By reference: a
+	// bind compares it, copying no pointer.
+	DNA3MODULE_API const TSharedPtr<const TArray<uint8>>& GetCookedMeshData() const;
 
 	// The tagged properties; then, in a cook's save and a cooked load alone, u8 the layout of the cooked form and the
 	// cooked mesh data as TArray<uint8> saves it, or u8 0 for none. A cooked load that finds no such byte, another layout

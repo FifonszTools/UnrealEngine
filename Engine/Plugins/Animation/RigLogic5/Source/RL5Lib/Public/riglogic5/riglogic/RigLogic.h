@@ -177,7 +177,11 @@ public:
                                          MemoryResource* memRes = nullptr);
     // Reserves, compiles and publishes every module's unit of every (fragment, LOD) loaded in `dna` at the time of
     // the call, of the fragments the rig is made of (`Configuration::composition`), as a `reserve` of each id alone,
-    // a `compile` of each and its `amend` into one plan, and one `link` and `schedule` behind them all do it. Where the call
+    // a `compile` of each and its `amend` into one plan, and one `link` and `schedule` behind them all do it, once. A create
+    // refused over a restored unit is refused as any other, the refusal naming a module (`validate`), which the host sets
+    // to Source (`Modules::setRepresentation`) to create again; a host that has turned the named module to Source and
+    // receives the same refusal sets every module to Source, and a refusal that then stands is the source data's, which no
+    // representation answers. Where the call
     // restores, a chunk at which the fragment's compiled form lists a module's unit unitless is compiled whatever is loaded
     // there, as no fetch brings it a unit. What is
     // listed and not loaded is pending, never refused: a module's unit is left uncompiled, and listed, where a unit the module
@@ -192,31 +196,34 @@ public:
     // nothing assigned, and at the `compile` of a reservation taken while it was loaded, with no unit. Under a `composition` the
     // rig is made of its closure: the LOD row of every member asset it names is read here, a fragment of the asset attached or
     // not, and a fragment of an asset it does not name is not read. Of a fragment declaring no LOD and stating no LOD sets no id
-    // table is reserved and no unit is compiled: no object of it is the rig's. A fragment one of whose chunks' sets holds a LOD
+    // table is reserved and its Singleton units alone are compiled: no object of it is the rig's, and GUIToRaw finds a
+    // `guiMapping` it holds. A fragment one of whose chunks' sets holds a LOD
     // at or past the number of LODs it declares, or two of whose chunks state one set holding a LOD, or that declares LODs and
     // states no set holding one, is refused (UnknownLOD) before anything is sized by a set, here, by `validate`, at `reserve` and
-    // at `compile`, whatever the precondition below: the rig bounds what it sizes by a set itself. At a LOD of a fragment finer
-    // than every LOD the rig evaluates it at GUIToRaw alone is asked, where a `guiMapping` is configured, for the mapping it
-    // checks. The DNA is not retained: what the rig reads of it later is copied here and at reserve (the neutral joint
-    // transforms), what a unit's compile reads of the units at the chunks whose sets hold every LOD of its chunk's in those
-    // chunks' own units
-    // (`ComputeUnitFlags::Kept`), and what a module's compiles read of the fragment's DNA3 Singleton units in the module's unit
-    // at `kSingletonUnitId` (`ModuleMetadata::singletonUnitTypes`), which this call compiles or restores ahead of the fragment's
-    // chunks wherever those DNA3 Singleton units are loaded: kept data exist from the `schedule` that publishes their unit and
+    // at `compile`, whatever the precondition below: the rig bounds what it sizes by a set itself. A chunk whose stated set
+    // holds no LOD a LOD of the rig evaluates the fragment at, which a composition's member LOD map can leave, is not the rig's:
+    // no id table of it is reserved and no unit of it compiled, GUIToRaw's included, so an object or a `guiMapping` it alone
+    // states is none of the rig's. The DNA is not retained: what the rig reads of it later is copied here and at reserve (the
+    // neutral joint transforms), what a unit's compile reads of the units at the chunks whose sets hold every LOD of its chunk's
+    // in those chunks' own units
+    // (`ComputeUnitFlags::Kept`), and what a module's compiles read of the fragment's DNA3 Singleton units in the module's
+    // Singleton unit (`ModuleMetadata::singletonUnitTypes`, `CompilationId`), which this call compiles or restores ahead of
+    // the fragment's chunks wherever those DNA3 Singleton units are loaded: kept data exist from the `schedule` that
+    // publishes their unit and
     // are freed with the unit, by the plan holder, once a `schedule` left it out - a `retire` has never destroyed anything and
     // does not, only a `schedule` moves a unit out of the rig. So once this call has returned, no `compile` and no restore of
-    // the rig reads a DNA3 Singleton unit of a fragment but the Required and through the module's unit at kSingletonUnitId,
-    // except that a chunk compiled from source whose block of rows names a delta group its module's unit at kSingletonUnitId,
+    // the rig reads a DNA3 Singleton unit of a fragment but the Required and through the module's Singleton unit,
+    // except that a chunk compiled from source whose block of rows names a delta group its module's Singleton unit,
     // compiled from source, lacks reads the fragment's deltaGroupIdTable unit to tell a group added since from another
     // fragment's, and waits on it (NotResident) where that unit is listed and not loaded: the units at a chunk compiled, amended
     // and scheduled may be evicted under a rig whose other chunks arrive after that schedule, the DNA3 Singleton units but the
-    // Required once the units at kSingletonUnitId reading them are published, and the DNA destroyed under a rig that evaluates. A
-    // unit at kSingletonUnitId this call left listed, a DNA3 Singleton unit it reads listed and not loaded, is compiled by the
-    // verbs at that id once that unit has loaded, and until it is published every compile of its module in that fragment answers
+    // Required once the Singleton units reading them are published, and the DNA destroyed under a rig that evaluates. A
+    // Singleton unit this call left listed, a DNA3 Singleton unit it reads listed and not loaded, is compiled by the
+    // verbs at its id once that unit has loaded, and until it is published every compile of its module in that fragment answers
     // NotResident; a `reserve` or `compile` that needs a unit the rig did not keep answers NotResident - a compile's naming the
     // refusing module's unit type, not the unit - which the host answers by reserving again, then fetching the units the call
-    // still reads: a compile reads the units at the chunks whose sets hold every LOD of its own and its module's unit at
-    // kSingletonUnitId that the rig held published when its reservation was filled or that the same `compile` call compiled ahead
+    // still reads: a compile reads the units at the chunks whose sets hold every LOD of its own and its module's Singleton
+    // unit that the rig held published when its reservation was filled or that the same `compile` call compiled ahead
     // of it. A host discards a reservation (`discard`) once the compiles over it have ended, and neither discards nor fills it
     // again while one runs. A rig created whole lays its tables rig LOD by rig LOD from the coarsest, the DNA's fragments in
     // order inside each. The rig's number of LODs is read here, once: null where no fragment on the rig's axis declares one with
@@ -241,9 +248,9 @@ public:
 
     // The Configuration the rig was made with, as the caller handed it.
     RL5API_MEMBER Configuration configuration() const;
-    // The rig's LOD count (`Configuration::composition`): the largest one the fragments on its axis declared with their
-    // descriptor loaded at `create`, the rig's for its life and never zero.
-    RL5API_MEMBER std::uint32_t lods() const;
+    // The rig's LODs (`Configuration::composition`): from LOD 0 through one below the largest LOD count the fragments on
+    // its axis declared with their descriptor loaded at `create`, the rig's for its life and never empty.
+    RL5API_MEMBER dna3::LODRange lods() const;
     // Advances once at a `schedule` that swaps its plan in - one whose link built a plan, brings a unit in, held back
     // or not, or leaves one of the rig's out - and at a `reserve` that assigns a slot. A refused call advances
     // nothing, and neither does an `amend`, a `link`, a `retire`, a `schedule` that swaps nothing - its link holding
@@ -252,19 +259,30 @@ public:
     // the generation it was taken at: a binding's slots, the views of `values` and of the plan's steps,
     // the rows an instance holds since its rebind.
     RL5API_MEMBER Generation generation() const;
-    // Whether `lod` has a plan: the schedule that put the rig's plans in place found every unit serving it published
-    // and in its plan, of every fragment the rig evaluates at an own LOD there, its unit at every chunk whose
-    // stated set holds that own LOD, but the chunks at which the fragment lists no unit type of the module; a chunk whose
-    // set has a gap at that own LOD is not among them. A unit not reserved, reserved and not arrived, or held back for
+    // Ok where `lod` has a plan: the schedule that put the rig's plans in place found every unit active there published
+    // and in its plan, of every fragment the rig evaluates at a source LOD there, its unit at every chunk whose
+    // stated set holds that source LOD, but the chunks at which the fragment lists no unit type of the module; a chunk whose
+    // set has a gap at that source LOD is not among them. A unit not reserved, reserved and not arrived, or held back for
     // the stage its read waits at (`schedule`) leaves every LOD its chunk's set holds without a plan: an evaluate there runs
     // nothing and answers NotResident. A LOD at which no fragment's unit waits has a plan, the empty one where no unit is active
     // there; a fragment whose descriptor has not arrived holds no LOD back. The rig's own state, true also once DNA3 evicted the
-    // bytes; good for the generation. False at and past `lods()`.
-    RL5API_MEMBER bool resident(std::uint32_t lod) const;
-    // Whether no unit of the module registered under `unitType` serving `lod` waits, as the rig's standings are
-    // now: good until the next `reserve`, `retire` or `schedule`. False for a unit type no module of the rig is
-    // registered under, and at and past `lods()`.
-    RL5API_MEMBER bool resident(std::uint32_t lod, UnitType unitType) const;
+    // bytes; good for the generation. NotResident where it has none, UnknownLOD past `lods().last`.
+    RL5API_MEMBER Result resident(std::uint32_t lod) const;
+    // Ok where every unit of the module registered under `unitType` active at `lod` answers Ok by `resident(CompilationId)`,
+    // the Singleton unit where a chunk active there is not one the fragment lists no unit type of the module at, as the
+    // rig's standings are now: good until the next `reserve`, `retire` or `schedule`; else NotResident.
+    // UnknownUnitType for a unit type no module of the rig is registered under, ahead of UnknownLOD past `lods().last`.
+    RL5API_MEMBER Result resident(std::uint32_t lod, UnitType unitType) const;
+    // NotResident where the unit `id` names holds a LOD back, as the rig's standings are now - not reserved, reserved and
+    // not published, retired, or held back for the stage its read waits at - and where the rig has not read its fragment's
+    // descriptor. A unit whose compile by the host refused is listed and not published: the rig keeps no compile's
+    // verdict, the host holds it (an UnknownObject for an object of a fragment the rig was not shown yet is cured by that
+    // fragment's reserve). Else Ok: published, at a chunk the fragment lists no unit type of the module at, at a chunk stating no
+    // LOD, or a Singleton unit of a module reading none of the fragment's DNA3 Singleton unit types. Good until the next
+    // `reserve`, `retire` or `schedule`. UnknownFragment and UnknownUnitType as `retire` answers them, then UnknownLOD for
+    // an id naming no unit of the fragment's chunks or one of a chunk whose set holds no LOD a LOD of the rig evaluates the
+    // fragment at, as `reserve` answers it: no call makes that unit the rig's.
+    RL5API_MEMBER Result resident(CompilationId id) const;
 
     // The rig's values are the authored, immutable ones; an instance's are the frame's. One float per
     // slot in the space's layout, copied from the id tables at reserve:
@@ -279,9 +297,12 @@ public:
     // The four verbs a unit - one module's of one (fragment, LOD), named by a CompilationId - arrives and leaves
     // by, and the two that link a plan over the rig's units and schedule it, residency itself being the caller's:
     // `reserve` and `compile` read the fragment's units, `amend`, `link`, `retire` and `schedule` read nothing of it.
+    // No call of the rig, `create` and the restores these verbs make included, fetches a unit or asks the host to: each reads
+    // the units loaded at the call alone, and one it needs that is listed and not loaded is NotResident (pending at
+    // `create`) until the host brings it.
     // The units of one (fragment, LOD) arrive in any order; a LOD has a plan from the `schedule` that finds every
     // unit serving it published (`resident`), and a lane there runs, by the chunks declared for it
-    // (`ChunkConfig::lods`), the steps of every unit whose chunk's set holds the fragment's own LOD there. A rig holding
+    // (`ChunkConfig::lods`), the steps of every unit whose chunk's set holds the fragment's source LOD there. A rig holding
     // the units of some of a fragment's chunks alone has no plan at a LOD another chunk's set holds. A step reading a slot whose
     // writer's unit has no step there reads its neutral. `schedule` alone changes a plan, by what it publishes and `retire`
     // dropped, and orders it once: where its LOD comes to have one or its steps change. `reserve` assigns the slot bases of every
@@ -296,77 +317,72 @@ public:
     // It is checked as one: the first refusal assigns, lists and fills nothing, and names no id; null
     // `reservation` is NullArgument, and one holding an opening of another rig ReservationOpen: the host discards it there first.
     // Every id names `fragment`, another asset or fragment id being UnknownFragment, and a unit type a module of the rig is
-    // registered under, any other being UnknownUnitType. `fragment` need be in no DNA and need not have been attached at
+    // registered under or that names a module's Singleton unit, any other being UnknownUnitType. `fragment` need be in no
+    // DNA and need not have been attached at
     // `create`: the rig takes any fragment of its database - every one with no `composition`, keyed by its asset and fragment
     // ids, and under one those of the composing asset and of the member assets the composition names; any other is
     // UnknownFragment. A fragment whose number of LODs `create` did not read is paired with the rig's LODs by its first `reserve`
     // as `create` pairs one, a member's from the row `create` read; one on the rig's axis declaring more LODs than the rig's is
     // UnknownLOD, the rig's number being `create`'s, and so is one whose sets `create` refuses or, on a 32-bit build, one naming
     // more chunks than a std::size_t holds a standing of each of the rig's modules at. A `unitId` is a chunk of the sets the
-    // fragment states, or kSingletonUnitId of a module stating DNA3 Singleton unit types, which reserves no id table: one at or
-    // past the chunks they name is UnknownLOD, and a chunk stating no LOD is reserved like any and
-    // compiled by no module; a fragment stating no sets names no chunk, so every `unitId` of it is UnknownLOD. NotResident where
-    // the fragment's descriptor is listed and not loaded, at any unit id, its sets unread, and where the slot widths of an id
-    // table an id's module compiles its unit from (`ModuleMetadata::unitTypes`) wait for a unit listed and not loaded: under
-    // another module's reserve that table alone is left unassigned. Where the fragment's compiled-metadata unit stands (the
-    // Metadata check of CompiledUnits::validate accepts it) a table it lists, its id table loaded and its widths waiting, is
-    // reserved at the length it lists, and its objects are assigned inside that span by the create, or the first reserve of
-    // the fragment, that reads its widths, from their source units or from the published unit at its id that keeps them
-    // (an ML unit restored there), a tail they leave unaddressed; a span they pass, its listed length damaged, is laid again
-    // at the length they take, grown in place where it ends its space, and a unit restored against the old span compiles
-    // from source at its next compile. A slot ceiling is SlotCeilingExceeded. The reservation carries to
-    // `compile` every other fragment of `fragment`'s asset the rig was shown, by `create` or by a `reserve` answered Ok, that
-    // may still bring it objects, as the call that last read it found: its descriptor unread, or an id table it lists at a
-    // chunk stating a LOD whose objects the rig has not assigned. `compile` creates and fills the unit of
-    // the module of each id of `ids`, writing only into `compilation`: it replaces the units the compilation held with one
-    // entry an id, the ids at kSingletonUnitId first and then the others, each in the order of `ids`, so a fragment's first
-    // reserve naming its Singleton ids beside its chunk ids compiles both in one call, each holding what a call of that id
-    // alone answers where the reservation's picture held the call's units at kSingletonUnitId, the module's unit type in the
-    // Result of a refusal (`Compilation::result`), and answers the first refusal in that order, else Ok. A call in which a
-    // module refuses a chunk stating that the unit at kSingletonUnitId it read lacks what the chunk names
-    // (`ComputeModule::compile`), a unit the call restored, compiles once again with the restore of every such unit refused: a
-    // chunk compiled alone over a resident restored unit at kSingletonUnitId lacking what it names is ModuleRefused, and compiled
-    // with kSingletonUnitId in one call takes that unit from source, or, its source not loaded, answers it NotResident stated
-    // Damaged and the chunk ModuleRefused, final; any other refusal leaves the call's restores standing. A refused id leaves
-    // its entry no unit and changes no other id's. A repeated id compiles twice and the later
-    // entry stands, `amend` destroying the earlier's unit. An empty `ids` checks the fragment's sets, empties the compilation and
-    // answers Ok with no entry, so `amend` answers StaleReservation over it. The call lists the fragment's units and checks its
-    // compiled form once for all its ids and keeps neither past its return, so a unit landing, leaving or rewritten between two
-    // calls over one reservation is the second's to find: a host names an arrival's ids in one call, one compiling on several
-    // threads each thread's part of them. An id the reservation does not hold, or a reservation not filled by this rig for
-    // `fragment`, the object its reserve was handed, is StaleReservation, null `compilation` NullArgument and a fragment whose
-    // sets `create` refuses UnknownLOD, the first id's unit type in `data`, the compilation untouched. A module the fragment
-    // lists no unit type of at that chunk (`ModuleMetadata::unitTypes`), or, at kSingletonUnitId, no DNA3 Singleton unit type of
-    // (`ModuleMetadata::singletonUnitTypes`), is not asked and the id answers Ok with no unit,
-    // as, of every module but GUIToRaw, at a LOD of a fragment finer than every LOD the
-    // rig evaluates it at. It resolves against the reservation's picture alone: an object unassigned at its reserve is unknown to
-    // it whatever a later reserve assigned, until the unit is reserved again. A unit's ports name objects of the id tables of
-    // other LODs of its fragment as well, which hold slots once any unit of that (fragment, LOD) was reserved: a host reserves
-    // one unit of every (fragment, LOD) whose id tables have loaded ahead of its compiles. NotResident, the unit to be reserved
-    // and compiled again once more has loaded or been reserved, where a unit the module reads is listed and not loaded and where
-    // a port names an unknown object that may still be assigned: one of `fragment` itself, where a chunk
-    // whose stated set holds every LOD the unit's chunk states lists an id table whose objects the reservation had not
-    // assigned, or one of a fragment the reservation carries, at any chunk - dna3algo::validate reports an object not active at a
-    // LOD of a unit naming it (InactiveReferenceAtLOD) and a reference to another asset (ReferenceForeignAsset), so a unit of a
-    // window of LODs never waits on a table only finer LODs load, and valid data names no object only another fragment's chunk
-    // its LODs cannot need holds; UnknownObject for an unknown object of any other fragment, one of another asset and one the
-    // rig was never shown included, a refusal naming no object - a module's own lookup, a null id - being taken as `fragment`'s;
-    // ModuleRefused where the module refuses its data, RotationSequenceNotSupported where it needs kernels of a rotation sequence
-    // this build does not support. An id's Ok carries in `data` whether the fragment holds the configured `guiMapping`, which
-    // GUIToRaw's unit alone checks, and the call's Ok the first such `data` that is not zero: a mapping no fragment holds is
-    // `create`'s and `validate`'s refusal, which no verb checks. `amend` hands the unit of every entry of the compilation
-    // answered Ok to `plan`, in the entries' order, and leaves the compilation empty and the plan with no link: a unit the plan
-    // held under the same id is destroyed here, an entry with no unit hands over its id with none, and a refused entry hands over
-    // nothing. It writes nothing of the rig. StaleReservation for a compilation holding no entry of a compile by this rig
-    // answered Ok, StalePlan for a plan holding another rig's units, NullArgument for either null, each leaving the compilation,
-    // the plan and the rig as they were. `link` builds in `plan` the plans over the rig's units, less the retired and those an id
-    // of the plan replaces, and the plan's own behind them, destroying first what a schedule left in it, and writes nothing of
-    // the rig: the plans of the LODs that gain or lose steps by what the plan holds and `retire` dropped since the rig's were
-    // last scheduled, the rig's LODs evaluating a fragment at a LOD such a unit's chunk's set holds, are built, the others taken
-    // as they stand. A unit whose read's place is undecided (`Ports::read`) for a unit type of which the rig lists a unit that is
-    // not published and the plan holds none - none published yet, or every one retired since - is no refusal: it is published and
-    // held back, the finer units of its module of the fragment with it, and the plans are built around it as `create` builds them
-    // over the same units
+    // fragment states, or, under a type naming a module's Singleton unit, 0, which reserves no id table: one at or past the
+    // chunks they name, or past 0 under a Singleton unit's type, is UnknownLOD, and so is one of a chunk whose set holds no LOD
+    // a LOD of the rig evaluates the fragment at, under the pairing this call gives the fragment; a chunk stating no LOD is
+    // reserved like any and compiled by no module; a fragment stating no sets names no chunk, so every `unitId` of it is
+    // UnknownLOD. NotResident where the fragment's descriptor is listed and not loaded, at any unit id, its sets unread, and
+    // where the slot widths of an id table an id's module compiles its unit from (`ModuleMetadata::unitTypes`) wait for a unit
+    // listed and not loaded: under another module's reserve that table alone is left unassigned. Where the fragment's
+    // compiled-metadata unit stands (the Metadata check of CompiledUnits::validate accepts it) a table it lists, its id table
+    // loaded and its widths waiting, is reserved at the length it lists, and its objects are assigned inside that span by the
+    // create, or the first reserve of the fragment, that reads its widths, from their source units or from the published unit at
+    // its id that keeps them (an ML unit restored there), a tail they leave unaddressed; a span they pass, its listed length
+    // damaged, is laid again at the length they take, grown in place where it ends its space, and a unit restored against the old
+    // span compiles from source at its next compile. A slot ceiling is SlotCeilingExceeded. The reservation carries to `compile`
+    // every other fragment of `fragment`'s asset the rig was shown, by `create` or by a `reserve` answered Ok, that may still
+    // bring it objects, as the call that last read it found: its descriptor unread, or an id table it lists at a chunk the rig
+    // holds, stating a LOD, whose objects the rig has not assigned. `compile` creates and fills the unit of the module of each id
+    // of `ids`, writing only into `compilation`: it replaces the units the compilation held with one entry an id, the ids of
+    // Singleton units first and then the others, each in the order of `ids`, so a fragment's first reserve naming its Singleton
+    // ids beside its chunk ids compiles both in one call, each holding what a call of that id alone answers where the
+    // reservation's picture held the call's Singleton units, the module's unit type in the Result of a refusal
+    // (`Compilation::result`), and answers the first refusal in that order, else Ok. One call is one pass: a restore refused
+    // falls to the compile from source of that id in the call. A refused id leaves its entry no unit and changes no other id's. A
+    // repeated id compiles twice and the later entry stands, `amend` destroying the earlier's unit. An empty `ids` checks the
+    // fragment's sets, empties the compilation and answers Ok with no entry, so `amend` answers StaleReservation over it. The
+    // call lists the fragment's units and checks its compiled form once for all its ids and keeps neither past its return, so a
+    // unit landing, leaving or rewritten between two calls over one reservation is the second's to find: a host names an
+    // arrival's ids in one call, one compiling on several threads each thread's part of them. An id the reservation does not
+    // hold, or a reservation not filled by this rig for `fragment`, the object its reserve was handed, is StaleReservation, null
+    // `compilation` NullArgument and a fragment whose sets `create` refuses UnknownLOD, the first id's unit type in `data`, the
+    // compilation untouched. A module the fragment lists no unit type of at that chunk (`ModuleMetadata::unitTypes`), or, for its
+    // Singleton unit, no DNA3 Singleton unit type of (`ModuleMetadata::singletonUnitTypes`), is not asked and the id answers Ok
+    // with no unit. It resolves against the reservation's picture alone: an object unassigned at its reserve is unknown to it
+    // whatever a later reserve assigned, until the unit is reserved again. A unit's ports name objects of the id tables of other
+    // LODs of its fragment as well, which hold slots once any unit of that (fragment, LOD) was reserved: a host reserves one unit
+    // of every (fragment, LOD) whose id tables have loaded ahead of its compiles. NotResident, the unit to be reserved and
+    // compiled again once more has loaded or been reserved, where a unit the module reads is listed and not loaded and where a
+    // port names an unknown object that may still be assigned: one of `fragment` itself, where a chunk whose stated set holds
+    // every LOD the unit's chunk states lists an id table whose objects the reservation had not assigned, or one of a fragment
+    // the reservation carries, at any chunk - dna3algo::validate reports an object not active at a LOD of a unit naming it
+    // (InactiveReferenceAtLOD) and a reference to another asset (ReferenceForeignAsset), so a unit of a window of LODs never
+    // waits on a table only finer LODs load, and valid data names no object only another fragment's chunk its LODs cannot need
+    // holds; UnknownObject for an unknown object of any other fragment, one of another asset and one the rig was never shown
+    // included, a refusal naming no object - a module's own lookup, a null id - being taken as `fragment`'s; ModuleRefused where
+    // the module refuses its data, RotationSequenceNotSupported where it needs kernels of a rotation sequence this build does not
+    // support. An id's Ok carries in `data` whether the fragment holds the configured `guiMapping`, which GUIToRaw's unit alone
+    // checks, and the call's Ok the first such `data` that is not zero: a mapping no fragment holds is `create`'s and
+    // `validate`'s refusal, which no verb checks. `amend` hands the unit of every entry of the compilation answered Ok to `plan`,
+    // in the entries' order, and leaves the compilation empty and the plan with no link: a unit the plan held under the same id
+    // is destroyed here, an entry with no unit hands over its id with none, and a refused entry hands over nothing. It writes
+    // nothing of the rig. StaleReservation for a compilation holding no entry of a compile by this rig answered Ok, StalePlan for
+    // a plan holding another rig's units, NullArgument for either null, each leaving the compilation, the plan and the rig as
+    // they were. `link` builds in `plan` the plans over the rig's units, less the retired and those an id of the plan replaces,
+    // and the plan's own behind them, destroying first what a schedule left in it, and writes nothing of the rig: the plans of
+    // the LODs that gain or lose steps by what the plan holds and `retire` dropped since the rig's were last scheduled, the rig's
+    // LODs evaluating a fragment at a LOD such a unit's chunk's set holds, are built, the others taken as they stand. A unit
+    // whose read's place is undecided (`Ports::read`) for a unit type of which the rig lists a unit that is not published and the
+    // plan holds none - none published yet, or every one retired since - is no refusal: it is published and held back, the finer
+    // units of its module of the fragment with it, and the plans are built around it as `create` builds them over the same units
     // - every link asks about it again, so the one over the amend of a unit of that type places it; the host neither retires it
     // nor compiles it again. The units serving a LOD are checked where its plan is built: a fault among them while one of them
     // waits is the refusal of the link that would give the LOD its plan. A refusal of the plan (PortCycle - a cycle among the
@@ -386,8 +402,8 @@ public:
     // wait for it still. A unit amended under the id into a plan is untouched: the schedule of a link behind the retire publishes
     // it, listing it again, and `EvaluationPlan::remove` gives it up. A unit that is not listed has nothing to drop and the call
     // changes nothing. UnknownFragment for a fragment the rig was never shown, UnknownUnitType for a unit type no module is
-    // registered under, UnknownLOD for a LOD past the fragment's `numLODs` and for a fragment `create` did not pair and no
-    // `reserve` answered Ok for.
+    // registered under, UnknownLOD for a LOD past the fragment's `numLODs`, for a chunk whose set holds no LOD a LOD of the
+    // rig evaluates the fragment at and for a fragment `create` did not pair and no `reserve` answered Ok for.
     // `schedule` publishes the plan's units and swaps its plans in, never a thread, advancing the generation where it
     // swaps (`generation`), and leaves in `plan` no plan and the units the rig no longer keeps, the
     // retired and those an id of the plan replaced, or, where it swaps nothing, the link it was handed; it allocates
@@ -472,7 +488,7 @@ public:
     // they are, so later steps read the previous frame's values, not the neutral; evaluate(instance) honours
     // every dependency. Refused, with nothing evaluated: a null instance (NullArgument), one of another rig or
     // behind the rig's generation (StaleGeneration), a `thread` at or past the instance's `threads`
-    // (UnknownThread), a LOD at or past `lods()` (UnknownLOD), a LOD that has no plan (NotResident, `resident`), a
+    // (UnknownThread), a LOD past `lods().last` (UnknownLOD), a LOD that has no plan (NotResident, `resident`), a
     // step its list does not hold (UnknownStep): a LOD with a plan no published unit reaches has the empty list.
     RL5API_MEMBER Result evaluate(RigInstance* instance, std::uint32_t lod, std::uint32_t step, std::uint32_t thread = 0u) const;
     RL5API_MEMBER Result evaluate(RigInstance* instance,
@@ -492,8 +508,8 @@ public:
     // space's rows twice and never two sets of unit states. Where the instance is this rig's, at its generation
     // and laid out for both counts, the call changes and allocates nothing. Null `instance` is NullArgument.
     RL5API_MEMBER Result reconfigure(RigInstance* instance, Lane numLanes, std::uint32_t numThreads) const;
-    // Null `instance` leaves `numLanes` zero.
-    RL5API_MEMBER void stats(const RigInstance* instance, Stats* stats) const;
+    // Null `stats` is ignored: nothing is written.
+    RL5API_MEMBER void stats(Stats* stats) const;
 
 private:
     friend class Reservation;

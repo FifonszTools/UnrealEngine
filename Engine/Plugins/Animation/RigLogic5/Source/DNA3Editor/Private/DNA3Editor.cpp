@@ -32,7 +32,8 @@ void FDNA3Editor::StartupModule()
 
 void FDNA3Editor::ShutdownModule()
 {
-	if (FModuleManager::Get().IsModuleLoaded("PropertyEditor"))
+	// At exit the object system is purged ahead of module unload: the cached class and struct pointers are freed by then.
+	if (UObjectInitialized() && !IsEngineExitRequested() && FModuleManager::Get().IsModuleLoaded("PropertyEditor"))
 	{
 		FPropertyEditorModule& PropertyModule = FModuleManager::GetModuleChecked<FPropertyEditorModule>("PropertyEditor");
 		PropertyModule.UnregisterCustomClassLayout(UDNA3Asset::StaticClass()->GetFName());

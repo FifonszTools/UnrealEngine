@@ -436,7 +436,7 @@ FRL5RigNames FRL5RigNames::Read(const FDNA3LockedImage& Locked, uint32 NumLODs, 
 		Counts->NumNamesFormed += ThisRead.NumNamesFormed;
 	}
 
-	const TArray<uint32> MemberAssetIds = Locked.GetCompositionAssetIds(Composition);
+	const TArray<uint32> MemberAssetIds = UE::DNA3Module::GetCompositionAssetIds(Locked, Composition);
 	Result.ActiveMeshes.SetNum(static_cast<int32>(NumLODs));
 	for (uint32 LOD = 0; LOD < NumLODs; ++LOD)
 	{
@@ -455,16 +455,15 @@ FRL5RigNames FRL5RigNames::Read(const FDNA3LockedImage& Locked, uint32 NumLODs, 
 	return Result;
 }
 
-TSharedPtr<const TArray<uint8>> FRL5MeshCapture::CookedNamesOf(const USkeletalMesh& Mesh)
+const UDNA3AssetUserData* FRL5MeshCapture::UserDataOf(const USkeletalMesh& Mesh)
 {
-	// The first of the class, as GetAssetUserData finds it, through the array's const face.
 	if (const TArray<UAssetUserData*>* UserData = Mesh.GetAssetUserDataArray())
 	{
 		for (const UAssetUserData* Each : *UserData)
 		{
 			if (const UDNA3AssetUserData* DNA3 = Cast<const UDNA3AssetUserData>(Each))
 			{
-				return DNA3->GetCookedMeshData();
+				return DNA3;
 			}
 		}
 	}
@@ -498,7 +497,10 @@ TSharedRef<const FRL5MeshCapture> FRL5MeshCapture::Read(const USkeletalMesh& Mes
 	}
 	Result->MorphTargets = Mesh.GetMorphTargetNames();
 	Result->MorphTargetIndices = Mesh.GetMorphTargetIndexMap();
-	Result->CookedNames = CookedNamesOf(Mesh);
+	if (const UDNA3AssetUserData* UserData = UserDataOf(Mesh))
+	{
+		Result->CookedNames = UserData->GetCookedMeshData();
+	}
 	Result->NameHash = NameHashOf(Mesh);
 	Result->ReferenceRotationHash = ReferenceRotationHashOf(Mesh);
 	return Result;
@@ -509,9 +511,15 @@ bool FRL5MeshCapture::IsCurrent(const USkeletalMesh& Mesh, ERL5NameCheck NameChe
 	const USkeleton* Skeleton = Mesh.GetSkeleton();
 	return SkeletonGuid == (Skeleton != nullptr ? Skeleton->GetGuid() : FGuid())
 		&& BoneNames.Num() == Mesh.GetRefSkeleton().GetNum()
-		&& MorphTargets.Num() == Mesh.GetNumMorphTargets()
-		&& CookedNames == CookedNamesOf(Mesh)
+		&& MorphTargets.Num() == Mesh.GetMorphTargetNames().Num()
 		&& (NameCheck == ERL5NameCheck::Skip || (NameHash == NameHashOf(Mesh) && ReferenceRotationHash == ReferenceRotationHashOf(Mesh)));
+}
+
+bool FRL5MeshCapture::IsRecordCurrent(const UDNA3AssetUserData* UserData) const
+{
+	// By address, copying no pointer: the record CookedNames holds lives as long as this capture, so no other record is
+	// made at its address while it is compared.
+	return UserData != nullptr ? CookedNames == UserData->GetCookedMeshData() : !CookedNames.IsValid();
 }
 
 // Every slot held is below the rig's slot count of its space. Each LOD's steps are read from Plan, the slots and neutral
@@ -527,7 +535,7 @@ TSharedRef<const FRL5MeshMapping> FRL5MeshMapping::Create(const FRL5RigLogic& Ri
 		Rig.ForTestRecord([](auto& Record) { ++Record.NumMappingsCreatedOnTheGameThread; });
 	}
 	TSharedRef<FRL5MeshMapping> Result = MakeShareable(new FRL5MeshMapping());
-	const uint32 NumLODs = Rig.GetLibraryRig().lods();
+	const uint32 NumLODs = static_cast<uint32>(Rig.GetLibraryRig().lods().length());
 	// Names are read under the rig's number of LODs: fewer is a caller's defect, behind which the mapping maps nothing.
 	if (!ensureMsgf(static_cast<uint32>(Names.ActiveMeshes.Num()) >= NumLODs, TEXT("a RigLogic 5 mesh mapping was handed the names of %d LODs for a rig of %u"), Names.ActiveMeshes.Num(), NumLODs))
 	{
@@ -536,7 +544,7 @@ TSharedRef<const FRL5MeshMapping> FRL5MeshMapping::Create(const FRL5RigLogic& Ri
 	}
 
 	const rl5::RigLogic& LibraryRig = Rig.GetLibraryRig();
-	const rl5::Stats Stats = Rig.GetStats(nullptr);
+	const rl5::Stats Stats = Rig.GetStats();
 	const int32 NumControlSlots = static_cast<int32>(Stats.numControlSlots);
 	const int32 NumTransformSlots = FMath::Min(static_cast<int32>(Stats.numTransformSlots), Rig.GetValues(rl5::AddressSpace::Transform).Num());
 	const int32 NumBlendShapeSlots = static_cast<int32>(Stats.numBlendShapeWeightSlots);
@@ -551,6 +559,7 @@ TSharedRef<const FRL5MeshMapping> FRL5MeshMapping::Create(const FRL5RigLogic& Ri
 		const TConstArrayView<float> Neutral = Rig.GetValues(rl5::AddressSpace::Transform);
 		Summary.Joints = Names.Defined.Joints;
 		TArray<double> Angles;
+		int32 NumUnheldJoints = 0;
 		for (const FRL5MeshNames::FJoint& Each : Names.Joints)
 		{
 			const n2io::PersistentId Id = Each.Id;
@@ -564,27 +573,36 @@ TSharedRef<const FRL5MeshMapping> FRL5MeshMapping::Create(const FRL5RigLogic& Ri
 			}
 			FRL5JointMapping Joint;
 			Joint.Bone = FMeshPoseBoneIndex(Bone);
-			bool bHeld = true;
-			for (int32 Attribute = 0; Attribute < FRL5JointMapping::NumAttributes; ++Attribute)
+			Joint.Base = Binding->slots()[0];
+			// A joint whose span is not the attributes from Base on, or runs past the values, is no joint Compose may read.
+			bool bHeld = static_cast<int32>(Joint.Base) + FRL5JointMapping::NumAttributes <= NumTransformSlots;
+			for (int32 Attribute = 1; Attribute < FRL5JointMapping::NumAttributes; ++Attribute)
 			{
-				Joint.Slots[Attribute] = Binding->slots()[Attribute];
-				bHeld = bHeld && Joint.Slots[Attribute] < NumTransformSlots;
+				bHeld = bHeld && static_cast<int32>(Binding->slots()[Attribute]) == static_cast<int32>(Joint.Base) + Attribute;
 			}
 			if (!bHeld)
 			{
+				++NumUnheldJoints;
 				continue;
 			}
 			Joints.Add(Joint);
 			if (!Each.bRoot && Mesh.BoneParents[Bone] != INDEX_NONE)
 			{
 				// The neutral as Compose and Decompose read it.
-				const rl5::Slot* S = Joint.Slots;
-				const FQuat NeutralRotation = FQuat(Neutral[S[3]], Neutral[S[4]], Neutral[S[5]], Neutral[S[6]]).GetNormalized();
+				const float* const N = Neutral.GetData() + Joint.Base;
+				const FQuat NeutralRotation = FQuat(N[3], N[4], N[5], N[6]).GetNormalized();
 				const FQuat ReferenceRotation = Mesh.ReferenceRotations[Bone].GetNormalized();
 				Angles.Add(FMath::RadiansToDegrees(2.0 * FMath::Acos(FMath::Abs(NeutralRotation | ReferenceRotation))));
 			}
 		}
 		Summary.MappedJoints = Joints.Num();
+		// The library lays a bound joint's attributes out from its first slot; a rig that does not is a defect, said once a
+		// mapping (Create runs on any thread: a log, no ensure).
+		if (NumUnheldJoints != 0)
+		{
+			UE_LOGF(LogRL5, Warning, "mesh mapping: %d joint(s) bound with their attributes not laid out from their first Transform slot on, or past the rig's Transform values, drive no bone",
+				NumUnheldJoints);
+		}
 		Angles.Sort();
 		Result->SkeletonFrame.NumComparedJoints = Angles.Num();
 		Result->SkeletonFrame.ReferenceAngle = Angles.Num() != 0 ? Angles[(Angles.Num() - 1) / 2] : 0.0;
@@ -672,7 +690,7 @@ TSharedRef<const FRL5MeshMapping> FRL5MeshMapping::Create(const FRL5RigLogic& Ri
 			uint32 Owned = 0;
 			for (int32 Attribute = 0; Attribute < FRL5JointMapping::NumAttributes; ++Attribute)
 			{
-				const rl5::Slot Slot = Joint.Slots[Attribute];
+				const int32 Slot = Joint.Base + Attribute;
 				const uint32 Bit = 1u << Attribute;
 				Written |= WrittenTransforms[Slot] ? Bit : 0u;
 				Read |= ReadTransforms[Slot] ? Bit : 0u;

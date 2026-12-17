@@ -1018,7 +1018,10 @@ bool recordControlFormatNames(const rdf::RigDefinitionReader& reader,
     return true;
 }
 
-bool rdfControlToDNA3(const rdf::RigDefinitionReader& reader, dna3::Fragment& fragment, const pma::PolyAllocator<char>& alloc) {
+bool rdfControlToDNA3(const rdf::RigDefinitionReader& reader,
+                      dna3::Fragment& fragment,
+                      Report& report,
+                      const pma::PolyAllocator<char>& alloc) {
     N2IO_IGNORE_USELESS_CAST_PUSH
     const std::uint32_t kGlobalChunk = rdfGlobalChunk(reader);
     const std::uint16_t numGUIs = reader.getGUIControlCount();
@@ -1222,14 +1225,16 @@ bool rdfControlToDNA3(const rdf::RigDefinitionReader& reader, dna3::Fragment& fr
             // order - `rawPid`'s order - not the mixed control list.
             auto stated = impl::makeVec<dna3::GUIToRawMapping>(alloc);
             stated.reserve(numMaps);
+            impl::DroppedIndices swapped;
             for (std::uint16_t index = 0; index < numMaps; ++index) {
                 const auto guiIdx = reader.getGUIToRawInputIndex(index);
                 const auto rawOrdinal = reader.getGUIToRawOutputIndex(index);
                 dna3::GUIToRawMapping row{};
                 row.guiControlId = (guiIdx < guiPid.size()) ? guiPid[guiIdx] : n2io::PersistentId{};
                 row.rawControlId = (rawOrdinal < rawPid.size()) ? rawPid[rawOrdinal] : n2io::PersistentId{};
-                row.fromValue = reader.getGUIToRawFromValue(index);
-                row.toValue = reader.getGUIToRawToValue(index);
+                if (setBand(&row, reader.getGUIToRawFromValue(index), reader.getGUIToRawToValue(index))) {
+                    swapped.add(index);
+                }
                 row.slope = reader.getGUIToRawSlopeValue(index);
                 row.cut = reader.getGUIToRawCutValue(index);
                 stated.push_back(row);
@@ -1267,6 +1272,7 @@ bool rdfControlToDNA3(const rdf::RigDefinitionReader& reader, dna3::Fragment& fr
             if (!cfg.empty()) {
                 recordFormatOrder(fragment, Format::RDF, dna3::objects::GUI, cfg);
             }
+            reportBandsStatedReversed(report, "guiToRawMapping", swapped);
         }
         return true;
     }
@@ -1374,14 +1380,16 @@ bool rdfControlToDNA3(const rdf::RigDefinitionReader& reader, dna3::Fragment& fr
         const auto rawIds = asConst(fragment).rawControls(kGlobalChunk).ids();
         auto stated = impl::makeVec<dna3::GUIToRawMapping>(alloc);
         stated.reserve(numMaps);
+        impl::DroppedIndices swapped;
         for (std::uint16_t i = 0; i < numMaps; ++i) {
             const auto guiIdx = reader.getGUIToRawInputIndex(i);
             const auto rawOrdinal = reader.getGUIToRawOutputIndex(i);
             dna3::GUIToRawMapping row{};
             row.guiControlId = (guiIdx < guiIds.length()) ? guiIds[guiIdx] : n2io::PersistentId{};
             row.rawControlId = (rawOrdinal < rawIds.length()) ? rawIds[rawOrdinal] : n2io::PersistentId{};
-            row.fromValue = reader.getGUIToRawFromValue(i);
-            row.toValue = reader.getGUIToRawToValue(i);
+            if (setBand(&row, reader.getGUIToRawFromValue(i), reader.getGUIToRawToValue(i))) {
+                swapped.add(i);
+            }
             row.slope = reader.getGUIToRawSlopeValue(i);
             row.cut = reader.getGUIToRawCutValue(i);
             stated.push_back(row);
@@ -1396,6 +1404,7 @@ bool rdfControlToDNA3(const rdf::RigDefinitionReader& reader, dna3::Fragment& fr
                                         alloc)) {
             return passRefused("rdfControlToDNA3", "authoring the GUI-to-raw record's entries");
         }
+        reportBandsStatedReversed(report, "guiToRawMapping", swapped);
     }
     N2IO_IGNORE_USELESS_CAST_POP
     return true;
@@ -1490,7 +1499,10 @@ void recordRecordOrder(dna3::Fragment& fragment,
 
 }  // namespace
 
-bool rdfMeshToDNA3(const rdf::RigDefinitionReader& reader, dna3::Fragment& fragment, const pma::PolyAllocator<char>& alloc) {
+bool rdfMeshToDNA3(const rdf::RigDefinitionReader& reader,
+                   dna3::Fragment& fragment,
+                   Report& report,
+                   const pma::PolyAllocator<char>& alloc) {
     N2IO_IGNORE_USELESS_CAST_PUSH
     const std::uint16_t numLODs = reader.getLODCount();
     const std::uint16_t numMeshes = reader.getMeshCount();
@@ -1546,6 +1558,9 @@ bool rdfMeshToDNA3(const rdf::RigDefinitionReader& reader, dna3::Fragment& fragm
     pma::Vector<n2io::PersistentId> rdfMeshPids(numMeshes, n2io::PersistentId{}, alloc);
     pma::Vector<std::int32_t> pairedLod(numMeshes, -1, alloc);
     pma::Vector<std::uint32_t> pairedSlot(numMeshes, 0u, alloc);
+    // RDF states no skin: a paired mesh's influence cap is judged and stored
+    // beside the first importer's.
+    pma::Vector<std::uint32_t> pairedWidestInfluenceSpan(numMeshes, 0u, alloc);
     if (countAcrossLods([&](std::uint32_t L) { return cfrag.meshes(L); }, chunkSpanOf(cfrag)) != 0u) {
         const auto byName =
             gatherNameToPidAcrossLods([&](std::uint32_t L) { return cfrag.meshes(L); }, chunkSpanOf(cfrag), alloc);
@@ -1594,10 +1609,12 @@ bool rdfMeshToDNA3(const rdf::RigDefinitionReader& reader, dna3::Fragment& fragm
                                         reader.getMeshMaximumInfluencePerVertex(g),
                                         reader.getMeshBlendShapeChannelCount(g)};
             const auto meshes = cfrag.meshes(L);
+            pairedWidestInfluenceSpan[g] = widestInfluenceSpanOf(cfrag, it->second);
             if (!pairedMeshAgrees("rdfMeshToDNA3",
                                   slot < meshes.names().length() ? meshes.names()[slot] : n2io::Buffer<const char>{},
                                   storedMeshTopology(cfrag, L, slot),
                                   incoming,
+                                  pairedWidestInfluenceSpan[g],
                                   storedMeshListing(cfrag, L, numLODs, it->second, alloc),
                                   meshSet[g])) {
                 return false;
@@ -1618,6 +1635,7 @@ bool rdfMeshToDNA3(const rdf::RigDefinitionReader& reader, dna3::Fragment& fragm
         }
         // The paired rows take RDF's definition columns (the RDF export reads
         // them); the geometry stays the first importer's.
+        auto influenceCapsRaised = impl::makeString("", 0u, alloc);
         for (std::uint16_t g = 0; g < numMeshes; ++g) {
             if (pairedLod[g] < 0) {
                 continue;
@@ -1642,7 +1660,11 @@ bool rdfMeshToDNA3(const rdf::RigDefinitionReader& reader, dna3::Fragment& fragm
                 vc[slot] = reader.getMeshVertexCount(g);
                 uc[slot] = reader.getMeshUVCount(g);
                 fc[slot] = reader.getMeshFaceCount(g);
-                mi[slot] = reader.getMeshMaximumInfluencePerVertex(g);
+                const std::uint32_t statedCap = reader.getMeshMaximumInfluencePerVertex(g);
+                mi[slot] = storedInfluenceCap(statedCap, pairedWidestInfluenceSpan[g]);
+                if (mi[slot] != statedCap) {
+                    tallyMesh(influenceCapsRaised, g, statedCap, "to", mi[slot]);
+                }
             }
             if (!recordNumRDFMeshBlendShapeChannels(fragment, rdfMeshPids[g], reader.getMeshBlendShapeChannelCount(g))) {
                 std::fprintf(stderr,
@@ -1652,6 +1674,7 @@ bool rdfMeshToDNA3(const rdf::RigDefinitionReader& reader, dna3::Fragment& fragm
                 return false;
             }
         }
+        reportInfluenceCapsRaised(report, "RDF", influenceCapsRaised, alloc);
     }
 
     // (L, slot) -> rdf mesh index for the geometry pass below. Slots start after any
@@ -3299,7 +3322,7 @@ bool rdfPSDNetToDNA3(const rdf::RigDefinitionReader& reader,
                 listed.emplace(outputControl[g], owner);
             }
         }
-        if (!impl::placeRDFListedPSDControls(fragment, listed, numLODs, "rdfPSDNetToDNA3", alloc)) {
+        if (!impl::placeRDFListedPSDControls(fragment, listed, "rdfPSDNetToDNA3", alloc)) {
             return false;
         }
     }
@@ -3322,13 +3345,15 @@ bool rdfPSDNetToDNA3(const rdf::RigDefinitionReader& reader,
         }
     }
 
+    DerivedPSDDefinitions derivedDefinitions{alloc};
+    dna3algo::psdDefinitions(cfrag, &derivedDefinitions, alloc.getMemoryResource());
     for (std::uint16_t g = 0; g < numPSDNets; ++g) {
         if (outputControl[g] == n2io::PersistentId{}) {
             continue;
         }
         const std::uint16_t defIdx = reader.getPSDNetPSDDefinitionIndex(g);
         const auto stored = defIdx < psdDefPid.size() ? psdDefPid[defIdx] : n2io::PersistentId{};
-        const auto derived = dna3algo::psdDefinitionOf(cfrag, outputControl[g]);
+        const auto derived = derivedDefinitions.of(outputControl[g]);
         if (derived == stored) {
             continue;
         }
@@ -3498,9 +3523,9 @@ bool rdfSwingToDNA3(const rdf::RigDefinitionReader& reader,
 // (`rawControls`, the id of each RDF raw control - null for one a merge
 // left unpaired), an output the control driving
 // the first phase of the expression it names; one past the raw controls, or
-// naming a phase with no driving control, is dropped under `report`. RDF's
-// validator bounds an input by the raw control count, where a DNA input
-// indexes the whole runtime buffer.
+// naming a phase with no driving control or one driven by no RBF control,
+// is dropped under `report`. RDF's validator bounds an input by the raw
+// control count, where a DNA input indexes the whole runtime buffer.
 static void rdfRBFPoseFacts(const rdf::RigDefinitionReader& reader,
                             std::uint16_t pose,
                             const PidVec& rawControls,
@@ -3519,15 +3544,25 @@ static void rdfRBFPoseFacts(const rdf::RigDefinitionReader& reader,
     impl::reportUnresolvedMembers(report, "rbfPose", pose, "inputs", droppedInputs, "");
     const auto out = reader.getRBFPoseOutputExpressionIndices(pose);
     impl::DroppedIndices droppedOutputs;
+    impl::DroppedIndices notRBFOutputs;
     for (std::size_t k = 0; k < out.size(); ++k) {
         const auto control = phaseRef.drivingControl(out[k]);
         if (control == n2io::PersistentId{}) {
             droppedOutputs.add(k);
+        } else if (control.objectType() != dna3::objects::RBFControl) {
+            notRBFOutputs.add(k);
         } else {
             facts.outputs.push_back(control);
         }
     }
     impl::reportUnresolvedMembers(report, "rbfPose", pose, "outputs", droppedOutputs, "");
+    impl::reportUnresolvedMembers(report,
+                                  "rbfPose",
+                                  pose,
+                                  "outputs",
+                                  notRBFOutputs,
+                                  "",
+                                  Report::Code::RBFPoseOutputsNameNoRBFControl);
 }
 
 // One Loss entry per RDF raw control a merge left unpaired (null in
@@ -3737,10 +3772,9 @@ bool rdfRBFSolverToDNA3(const rdf::RigDefinitionReader& reader,
     auto rowJointsCol = sv.jointIds();
     auto rowAttributesCol = sv.attributes();
     auto poseLists = sv.rbfPoseIds();
-    auto deltasCol = sv.deltas();
     if (!ids.resize(numRBFSolvers) || !names.resize(numRBFSolvers) || !types.resize(numRBFSolvers) ||
         !dms.resize(numRBFSolvers) || !fts.resize(numRBFSolvers) || !rowJointsCol.resize(numRBFSolvers) ||
-        !rowAttributesCol.resize(numRBFSolvers) || !poseLists.resize(numRBFSolvers) || !deltasCol.resize(numRBFSolvers)) {
+        !rowAttributesCol.resize(numRBFSolvers) || !poseLists.resize(numRBFSolvers)) {
         return passRefused("rdfRBFSolverToDNA3", "assigning the RBF solver ids");
     }
     RBFSolverFacts facts{dna3::RBFSolverType::Invalid,
@@ -3761,21 +3795,23 @@ bool rdfRBFSolverToDNA3(const rdf::RigDefinitionReader& reader,
         types[g] = facts.type;
         dms[g] = facts.distanceMethod;
         fts[g] = facts.functionType;
+        // RDF holds the solver's definition alone: none of the configuration
+        // only an evaluator reads, and no deltas - the anchors are shaped
+        // under Propagation::Off, which materializes no matrix over them.
         {
             auto row = poseLists[g];
-            if (!row.resize(static_cast<n2io::LengthType>(facts.poses.size()))) {
+            if (!row.resize(static_cast<n2io::LengthType>(facts.poses.size()), n2io::Propagation::Off)) {
                 return passRefused("rdfRBFSolverToDNA3", "shaping an RBF solver's poses");
             }
             for (std::size_t k = 0; k < facts.poses.size(); ++k) {
                 row[static_cast<std::uint32_t>(k)] = facts.poses[k];
             }
         }
-        // The [rows x poses] deltas stay zero.
         {
             const auto numRows = static_cast<n2io::LengthType>(facts.rowJoints.size());
             {
                 auto row = rowJointsCol[g];
-                if (!row.resize(numRows)) {
+                if (!row.resize(numRows, n2io::Propagation::Off)) {
                     return passRefused("rdfRBFSolverToDNA3", "shaping an RBF solver's row joints");
                 }
                 for (std::size_t r = 0; r < numRows; ++r)
@@ -3788,14 +3824,6 @@ bool rdfRBFSolverToDNA3(const rdf::RigDefinitionReader& reader,
                 }
                 for (std::size_t r = 0; r < numRows; ++r)
                     row[r] = facts.rowAttributes[r];
-            }
-            {
-                auto row = deltasCol[g];
-                if (!row.resize(numRows * static_cast<n2io::LengthType>(facts.poses.size()))) {
-                    return passRefused("rdfRBFSolverToDNA3", "shaping an RBF solver's deltas");
-                }
-                for (n2io::LengthType i = 0; i < row.length(); ++i)
-                    row[i] = 0.0f;
             }
         }
     }
@@ -5523,7 +5551,7 @@ bool rdfBytesToDNA3Fragment(av::ConstArrayView<char> rdfBytes,
         return restore();
     }
     // RDF is authoritative for control values (gui/raw min/max/flags) + names; same merge behavior.
-    if (!rdfControlToDNA3(*reader, fragment, alloc)) {
+    if (!rdfControlToDNA3(*reader, fragment, report, alloc)) {
         return restore();
     }
     reportDroppedBlendShapeChannelListings(*reader, fragment, report, alloc);
@@ -5531,7 +5559,7 @@ bool rdfBytesToDNA3Fragment(av::ConstArrayView<char> rdfBytes,
     // the declared descriptor numLODs (stamped above) is the only
     // format-level datum the reverse direction needs.
     // Meshes run in both modes, before the mesh-referencing passes.
-    if (!rdfMeshToDNA3(*reader, fragment, alloc)) {
+    if (!rdfMeshToDNA3(*reader, fragment, report, alloc)) {
         return restore();
     }
     // Partitions, then splits.

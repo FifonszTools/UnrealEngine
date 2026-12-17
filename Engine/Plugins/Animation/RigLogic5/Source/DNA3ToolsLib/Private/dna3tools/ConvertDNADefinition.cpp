@@ -507,9 +507,10 @@ bool dnaDefinitionToDNA3(const dna::Reader& reader,
     // paired onto the stored channel of that binding, else the stored map
     // of its name; the rest are DNA's own, authored unbound and bound by
     // name with the stored ones once the enumeration is recorded. A paired
-    // map keeps its placement; where DNA's listing differs, DNA's set goes
-    // to DNA's LOD sets (the DNA exporter applies it), as for
-    // joints. The DNA enumeration recorded here is the DNA export's
+    // map keeps its placement here; where DNA's listing differs, DNA's set
+    // goes to DNA's LOD sets (the DNA exporter applies it), and the driver
+    // pass moves a map DNA's rows read past its placement.
+    // The DNA enumeration recorded here is the DNA export's
     // membership + numbering.
     {
         const std::uint16_t numMaps = reader.getAnimatedMapCount();
@@ -694,16 +695,22 @@ bool dnaDefinitionToDNA3(const dna::Reader& reader,
                 }
                 const std::uint32_t L = placed->second.unit;
                 const auto slot = static_cast<std::uint32_t>(placed->second.slot);
-                const MeshTopology incoming{numVerticesOf(reader, g).numVertices,
-                                            reader.getVertexTextureCoordinateCount(g),
-                                            reader.getFaceCount(g),
-                                            reader.getMaximumInfluencePerVertex(g),
-                                            numBlendShapeChannelsPerMesh[g]};
+                const MeshNumVertices vertices = numVerticesOf(reader, g);
+                const MeshTopology stored = storedMeshTopology(cfrag, L, slot, &unnumberedChannels);
+                const MeshTopology incoming = dnaMeshTopology(MeshTopology{vertices.numVertices,
+                                                                           reader.getVertexTextureCoordinateCount(g),
+                                                                           reader.getFaceCount(g),
+                                                                           reader.getMaximumInfluencePerVertex(g),
+                                                                           numBlendShapeChannelsPerMesh[g]},
+                                                              vertices.source,
+                                                              stored);
                 const auto meshes = cfrag.meshes(L);
                 if (!pairedMeshAgrees("dnaDefinitionToDNA3",
                                       slot < meshes.names().length() ? meshes.names()[slot] : n2io::Buffer<const char>{},
-                                      storedMeshTopology(cfrag, L, slot, &unnumberedChannels),
+                                      stored,
                                       incoming,
+                                      std::max(widestInfluenceSpanOf(reader, g, vertices.numVertices),
+                                               widestInfluenceSpanOf(cfrag, it->second)),
                                       storedMeshListing(cfrag, L, numLODs, it->second, alloc),
                                       listedLods[g])) {
                     return false;
@@ -823,9 +830,10 @@ bool dnaDefinitionToDNA3(const dna::Reader& reader,
     return true;
 }
 
-// DNA-export mesh namespace + per-LOD activation lists over DNA's mesh list,
-// each mesh at its slot: a slot naming no mesh of the LOD axis - a null
-// one - is a mesh of no name active nowhere, as dna3GeometryToDNA numbers it.
+// DNA-export mesh namespace + per-LOD index lists over DNA's mesh list,
+// each mesh at its slot and listed at the LODs the rig lists it at, whichever
+// format recorded them: a slot naming no mesh of the LOD axis - a null one -
+// is a mesh of no name listed nowhere, as dna3GeometryToDNA numbers it.
 ReconstructedNamespace<int> reconstructDNAMeshNamespace(const dna3::Fragment& fragment,
                                                         std::uint16_t numLODs,
                                                         const pma::PolyAllocator<char>& alloc) {
@@ -852,26 +860,19 @@ ReconstructedNamespace<int> reconstructDNAMeshNamespace(const dna3::Fragment& fr
     ReconstructedNamespace<int> out{alloc};
     out.perLodIndices.resize(numLODs);
     out.globalNames.assign(order.size(), impl::makeString("", 0u, alloc));
-    auto rankOrder = impl::makeVec<n2io::PersistentId>(alloc);
-    rankOrder.assign(order.size(), n2io::PersistentId{});
     for (std::size_t k = 0; k < order.size(); ++k) {
         const auto it = infoOf.find(order[k]);
         if (it == infoOf.end()) {
             continue;
         }
-        const std::uint16_t globalIdx = static_cast<std::uint16_t>(k);
         out.globalNames[k] = meshNames[it->second];
-        rankOrder[k] = order[k];
-        visitActiveLODs(fragment,
-                        dna3::units::meshIdTable,
-                        meshChunksHeld[it->second],
-                        numLODs,
-                        [&out, globalIdx](n2io::UnitId L) {
-                            out.perLodIndices[L].push_back(globalIdx);
-                            return true;
-                        });
+        const auto listing = storedMeshListing(fragment, meshChunksHeld[it->second], numLODs, order[k], alloc);
+        for (const n2io::UnitId L : listing) {
+            if (L < numLODs) {
+                out.perLodIndices[L].push_back(static_cast<std::uint16_t>(k));
+            }
+        }
     }
-    applyFormatLODSets(out.perLodIndices, rankOrder, readFormatLODSets(fragment, Format::DNA, alloc));
     return out;
 }
 

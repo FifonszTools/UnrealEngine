@@ -13,6 +13,7 @@
 
 #include <pma/ScopedPtr.h>
 #include <riglogic5/riglogic/CompiledUnits.h>
+#include <riglogic5/riglogic/Filters.h>
 #include <riglogic5/riglogic/RigLogic.h>
 #include <riglogic5/riglogic/Stats.h>
 
@@ -56,20 +57,20 @@ public:
 	static RL5MODULE_API FDNA3CookedImage DumpCompiledUnits(TConstArrayView<uint8> Image, const FRL5Configuration& Configuration, pma::MemoryResource* MemRes);
 #endif
 
-	// The units the rig of Locked under Configuration is made from at the rig's LODs LODs, end exclusive, in
+	// The units the rig of Locked under Configuration is made from at the rig's LODs LODs, both ends included, in
 	// Representation, of those Inner keeps (null: every unit; it outlives the filter): the library's rule alone, each
 	// fragment at the own LODs the rig pairs with LODs, its compiled units where its compiled-metadata unit is Ready and
 	// accepted, or listed and not Ready, under Compiled, and an id table at a chunk whose set holds no LOD whatever LODs
 	// pair. Its tables on Locked's Scratch; it reads the image here alone: the composition's table and the descriptors it
 	// pairs by are inline units, held from the load on, so no fetch leaves it stale.
-	static RL5MODULE_API rl5::RigUnitsFilter MakeUnitsFilter(const FDNA3LockedImage& Locked, const FRL5Configuration& Configuration, rl5::LODRange LODs, rl5::UnitRepresentation Representation, const n2io::ImageFilter* Inner = nullptr);
+	static RL5MODULE_API rl5::RigUnitsFilter MakeUnitsFilter(const FDNA3LockedImage& Locked, const FRL5Configuration& Configuration, dna3::LODRange LODs, rl5::UnitRepresentation Representation, const n2io::ImageFilter* Inner = nullptr);
 
 	// The LOD of Fragment a rig made under Composition evaluates at the rig's LOD: that LOD on the rig's own axis
 	// (under no composition, or as a fragment of the composing asset), else, for a fragment of an asset of
-	// MemberAssetIds (FDNA3LockedImage::GetCompositionAssetIds of Composition), dna3algo::memberLodOf's (the
-	// unit-layout-gated LOD map cell, or its default where the table is not resident), held to the fragment's last LOD.
-	// MAX_uint32 where the fragment declares no LOD count or its descriptor is not resident, and for a fragment of an asset
-	// Composition does not name, which the rig does not hold.
+	// MemberAssetIds (UE::DNA3Module::GetCompositionAssetIds of Composition), dna3algo::memberLodOf's Ok answer, held
+	// to the fragment's last LOD. MAX_uint32 where the fragment declares no LOD count or its descriptor is not resident,
+	// for a fragment of an asset Composition does not name, which the rig does not hold, and where memberLodOf answers
+	// no LOD (InvalidTarget, or Incomplete while the answer is not known yet).
 	static uint32 PairedLODOf(const dna3::DNA& DNA, n2io::PersistentId Composition, TConstArrayView<uint32> MemberAssetIds, const dna3::Fragment& Fragment, uint32 LOD);
 
 	RL5MODULE_API ~FRL5RigLogic();
@@ -81,8 +82,7 @@ public:
 	// The authored value of every slot of a space, the neutral joint transforms for Transform; empty
 	// for a space without authored values.
 	RL5MODULE_API TConstArrayView<float> GetValues(rl5::AddressSpace AddressSpace) const;
-	// A null Instance leaves the number of lanes zero.
-	RL5MODULE_API rl5::Stats GetStats(const FRL5RigInstance* Instance) const;
+	RL5MODULE_API rl5::Stats GetStats() const;
 
 	// Every step of every LOD some lane of the instance is at; StaleGeneration for an instance behind the
 	// rig's generation, which evaluates nothing.

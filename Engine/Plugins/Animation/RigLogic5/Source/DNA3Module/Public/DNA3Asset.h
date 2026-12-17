@@ -241,6 +241,9 @@ public:
 	// None where the asset holds fragments of one DNA3 asset. Stored: a fragment holds every composition of its
 	// table, so the image cannot say which.
 	DNA3MODULE_API n2io::PersistentId GetComposition() const;
+	// Moves at each replace of the image GetImage hands out and at each write of the composition: a reader that kept it
+	// reads both again behind a move. Game thread.
+	DNA3MODULE_API uint32 GetImageGeneration() const;
 	// The image extension's GetCookedConfiguration for the target the asset was cooked for, where its cooked package
 	// carries one; empty for an asset no cook wrote.
 	DNA3MODULE_API const TArray<uint8>& GetCookedConfiguration() const;
@@ -265,8 +268,8 @@ public:
 	DNA3MODULE_API FDNA3AssetSettings SettingsOf(FName Platform) const;
 
 #if WITH_EDITOR
-	// The one way an image enters an asset. False, nothing changed, for a streamed image, one failing the unit layout gate
-	// or Create, or one holding a fragment outside the composition (or of a second asset where none). Records the image
+	// The one way an image enters an asset. False, nothing changed, for an image not IsFullyValidated (a streamed one
+	// among them), one failing Create, or one holding a fragment outside the composition (or of a second asset where none). Records the image
 	// and AssetImportData in the open transaction ahead of their first write. Game thread, no reader on another.
 	DNA3MODULE_API bool Import(const TSharedRef<FDNA3Image>& InImage, n2io::PersistentId InComposition = n2io::PersistentId());
 	// Why a cook's save for Target would fail, asked ahead of the cook: the judgement its PreSave makes, empty where the
@@ -341,6 +344,9 @@ private:
 	// Of no bytes beside a whole image. Replaced, never changed under a reader, but released ahead of the image's hand-out.
 	TSharedRef<FDNA3ImageBulkData> BulkData;
 	TSharedPtr<FDNA3Image> Image;
+	// Written beside Image alone: off the game thread only by an async load's Serialize, of an object no find or object
+	// iteration hands out while it loads.
+	uint32 ImageGeneration = 0;
 	// Read from a cooked package alone, which alone stores it.
 	TArray<uint8> CookedConfiguration;
 	TOptional<uint64> SchemaFingerprint;

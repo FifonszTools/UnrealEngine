@@ -79,8 +79,8 @@ void FDNA3AssetDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBuilder)
 	uint32 NumRigLODs = 0u;
 	if (const TSharedPtr<const FDNA3Image> Image = Asset->GetImage())
 	{
-		const FDNA3LockedImage Locked = Image->TryLock();
-		NumRigLODs = Locked.IsValid() ? UE::DNA3Module::NumRigLODsOf(Locked.GetDNA(), Asset->GetComposition()) : 0u;
+		const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> Locked = Image->TryLock();
+		NumRigLODs = Locked.IsValid() ? UE::DNA3Module::NumRigLODsOf(Locked->GetDNA(), Asset->GetComposition()) : 0u;
 	}
 	if (NumRigLODs == 0u)
 	{
@@ -112,21 +112,21 @@ TArray<FDNA3AssetDetailsRow> FDNA3AssetDetails::MakeRows(const UDNA3Asset& Asset
 		Rows.Add({LOCTEXT("ImageRefused", "Image"), LOCTEXT("ImageRefusedValue", "invalid: the log's error line on the asset's load says why")});
 		return Rows;
 	}
-	const FDNA3LockedImage Locked = Image->TryLock();
+	const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> Locked = Image->TryLock();
 	if (!Locked.IsValid())
 	{
 		Rows.Add({LOCTEXT("ImageLocked", "Image"), LOCTEXT("ImageLockedValue", "being read for its rig: select the asset again to see its content")});
 		return Rows;
 	}
 
-	for (const dna3::Fragment* Fragment : Locked.GetDNA().fragments())
+	for (const dna3::Fragment* Fragment : Locked->GetDNA().fragments())
 	{
 		const FString Name = UE::DNA3Editor::TextOf(Fragment->descriptor().fragmentName());
 		const FText FragmentName = !Name.IsEmpty() ? FText::FromString(Name) : LOCTEXT("UnnamedFragment", "(unnamed)");
 		const UE::DNA3Editor::FUnitCensus Census = UE::DNA3Editor::CountResidentUnits(*Fragment);
 		Rows.Add({FText::Format(LOCTEXT("FragmentRow", "Asset {0}, fragment {1}"), FText::AsNumber(Fragment->assetId(), &FNumberFormattingOptions::DefaultNoGrouping()), FText::AsNumber(Fragment->fragmentId(), &FNumberFormattingOptions::DefaultNoGrouping())),
 			FText::Format(LOCTEXT("FragmentValue", "{0}: {1} units, {2} bytes"), FragmentName, FText::AsNumber(Census.Num), FText::AsNumber(Census.Size))});
-		if (Locked.IsStreamed())
+		if (Locked->IsStreamed())
 		{
 			continue;
 		}
@@ -140,7 +140,7 @@ TArray<FDNA3AssetDetailsRow> FDNA3AssetDetails::MakeRows(const UDNA3Asset& Asset
 		}
 	}
 	// The running platform's MinLOD and MaxLOD, as its game holds them to the rig.
-	const uint32 NumRigLODs = UE::DNA3Module::NumRigLODsOf(Locked.GetDNA(), Asset.GetComposition());
+	const uint32 NumRigLODs = UE::DNA3Module::NumRigLODsOf(Locked->GetDNA(), Asset.GetComposition());
 	if (NumRigLODs == 0u)
 	{
 		return Rows;

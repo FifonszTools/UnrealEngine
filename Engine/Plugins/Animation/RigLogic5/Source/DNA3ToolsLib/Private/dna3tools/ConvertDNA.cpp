@@ -100,6 +100,49 @@ MeshNumVertices numVerticesOf(const dna::GeometryReader& reader, std::uint16_t m
         });
 }
 
+std::uint32_t widestInfluenceSpanOf(const dna::GeometryReader& reader, std::uint16_t mesh, std::uint32_t numVertices) {
+    const std::uint32_t numHeldVertices = std::min(reader.getSkinWeightsCount(mesh), numVertices);
+    std::uint32_t widest = 0u;
+    for (std::uint32_t v = 0; v < numHeldVertices; ++v) {
+        widest = std::max(widest, static_cast<std::uint32_t>(reader.getSkinWeightsValues(mesh, v).size()));
+    }
+    return widest;
+}
+
+std::uint32_t widestInfluenceSpanOf(const dna3::Fragment& fragment, n2io::PersistentId mesh) {
+    std::uint32_t widest = 0u;
+    for (n2io::UnitId u = 0u; u < fragment.unitIdSpan(); ++u) {
+        const auto skins = fragment.meshSkins(u).skins();
+        for (n2io::LengthType i = 0u; i < skins.length(); ++i) {
+            if (!(skins[i].meshId() == mesh)) {
+                continue;
+            }
+            const auto lengths = skins[i].influenceLengths();
+            for (n2io::LengthType v = 0u; v < lengths.length(); ++v) {
+                widest = std::max<std::uint32_t>(widest, lengths[v]);
+            }
+        }
+    }
+    return widest;
+}
+
+void reportInfluenceCapsRaised(Report& report,
+                               const char* format,
+                               const impl::String& raised,
+                               const pma::PolyAllocator<char>& alloc) {
+    if (raised.empty()) {
+        return;
+    }
+    auto note = impl::makeString("", 0u, alloc);
+    note.append("skins: malformed ");
+    note.append(format);
+    note.append(" - a vertex carrying more influences than the maximum per vertex its mesh declares; the maximum "
+                "raised to the widest vertex's, from the stated to the stored: ");
+    note.append(raised);
+    note.append("; every influence kept as stated");
+    addNote(report, Report::Code::MeshSkinInfluencesPastMaximum, note);
+}
+
 dna3::TranslationMeasure translationMeasureToDNA3(dna::TranslationUnit u) {
     switch (u) {
     case dna::TranslationUnit::cm:
@@ -1333,24 +1376,12 @@ bool dnaGeometryToDNA3(const dna::GeometryReader& reader,
         }
     }
     // The mesh lists of the layout, skin and target entries: "mesh M N of T"
-    // each, "mesh M N past T" for N past a bound T.
+    // each, "mesh M N past T" for N past a bound T, "mesh M S to W" for a
+    // cap raised from S to W.
     auto layoutsPast = impl::makeString("", 0u, alloc);
     auto influencesPast = impl::makeString("", 0u, alloc);
-    auto influencesPastMaximum = impl::makeString("", 0u, alloc);
+    auto influenceCapsRaised = impl::makeString("", 0u, alloc);
     auto targetsPast = impl::makeString("", 0u, alloc);
-    const auto tallyMesh =
-        [](impl::String& tally, std::uint16_t mesh, std::size_t past, const char* relation, std::size_t total) {
-            char entry[64];
-            std::snprintf(entry,
-                          sizeof(entry),
-                          "%smesh %u %zu %s %zu",
-                          tally.empty() ? "" : ", ",
-                          static_cast<unsigned>(mesh),
-                          past,
-                          relation,
-                          total);
-            tally.append(entry);
-        };
     for (std::uint32_t L = 0; L < kTotalLods; ++L) {
         const std::uint32_t numSlots = numSlotsPerLOD[L];
         if (numSlots == 0u)
@@ -1530,11 +1561,19 @@ bool dnaGeometryToDNA3(const dna::GeometryReader& reader,
         }
     }
 
+    // An RDF imported ahead of this merge: by its mesh index, the cap it
+    // stored of a mesh DNA pairs and the cap this merge stores there.
+    auto rdfMeshOrder = impl::makeVec<n2io::PersistentId>(alloc);
+    tryReadFormatOrder(cfrag, Format::RDF, dna3::objects::Mesh, rdfMeshOrder);
+    const auto rdfMeshRank = pidToFormatIdx(rdfMeshOrder, alloc);
+    pma::Vector<std::pair<std::uint32_t, std::uint32_t>> rdfInfluenceCaps(rdfMeshOrder.size(), std::make_pair(0u, 0u), alloc);
+
     // The declared counts of every DNA mesh, a paired row's included: the
     // vertex count numVerticesOf's, the others read from the geometry rows
     // just authored, so a count and its payload cannot disagree, and from
-    // DNA's own maximum influences per vertex. A mesh only RDF describes
-    // keeps RDF's counts.
+    // DNA's own maximum influences per vertex, which the skin pass raises
+    // to its widest stored span. A mesh only RDF describes keeps RDF's
+    // counts. The geometry pass writes no blend-shape channel count.
     for (std::uint32_t L = 0; L < kTotalLods; ++L) {
         const std::uint32_t numSlots = numSlotsPerLOD[L];
         if (numSlots == 0u)
@@ -1565,7 +1604,15 @@ bool dnaGeometryToDNA3(const dna::GeometryReader& reader,
             const auto row = rows[slot];
             const auto pools = row.uvs();
             const MeshNumVertices& vertices = numVerticesPerMesh[dnaMeshIdx];
-            numVertices[slot] = vertices.numVertices;
+            const MeshTopology stored{numVertices[slot], numUVs[slot], numFaces[slot], maxInfluences[slot], 0u};
+            const MeshTopology stated =
+                dnaMeshTopology(MeshTopology{vertices.numVertices,
+                                             pools.length() != 0u ? static_cast<std::uint32_t>(pools[0].length()) : 0u,
+                                             static_cast<std::uint32_t>(row.faceLengths().length()),
+                                             reader.getMaximumInfluencePerVertex(dnaMeshIdx),
+                                             0u},
+                                vertices.source,
+                                stored);
             if (vertices.source == NumVerticesSource::TargetIndices || vertices.source == NumVerticesSource::WidestLength) {
                 char note[224];
                 std::snprintf(note,
@@ -1576,9 +1623,14 @@ bool dnaGeometryToDNA3(const dna::GeometryReader& reader,
                               numVerticesSourceText(vertices.source));
                 addNote(report, Report::Code::MeshComponentListsSizedApart, note);
             }
-            numUVs[slot] = pools.length() != 0u ? static_cast<std::uint32_t>(pools[0].length()) : 0u;
-            numFaces[slot] = static_cast<std::uint32_t>(row.faceLengths().length());
-            maxInfluences[slot] = reader.getMaximumInfluencePerVertex(dnaMeshIdx);
+            const auto rdfRank = rdfMeshRank.find(lodSlotToMeshPid[L][slot]);
+            if (rdfRank != rdfMeshRank.end()) {
+                rdfInfluenceCaps[rdfRank->second] = std::make_pair(stored.maxInfluencesPerVertex, stated.maxInfluencesPerVertex);
+            }
+            numVertices[slot] = stated.numVertices;
+            numUVs[slot] = stated.numUVs;
+            numFaces[slot] = stated.numFaces;
+            maxInfluences[slot] = stated.maxInfluencesPerVertex;
         }
     }
 
@@ -1628,14 +1680,22 @@ bool dnaGeometryToDNA3(const dna::GeometryReader& reader,
                 heldOf.emplace(mesh, firstHeld);
             }
         }
-        auto skinProxies = fragment.meshSkins(meshChunks.ownChunkOf(L)).skins();
-        if (!skinProxies.resize(numDNAMeshesPerLOD[L])) {
-            return passRefused("dnaGeometryToDNA3", "shaping a LOD's mesh skins");
-        }
-        std::uint32_t entry = 0;
+        // A skin is optional: a mesh with no skin weights and no held
+        // influence has no entry at all.
+        auto skinnedSlots = impl::makeVec<std::uint32_t>(alloc);
         for (std::uint32_t slot = 0; slot < numSlots; ++slot) {
             if (slotToDNAMesh[slot] < 0)
                 continue;
+            const std::uint16_t dnaMeshIdx = static_cast<std::uint16_t>(slotToDNAMesh[slot]);
+            if (reader.getSkinWeightsCount(dnaMeshIdx) != 0u || heldOf.find(slotToMeshPid[slot]) != heldOf.end())
+                skinnedSlots.push_back(slot);
+        }
+        auto skinProxies = fragment.meshSkins(meshChunks.ownChunkOf(L)).skins();
+        if (!skinProxies.resize(static_cast<n2io::LengthType>(skinnedSlots.size()))) {
+            return passRefused("dnaGeometryToDNA3", "shaping a LOD's mesh skins");
+        }
+        std::uint32_t entry = 0;
+        for (const std::uint32_t slot : skinnedSlots) {
             const std::uint16_t dnaMeshIdx = static_cast<std::uint16_t>(slotToDNAMesh[slot]);
             auto sk = skinProxies[entry++];
             sk.meshId() = slotToMeshPid[slot];
@@ -1652,7 +1712,7 @@ bool dnaGeometryToDNA3(const dna::GeometryReader& reader,
             };
             const std::uint32_t numSkinVertices = reader.getSkinWeightsCount(dnaMeshIdx);
             const MeshNumVertices& vertices = numVerticesPerMesh[dnaMeshIdx];
-            const std::uint32_t numVertices = numSkinVertices != 0u || heldAt != heldOf.end() ? vertices.numVertices : 0u;
+            const std::uint32_t numVertices = vertices.numVertices;
             const std::uint32_t numHeldVertices = std::min(numSkinVertices, numVertices);
             if (numSkinVertices > numVertices) {
                 const std::uint32_t numDroppedVertices = numSkinVertices - numVertices;
@@ -1722,6 +1782,8 @@ bool dnaGeometryToDNA3(const dna::GeometryReader& reader,
             auto* const influenceWeights = weights.data();
             std::uint32_t cursor = 0;
             std::size_t numInfluencesPast = 0u;
+            // The widest span stored, a held influence's place included: the
+            // cap is judged against it.
             std::uint32_t widest = 0u;
             for (std::uint32_t v = 0; v < numVertices; ++v) {
                 const bool stated = v < numHeldVertices;
@@ -1730,12 +1792,12 @@ bool dnaGeometryToDNA3(const dna::GeometryReader& reader,
                 const auto jnts = stated ? reader.getSkinWeightsJointIndices(dnaMeshIdx, v)
                                          : decltype(reader.getSkinWeightsJointIndices(0u, 0u)){};
                 const std::uint32_t n = static_cast<std::uint32_t>(vals.size());
-                widest = std::max(widest, n);
                 // The lengths summed into the judged length are these.
                 assert(n <= totalInfluences - cursor);
                 influenceOffsets[v] = cursor;
                 if (!heldOfVertex(nextHeld, v)) {
                     influenceLengths[v] = n;
+                    widest = std::max(widest, n);
                     if (n != 0u) {
                         std::memcpy(influenceWeights + cursor, vals.data(), n * sizeof(*influenceWeights));
                     }
@@ -1763,16 +1825,34 @@ bool dnaGeometryToDNA3(const dna::GeometryReader& reader,
                     ++cursor;
                 }
                 influenceLengths[v] = cursor - influenceOffsets[v];
+                widest = std::max(widest, cursor - influenceOffsets[v]);
             }
             if (numInfluencesPast != 0u) {
                 tallyMesh(influencesPast, dnaMeshIdx, numInfluencesPast, "of", static_cast<std::size_t>(totalInfluences));
             }
-            const std::uint32_t maximum = reader.getMaximumInfluencePerVertex(dnaMeshIdx);
-            if (widest > maximum) {
-                tallyMesh(influencesPastMaximum, dnaMeshIdx, widest, "past", maximum);
+            const std::uint32_t statedCap = reader.getMaximumInfluencePerVertex(dnaMeshIdx);
+            const std::uint32_t cap = storedInfluenceCap(statedCap, widest);
+            if (cap != statedCap) {
+                fragment.meshes(meshChunks.ownChunkOf(L)).maxInfluencesPerVertex()[slot] = cap;
+                tallyMesh(influenceCapsRaised, dnaMeshIdx, statedCap, "to", cap);
+                const auto rdfRank = rdfMeshRank.find(slotToMeshPid[slot]);
+                if (rdfRank != rdfMeshRank.end()) {
+                    rdfInfluenceCaps[rdfRank->second].second = cap;
+                }
             }
         }
     }
+    auto rdfInfluenceCapsRaised = impl::makeString("", 0u, alloc);
+    for (std::size_t g = 0; g < rdfInfluenceCaps.size(); ++g) {
+        if (rdfInfluenceCaps[g].first < rdfInfluenceCaps[g].second) {
+            tallyMesh(rdfInfluenceCapsRaised,
+                      static_cast<std::uint16_t>(g),
+                      rdfInfluenceCaps[g].first,
+                      "to",
+                      rdfInfluenceCaps[g].second);
+        }
+    }
+    reportInfluenceCapsRaised(report, "RDF", rdfInfluenceCapsRaised, alloc);
 
     for (std::uint32_t L = 0; L < kTotalLods; ++L) {
         const std::uint32_t numSlots = numSlotsPerLOD[L];
@@ -1970,14 +2050,7 @@ bool dnaGeometryToDNA3(const dna::GeometryReader& reader,
         note.append("; each joint index dropped, its weight kept with no joint");
         addNote(report, Report::Code::MeshSkinInfluencesPastJoints, note);
     }
-    if (!influencesPastMaximum.empty()) {
-        auto note = impl::makeString("", 0u, alloc);
-        note.append("skins: malformed DNA - a vertex carrying more influences than the maximum per vertex its mesh "
-                    "declares, the widest vertex's: ");
-        note.append(influencesPastMaximum);
-        note.append("; kept as stated - dna3algo::validate's MeshCountMismatch");
-        addNote(report, Report::Code::MeshSkinInfluencesPastMaximum, note);
-    }
+    reportInfluenceCapsRaised(report, "DNA", influenceCapsRaised, alloc);
     if (!targetsPast.empty()) {
         auto note = impl::makeString("", 0u, alloc);
         note.append("blend shape targets: malformed DNA - targets whose channel index is past the rig's blend shape "
@@ -3156,9 +3229,12 @@ bool dnaBytesToDNA3Fragment(av::ConstArrayView<char> dnaBytes,
             };
             auto seen = impl::makeHashed<impl::Map<RowKey, std::uint16_t, RowKeyHash>>(alloc);
             for (std::uint16_t i = 0; i < rows; ++i) {
+                // The interval as the import stores it.
+                dna3::AnimatedMapMapping band{};
+                setBand(&band, froms[i], tos[i]);
                 const RowKey key{(static_cast<std::uint64_t>(ins[i]) << 16) | outs[i],
-                                 (static_cast<std::uint64_t>(impl::endpointBitsOf(froms[i])) << 32) |
-                                     impl::endpointBitsOf(tos[i])};
+                                 (static_cast<std::uint64_t>(impl::endpointBitsOf(band.fromValue)) << 32) |
+                                     impl::endpointBitsOf(band.toValue)};
                 if (seen.emplace(key, i).second) {
                     continue;
                 }
@@ -3473,15 +3549,16 @@ bool dnaBytesToDNA3Fragment(av::ConstArrayView<char> dnaBytes,
     if (!rbfDriverCoverageGate(*reader, *reader, report, alloc)) {
         return withdraw();
     }
-    if (!mlJointsRotationTypeGate(*reader, alloc)) {
+    const auto mlRoles = legacyMLControlRolesOf(*reader, alloc);
+    if (!mlJointsRotationTypeGate(*reader, mlRoles)) {
         return withdraw();
     }
-    if (!mlScatterQuaternionQuadGate(*reader, alloc)) {
+    if (!mlScattersSharingAComponentGate(*reader, mlRoles, alloc)) {
         return withdraw();
     }
     // Only a merge has joints to resolve the pairings against before the
     // definition pass; a fresh import assigns them all.
-    if (merge && !mlJointsPairingGate(*reader, cfrag, reader->getLODCount(), alloc)) {
+    if (merge && !mlJointsPairingGate(*reader, mlRoles, cfrag, reader->getLODCount(), alloc)) {
         return withdraw();
     }
 
@@ -3526,13 +3603,13 @@ bool dnaBytesToDNA3Fragment(av::ConstArrayView<char> dnaBytes,
         const auto controlOwners = computeControlOwnerLods(*reader, pma::PolyAllocator<char>{memRes});
         const auto deadPoseOutputs = deadSharedPoseOutputsOf(*reader, cfrag, report, alloc);
         const auto rdfListed = impl::rdfListedPSDControls(cfrag, reader->getLODCount(), alloc);
-        if (!dnaControlIdentitiesToDNA3(*reader, controlOwners, deadPoseOutputs, fragment, alloc)) {
+        if (!dnaControlIdentitiesToDNA3(*reader, mlRoles, controlOwners, deadPoseOutputs, fragment, alloc)) {
             return restore();
         }
-        if (!dnaMLBehaviorToDNA3(*reader, reader->getLODCount(), reader->getMeshCount(), fragment, report, alloc)) {
+        if (!dnaMLBehaviorToDNA3(*reader, mlRoles, reader->getLODCount(), reader->getMeshCount(), fragment, report, alloc)) {
             return restore();
         }
-        if (!impl::placeRDFListedPSDControls(fragment, rdfListed, reader->getLODCount(), "importDNABytes", alloc)) {
+        if (!impl::placeRDFListedPSDControls(fragment, rdfListed, "importDNABytes", alloc)) {
             return restore();
         }
         const bool rbfOk = rbfAuthored ? dnaRBFEnrichToDNA3(*reader,

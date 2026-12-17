@@ -168,8 +168,8 @@ TSharedPtr<FDNA3ImageBulkData> FDNA3ImageBulkData::Create(const FDNA3Image& Imag
 
 	// The most LODs a fragment declares, one at least.
 	uint32 NumLODs = 1;
-	const FDNA3LockedImage Locked = Image.TryLock();
-	for (const dna3::Fragment* Fragment : Locked.GetDNA().fragments())
+	const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> Locked = Image.TryLock();
+	for (const dna3::Fragment* Fragment : Locked->GetDNA().fragments())
 	{
 		NumLODs = FMath::Max(NumLODs, static_cast<uint32>(Fragment->descriptor().numLODs()));
 	}
@@ -182,7 +182,7 @@ TSharedPtr<FDNA3ImageBulkData> FDNA3ImageBulkData::Create(const FDNA3Image& Imag
 	TArray<FKeptUnits> KeptUnits;
 	if (Kept == EDNA3CookedContent::Compiled)
 	{
-		for (const dna3::Fragment* Each : Locked.GetDNA().fragments())
+		for (const dna3::Fragment* Each : Locked->GetDNA().fragments())
 		{
 			FKeptUnits& Units = KeptUnits.AddDefaulted_GetRef();
 			Units.AssetId = Each->assetId();
@@ -233,7 +233,7 @@ TSharedPtr<FDNA3ImageBulkData> FDNA3ImageBulkData::Create(const FDNA3Image& Imag
 			{
 				if (Fragment == nullptr || Fragment->assetId() != Entry.assetId || Fragment->fragmentId() != Entry.fragmentId)
 				{
-					Fragment = Locked.GetDNA().find(Entry.assetId, Entry.fragmentId);
+					Fragment = Locked->GetDNA().find(Entry.assetId, Entry.fragmentId);
 				}
 				FCoarsestLOD Coarsest(NumLODs);
 				if (Fragment != nullptr)

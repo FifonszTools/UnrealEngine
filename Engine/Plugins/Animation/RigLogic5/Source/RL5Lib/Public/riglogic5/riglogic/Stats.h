@@ -3,17 +3,11 @@
 
 #pragma once
 
-#include "riglogic5/riglogic/Configuration.h"
-
 #include <cstdint>
 
 namespace rl5 {
 
 struct Stats {
-    InstructionSet instructionSet;
-    FloatingPointType floatingPointType;
-    FloatingPointModel floatingPointModel;
-    std::uint32_t numLODs;
     std::uint32_t numUnits;
     std::uint32_t numSteps;
     // The LODs whose plans the link that made the rig's plans ordered: one that comes to have a plan, whose steps
@@ -25,7 +19,6 @@ struct Stats {
     std::uint32_t numAnimatedMapSlots;
     std::uint32_t numMaskSlots;
     std::uint32_t numIntermediateSlots;
-    std::uint32_t numLanes;
     // Of the units the rig holds now (`numUnits`), by what the compile that made each states
     // (`Compilation::representation`, `Compilation::status`): those restored from their compiled unit, and of them
     // those restored from a listing their module states Adapted (laid again or widened); those compiled from source

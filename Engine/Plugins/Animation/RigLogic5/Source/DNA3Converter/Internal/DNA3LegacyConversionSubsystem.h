@@ -24,7 +24,8 @@ class UDNA3LegacyConversionSubsystem : public UEditorSubsystem
 public:
 	// What ConvertLegacyDNA under the default config would make and refuse: a refused subject is the result's status
 	// (ConversionRefused, ValidationRefused, NotPermitted for a write outside the writable folders), never raised.
-	// Changes nothing. A preflight under another config is ConvertProject's dry run.
+	// Changes nothing. Its validation is the load and structural gates': the semantic one judges the image the
+	// conversion imports, its report ConvertLegacyDNA's. A preflight under another config is ConvertProject's dry run.
 	UFUNCTION(meta = (PythonCallable), Category = "RigLogic 5")
 	DNA3CONVERTER_API FDNA3ScriptResult PreflightLegacyDNA(UObject* LegacyObject);
 

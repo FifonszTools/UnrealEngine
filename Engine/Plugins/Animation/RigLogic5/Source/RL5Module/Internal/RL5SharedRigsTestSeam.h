@@ -62,7 +62,7 @@ struct RL5MODULE_API FRL5SharedRigsTestSeam
 	// The last Advance's sample: the finest mesh LOD in use, INDEX_NONE where none is.
 	static int32 GetFinestLODAlive(const FRL5Residency& Residency);
 	static int32 GetNumComponents(const FRL5Residency& Residency);
-	static int32 GetNumClaimedMeshes(const FRL5Residency& Residency);
+	static TArray<TWeakPtr<const FRL5MeshCapture>> GetClaimedCaptures(const FRL5Residency& Residency);
 	static bool IsRigTaken(const FRL5Residency& Residency);
 	static EDNA3ResidencyPolicy GetPolicy(const FRL5Residency& Residency);
 	static EDNA3EvictionPolicy GetEviction(const FRL5Residency& Residency);
@@ -95,11 +95,11 @@ struct RL5MODULE_API FRL5SharedRigsTestSeam
 	// thread's. Between a task behind a fetch and its take no other locked image is to be had.
 	static const FDNA3LockedImage& GetLockedOfTheEndedTask(FRL5Residency& Residency);
 	// The arrival the residency's ended task hands back, read as its locked image is; null for a task of no arrival.
-	static const FRL5Arrival* GetArrivalOfTheEndedTask(FRL5Residency& Residency);
-	// The bound node's mapping replaced by a copy whose first written joint at its rig LOD has every slot at Slot, its pose
-	// stale: a mapping no rig of Slot or fewer Transform slots lays out, the one state the cached pose's guard refuses.
-	// False for a node holding no such joint.
-	static bool PlaceAWrittenJointAt(FAnimNode_RL5& Node, rl5::Slot Slot);
+	static const FRL5ResidencyUpdate* GetArrivalOfTheEndedTask(FRL5Residency& Residency);
+	// The bound node's mapping replaced by a copy whose joints at the node's rig LOD Rewrite rewrites, its pose stale: the
+	// next evaluation caches its pose from the copy. A Base past the rig's values is the one state the cached pose's guard
+	// refuses. False for a node holding no mapping or none at its rig LOD.
+	static bool RewriteTheBoundJoints(FAnimNode_RL5& Node, TFunctionRef<void(TArray<FRL5JointMapping>& Joints)> Rewrite);
 #if WITH_EDITOR
 	// What Deinitialize and Initialize do to the module's compiling manager; a test that lets go of it takes it again
 	// ahead of its end.

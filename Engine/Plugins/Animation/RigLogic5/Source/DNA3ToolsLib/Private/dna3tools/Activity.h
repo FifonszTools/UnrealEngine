@@ -87,22 +87,23 @@ inline bool unitSpanGate(const char* caller, const char* verb, const dna3::Fragm
     return false;
 }
 
-// The set of each chunk of the Partitioned `table` (dna3algo::lodsOf, asked
-// once a chunk on construction): the one reader of the last LOD a chunk's
-// set holds and of the chunk whose set is one LOD alone. Every chunk is
-// read up to the longest of the stored span (chunkSpanOf), the lodSpans
-// stated below chunkIndexSpanOf and the descriptor's numLODs, the axis
-// lodsOf reads, with one chunk past it. A chunk whose LODs lodsOf refuses,
-// or whose set holds no LOD below the axis, holds none. Over the axis of 0
-// of a fragment stating no LOD it holds chunk 0 alone, the chunk of no
-// LOD: ownChunkOf and ownerChunkOf name it and no LOD reaches it. Every
-// reader and writer of a per-LOD table names its chunk through it, never
-// an LOD as a unit id. It holds no view: a structural edit of the fragment
-// leaves it true until the edit restates the sets.
+// The set of each chunk of a Partitioned table: the one reader of the last
+// LOD a chunk's set holds and of the chunk whose set is one LOD alone. A
+// chunk whose set holds no LOD below the axis holds none. Over the axis of
+// 0 it holds chunk 0 alone, the chunk of no LOD: ownChunkOf and
+// ownerChunkOf name it and no LOD reaches it. Every reader and writer of a
+// per-LOD table names its chunk through it, never an LOD as a unit id. It
+// holds no view: a structural edit of the fragment leaves it true until the
+// edit restates the sets.
 class ChunkLODs {
 public:
     static constexpr n2io::UnitId kNoChunk = 0xFFFFFFFFu;
 
+    // The sets `fragment` states for `table` (dna3algo::lodsOf, asked once a
+    // chunk), every chunk up to the longest of the stored span
+    // (chunkSpanOf), the lodSpans stated below chunkIndexSpanOf and the
+    // descriptor's numLODs, the axis lodsOf reads, with one chunk past it. A
+    // chunk whose LODs lodsOf refuses holds none.
     ChunkLODs(const dna3::Fragment& fragment, n2io::UnitType table, const pma::PolyAllocator<char>& alloc) :
         numLODs_{resolveNumLODs(fragment)},
         sets_{impl::makeVec<ChunkSet>(alloc)},
@@ -140,22 +141,32 @@ public:
                 dna3algo::Status::Ok) {
                 set = ChunkSet{};
             }
-            const bool none = set.ranges == 0u || set.first >= numLODs_;
-            const bool one = !none && set.ranges == 1u && set.first == set.last;
-            const std::uint32_t lod = none ? numLODs_ : set.first;
-            if ((none || one) && own_[lod] == kNoChunk) {
-                own_[lod] = chunk;
-            }
-            const bool prefix = !none && set.ranges == 1u && set.first == 0u;
-            const std::uint32_t greatest = none ? numLODs_ : ownerOf(chunk);
-            if ((none || prefix) && owner_[greatest] == kNoChunk) {
-                owner_[greatest] = chunk;
-            }
-            order_.push_back(chunk);
         }
-        std::sort(order_.begin(), order_.end(), [this](n2io::UnitId a, n2io::UnitId b) {
-            return dna3algo::coarser(lodSetOf(a), a, lodSetOf(b), b);
-        });
+        indexChunks();
+    }
+
+    // The sets of the standard layout of `numLODs` LODs
+    // (dna3algo::standardSpanOf), the one every import writes its entries
+    // at (importTargetGate): what a judgement of a legacy file asks ahead of
+    // the import's first write, before a fragment states them.
+    ChunkLODs(std::uint16_t numLODs, const pma::PolyAllocator<char>& alloc) :
+        numLODs_{numLODs},
+        sets_{impl::makeVec<ChunkSet>(alloc)},
+        own_{impl::makeVec<n2io::UnitId>(alloc)},
+        owner_{impl::makeVec<n2io::UnitId>(alloc)},
+        order_{impl::makeVec<n2io::UnitId>(alloc)} {
+        sets_.resize(std::max(std::uint32_t{2u} * numLODs_, std::uint32_t{numLODs_} + 1u), ChunkSet{});
+        own_.assign(std::uint32_t{numLODs_} + 1u, n2io::UnitId{kNoChunk});
+        owner_.assign(std::uint32_t{numLODs_} + 1u, n2io::UnitId{kNoChunk});
+        for (n2io::UnitId chunk = 0u; chunk < sets_.size(); ++chunk) {
+            const dna3::LODRange span = dna3algo::standardSpanOf(numLODs_, chunk);
+            if (span.first <= span.last) {
+                sets_[chunk].first = span.first;
+                sets_[chunk].last = span.last;
+                sets_[chunk].ranges = 1u;
+            }
+        }
+        indexChunks();
     }
 
     n2io::UnitId length() const {
@@ -166,7 +177,7 @@ public:
     // where the objects no LOD uses are placed - for a set holding none
     // below it.
     std::uint16_t ownerOf(n2io::UnitId chunk) const {
-        if (chunk >= sets_.size() || sets_[chunk].ranges == 0u || sets_[chunk].first >= numLODs_) {
+        if (statesNone(chunk)) {
             return numLODs_;
         }
         return static_cast<std::uint16_t>(std::min<std::uint32_t>(sets_[chunk].last, numLODs_ - 1u));
@@ -189,12 +200,89 @@ public:
         return owner_[lod < numLODs_ ? lod : numLODs_];
     }
 
+    // The chunk of an object active at the LODs `activity` holds (ascending)
+    // and no other: the owner chunk for a set [0, l], the own chunk for a
+    // set of one LOD, else the first chunk whose set is that one range, the
+    // chunk stating no LOD for an empty set. Where no chunk states the set
+    // (a gap, or no such chunk) the smallest standard chunk holding it, the
+    // owner chunk of its last LOD, `*exact` (may be null) then false.
+    n2io::UnitId chunkOf(const pma::Vector<n2io::UnitId>& activity, bool* exact) const {
+        if (activity.empty()) {
+            return chunkOfRange(numLODs_, numLODs_, exact);
+        }
+        const bool range = activity.back() - activity.front() + 1u == activity.size();
+        if (range) {
+            return chunkOfRange(activity.front(), activity.back(), exact);
+        }
+        if (exact != nullptr) {
+            *exact = false;
+        }
+        return ownerChunkOf(activity.back());
+    }
+
+    // The chunk of an object active wherever chunk `a` or `b` states it is:
+    // chunkOf of the union of their sets; the chunk stating no LOD adds none;
+    // `a` itself where `b` is `a`, the one chunk stating exactly that set.
+    n2io::UnitId unionOf(n2io::UnitId a, n2io::UnitId b) const {
+        if (a == b) {
+            return a;
+        }
+        const bool noneA = statesNone(a);
+        const bool noneB = statesNone(b);
+        if (noneA || noneB) {
+            return noneA ? b : a;
+        }
+        const ChunkSet& sa = sets_[a];
+        const ChunkSet& sb = sets_[b];
+        const std::uint32_t lastA = std::min<std::uint32_t>(sa.last, numLODs_ - 1u);
+        const std::uint32_t lastB = std::min<std::uint32_t>(sb.last, numLODs_ - 1u);
+        const std::uint32_t first = std::min(sa.first, sb.first);
+        const std::uint32_t last = std::max(lastA, lastB);
+        const bool joined = std::max(sa.first, sb.first) <= std::min(lastA, lastB) + 1u;
+        return joined ? chunkOfRange(first, last, nullptr) : ownerChunkOf(last);
+    }
+
+    // Whether LOD `lod`, below the axis, lies in the span `chunk`'s set
+    // reaches (every chunk chunkOf and unionOf name states one range). A set
+    // stating none fails the span test unasked: an empty one's first lies past
+    // its last, any other's first at or past the axis.
+    bool holds(n2io::UnitId chunk, std::uint32_t lod) const {
+        return chunk < sets_.size() && lod >= sets_[chunk].first && lod <= sets_[chunk].last && lod < numLODs_;
+    }
+
+    // Whether the spans chunks `a` and `b`'s sets reach share a LOD below the
+    // axis: an entry of each is active at that LOD beside the other's.
+    bool coActive(n2io::UnitId a, n2io::UnitId b) const {
+        if (statesNone(a) || statesNone(b)) {
+            return false;
+        }
+        const std::uint32_t lastA = std::min<std::uint32_t>(sets_[a].last, numLODs_ - 1u);
+        const std::uint32_t lastB = std::min<std::uint32_t>(sets_[b].last, numLODs_ - 1u);
+        return std::max(sets_[a].first, sets_[b].first) <= std::min(lastA, lastB);
+    }
+
+    // Whether `a` orders before `b` in the order visitChunks walks.
+    bool coarser(n2io::UnitId a, n2io::UnitId b) const {
+        return dna3algo::coarser(lodSetOf(a), a, lodSetOf(b), b);
+    }
+
     // True where `chunk` is the chunk ownerChunkOf names for the last LOD of
     // its set: the chunks a format stating at each LOD what is active from
     // LOD 0 down to it (DNA) can state, the chunk stating no LOD with them;
     // a reader of that format names every other chunk unheld.
     bool isOwnerChunk(n2io::UnitId chunk) const {
         return chunk < sets_.size() && ownerChunkOf(ownerOf(chunk)) == chunk;
+    }
+
+    // True where `chunk` is the chunk chunkOf names for the one range it
+    // states, holding a LOD below the axis: every chunk chunkOf and unionOf
+    // name for a set of LODs, the owner chunks among them.
+    bool isChunkOfItsSet(n2io::UnitId chunk) const {
+        if (statesNone(chunk) || sets_[chunk].ranges != 1u) {
+            return false;
+        }
+        const ChunkSet& set = sets_[chunk];
+        return chunkOfRange(set.first, std::min<std::uint32_t>(set.last, numLODs_ - 1u), nullptr) == chunk;
     }
 
     // Hands `visit` every chunk of length(), coarsest first
@@ -235,13 +323,61 @@ private:
         std::uint32_t ranges = 0u;
     };
 
+    // From the sets, each chunk in ascending order: the own and owner chunk
+    // of each LOD and the order visitChunks walks.
+    void indexChunks() {
+        for (n2io::UnitId chunk = 0u; chunk < sets_.size(); ++chunk) {
+            const ChunkSet& set = sets_[chunk];
+            const bool none = set.ranges == 0u || set.first >= numLODs_;
+            const bool one = !none && set.ranges == 1u && set.first == set.last;
+            const std::uint32_t lod = none ? numLODs_ : set.first;
+            if ((none || one) && own_[lod] == kNoChunk) {
+                own_[lod] = chunk;
+            }
+            const bool prefix = !none && set.ranges == 1u && set.first == 0u;
+            const std::uint32_t greatest = none ? numLODs_ : ownerOf(chunk);
+            if ((none || prefix) && owner_[greatest] == kNoChunk) {
+                owner_[greatest] = chunk;
+            }
+            order_.push_back(chunk);
+        }
+        std::sort(order_.begin(), order_.end(), [this](n2io::UnitId a, n2io::UnitId b) {
+            return dna3algo::coarser(lodSetOf(a), a, lodSetOf(b), b);
+        });
+    }
+
+    // A chunk past length() or whose set holds no LOD below the axis.
+    bool statesNone(n2io::UnitId chunk) const {
+        return chunk >= sets_.size() || sets_[chunk].ranges == 0u || sets_[chunk].first >= numLODs_;
+    }
+
+    // chunkOf of the one range [`first`, `last`]; `first` at the axis: the
+    // chunk stating no LOD.
+    n2io::UnitId chunkOfRange(std::uint32_t first, std::uint32_t last, bool* exact) const {
+        n2io::UnitId chunk = kNoChunk;
+        if (first >= numLODs_ || first == 0u) {
+            chunk = ownerChunkOf(first >= numLODs_ ? numLODs_ : last);
+        } else if (first == last) {
+            chunk = ownChunkOf(first);
+        }
+        for (n2io::UnitId c = 0u; chunk == kNoChunk && c < sets_.size(); ++c) {
+            if (sets_[c].ranges == 1u && sets_[c].first == first && sets_[c].last == last) {
+                chunk = c;
+            }
+        }
+        if (exact != nullptr) {
+            *exact = chunk != kNoChunk;
+        }
+        return chunk != kNoChunk ? chunk : ownerChunkOf(last);
+    }
+
     // The span `chunk`'s set reaches, the one fact coarser orders by; a set
     // holding no LOD below the axis states none.
     dna3::LODSet lodSetOf(n2io::UnitId chunk) const {
-        const ChunkSet& set = sets_[chunk];
-        if (set.ranges == 0u || set.first >= numLODs_) {
+        if (statesNone(chunk)) {
             return dna3::LODSet{dna3::kNoLOD, {}};
         }
+        const ChunkSet& set = sets_[chunk];
         return dna3::LODSet{dna3::LODRange{set.first, std::min<std::uint32_t>(set.last, numLODs_ - 1u)}, {}};
     }
 

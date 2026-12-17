@@ -15,6 +15,7 @@
 #include <dna3/Filters.h>
 #include <n2io/Filter.h>
 #include <riglogic5/riglogic/CompiledUnits.h>
+#include <riglogic5/riglogic/Filters.h>
 
 namespace UE::RL5Module::Private
 {
@@ -50,9 +51,9 @@ public:
 	// The RigLogic 5 revision, the form of the configuration a cooked package carries, the representation policy and the
 	// Configuration a cook for Target dumps by. Game thread.
 	RL5MODULE_API virtual FString GetCookKey(const ITargetPlatform* Target) const override;
-	// FRL5Configuration::OfPlatform for Target, under either representation policy: what a cooked game's rig runs.
+	// FRL5Configuration's platform configuration for Target, under either representation policy: what a cooked game's rig runs.
 	RL5MODULE_API virtual TArray<uint8> GetCookedConfiguration(const ITargetPlatform* Target) const override;
-	// What CookImage states for Target, the editor's running platform where Target is null: OfPlatform with the set
+	// What CookImage states for Target, the editor's running platform where Target is null: the platform configuration with the set
 	// URL5Settings::GetCookedInstructionSet names, never Any, and the floating point model, which no compiled unit's bytes
 	// depend on, at its default: neither the model nor the instruction set a game runs is in GetCookKey.
 	static RL5MODULE_API FRL5Configuration GetDumpConfiguration(n2io::PersistentId Composition, const ITargetPlatform* Target);
@@ -80,7 +81,7 @@ public:
 	// names), the text GetMeshDataCookKey begins with: the cache key and the dependency name the same facts. Args unread.
 	static RL5MODULE_API void HashMeshDataCookDependency(FCbFieldViewIterator Args, UE::Cook::FCookDependencyContext& Context);
 	// The cook dependency function: the RigLogic 5 revision the compiled units are dumped by, the form of the configuration
-	// the package carries, and HashCookResolution of what GetDumpConfiguration and FRL5Configuration::OfPlatform resolve for
+	// the package carries, and HashCookResolution of what GetDumpConfiguration and FRL5Configuration's platform configuration resolve for
 	// the target whose ITargetPlatform::PlatformName is Args' one string. An incremental cook runs it again over the
 	// recorded Args, so a change of the resolution with the settings unchanged cooks the package again; a target the editor
 	// does not hold is an error, which cooks it again. Game thread or a parallel game thread.

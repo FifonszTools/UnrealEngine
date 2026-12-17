@@ -28,7 +28,7 @@ namespace UE::DNA3Editor::Private
 	// LogDNA3Editor, and the AssetTools message log, behind a token of Asset where one is named.
 	DNA3EDITOR_API void LogImportLine(FFeedbackContext* Warn, ELogVerbosity::Type Verbosity, const FString& Line, const UObject* Asset = nullptr);
 	DNA3EDITOR_API void Refuse(FDNA3ImportSource& Source, double ReadStart, const FString& Line, FFeedbackContext* Warn);
-	// FDNA3Image::Import of the bytes a source was read or converted to.
+	// FDNA3Image::Import of the bytes a source was read or converted to, under the load and structural gates alone.
 	DNA3EDITOR_API void ImportAsRead(FDNA3ImportSource& Source, TArray<uint8>&& ImageBytes, double ReadStart, FFeedbackContext* Warn);
 
 	// Every Error and Warning line an entry says through its feedback context, passed on to GWarn as said.

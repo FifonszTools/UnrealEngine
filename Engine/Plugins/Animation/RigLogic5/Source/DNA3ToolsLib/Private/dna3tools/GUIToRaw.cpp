@@ -49,9 +49,18 @@ void appendEntriesOf(const dna3::Fragment& fragment, std::uint32_t unit, n2io::P
     }
 }
 
+// Entry `i`'s band as the evaluators read it.
+dna3::GUIToRawMapping bandAt(const LegacyGUIToRawList& list, std::size_t i) {
+    dna3::GUIToRawMapping band{};
+    setBand(&band, list.froms[i], list.tos[i]);
+    return band;
+}
+
 bool sameAt(const LegacyGUIToRawList& a, std::size_t i, const LegacyGUIToRawList& b, std::size_t j) {
-    return a.inputs[i] == b.inputs[j] && a.outputs[i] == b.outputs[j] && sameBits(a.froms[i], b.froms[j]) &&
-           sameBits(a.tos[i], b.tos[j]) && sameBits(a.slopes[i], b.slopes[j]) && sameBits(a.cuts[i], b.cuts[j]);
+    const dna3::GUIToRawMapping bandA = bandAt(a, i);
+    const dna3::GUIToRawMapping bandB = bandAt(b, j);
+    return a.inputs[i] == b.inputs[j] && a.outputs[i] == b.outputs[j] && sameBits(bandA.fromValue, bandB.fromValue) &&
+           sameBits(bandA.toValue, bandB.toValue) && sameBits(a.slopes[i], b.slopes[j]) && sameBits(a.cuts[i], b.cuts[j]);
 }
 
 }  // namespace
@@ -272,6 +281,13 @@ pma::Vector<std::uint16_t> componentsOf(const LegacyGUIToRawList& list, const pm
     N2IO_IGNORE_USELESS_CAST_POP
 }
 
+// The positions of `list`, each component's together in list order: the
+// order two lists that compare Same or Reordered match their entries by.
+pma::Vector<std::uint32_t> componentOrderOf(const LegacyGUIToRawList& list, const pma::PolyAllocator<char>& alloc) {
+    const auto components = componentsOf(list, alloc);
+    return orderByKey(list.size(), [&components](std::uint32_t i) { return components[i]; }, alloc);
+}
+
 // Whether position `i` continues the run of the position before it.
 bool continuesRun(const LegacyGUIToRawList& list, std::size_t i) {
     return i != 0u && list.inputs[i] == list.inputs[i - 1u] && list.outputs[i] == list.outputs[i - 1u];
@@ -281,9 +297,7 @@ bool continuesRun(const LegacyGUIToRawList& list, std::size_t i) {
 
 LegacyGUIToRawList groupedByComponent(const LegacyGUIToRawList& list, const pma::PolyAllocator<char>& alloc) {
     LegacyGUIToRawList grouped{alloc};
-    const auto components = componentsOf(list, alloc);
-    const auto order = orderByKey(list.size(), [&components](std::uint32_t i) { return components[i]; }, alloc);
-    for (const std::uint32_t i : order) {
+    for (const std::uint32_t i : componentOrderOf(list, alloc)) {
         grouped.add(list.inputs[i], list.outputs[i], list.froms[i], list.tos[i], list.slopes[i], list.cuts[i]);
     }
     return grouped;
@@ -302,10 +316,8 @@ GUIToRawListVerdict compareLegacyGUIToRawLists(const LegacyGUIToRawList& a,
     if (inPlace) {
         return GUIToRawListVerdict::Same;
     }
-    const auto componentsA = componentsOf(a, alloc);
-    const auto componentsB = componentsOf(b, alloc);
-    const auto orderA = orderByKey(a.size(), [&componentsA](std::uint32_t i) { return componentsA[i]; }, alloc);
-    const auto orderB = orderByKey(b.size(), [&componentsB](std::uint32_t i) { return componentsB[i]; }, alloc);
+    const auto orderA = componentOrderOf(a, alloc);
+    const auto orderB = componentOrderOf(b, alloc);
     bool regrouped = false;
     for (std::size_t i = 0; i < a.size(); ++i) {
         if (!sameAt(a, orderA[i], b, orderB[i])) {
@@ -314,6 +326,21 @@ GUIToRawListVerdict compareLegacyGUIToRawLists(const LegacyGUIToRawList& a,
         regrouped = regrouped || continuesRun(a, orderA[i]) != continuesRun(b, orderB[i]);
     }
     return regrouped ? GUIToRawListVerdict::Regrouped : GUIToRawListVerdict::Reordered;
+}
+
+std::size_t numBandsReversedApart(const LegacyGUIToRawList& a,
+                                  const LegacyGUIToRawList& b,
+                                  const pma::PolyAllocator<char>& alloc) {
+    const auto orderA = componentOrderOf(a, alloc);
+    const auto orderB = componentOrderOf(b, alloc);
+    std::size_t numReversed = 0;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        dna3::GUIToRawMapping band{};
+        const bool reversedInA = setBand(&band, a.froms[orderA[i]], a.tos[orderA[i]]);
+        const bool reversedInB = setBand(&band, b.froms[orderB[i]], b.tos[orderB[i]]);
+        numReversed += (reversedInA && !reversedInB) ? 1u : 0u;
+    }
+    return numReversed;
 }
 
 bool guiToRawRunsDiffer(const LegacyGUIToRawList& a, const LegacyGUIToRawList& b, const pma::PolyAllocator<char>& alloc) {

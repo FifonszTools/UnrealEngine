@@ -336,22 +336,6 @@ bool sideContradicts(dna3::SymmetrySide part, dna3::SymmetrySide joint) {
     return false;
 }
 
-// The identity a fragment stamps its ids with.
-struct FragmentStamp {
-    n2io::DatabaseId databaseId;
-    n2io::AssetId assetId;
-    n2io::FragmentId fragmentId;
-};
-
-FragmentStamp stampOf(const dna3::Fragment& f) {
-    return FragmentStamp{f.databaseId(), f.assetId(), f.fragmentId()};
-}
-
-// `id` is stamped by another fragment of the asset `home` stamps.
-bool ofAnotherFragment(const FragmentStamp& home, PersistentId id) {
-    return !foreignAsset(id, home.databaseId, home.assetId) && id.fragmentId() != home.fragmentId;
-}
-
 void checkPartEntryFragment(Reporter& reporter,
                             const FragmentStamp& home,
                             const char* unit,

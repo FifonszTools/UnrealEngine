@@ -10,6 +10,7 @@
 
 #include <dna3tools/Defs.h>
 #include <dna3tools/Report.h>
+#include <dna3tools/ValidationVerdict.h>
 
 #include <dna3/DNA.h>
 #include <dna3/types/Aliases.h>
@@ -31,7 +32,8 @@ namespace dna3tools {
 // where it refuses. It allocates through the supplied MemoryResource. A null
 // `report` means the caller does not want the entries: the call runs as it
 // would with one, and no entry is kept or printed anywhere. A refused call
-// keeps no entry: what it had recorded before refusing is withdrawn.
+// keeps no entry: what it had recorded before refusing is withdrawn, but
+// for the entries of the validation gate an export refuses by.
 // Every import and export over a caller's fragment, and a DNA3-to-legacy
 // transcoder over the fragment it loads, refuses, ahead of its reads of
 // that fragment's units, one whose conversion units (FormatExtension's) the
@@ -241,7 +243,8 @@ DNA3TOOLS_API bool importRAFBytes(av::ConstArrayView<char> rafBytes,
                                   const ImportConfig* config = nullptr,
                                   pma::MemoryResource* memRes = nullptr);
 
-// Serialize a DNA3 fragment to a legacy DNA stream. Every datum the legacy
+// Serialize a DNA3 fragment to a legacy DNA stream, a fragment the
+// validation gate refuses written nothing of. Every datum the legacy
 // format cannot hold and the export therefore drops or re-encodes is
 // APPENDED to `report` as a Report::Type::Loss entry - the unit types and
 // columns it writes nothing of under the one Report::Code::UnitsUnheld
@@ -290,8 +293,8 @@ DNA3TOOLS_API bool exportDNAStream(const dna3::Fragment& fragment,
                                    const ExportConfig* config = nullptr,
                                    pma::MemoryResource* memRes = nullptr);
 
-// Serialize a DNA3 fragment to a legacy RDF stream; `report` and the RBF
-// poses and solvers as for exportDNAStream. Of a fragment holding no unit of
+// Serialize a DNA3 fragment to a legacy RDF stream; the validation gate's
+// refusal, `report` and the RBF poses and solvers as for exportDNAStream. Of a fragment holding no unit of
 // a LOD-partitioned type below unit id k the stream states the objects held
 // over the fragment's whole LOD axis, the LODs below k included. A joint is
 // stated at its slot of RDF's joint order, the index every list of the
@@ -315,7 +318,8 @@ DNA3TOOLS_API bool exportRDFStream(const dna3::Fragment& fragment,
 
 // Serialize the MixRegionSet of a fragment that `config` picks to a legacy
 // RAF stream (inverse of importRAFBytes); one set per call, a `setIndex`
-// past the fragment's sets refused. The joint and mesh tables span the
+// past the fragment's sets refused, as is a fragment the validation gate
+// refuses. The joint and mesh tables span the
 // fragment's joints and meshes, one no region of the set affiliates being
 // an empty entry. A mesh's vertex table spans the vertex count its entry
 // declares where the positions list the fragment holds for the mesh, or its
@@ -326,8 +330,7 @@ DNA3TOOLS_API bool exportRDFStream(const dna3::Fragment& fragment,
 // a fragment of more joints or meshes, or a joint or vertex of more region
 // affiliations, than RAF's 16-bit count names is refused, as is a fragment holding a unit at unit id 65536 or past it. Each
 // vertex a table holds, affiliated or not, costs 8 bytes of the stream and
-// about 100 bytes of the export's working memory. Of a fragment at or below
-// dna3::FileVersion::latest it appends to `report` the one
+// about 100 bytes of the export's working memory. It appends to `report` the one
 // Report::Code::UnitsUnheld entry of every export, the set's name, the count
 // of every mesh whose table is of another length, the regions past unit 0
 // and the masks no region of unit 0 naming a held set lists among what it
@@ -348,21 +351,18 @@ DNA3TOOLS_API bool exportRAFStream(const dna3::Fragment& fragment,
 
 // Each authors a throwaway fragment internally, so the caller never touches
 // dna3::Fragment. A legacy-to-DNA3 transcoder is an empty fragment, the
-// fragment importer under `report` and `config` and the save into `output`;
-// a DNA3-to-legacy one is the load, Fragment::validate at
-// ValidationTier::Structural - refused where the image fails it - and the
-// fragment export under `report` and `config`. It reads `dna3Bytes` where
-// they lie, or a copy where they sit at an address no image header is
+// fragment importer under `report` and `config`, the save into `output` and
+// the validation gate over what was saved under a non-null `report`, written
+// whatever the verdict; a DNA3-to-legacy one is the load, Fragment::validate
+// at ValidationTier::Structural - refused where the image fails it - and the
+// fragment export under `report` and `config`, the validation gate judging the
+// fragment with the conversion extension attached. It reads `dna3Bytes`
+// where they lie, or a copy where they sit at an address no image header is
 // aligned at, and writes none of them; the load in place runs no
 // ordinal-counter gate, so an image whose counter is behind its ids is
-// read - an export assigns no id. Bytes stating a file version above
-// dna3::FileVersion::latest are read as stored, the version stated on
-// stderr under the transcoder's name behind the structural gate: a unit
-// this build does not declare - a type it does not know, or one at a unit
-// version it does not - is left unread, its table absent to the export,
-// under one Report::Code::UnitUndeclared entry per unit type and version,
-// ahead of the export's entries; every export of a fragment a caller
-// loaded from such bytes records the same entries. No RAF-to-DNA3 transcoder
+// read - an export assigns no id. Every export refuses a fragment stating a
+// file version above dna3::FileVersion::latest, the version stated on
+// stderr under the export's name, nothing recorded. No RAF-to-DNA3 transcoder
 // exists: RAF is an overlay, not a whole rig - import it onto an existing
 // fragment with importRAFBytes instead.
 

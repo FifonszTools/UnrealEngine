@@ -9,6 +9,8 @@
 #include "dna3algo/PhaseChains.h"
 #include "dna3algo/PhaseIndex.h"
 
+#include <arrayview/ArrayView.h>
+
 #include <dna3/Fragment.h>
 #include <dna3/Types.h>
 #include <dna3/views/AnimatedMapMappings.h>
@@ -298,7 +300,10 @@ void collectTriplets(const Context& ctx, std::size_t fx, ExpressionIndex* index)
         }
         return true;
     };
-    N2IO_UNUSED(impl::forEachStatedTriplet(roles, add));
+    N2IO_UNUSED(impl::forEachStatedTriplet(roles, [index, &add](const impl::Triplet& triplet) {
+        index->holdsDefinition = true;
+        return add(triplet);
+    }));
     index->tripletsByPosition.push_back(impl::makeVec<impl::Triplet>(ctx.alloc));
     const pma::Vector<LengthType>& multiPhaseLists = ctx.multiPhaseLists(fx);
     if (multiPhaseLists.empty()) {
@@ -342,6 +347,7 @@ ExpressionIndex collectExpressionIndex(const Context& ctx) {
     ExpressionIndex index{impl::makeHashed<PidSet>(ctx.alloc),
                           impl::makeHashed<PidSet>(ctx.alloc),
                           impl::makeHashed<PidToCorrective>(ctx.alloc),
+                          false,
                           impl::makeHashed<PidSet>(ctx.alloc),
                           impl::makeVec<std::uint64_t>(ctx.alloc),
                           impl::makeVec<pma::Vector<impl::Triplet>>(ctx.alloc)};
@@ -624,9 +630,11 @@ const PSDRole kComplexRole{"complexExpressionPhaseIds", dna3::ExpressionType::Co
 const PSDRole kTargetRole{"targetExpressionPhaseIds", dna3::ExpressionType::Authored, false};
 const PSDRole kCorrectiveRole{"correctiveExpressionPhaseIds", dna3::ExpressionType::Computed, true};
 
-// The stated triplets' phases carry what their role requires, by admitted
-// definition slot.
-void checkStatedPSDRoles(const Context& ctx, Reporter& reporter, const impl::DefinitionRoles& roles) {
+// The stated triplets' phases carry what their role requires, and a stated
+// corrective is held by its definition's triplet alone, by admitted
+// definition slot of frame `fx`.
+void checkStatedPSDRoles(const Context& ctx, Reporter& reporter, const impl::DefinitionRoles& roles, std::size_t fx) {
+    const PidToCorrective& correctiveToDefinition = ctx.expressionIndex().correctiveToDefinition;
     const auto& ids = roles.ids;
     forEachAdmittedSlot(ctx, reporter, ids, ids.length(), [&](LengthType i) {
         const PSDRole* const stated[impl::kNumDefinitionRoles] = {&kComplexRole, &kTargetRole, &kCorrectiveRole};
@@ -637,6 +645,17 @@ void checkStatedPSDRoles(const Context& ctx, Reporter& reporter, const impl::Def
             if (i < column.length() && !fitsPSDRole(ctx, required, column[i])) {
                 reporter.report(required.issue(ids[i], i, column[i]));
             }
+        }
+        const PersistentId corrective = impl::DefinitionRoles::cell(roles.correctives, i);
+        const auto held = isNull(ids[i]) ? correctiveToDefinition.end() : correctiveToDefinition.find(corrective);
+        if (held != correctiveToDefinition.end() &&
+            (held->second.definition.frame != fx || held->second.definition.ordinal != i)) {
+            Issue issue = makeIssue(IssueCode::PSDCorrectiveDuplicate, 0u, kCorrectiveRole.field);
+            issue.object = ids[i];
+            issue.reference = corrective;
+            issue.index = i;
+            issue.subIndex = held->second.definition.ordinal;
+            reporter.report(issue);
         }
     });
 }
@@ -677,7 +696,7 @@ void checkPSDDefinitionsFrame(const Context& ctx, Reporter& reporter, const Fram
     if (!unitAdmitted(ctx, frame, dna3::units::psdDefinitionIdTable, 0u)) {
         return;
     }
-    checkStatedPSDRoles(ctx, reporter, impl::DefinitionRoles{frame.fragment->psdDefinitions()});
+    checkStatedPSDRoles(ctx, reporter, impl::DefinitionRoles{frame.fragment->psdDefinitions()}, frameIndexOf(ctx, frame));
     checkPSDRolesByPositionFrame(ctx, reporter, frame);
 }
 
@@ -726,7 +745,7 @@ void checkPSDControlsFrame(const Context& ctx,
                            const PidToCorrective& correctiveToDefinition,
                            const PidToPid& drivenByControl,
                            PidToPid& chainEnds) {
-    if (!holdsWholeAsset(ctx)) {
+    if (!holdsWholeAsset(ctx) || !ctx.expressionIndex().holdsDefinition) {
         return;
     }
     const dna3::Fragment& f = *frame.fragment;
@@ -765,14 +784,8 @@ void checkPSDControlsFrame(const Context& ctx,
             if (definition == correctiveToDefinition.end()) {
                 continue;
             }
-            // Inputs are CONTROL ids, validated through the expression each
-            // drives. At least one must reach the derived definition's
-            // complex-pose member set - directly, at the end of the Split chain
-            // it drives, or through a corrective that chain ends in whose own
-            // complex pose the derived pose contains. Controls driving no expression
-            // abstain (rigs may author no expressions at all). The set is
-            // widened through its member correctives only when the pose's
-            // own members vouch for no input.
+            // The set is widened through its member correctives only when the
+            // pose's own members vouch for no input.
             auto members = complexPoseMembers(ctx, definition->second);
             const auto inputs = impl::rowOf(inputLists, i);
             const auto numInputs = inputs.length();
@@ -791,28 +804,18 @@ void checkPSDControlsFrame(const Context& ctx,
                             found = true;
                             break;
                         }
-                        const auto* inputSlot = findPhase(ctx, drivenPhase);
-                        if (inputSlot == nullptr || functionTypeAt(ctx, *inputSlot) != dna3::ExpressionFunctionType::Split) {
-                            continue;
-                        }
-                        const auto splitInputs = inputsAt(ctx, *inputSlot);
-                        if (splitInputs.length() == 0u) {
-                            continue;
-                        }
                         // A chain that resolves nowhere reaches nothing, a null member included.
-                        const auto reached = splitChainEnd(ctx, chainEnds, splitInputs[0]);
+                        const auto reached = splitChainEnd(ctx, chainEnds, drivenPhase);
                         if (isNull(reached)) {
                             continue;
                         }
-                        if (members.count(reached) != 0u) {
+                        if (reached != drivenPhase && members.count(reached) != 0u) {
                             found = true;
                             break;
                         }
-                        if (!ownerIsCorrective(ctx, phaseOwners, correctiveToDefinition, chainEnds, reached)) {
-                            continue;
-                        }
                         const auto sourceDefinition = correctiveToDefinition.find(reached);
-                        if (sourceDefinition == correctiveToDefinition.end()) {
+                        if (sourceDefinition == correctiveToDefinition.end() ||
+                            !ownerIsCorrective(ctx, phaseOwners, correctiveToDefinition, chainEnds, reached)) {
                             continue;
                         }
                         const auto sourceMembers = complexPoseMembers(ctx, sourceDefinition->second);
@@ -847,11 +850,190 @@ void checkPSDControlsFrame(const Context& ctx,
     }
 }
 
+N2IO_IGNORE_USELESS_CAST_PUSH
+
+// The phase columns the nesting reads, each frame's read once: the walk
+// asks of every input of every complex phase whether it stands for a
+// corrective.
+class NestingReader {
+public:
+    NestingReader(const Context& ctx, PidToPid& chainEnds) :
+        ctx_{ctx},
+        chainEnds_{chainEnds},
+        correctiveToDefinition_{ctx.expressionIndex().correctiveToDefinition},
+        functionTypes_{impl::makeVec<av::ConstArrayView<dna3::ExpressionFunctionType>>(ctx.alloc)},
+        inputs_{impl::makeVec<impl::IdListColumn>(ctx.alloc)} {
+        for (const Frame& frame : ctx.frames) {
+            const auto phases = frame.fragment->expressionPhases();
+            const auto functionTypes = phases.functionTypes();
+            functionTypes_.push_back({functionTypes.data(), static_cast<std::size_t>(functionTypes.length())});
+            inputs_.push_back(phases.inputPhaseIds());
+        }
+    }
+
+    // The inputs of `phase`; none for a phase the set does not key.
+    impl::IdColumn inputsOf(PersistentId phase) const {
+        const auto* slot = findPhase(ctx_, phase);
+        return slot == nullptr ? impl::IdColumn{} : impl::rowOf(inputs_[slot->frame], slot->ordinal);
+    }
+
+    // The triplet whose corrective the keyed `input` stands for through its
+    // Split chain; nullptr for a base input and for an unkeyed one, which
+    // `*keyed` tells apart.
+    const CorrectiveTriplet* listedTriplet(PersistentId input, bool* keyed) const {
+        const auto* slot = findPhase(ctx_, input);
+        *keyed = slot != nullptr;
+        if (slot == nullptr) {
+            return nullptr;
+        }
+        const auto& functionTypes = functionTypes_[slot->frame];
+        const bool split = slot->ordinal < functionTypes.size() &&
+                           functionTypes[static_cast<std::size_t>(slot->ordinal)] == dna3::ExpressionFunctionType::Split;
+        const auto held = correctiveToDefinition_.find(split ? splitChainEnd(ctx_, chainEnds_, input) : input);
+        return held == correctiveToDefinition_.end() ? nullptr : &held->second;
+    }
+
+private:
+    const Context& ctx_;
+    PidToPid& chainEnds_;
+    const PidToCorrective& correctiveToDefinition_;
+    // Read through the resolved column: the handle tests its data cache on
+    // every index.
+    pma::Vector<av::ConstArrayView<dna3::ExpressionFunctionType>> functionTypes_;
+    pma::Vector<impl::IdListColumn> inputs_;
+};
+
+N2IO_IGNORE_USELESS_CAST_POP
+
+// A complex phase's base inputs: its keyed inputs standing for no
+// triplet's corrective, as listed, ascending and distinct.
+pma::Vector<PersistentId> baseInputsOf(const Context& ctx, const NestingReader& reader, PersistentId complex) {
+    auto bases = impl::makeVec<PersistentId>(ctx.alloc);
+    const impl::IdColumn inputs = reader.inputsOf(complex);
+    for (LengthType i = 0; i < inputs.length(); ++i) {
+        bool keyed = false;
+        if (reader.listedTriplet(inputs[i], &keyed) == nullptr && keyed) {
+            bases.push_back(inputs[i]);
+        }
+    }
+    std::sort(bases.begin(), bases.end(), impl::idLess);
+    bases.erase(std::unique(bases.begin(), bases.end()), bases.end());
+    return bases;
+}
+
+// Whether `inner`'s base inputs, two or more, are a strict subset of
+// `outer`'s.
+bool basesInside(const pma::Vector<PersistentId>& inner, const pma::Vector<PersistentId>& outer) {
+    return inner.size() >= 2u && inner.size() < outer.size() &&
+           std::includes(outer.begin(), outer.end(), inner.begin(), inner.end(), impl::idLess);
+}
+
+// A complex phase listing a corrective, and the complex phase of that
+// corrective's triplet.
+struct CorrectiveListing {
+    PersistentId complex;
+    PersistentId listed;
+};
+
+// The listings of every complex phase a triplet of the set reads, each
+// once, ordered by complex phase and listed phase: a complex phase several
+// triplets read is read again and its listings dropped, which costs less
+// than a set of the phases read where nothing is listed.
+pma::Vector<CorrectiveListing> collectListings(const Context& ctx, const NestingReader& reader) {
+    auto listings = impl::makeVec<CorrectiveListing>(ctx.alloc);
+    const auto list = [&](PersistentId complex) {
+        if (isNull(complex)) {
+            return;
+        }
+        const impl::IdColumn inputs = reader.inputsOf(complex);
+        for (LengthType i = 0; i < inputs.length(); ++i) {
+            bool keyed = false;
+            const CorrectiveTriplet* listed = reader.listedTriplet(inputs[i], &keyed);
+            if (listed != nullptr && findPhase(ctx, listed->complex) != nullptr) {
+                listings.push_back(CorrectiveListing{complex, listed->complex});
+            }
+        }
+    };
+    const ExpressionIndex& index = ctx.expressionIndex();
+    for (std::size_t fx = 0; fx < ctx.frames.size(); ++fx) {
+        N2IO_UNUSED(impl::forEachStatedTriplet(impl::DefinitionRoles{ctx.frames[fx].fragment->psdDefinitions()},
+                                               [&list](const impl::Triplet& triplet) {
+                                                   list(triplet.complex);
+                                                   return true;
+                                               }));
+        for (const impl::Triplet& triplet : index.tripletsByPosition[fx]) {
+            list(triplet.complex);
+        }
+    }
+    const auto before = [](const CorrectiveListing& a, const CorrectiveListing& b) {
+        return a.complex != b.complex ? impl::idLess(a.complex, b.complex) : impl::idLess(a.listed, b.listed);
+    };
+    std::sort(listings.begin(), listings.end(), before);
+    listings.erase(std::unique(listings.begin(),
+                               listings.end(),
+                               [](const CorrectiveListing& a, const CorrectiveListing& b) {
+                                   return a.complex == b.complex && a.listed == b.listed;
+                               }),
+                   listings.end());
+    return listings;
+}
+
+// The nesting graph over the complex phases that list a corrective: an
+// edge to the complex phase of each corrective listed, where it lists one
+// too, and to each such complex phase strictly inside it.
+AdjacencyMap nestingEdges(const Context& ctx,
+                          const NestingReader& reader,
+                          const pma::Vector<CorrectiveListing>& listings,
+                          pma::Vector<PersistentId>* seeds) {
+    // The listings come ordered by complex phase, so the seeds are
+    // ascending and each one's base inputs stand at its position.
+    auto seedBases = impl::makeVec<pma::Vector<PersistentId>>(ctx.alloc);
+    for (const CorrectiveListing& listing : listings) {
+        if (seeds->empty() || !(seeds->back() == listing.complex)) {
+            seeds->push_back(listing.complex);
+            seedBases.push_back(baseInputsOf(ctx, reader, listing.complex));
+        }
+    }
+    auto edges = impl::makeHashed<AdjacencyMap>(ctx.alloc);
+    for (const CorrectiveListing& listing : listings) {
+        auto& adjacent = edges[listing.complex];
+        if (std::binary_search(seeds->begin(), seeds->end(), listing.listed, impl::idLess)) {
+            adjacent.push_back(listing.listed);
+        }
+        const auto outer = baseInputsOf(ctx, reader, listing.listed);
+        for (std::size_t k = 0; k < seeds->size(); ++k) {
+            if (basesInside(seedBases[k], outer)) {
+                adjacent.push_back((*seeds)[k]);
+            }
+        }
+    }
+    return edges;
+}
+
+// The layering of the PSD triplets is acyclic. A cycle passes a complex
+// phase listing a corrective, and between two such phases a containment
+// chain is one strict subset of base inputs, so the graph holds those
+// phases alone. Unchecked where a corrective may go unindexed: it would
+// count as a base input.
+void checkPSDNesting(const Context& ctx, Reporter& reporter, PidToPid& chainEnds) {
+    if (!holdsWholeAsset(ctx) || !readsEveryRoleByPosition(ctx.expressionIndex())) {
+        return;
+    }
+    const NestingReader reader{ctx, chainEnds};
+    const pma::Vector<CorrectiveListing> listings = collectListings(ctx, reader);
+    if (listings.empty()) {
+        return;
+    }
+    auto seeds = impl::makeVec<PersistentId>(ctx.alloc);
+    const AdjacencyMap edges = nestingEdges(ctx, reader, listings, &seeds);
+    detectCycles(reporter, seeds, edges, IssueCode::PSDNestingCycle, "complexExpressionPhaseIds", ctx.alloc);
+}
+
 }  // namespace
 
 void checkPSDTopology(const Context& ctx, Reporter& reporter) {
     // The reverse lookup in frame and table order, first sighting kept, so
-    // the derivation agrees with psdDefinitionOf: driving control -> driven
+    // the derivation agrees with psdDefinitions: driving control -> driven
     // phase.
     const PidToCorrective& correctiveToDefinition = ctx.expressionIndex().correctiveToDefinition;
     auto drivenByControl = impl::makeHashed<PidToPid>(ctx.alloc);
@@ -872,6 +1054,7 @@ void checkPSDTopology(const Context& ctx, Reporter& reporter) {
         checkPSDDefinitionsFrame(ctx, reporter, ctx.frames[fx]);
         checkPSDControlsFrame(ctx, reporter, ctx.frames[fx], correctiveToDefinition, drivenByControl, chainEnds);
     }
+    checkPSDNesting(ctx, reporter, chainEnds);
 }
 
 void checkControls(const Context& ctx, Reporter& reporter) {
@@ -1036,11 +1219,6 @@ void checkGUIToRawMappings(const Context& ctx, Reporter& reporter) {
 }
 
 namespace {
-
-bool isDrivingControl(n2io::ObjectType type) {
-    return type == dna3::objects::RawControl || type == dna3::objects::PSDControl || type == dna3::objects::MLControl ||
-           type == dna3::objects::RBFControl || type == dna3::objects::ExtensionControl;
-}
 
 void checkControlCell(const Context& ctx,
                       Reporter& reporter,

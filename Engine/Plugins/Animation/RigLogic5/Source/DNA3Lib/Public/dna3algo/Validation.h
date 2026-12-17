@@ -34,13 +34,24 @@ constexpr std::uint32_t kMaxNumConstraintPathSteps = 16777216u;
 // The ceiling of NumPSDStepsByPosition: past it the walks over a fragment's
 // roles by position cost time without bound in what is stored.
 constexpr std::uint32_t kMaxNumPSDStepsByPosition = 65536u;
+// The ceiling of NumMLChunkClosureReads: past it the searches of
+// EvaluationDependencyCycle's graph for a chunk's own writes cost time, and
+// the relays it keeps for one chunk alone bytes, without bound in what is
+// stored: a closure's cells times the chunks reading it, as no walk linear
+// in the closures answers every chunk whether its closures reach a control
+// it writes. Every suite rig counts 0; at the ceiling, read over Gather
+// inputs, the graph draws 17 MB, and at most about 52 MB where every cell
+// is a list entry naming a set of its own (about 200 bytes a cell).
+constexpr std::uint32_t kMaxNumMLChunkClosureReads = 262144u;
 
 // The smallest magnitude a 16-bit float rounds to infinity under
 // round-to-nearest-even: the midpoint of the largest finite half, 65504,
 // and 65536.
 constexpr float kHalfFloatInfinityFrom = 65520.0f;
 
-// A code's number never moves: a code is appended, ahead of Count.
+// A code's number never moves: a code is appended, ahead of Count. A
+// removed code's number is a hole, never given again: 46, 51 and 72. No
+// table holds a hole, and the code past it states its number.
 enum class IssueCode : std::uint16_t {
     // A stored PersistentId (a null id means "no reference" and always
     // passes) resolves to no object of the referrer's asset. `field` names
@@ -72,13 +83,15 @@ enum class IssueCode : std::uint16_t {
     // target joints - or a constraint's null constrainedJointIds cell (an
     // entry that writes nothing), or the null OwnerRef cell of a keyless
     // unit's own entry: a delta block's `deltaGroupId`, a gui-to-raw
-    // entry's `guiId`, an auxiliary entry's owner. Not checked: an ML
+    // entry's `guiId`, an auxiliary entry's owner (a split map mask's
+    // `splitMapId` among them) - or a delta block's `controlIds` column,
+    // whose deltas no control drives. Not checked: an ML
     // configuration row and a part's members and member roles
     // (MLOperationConfigurationOwnerInvalid's, PartMembersUnowned's,
-    // PartMemberRolesUnowned's); a row inside a record or a keyed entry,
-    // which may stand detached; a unit the base schema does not declare.
-    // `object` = the entry (null for a keyless unit's), `unit` / `field`
-    // the column, `index` the slot (a keyless unit's: the entry),
+    // PartMemberRolesUnowned's); any other row inside a record or a keyed
+    // entry, which may stand detached; a unit the base schema does not
+    // declare. `object` = the entry (null for a keyless unit's), `unit` /
+    // `field` the column, `index` the slot (a keyless unit's: the entry),
     // `subIndex` the position (0 for a flat cell).
     RequiredReferenceNull,
     // An entry of a declared binding (Reflect<Owner>::Bindings) with some
@@ -223,8 +236,9 @@ enum class IssueCode : std::uint16_t {
     // unresolved or typed Invalid.
     ExpressionFunctionShape,
     // An object owned through an OwnedList sequence (a phase) is listed by
-    // no owner (orphan, checked only off a whole asset) or by more than one
-    // (shared), or an owning sequence holds a null entry. The list a slot
+    // no owner (orphan, checked only off a whole asset) or more than once
+    // (shared: by two owners, or twice in one owner's list, `reference` =
+    // the second lister), or an owning sequence holds a null entry. The list a slot
     // holding no id retains is no owning sequence: it lists nothing and
     // holds no hole. An id of another kind than the sequence's Target is
     // ReferenceTargetMismatch's alone: the sequence does not list it.
@@ -265,8 +279,8 @@ enum class IssueCode : std::uint16_t {
     RBFRotationRowsIncomplete,
     // An RBF solver whose automaticRadiusModes cell is On lists fewer than two
     // poses: the automatic radius is the mean pairwise pose distance, which
-    // no pair defines (`field` automaticRadiusModes); `object` = the solver,
-    // `index` = solver.
+    // no pair defines (`field` automaticRadiusModes); a solver without its
+    // deltas is not checked. `object` = the solver, `index` = solver.
     RBFAutomaticRadiusUndefined,
     // An RBF solver whose automaticRadiusModes cell is On lists two or more poses
     // whose pairwise distances are all 0 under its distance method, so the
@@ -282,9 +296,9 @@ enum class IssueCode : std::uint16_t {
     // TwistAngle; a row of no rotation is not measured. Two targets that
     // differ only where the method is blind (a quaternion and its negation,
     // a twist under SwingAngle) are at distance 0. A solver holding a Euler
-    // row under a convention RotationConventionInvalid reports is not
-    // checked. `field` automaticRadiusModes, `object` = the solver, `index` =
-    // solver.
+    // row under a convention RotationConventionInvalid reports and a solver
+    // without its deltas are not checked. `field` automaticRadiusModes,
+    // `object` = the solver, `index` = solver.
     RBFAutomaticRadiusDegenerate,
     // Warning: an RBF solver lists two or more poses whose targets, as
     // stored, are all equal: in every driver row every pose holds pose 0's
@@ -293,7 +307,8 @@ enum class IssueCode : std::uint16_t {
     // under any configuration, where RBFAutomaticRadiusDegenerate is the
     // Error of the evaluator's distances under an automatic radius; a solver
     // that one reports is not reported here. Not checked: a solver off its
-    // shape, without a row or with fewer than two poses, and a solver whose
+    // shape, without a row, without its deltas or with fewer than two poses,
+    // and a solver whose
     // targets hold a non-finite value (NonFiniteValue's). `field` deltas,
     // `object` = the solver, `index` = solver.
     RBFPoseTargetsAllEqual,
@@ -314,8 +329,11 @@ enum class IssueCode : std::uint16_t {
     // functionTypes, normalizeMethods, automaticRadiusModes or axes (`field`
     // names the column) - is Invalid (the never-authored cell) or outside
     // its enumerators: every configuration cell is mandatory, whichever metric
-    // reads it. One finding per cell; `object` = the solver, `index` =
-    // solver.
+    // reads it, except on a solver RBFSolverWithoutDeltas reports:
+    // normalizeMethods and axes, which the evaluator alone reads, are not
+    // checked there, and its automaticRadiusModes cell passes Invalid, the
+    // mode a definition does not state (an RDF file states none), beside On
+    // and Off. One finding per cell; `object` = the solver, `index` = solver.
     RBFSolverConfigInvalid,
     // An RBF control written by poses of two different RBF solvers of
     // one fragment, at any loaded LODs: a solver sums its own poses'
@@ -332,27 +350,66 @@ enum class IssueCode : std::uint16_t {
     // writes nothing; two fragments' solvers writing
     // one control is DuplicateWriter's.
     RBFSolverOutputDuplicate,
-    // The RBF solvers of the asset, across chunks and fragments, depend on
-    // each other in a cycle through their poses' multipliers: solver A
-    // depends on solver B when a pose A lists names, in its
-    // inputControlIds, a control a pose B lists writes - for every solver
-    // listing either pose and every pose writing the control. A solver
-    // whose pose is multiplied by a control its own poses write is a cycle
-    // of one; a chain that does not close is legal. One finding per pair
-    // of solvers on a back edge of a depth-first walk over the solvers,
-    // their poses and the controls, seeded with the solvers in walk order
-    // (fragment, chunk, solver slot, rbfPoseIds position): `object` = the
-    // depending solver, `reference` = the one it depends on, `field` =
-    // rbfPoses.inputControlIds; no fragment identity and `unitId` 0, as the
-    // cycle spans chunks and fragments. A listed pose is the entry of the
-    // first chunk stating some LOD holding its id, in the solver's
-    // fragment, else in another validated one. No edge: a null id, a
-    // control no pose writes, a pose no validated fragment holds, a solver
-    // slot without a key, and a solver or pose of a chunk stating no LOD,
-    // which reads and writes nothing. A solver
-    // is read as listed, with or without driver rows, and activity is
-    // refined no further: solvers on the LOD axis share its LOD 0.
-    RBFSolverDependencyCycle,
+    // The evaluated entries of the asset, across chunks and fragments,
+    // depend on each other in a cycle whose entries are all active at one
+    // LOD. An entry depends on another when it reads a control or a joint
+    // transform component (translation, rotation of either family, scale)
+    // the other writes, a joint's rotation one component whichever family
+    // a row names it in: a delta block reads its controlIds and writes its
+    // rows' joint components; an RBF solver reads its driver rows' joint
+    // components and the inputControlIds of each pose it lists, and writes
+    // their outputRBFControlIds; a twist or swing reads its inputJointIds'
+    // rotation and writes its outputJointIds'; a constraint entry writes
+    // the components its attributes list of its constrained joint (a
+    // direction entry's rotation tags alone) and reads its
+    // targetWeightControlIds and every component of each joint its targets,
+    // and the up object its mode reads, compose through into the parent
+    // frame of its constrained joint: the read joint's ancestor chain and
+    // the parent's, each up to their deepest common ancestor, exclusive,
+    // the whole chain of each when their roots differ, and the read joint's
+    // whole chain, root included, when the constrained joint is a root (a
+    // chain reaching no self-parented root reads nothing); a direction
+    // entry also reads its own joint's translation; an ML ControlScatter or
+    // TransformScatter operation reads the inputControlIds of each Gather its
+    // dependency lists reach in its fragment (a Gather's own list carries
+    // nothing) and writes its outputMLControlIds, or its (outputJointIds,
+    // outputAttributes) components; a PSD control reads its inputControlIds
+    // and writes itself. An ML operation's read of a control is no edge
+    // to an ML operation of its own chunk and fragment writing it, whatever
+    // another chunk writes: the chunk runs its operations in the order
+    // their lists derive, a Gather ahead of its writer reading the slot as
+    // reset; a PSD
+    // control's read of another is PSDControlDependencyChain's and no edge.
+    // A GUI-to-raw mapping reads GUI controls, which no entry writes, so it
+    // closes no cycle and enters none; blend shape channels and animated
+    // maps write what no entry reads. A rig
+    // acyclic entry by entry is valid however an evaluator fuses entries
+    // into steps. An entry reading what it
+    // writes is a cycle of one; a chain that does not close is legal. At
+    // least one finding a strongly connected set of entries, not one a
+    // cycle: a cycle sharing a slot with one walked first may close no back
+    // edge of its own, and draws its finding once that one is repaired. One
+    // finding per pair of entries, in either order and at any number of
+    // LODs, on a back edge of a depth-first walk, seeded with the reading
+    // entries in walk order (solvers, then twists and swings, then
+    // constraints, then ML operations, then PSD controls, then delta blocks,
+    // each by fragment, chunk, slot): `lod`
+    // = the first LOD the
+    // cycle stands at, `object` = the depending entry (a delta block by its
+    // deltaGroupId), `reference` = the one it depends on, `unit` / `field` =
+    // `object`'s table and the column it reads `reference`'s write through
+    // (a constraint's joint reads: constrainedJointIds, the joint they
+    // compose into; an ML operation's: mlGathers inputControlIds; a PSD
+    // control's: psdControls inputControlIds; a delta block's: deltaBlocks
+    // controlIds); no fragment identity and `unitId` 0, as the cycle spans chunks and
+    // fragments. A listed pose is the entry of the first chunk stating some
+    // LOD holding its id, in the solver's fragment, else in another
+    // validated one. No edge: a null id, an id of another kind than a
+    // driving control in a control cell, a pose no validated fragment
+    // holds (its solver still reads its driver rows), a solver slot without
+    // a key, and an entry of a chunk stating no LOD, which reads and writes
+    // nothing.
+    EvaluationDependencyCycle,
 
     // A twist's / swing's stored `forms` cell is Invalid (unauthored) or
     // outside the enum; `object` = the twist or swing, `index` = its slot,
@@ -364,12 +421,11 @@ enum class IssueCode : std::uint16_t {
     // axes.
     TwistAxisInvalid,
     SwingAxisInvalid,
-    // A twist's / swing's output joint is listed twice or is one of its
-    // input joints: an output receives one fraction of the angle, and a
-    // driver among its own outputs would be rewritten by the step it
-    // drives. The later listing reports (a null id is no reference); `object` =
-    // the twist or swing, `reference` = the joint, `index` = its slot,
-    // `subIndex` = the position, `field` = outputJointIds.
+    // A twist's / swing's output joint is listed twice: an output receives
+    // one fraction of the angle. The later listing reports (a null id is no
+    // reference); `object` = the twist or swing, `reference` = the joint,
+    // `index` = its slot, `subIndex` = the position, `field` =
+    // outputJointIds.
     TwistOutputNotDistinct,
     SwingOutputNotDistinct,
     // A twist's / swing's inputJointIds row lists more than one joint: an
@@ -390,19 +446,6 @@ enum class IssueCode : std::uint16_t {
     // the joint, `unitId` = its chunk, `lod` = the lowest LOD both are
     // active at, `field` = outputJointIds. A null id is no reference.
     TwistSwingOutputDuplicate,
-    // A twist's or swing's driver joint is an output joint of another entry
-    // of the twist and swing tables - either table, any chunk, any fragment
-    // of the asset - active at some LOD with it: a driver is a joint no
-    // twist or swing writes, so no entry reads what another computes. One
-    // finding per inputJointIds cell, against the first such writer in walk order
-    // (fragment, chunk, twists before swings, slot): `unit` = the reading
-    // entry's table, `object` = the reading entry, `reference` = the
-    // writing entry, `index` = the reader's slot, `subIndex` = the cell's
-    // position, `unitId` = the reader's chunk, `field` = inputJointIds. A slot
-    // without a key reads and writes as an entry (its id null); the
-    // entry's own outputs are TwistOutputNotDistinct's /
-    // SwingOutputNotDistinct's; a null driver is no reference.
-    TwistSwingDependencyChain,
 
     // A constraint entry's `attributes` list is malformed: empty (`subIndex`
     // 0), a tag outside TranslationX..ScaleZ, a tag listed again (each
@@ -413,7 +456,7 @@ enum class IssueCode : std::uint16_t {
     // = the table, `field` = attributes, `subIndex` = the position. A
     // position reported here claims no slot, and a quaternion claims its
     // four slots only when listed whole.
-    ConstraintAttributesInvalid,
+    ConstraintAttributesInvalid = 47,
     // A constraint's configuration cell is Invalid (the never-authored
     // cell) or outside its enumerators: `offsetSources` on either table
     // (BindPoseTargetOffsets on an aim entry included), a transform
@@ -449,32 +492,6 @@ enum class IssueCode : std::uint16_t {
     // `subIndex` = the row, `field` = jointIds. Checked across chunks; a row
     // whose attribute is outside the enum is UnknownDeltaGroupAttribute's.
     ConstraintOutputRowDuplicate,
-    // The constraint entries of the set, across both tables, chunks and
-    // fragments, depend on each other in a cycle - the relation the
-    // consumer's compile orders its entries by and refuses when it closes.
-    // Entry A depends on entry B when B claims some attribute slot of a
-    // joint A reads (a position ConstraintAttributesInvalid reports claims
-    // none), and A reads the joints each target, and the up object its
-    // mode reads, composes through into the parent frame of A's
-    // constrained joint: the read joint's ancestor chain and the parent's,
-    // each up to their deepest common ancestor, exclusive (a target that is
-    // the parent reads nothing, one that is the parent's ancestor reads the
-    // parent's side alone), the whole chain of each when their roots
-    // differ, and the read joint's whole chain, root included, when the
-    // constrained joint is a root; an aim entry also reads its own joint's
-    // translation, so another entry writing a translation attribute of
-    // that joint is one it depends on. An entry whose own constrained
-    // joint is on a chain it
-    // reads - a target under it, or itself - is a cycle of one. One
-    // finding per depended-on entry on a back edge of a depth-first walk
-    // seeded in walk order (fragment, chunk, table - transformConstraints
-    // then directionConstraints - then slot): `object` = the depending entry,
-    // `reference` = the one it depends on, `field` = constrainedJointIds;
-    // no fragment identity and `unitId` 0, as the cycle spans chunks and
-    // fragments. A joint no constraint writes, a null or dangling id, a
-    // joint past its table's parentIds column, and a chain that reaches no
-    // self-parented root (JointHierarchyUnreachable's) are no edge.
-    ConstraintDependencyCycle,
     // An aim entry's direction cell is not a unit vector within 1e-3 of
     // norm 1 (the zero vector included) - `aimVectors`, `upVectors`, and
     // `worldUpVectors` under ObjectRotation - or its aim and up vectors,
@@ -482,7 +499,7 @@ enum class IssueCode : std::uint16_t {
     // angle above 1 - 1e-3; reported on upVectors). `object` = the entry,
     // `index` = its slot, `unit` = directionConstraints, `field` = the column,
     // `measure` = the norm, or the |cos| for the parallel pair.
-    ConstraintAimVectorInvalid,
+    ConstraintAimVectorInvalid = 52,
     // An aim entry under Object or ObjectRotation whose upObjectJointIds
     // cell is null: no joint supplies the up direction (a dangling id is
     // DanglingReference's). `object` = the entry, `index` = its slot,
@@ -501,13 +518,13 @@ enum class IssueCode : std::uint16_t {
     // expression that is not a corrective: no phase of it sits in a PSD
     // corrective list or is a Split whose source chain ends in one.
     // `object` = the control, `reference` = the driven phase, `unitId` /
-    // `index` = the control's unit and slot. Abstains on a control driving
-    // no phase and on a phase whose owner is unresolved or typed Invalid.
-    // Checked only off a whole asset.
+    // `index` = the control's unit and slot. Abstains on an asset holding no
+    // PSD definition, on a control driving no phase and on a phase whose
+    // owner is unresolved or typed Invalid. Checked only off a whole asset.
     PSDControlOutputType,
     // A PSD control lists a PSD control among its inputControlIds - itself,
     // or one of any chunk or fragment of the asset - and both are active at
-    // some LOD, each one's activity read as TwistSwingDependencyChain reads
+    // some LOD, each one's activity read as EvaluationDependencyCycle reads
     // an entry's: a net's inputs are controls no net writes, so no net
     // reads what another computes. One finding per such cell: `object` =
     // the reading control (null for a slot without a key), `reference` =
@@ -695,33 +712,9 @@ enum class IssueCode : std::uint16_t {
     // however many LODs, and through however many chunks gathering it
     // again, the cycle stands.
     MLOperationControlCycle,
-    // ML chunks active at one LOD read, through a ring of reads, each a
-    // control the next writes, where no read of the ring closes a cycle of
-    // operations: a ring one read of which does, whatever chunks the rest
-    // of it joins, is MLOperationControlCycle's alone. RigLogic 5 evaluates the
-    // operations of a chunk joined by their lists, by a Gather reading what
-    // the chunk writes and by a list naming a Gather of another chunk in
-    // one step, so no order of the steps puts each writer ahead of its
-    // reader, and it refuses the rig. Chunks sharing no LOD, or one stating
-    // none, form no ring. Reported once per pair of chunks a read of the
-    // ring joins, at the first LOD it stands at, a ring of n chunks so n
-    // findings and two chunks one; the read named is the pair's of the
-    // lowest scatter id, then Gather id, then position, whatever the chunks'
-    // ids. Not checked: a read whose
-    // Gather reaches the chunk's ControlScatter only through an operation
-    // writing joints alone, or through a list cycle
-    // (MLOperationDependencyCycle's), two ControlScatters of one chunk
-    // writing one control, and what MLOperationControlCycle's text leaves
-    // out. `object` = the writing scatter's operation, `reference` = the
-    // reading Gather as stored, `field` =
-    // mlControlScatters.outputMLControlIds, `index` = the scatter's entry,
-    // `subIndex` = the output's position, `lod` = the LOD, `unitId` = the
-    // entry's chunk, `measure` = the reading chunk (a chunk naming a Gather
-    // of another reads through it), exact up to chunk 16777216 (a float).
-    MLChunkControlCycle,
     // An ML operation's `types` cell is not a known kind, so no unit holds
     // its configuration. `index` = op slot.
-    MLOperationTypeInvalid,
+    MLOperationTypeInvalid = 73,
     // The configuration codes carry `unit` = the configuration unit
     // (mlNetworks / mlGathers / mlWeightedSums / mlControlScatters /
     // mlTransformScatters) and `field` = mlOperationId.
@@ -826,20 +819,24 @@ enum class IssueCode : std::uint16_t {
     // chunk. Several positions may read one output: a copy.
     MLScatterSourceIndexRange,
     // Two entries of one scatter type in the fragment write one location - a
-    // (joint, attribute) pair for the transform unit, an output control for
-    // the control unit - within an entry or across entries of any chunk: a
-    // location has one writer per fragment, whatever LODs the writers are
-    // active at (activity is not consulted), except that two writers whose
-    // chunks share no LOD are not paired. One finding per pair of such
-    // entries, whatever chunks hold them: `object` = the operation of the
-    // lower id (between equal ids the lower slot, then the lower position,
-    // then the lower chunk), `reference` = the other's, `index` = the
-    // first's slot, `subIndex` = its first position listing the location,
-    // `unitId` = its chunk; and one per repeat within an entry, `subIndex` =
-    // the repeating position. `object` = `reference` names one operation's
-    // entries, in one chunk or two. `field` = the unit-qualified outputs
-    // column, `lod` = the lowest LOD the entries' chunks share. A null id is
-    // no reference.
+    // joint's component (its translation, its rotation, Euler and quaternion
+    // attributes alike, or its scale) for the transform unit, an output
+    // control for the control unit - in any chunks, or one entry lists one
+    // (joint, attribute) or one control twice. An entry is one writer: the
+    // attributes of a component it lists in several positions are one
+    // writer's. A location has one writer per fragment, whatever LODs the
+    // writers are active at (activity is not consulted), except that two
+    // writers whose chunks share no LOD are not paired. One finding per pair
+    // of such entries, however many attributes of the component each lists:
+    // `object` = the operation of the lower id (between equal ids the lower
+    // slot, then the lower position, then the lower chunk), `reference` =
+    // the other's, `index` = the first's slot, `subIndex` = its first
+    // position listing the location, whose joint and attribute name the
+    // joint and the component, `unitId` = its chunk; and one per repeat
+    // within an entry, `subIndex` = the repeating position. `object` =
+    // `reference` names one operation's entries, in one chunk or two.
+    // `field` = the unit-qualified outputs column, `lod` = the lowest LOD
+    // the entries' chunks share. A null id is no reference.
     MLScatterOutputDuplicate,
 
     // Mesh geometry CSR integrity: faceOffsets / faceLengths are not
@@ -1036,12 +1033,13 @@ enum class IssueCode : std::uint16_t {
     ObjectActiveBeyondUse,
 
     // A PSD control shares no input with the complex pose of the definition
-    // its output drives (dna3algo::psdDefinitionOf's). The inputs are
+    // its output drives (the one dna3algo::psdDefinitions delivers it
+    // with). The inputs are
     // control ids, each validated through the expression it drives (driving
     // controls invert 1:1): none is a complex-pose member, a Split whose
-    // chain of sources passes through one, or a Split whose chain ends in a
-    // corrective whose own complex pose the driven pose contains - the
-    // control computes a different combination. A Split the driven pose
+    // chain of sources passes through one, or a corrective - driven itself
+    // or ending such a chain - whose own complex pose the driven pose
+    // contains: the control computes a different combination. A Split the driven pose
     // lists stands for the phase its chain ends in, and a corrective it
     // lists - directly or as such an end - for the members of that
     // corrective's complex pose, at any depth, so a net of base controls
@@ -1274,8 +1272,8 @@ enum class IssueCode : std::uint16_t {
     // codes, Cycle through parts) check RESIDENT parts - parts a validated
     // fragment holds; any other id is no finding of theirs (the columns are
     // AllowUnresolved: a member need not be loaded, and an id a loaded
-    // fragment does not hold reads the same). The duplicate, self-pair and
-    // self-edge checks read the cells alone. A null child, follower or
+    // fragment does not hold reads the same). The duplicate, follower cycle
+    // and self-edge checks read the cells alone. A null child, follower or
     // provider cell names nothing: the child-side checks and the pair's
     // check of it are skipped. The closure the Outside codes check
     // against is the composition's, over the validated set; a part whose
@@ -1319,10 +1317,16 @@ enum class IssueCode : std::uint16_t {
     // slot, `subIndex` = the pair, `field` = followerPartIds / providerPartIds.
     CompositionFollowerOutside,
     CompositionProviderOutside,
-    // A pair's follower and provider are the same part. `object` = the
-    // composition, `reference` = the part, `index` = the slot, `subIndex` =
-    // the pair, `field` = providerPartIds.
-    CompositionFollowerSelf,
+    // A pair's follower follows itself: its provider, the provider of the
+    // first pair that provider follows in, and on, return to it - a pair
+    // whose follower is its provider the shortest cycle. A follower copies
+    // its provider's transforms, so no part of a cycle can be evaluated
+    // first. Read from the cells alone; every first pair of its follower
+    // on the cycle reports, and a later pair of a repeated follower, on a
+    // cycle or not, is CompositionFollowerDuplicate's alone.
+    // `object` = the composition, `reference` = the follower, `index` = the
+    // slot, `subIndex` = the pair, `field` = providerPartIds.
+    CompositionFollowerCycle,
     // A follower part appears in two pairs of one composition (one writer
     // per destination). `object` = the composition, `reference` = the
     // follower, `index` = the slot, `subIndex` = the pair of the repeat,
@@ -1631,12 +1635,12 @@ enum class IssueCode : std::uint16_t {
     // kMaxNumConstraintPathSteps path steps: a step is one joint of a
     // target's path, or of the up object's path under Object or
     // ObjectRotation, into the parent frame of the entry's constrained
-    // joint - the joints ConstraintDependencyCycle names as read, a root
+    // joint - the joints EvaluationDependencyCycle names as read, a root
     // constrained joint's included. A path whose joint or frame reaches no
-    // root is no step. Where Shapes is selected, the chunk's walk ends at
-    // the step past the ceiling: its later steps and entries are read for
-    // no code, ConstraintDependencyCycle's edges and seeds included: a
-    // cycle behind the stop may go unreported. One finding per chunk:
+    // root is no step. The chunk's walk ends at the step past the ceiling,
+    // whichever kinds are selected: its later steps are read for no code,
+    // EvaluationDependencyCycle's edges included: a cycle closing through a
+    // joint read behind the stop is not reported. One finding per chunk:
     // `unitId` = the chunk, `field` = targetJointIds, `subIndex` = the
     // steps counted, the ceiling plus one, `measure` = the ceiling.
     NumConstraintPathSteps,
@@ -1657,12 +1661,151 @@ enum class IssueCode : std::uint16_t {
     // check first reads the roles by position: past the ceiling, no role by
     // position of the fragment is read, so PSDDefinitionFunctionType and
     // PSDControlDefinitionAgreement go unreported on such roles and, while
-    // any fragment of the set is past it, ExpressionOrphan is not checked.
+    // any fragment of the set is past it, ExpressionOrphan and
+    // PSDNestingCycle are not checked.
     // Reported after the selected checks, once per fragment, under every
     // selection whose checks read the roles by position (Shapes, Coverage,
     // Graphs) and every scope: `field` = targetExpressionPhaseIds,
     // `subIndex` = the steps counted, `measure` = the ceiling.
     NumPSDStepsByPosition,
+    // Warning: a keyed table's slot holds an id of another identity space -
+    // another fragment's, asset's or database's. No keyed lookup reaches
+    // its entry: n2io::Buffer::slot, the analyses' keyed reads and the
+    // checks that read through them (the PSD roles among them) skip it.
+    // The data is well-formed. One finding per slot:
+    // `field` names the table, `index` the slot, `object` the id,
+    // `subIndex` its ordinal; `reference` is null.
+    KeyOutsideTableSpace,
+    // A PSD definition states as its corrective (correctiveExpressionPhaseIds)
+    // a phase an earlier triplet holds as corrective, the stated triplets
+    // of each fragment ahead of its triplets by position, fragments in
+    // order: another definition's stated one, or across fragments one by
+    // position. A corrective is the difference of one triplet. One finding
+    // per such definition: `object` = the definition, `reference` = the
+    // phase, `index` = its slot, `subIndex` = the earlier triplet's
+    // definition slot in its fragment, `field` = correctiveExpressionPhaseIds.
+    PSDCorrectiveDuplicate,
+    // The PSD triplets admit no nesting layer: a complex phase is below
+    // itself, a triplet being below another where the other's complex
+    // phase lists its corrective among its inputs, an input read through
+    // its Split source chain, or where its complex phase's base inputs are
+    // a strict subset of the other's (the base inputs, at least two, as
+    // PSDDefinitionIdTableUnit states them), over the asset's fragments.
+    // ExpressionGraphCycle is the inputPhaseIds graph's alone: a corrective
+    // need not combine its complex phase, nor is containment an input.
+    // Checked only off a whole asset: a corrective another fragment's
+    // definition states would read as a base input.
+    // `object` / `reference` carry the back-edge between two complex
+    // phases that list a corrective, `field` = complexExpressionPhaseIds.
+    PSDNestingCycle,
+    // A GUI-to-raw or animated map mapping's band runs backwards: its
+    // fromValue, finite, past its finite toValue. A band runs from
+    // fromValue to toValue; a band of one value (fromValue equal to
+    // toValue) holds that input alone and is well-formed; a band with a
+    // non-finite end is NonFiniteValue's alone. A backwards band holds no
+    // input: GUIToRawBandOverlap and GUIToRawRunSplit find nothing of it or
+    // against it, and it stays an entry of its run. Checked on
+    // the walk over the stored floats and addressed as NonFiniteValue's
+    // finding on the record: `unit` = guiToRawMappings or
+    // animatedMapMappings, `field` = fromValue, `measure` = the fromValue.
+    MappingBandReversed,
+    // Warning: an RBF solver holding rows and poses states no deltas, so no
+    // driver value: a definition of the solver (what an RDF file holds),
+    // valid, which an evaluator does not evaluate. `field` deltas, `object`
+    // = the solver, `index` = solver.
+    RBFSolverWithoutDeltas,
+    // A pair's follower is the attachment child of an edge whose parent is
+    // the pair's provider, or a part under that child by authored parents:
+    // the follower's joints hang under the provider's endpoint and copy the
+    // provider's transforms, so its motion reaches them twice. Checked
+    // against the edge's parent part alone, the cells of the composition's
+    // database alone, on a follower a validated fragment holds, whose
+    // authored parents are walked over the parts validated fragments
+    // hold. `object` = the composition, `reference` = the
+    // follower, `index` = the slot, `subIndex` = the pair, `field` =
+    // followerPartIds.
+    CompositionDoubleTransform,
+    // An edge's parent part names no endpoint for its child to hang under:
+    // no role entry of the part's fragment gives a joint of it a ChainEnd
+    // role and its direct Joint listing in that fragment holds no non-null
+    // joint or more than one. Two ChainEnd entries are
+    // PartMemberRoleTypeDuplicate's. Checked on a parent a validated
+    // fragment holds and a non-null child, the cells of the composition's
+    // database; not checked while an entry of the part names a role no
+    // validated fragment holds (it may be a ChainEnd). `object` = the
+    // composition, `reference` = the parent, `index` = the slot,
+    // `subIndex` = the edge, `field` = attachmentParentPartIds.
+    CompositionEndpointUndecided,
+    // A pair's parts do not correspond under its correspondenceModes cell
+    // (the rule CorrespondenceMode states): Positional with direct Joint
+    // listings of two lengths (placeholders counted); Role with a Plain
+    // role given twice within one side, a side giving no Plain role or one
+    // the other side does not match; or a follower joint copying a second
+    // provider joint, through this pair or an earlier one. A pair is
+    // checked whose two parts validated fragments hold, of the
+    // composition's database, its mode Positional or Role, its follower
+    // in no earlier pair (CompositionFollowerDuplicate's); under Role the
+    // clauses past the repeat are not checked while a role entry of either
+    // part names a role no validated fragment holds. `object` = the
+    // composition, `reference` = the follower, `index` = the slot,
+    // `subIndex` = the pair, `field` = followerPartIds.
+    CompositionFollowerCorrespondence,
+    // Two entries of one auxiliary kind name one mesh: a mesh holds at most
+    // one geometry entry, one skin entry (none: a mesh without skin
+    // weights) and one blend shape target entry (its every target), over
+    // every unit of every validated fragment. Every
+    // later entry in walk order (fragments, units by ascending id, slots)
+    // reports: `object` = the mesh, `unit` / `field` = the entry's unit and
+    // meshId, `unitId` / `index` = its unit and slot. A null meshId is
+    // RequiredReferenceNull's; a skin entry holding no vertex skins nothing
+    // and is not counted (beside the mesh's skin it is
+    // SkinWeightColumnLength's wherever the mesh has vertices).
+    AuxiliaryEntryDuplicate,
+    // An RBF solver's rbfPoseIds row lists one pose twice: the solver would
+    // weigh the pose's target twice. Every later position reports:
+    // `object` = the solver, `reference` = the pose, `field` = rbfPoseIds,
+    // `index` = the solver's slot, `subIndex` = the position. A null cell
+    // is no reference.
+    RBFSolverPoseDuplicate,
+    // A delta block holding a row names a group another fragment of its
+    // asset assigned: a group's blocks are stored in the fragment that
+    // assigned the group, also where another fragment holds the group in
+    // its delta group table. The cell's stamp is compared with the
+    // fragment that stores the block, so the group need not be loaded; a
+    // block holding no row carries nothing and is not checked, a null cell
+    // is no reference, a cell of another kind or of another asset the
+    // reference codes' alone. `object` = the group, `unitId` / `index` =
+    // the block's unit and slot, `field` = deltaGroupId.
+    DeltaBlockOutsideGroupFragment,
+    // The descriptor declares LODs and `lodSpans` states no set, and the
+    // fragment holds no populated Partitioned unit (each such unit is
+    // LODChunkBeyondDeclared's): nothing places any of its data at a LOD it
+    // declares. One issue a fragment: `unit` = descriptor, `field` =
+    // lodSpans, `index` = numLODs.
+    LODSetAbsent,
+    // The chunks an ML operation of which writes a control a Gather reads
+    // search their scatters' closures - the strongly connected sets of ML
+    // operations their lists reach - for a control the same chunk writes
+    // through more than kMaxNumMLChunkClosureReads cells: per such chunk,
+    // each Gather input and each list entry, whatever it names, of each set
+    // its scatters' closures reach, a set once, summed over such chunks of
+    // every frame stating some LOD in frame and chunk order. Counted ahead
+    // of the graph's relays for those chunks: past the ceiling a scatter of
+    // such a chunk whose closure reaches a control its chunk writes, or
+    // whose search the ceiling stopped, reads nothing through its closure,
+    // and a cycle through such a read is not reported. One finding a
+    // validate, after EvaluationDependencyCycle's: `unitId` = the chunk
+    // whose count passed the ceiling, `field` = inputControlIds, `subIndex`
+    // = the cells counted, the ceiling plus one, `measure` = the ceiling.
+    NumMLChunkClosureReads,
+    // The ML operations the lists of the scatters of the frames validated
+    // reach, or the list entries naming one of them, number 2^32 - 2 or
+    // more, past the 32 bits EvaluationDependencyCycle's graph numbers them
+    // in: no scatter reads through its closure, and a cycle through such a
+    // read is not reported. One finding a validate, after
+    // EvaluationDependencyCycle's: no fragment identity and `unitId` 0, as
+    // the operations span frames, `field` = dependencyOperationIds.
+    NumMLScatterReach,
 
     Count,  // sentinel - keep last
 };
@@ -1706,9 +1849,8 @@ struct Issue {
     // declared numLODs for CompositionLodMapDefaulted, the first block's
     // unit for DeltaGroupComponentRowsSplit, the control's unit for
     // GUIToRawMappingUnitMismatch, the Gather's chunk for
-    // MLOperationControlCycle, the reading chunk for MLChunkControlCycle,
-    // the ceiling for NumRBFSolverPoses, NumConstraintPathSteps and
-    // NumPSDStepsByPosition; 0 otherwise.
+    // MLOperationControlCycle, the ceiling for NumRBFSolverPoses, NumConstraintPathSteps,
+    // NumPSDStepsByPosition and NumMLChunkClosureReads; 0 otherwise.
     float measure;
 };
 
@@ -1763,7 +1905,8 @@ enum class IssueType : std::uint8_t {
     // Object identity: a PersistentId defined once across the set, a name
     // once per kind within an asset, an animated map's (texture map, mask)
     // binding once per fragment, the slot maps and ordinal counters
-    // agreeing with the ids they index. Fragment identity: one fragment of a
+    // agreeing with the ids they index, a keyed table's ids of its own
+    // identity space (a Warning). Fragment identity: one fragment of a
     // DNA per (assetId, fragmentId).
     Identity,
     // Declared shapes: required columns present, parallel columns and
@@ -1771,29 +1914,33 @@ enum class IssueType : std::uint8_t {
     // of the length their shape declares, one rotation representation per
     // record, a joint's delta rows of one component in one block, a
     // solver's poses and a chunk's constraint path steps within their
-    // ceilings.
+    // ceilings, a composition pair's parts corresponding under its mode.
     Shapes,
-    // Stored values inside their domain: finite, in range, unit
-    // quaternions, enumerators and tags the schema names, indices inside
+    // Stored values inside their domain: finite, in range, a mapping's
+    // band running forward, unit quaternions, enumerators and tags the
+    // schema names, indices inside
     // the pool they address, a declared binding's cells set or null
     // together.
     Values,
     // One listing per key within an entry's own rows or lists, among one
-    // unit's records or among an asset's lists and each list's words, a
-    // pair's two ends distinct, and one band of a GUI-to-raw pair adding
-    // at an input.
+    // unit's records or among an asset's lists and each list's words, and
+    // one band of a GUI-to-raw pair adding at an input.
     Uniqueness,
     // Parent chains: every joint reaches a root, every part forest and
-    // composed hierarchy is acyclic, an attached child is a root.
+    // composed hierarchy is acyclic, an attached child is a root under a
+    // parent naming one endpoint.
     Hierarchy,
-    // Dependency graphs: acyclic, every edge within one graph and feeding
+    // Dependency graphs: acyclic (a composition's followings included),
+    // every edge within one graph and feeding
     // a consumer of the kind it reads, the roles the PSD structure
-    // requires of its expressions, controls and definitions, no twist,
+    // requires of its expressions, controls and definitions (a corrective
+    // stated by one definition, a nesting with a layer), no twist,
     // swing or PSD net reading what another of them writes, no ML control
     // read on a cycle of ML operations across chunks.
     Graphs,
     // One writer per written object: within a fragment across its units,
-    // and across the fragments of an asset.
+    // across the fragments of an asset, and a composition's provider
+    // moving a follower joint once.
     Writers,
     // The LOD axis: entries
     // within the stated chunks, a CoActive reference active wherever its
@@ -1888,7 +2035,8 @@ struct DNA3ALGO_API_TYPE ValidationConfig {
     DNA3ALGO_API_MEMBER bool selects(IssueType kind) const;
 };
 
-// The one kind `code` reports through.
+// The one kind `code` reports through; IssueType::Count for a number no
+// code holds.
 DNA3ALGO_API IssueType issueType(IssueCode code);
 
 // What `code`'s check covers.

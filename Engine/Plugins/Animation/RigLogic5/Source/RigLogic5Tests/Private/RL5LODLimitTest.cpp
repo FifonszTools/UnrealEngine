@@ -18,6 +18,7 @@
 #include "RL5AuthoredRig.h"
 #include "RL5Configuration.h"
 #include "RL5ImageExtension.h"
+#include "RL5MeshMapping.h"
 #include "RL5ResidencyPairForms.h"
 #include "RL5Result.h"
 #include "RL5RigLogic.h"
@@ -80,11 +81,11 @@ namespace UE::RL5Module::LODLimitTests
 		const FPerPlatformRL5FloatingPointType TypeWas;
 	};
 
-	// An asset of Image, Eager, under MinLOD and MaxLOD as their defaults.
-	UDNA3Asset* ImportEager(const TSharedRef<FDNA3Image>& Image, int32 Min, int32 Max)
+	// An asset of Image under Composition, Eager, under MinLOD and MaxLOD as their defaults.
+	UDNA3Asset* ImportEager(const TSharedRef<FDNA3Image>& Image, int32 Min, int32 Max, n2io::PersistentId Composition = n2io::PersistentId())
 	{
 		UDNA3Asset* Asset = NewObject<UDNA3Asset>(GetTransientPackage(), NAME_None, RF_Transient);
-		if (!Asset->Import(Image))
+		if (!Asset->Import(Image, Composition))
 		{
 			Asset->MarkAsGarbage();
 			return nullptr;
@@ -399,7 +400,7 @@ bool FRL5LODLimitARigUnderALimitEvaluatesAsItsTwinAtTheLODTheLimitMapsTo::RunTes
 	bool bOutside = false;
 	const TSharedPtr<FRL5SharedRig> LimitedRig = CookedRigOf(*Limited, Running, LimitedInAGame, [&](const FDNA3LockedImage& Landed)
 	{
-		bLanded = Landed.IsValid();
+		bLanded = true;
 		const dna3::filters::LODFilter Window(1u, 1u);
 		for (const dna3::Fragment* Fragment : bLanded ? Landed.GetDNA().fragments() : av::ArrayView<const dna3::Fragment* const>())
 		{
@@ -497,12 +498,12 @@ bool FRL5LODLimitARigUnderALimitHoldsAnIdTableAtTheChunkThatStatesNoLOD::RunTest
 	const TSharedPtr<FRL5SharedRig> LimitedRig = CookedRigOf(*Limited, Running, LimitedInAGame, [&](const FDNA3LockedImage& Landed)
 	{
 		const TOptional<FRL5Configuration> Configuration = FRL5Configuration::OfAsset(*LimitedInAGame, nullptr);
-		bLanded = Landed.IsValid() && Configuration.IsSet();
+		bLanded = Configuration.IsSet();
 		if (!bLanded)
 		{
 			return;
 		}
-		const rl5::RigUnitsFilter Named = FRL5RigLogic::MakeUnitsFilter(Landed, Configuration.GetValue(), rl5::LODRange{1u, 2u}, rl5::UnitRepresentation::Compiled);
+		const rl5::RigUnitsFilter Named = FRL5RigLogic::MakeUnitsFilter(Landed, Configuration.GetValue(), dna3::LODRange{1u, 1u}, rl5::UnitRepresentation::Compiled);
 		for (const dna3::Fragment* Fragment : Landed.GetDNA().fragments())
 		{
 			FHeldToTheSpan Walk(*Fragment, Named);
@@ -803,7 +804,7 @@ bool FRL5CookedContentAGameFetchesTheGeometryItKeeps::RunTest(const FString& Par
 		if (Image.IsValid() && Image->IsStreamed())
 		{
 			const n2io::UnitTypeFilter Geometry(dna3::filters::presets::geometry());
-			FDNA3FetchLock Locked = Image->TryLockToFetch();
+			FDNA3ImageLock<UE::DNA3Module::FMutableResidency> Locked = Image->TryLockToFetch();
 			const UE::Tasks::FTaskEvent Fetched(UE_SOURCE_LOCATION);
 			Locked.ExpectFetch(Fetched).Fetch(&Geometry, Fetched);
 			bFetchedByAGame = Fetched.IsCompleted() && Locked.Commit() == n2io::ReadResult::Status::Done;
@@ -1384,11 +1385,17 @@ namespace UE::RL5Module::LODLimitTests
 	};
 
 	// An asset, Eager, of the legacy DNA the tests author, as DNA3Tools' converter makes its image, which holds units of
-	// DNA3Tools' own types; null where the conversion or the import refused.
+	// DNA3Tools' own types, under every gate an import judges the image as stored by (the conversion's image as read is
+	// judged without the semantic validation, so no asset takes it); null where the conversion or a gate refused.
 	UDNA3Asset* ImportConverted(FAutomationTestBase& Test)
 	{
 		const FDNA3ImportSource Converted = FDNA3LegacyDNAConverter().ConvertSource(TEXT("authored"), UE::DNA3Editor::TestSupport::AuthorLegacyDNA(Test));
-		return Converted.Image.IsValid() ? ImportEager(Converted.Image.ToSharedRef(), 0, 255) : nullptr;
+		if (!Converted.Image.IsValid())
+		{
+			return nullptr;
+		}
+		const TSharedPtr<FDNA3Image> Stored = ImportImage(Test, TArray<uint8>(Converted.Image->GetBytes()));
+		return Stored.IsValid() ? ImportEager(Stored.ToSharedRef(), 0, 255) : nullptr;
 	}
 
 	// Whether Type is declared neither by DNA3 nor by the registered image extension: the tests' own statement of the
@@ -1529,7 +1536,7 @@ namespace UE::RL5Module::LODLimitTests
 	// resolves to Float, false with an Error where the create refuses the rig.
 	bool RunsHalfFloats(FAutomationTestBase& Test, const FAuthoredRig& Rig, const ITargetPlatform* Game)
 	{
-		FRL5Configuration UnderHalfFloat = FRL5Configuration::OfPlatform(n2io::PersistentId(), Game);
+		FRL5Configuration UnderHalfFloat = FRL5Configuration(n2io::PersistentId(), Game);
 		UnderHalfFloat.FloatingPointType = ERL5FloatingPointType::HalfFloat;
 		const TValueOrError<TSharedRef<FRL5RigLogic>, rl5::Result> Made = FRL5RigLogic::Create(Rig.Image->TryLock(), UnderHalfFloat);
 		if (Made.HasError())
@@ -1537,7 +1544,7 @@ namespace UE::RL5Module::LODLimitTests
 			Test.AddError(FString::Printf(TEXT("a rig asked half floats for the game's target is refused: status %d"), static_cast<int32>(Made.GetError().status)));
 			return false;
 		}
-		if (static_cast<ERL5FloatingPointType>(Made.GetValue()->GetStats(nullptr).floatingPointType) == ERL5FloatingPointType::Float)
+		if (static_cast<ERL5FloatingPointType>(Made.GetValue()->GetLibraryRig().configuration().active().floatingPointType) == ERL5FloatingPointType::Float)
 		{
 			Test.AddInfo(TEXT("this machine does not run half floats: the case is not run"));
 			return false;
@@ -1551,19 +1558,25 @@ namespace UE::RL5Module::LODLimitTests
 	// Games in Float over the image of compiled units only, restores every unit, none refused, none from source, no turn to source: adapted, told in one Log line, exactly the
 	// package's compiled Joints units where Games lays another layout than AVX's, and its compiled Joints and ML units
 	// where the cook is in half floats. At each LOD it evaluates bit for bit as the uncooked image's rig compiled under
-	// Games in the floating point type the units were dumped in. Not run where this machine runs no AVX, which lays 16
-	// rows, nor, for a half float cook, where it runs no half floats.
+	// Games in the floating point type the units were dumped in, the restored ML network's output among the values. Not run
+	// where this machine runs no AVX, which lays 16 rows, nor, for a half float cook, where it runs no half floats.
 	void TestCompiledCookRestoredAdapted(FAutomationTestBase& Test, ERL5InstructionSet Games, bool bHalfFloatCook)
 	{
 		const FOneDumpOnEveryPlatform Settings;
-		const FAuthoredRig Rig = AuthorRigBeyondWhatItReads(Test, 2u);
+		// A Linear group of seven rows, which AVX lays at 16 rows: what Games lays at 8 is adapted from 16. An ML network,
+		// whose compiled unit lays no rows: adapted where its weights are dumped in the other floating point type.
+		const FAuthoredRig Rig = AuthorRigBeyondWhatItReads(Test, 2u, [](dna3::Fragment& Fragment)
+		{
+			AuthorTallLinearGroup(Fragment, 0u);
+			AuthorMLNetwork(Fragment, 0u);
+		});
 		const ITargetPlatform* Game = GameTarget();
 		UDNA3Asset* Source = Rig.Image.IsValid() ? ImportEager(Rig.Image.ToSharedRef(), 0, 255) : nullptr;
 		if (!Test.TestNotNull(TEXT("a game's target"), Game) || !Test.TestNotNull(TEXT("an asset takes the image"), Source))
 		{
 			return;
 		}
-		FRL5Configuration UnderAVX = FRL5Configuration::OfPlatform(n2io::PersistentId(), Game);
+		FRL5Configuration UnderAVX = FRL5Configuration(n2io::PersistentId(), Game);
 		UnderAVX.InstructionSet = ERL5InstructionSet::AVX;
 		if (UnderAVX.Resolved().InstructionSet != ERL5InstructionSet::AVX)
 		{
@@ -1610,15 +1623,20 @@ namespace UE::RL5Module::LODLimitTests
 		if (Test.TestTrue(*FString::Printf(TEXT("the game's rig stands over the image of compiled units only, its package carrying %s and Float"), *Set), Made.IsValid()
 			&& Carried.IsSet() && Carried->InstructionSet == Games && Carried->FloatingPointType == ERL5FloatingPointType::Float && !InAGame->GetImage()->HoldsEveryRigUnit()))
 		{
-			const rl5::Stats Units = Made->GetRigLogic().GetStats(nullptr);
+			const rl5::Stats Units = Made->GetRigLogic().GetStats();
+			const rl5::ActiveFeatures Active = Made->GetRigLogic().GetLibraryRig().configuration().active();
 			const n2io::UnitType Typed[] = {CompiledJointsUnitType(), CompiledJointsSingletonUnitType(), CompiledMLUnitType()};
 			const uint32 NumAdapted = NumUnitsOf(InAGame->GetImage()->TryLock(), TConstArrayView<n2io::UnitType>(Typed, bHalfFloatCook ? 3 : 2));
 			Test.TestTrue(*FString::Printf(TEXT("run under %s in Float: of %u units %u restored, %u adapted of %u, %u refused, %u at a layout it does not lay again; %d Log line(s) of adapted units, %d warning line(s) of units from source"),
 				*Set, Units.numUnits, Units.numRestoredUnits, Units.numAdaptedUnits, NumAdapted, Units.numRefusedUnits, Units.numBlockLayoutUnits, Adapted.Lines.Num(), FromSource.Lines.Num()),
-				Units.instructionSet == static_cast<rl5::InstructionSet>(Games) && Units.floatingPointType == rl5::FloatingPointType::Float && Units.numUnits > 0u
+				Active.instructionSet == static_cast<rl5::InstructionSet>(Games) && Active.floatingPointType == rl5::FloatingPointType::Float && Units.numUnits > 0u
 				&& Units.numRestoredUnits == Units.numUnits && NumAdapted > 0u && Units.numAdaptedUnits == NumAdapted && Units.numRefusedUnits == 0u
 				&& Units.numBlockLayoutUnits == 0u && Adapted.Lines.Num() == 1 && FromSource.Lines.IsEmpty());
 			Test.TestEqual(TEXT("nothing turned to Source"), FRL5SharedRigsTestSeam::GetStepRecord(*Residency).NumSourceFallbacks, 0u);
+			const n2io::UnitType MLTyped[] = {CompiledMLUnitType()};
+			const uint32 NumMLUnits = NumUnitsOf(InAGame->GetImage()->TryLock(), MLTyped);
+			Test.TestTrue(*FString::Printf(TEXT("the package holds %u compiled ML unit(s), and the restored network writes the driver joint at LOD 0"), NumMLUnits),
+				NumMLUnits > 0u && HoldsTheMLNetworkRowAt(Made->GetRigLogic(), Rig, 0u));
 			FRL5Configuration AsDumped = Carried.GetValue();
 			AsDumped.FloatingPointType = bHalfFloatCook ? ERL5FloatingPointType::HalfFloat : ERL5FloatingPointType::Float;
 			const TSharedPtr<FRL5RigLogic> Uncooked = ValueOrNull(FRL5RigLogic::Create(Rig.Image->TryLock(), AsDumped));
@@ -1669,9 +1687,9 @@ bool FRL5CompiledLevelKeepsEveryManifestEntry::RunTest(const FString& Parameters
 	// The filter's keys, fragment by fragment, made over the whole cooked image as the cook makes them.
 	TArray<TPair<const dna3::Fragment*, TArray<n2io::UnitKey>>> Kept;
 	{
-		const FDNA3LockedImage Locked = Loaded.Image->TryLock();
+		const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> Locked = Loaded.Image->TryLock();
 		const TUniquePtr<const n2io::ImageFilter> Filter = Extension.MakeCompiledRigUnits(Locked, Source->GetComposition(), Game);
-		for (const dna3::Fragment* Fragment : Locked.GetDNA().fragments())
+		for (const dna3::Fragment* Fragment : Locked->GetDNA().fragments())
 		{
 			FCompiledRigKeys Keys;
 			if (Filter.IsValid() && Fragment->enumerate(&Keys, Filter.Get()))
@@ -1737,8 +1755,8 @@ bool FRL5CompiledRigRestoresEveryUnitAsItsRuntimeTwin::RunTest(const FString& Pa
 	if (TestTrue(TEXT("both packages make their rigs in a game, the compiled one over an image that holds compiled units only"),
 		RuntimeRig.IsValid() && CompiledRig.IsValid() && !CompiledInAGame->GetImage()->HoldsEveryRigUnit() && RuntimeInAGame->GetImage()->HoldsEveryRigUnit()))
 	{
-		const rl5::Stats Twin = RuntimeRig->GetRigLogic().GetStats(nullptr);
-		const rl5::Stats Stats = CompiledRig->GetRigLogic().GetStats(nullptr);
+		const rl5::Stats Twin = RuntimeRig->GetRigLogic().GetStats();
+		const rl5::Stats Stats = CompiledRig->GetRigLogic().GetStats();
 		TestTrue(TEXT("every unit restored, in the twin's steps"), Stats.numRestoredUnits == Stats.numUnits && Stats.numUnits == Twin.numUnits && Stats.numSteps == Twin.numSteps);
 		bool bEqual = true;
 		for (uint32 LOD = 0; LOD < 2u; ++LOD)
@@ -2027,7 +2045,7 @@ bool FRL5CompiledCookForADesktopX86PlatformIsAccepted::RunTest(const FString& Pa
 	{
 		return false;
 	}
-	FRL5Configuration UnderAVX = FRL5Configuration::OfPlatform(n2io::PersistentId(), Game);
+	FRL5Configuration UnderAVX = FRL5Configuration(n2io::PersistentId(), Game);
 	UnderAVX.InstructionSet = ERL5InstructionSet::AVX;
 	if (UnderAVX.Resolved().InstructionSet != ERL5InstructionSet::AVX)
 	{
@@ -2118,6 +2136,46 @@ bool FRL5CompiledHalfFloatCookInSixteenRowsWhoseGamesRunSSEInFloatRestoresAdapte
 	return true;
 }
 
+// An asset cooked twice for a game's target at Compiled units only, each cook under an extension cook key of its own and
+// each image built: the two packages are byte for byte one, so no byte of the cook key reaches the package.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5CompiledCookUnderAnotherCookKeyWritesTheSameBytes,
+	"RigLogic5.DNA3.Cook.ACompiledCookUnderAnotherCookKeyWritesThePackageByteForByteAsTheFirst",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FRL5CompiledCookUnderAnotherCookKeyWritesTheSameBytes::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::LODLimitTests;
+
+	const FOneDumpOnEveryPlatform Settings;
+	const FAuthoredRig Rig = AuthorRigBeyondWhatItReads(*this, 2u);
+	const ITargetPlatform* Game = GameTarget();
+	UDNA3Asset* Source = Rig.Image.IsValid() ? ImportEager(Rig.Image.ToSharedRef(), 0, 255) : nullptr;
+	if (!TestNotNull(TEXT("a game's target"), Game) || !TestNotNull(TEXT("an asset takes the image"), Source))
+	{
+		return false;
+	}
+	TArray<uint8> First;
+	FString FirstKey;
+	int32 NumFirstBuilds = 0;
+	{
+		const FCompiledCookExtension Extension(NumFirstBuilds);
+		FirstKey = FDNA3AssetTestSeam::GetCookKey(FDNA3AssetTestSeam::GetCookKeyInputs(*Source, Game));
+		CookedAt(*Source, Game, EDNA3CookedContent::Compiled, First);
+	}
+	TArray<uint8> Second;
+	FString SecondKey;
+	int32 NumSecondBuilds = 0;
+	{
+		const FCompiledCookExtension Extension(NumSecondBuilds);
+		SecondKey = FDNA3AssetTestSeam::GetCookKey(FDNA3AssetTestSeam::GetCookKeyInputs(*Source, Game));
+		CookedAt(*Source, Game, EDNA3CookedContent::Compiled, Second);
+	}
+	TestTrue(TEXT("the two cooks save under two cook keys, each building its image"), !First.IsEmpty() && !Second.IsEmpty() && FirstKey != SecondKey
+		&& NumFirstBuilds == 1 && NumSecondBuilds == 1);
+	TestTrue(*FString::Printf(TEXT("the two packages are byte for byte one: %d bytes against %d"), First.Num(), Second.Num()), HoldSameBytes(First, Second));
+	Source->MarkAsGarbage();
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5CompiledOnlyRigUnderTheSourcePolicyIsRefused,
 	"RigLogic5.RL5.CompiledUnits.ACompiledOnlyRigUnderTheSourcePolicyIsRefusedOnceAndNeverAskedAgain",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -2202,8 +2260,8 @@ bool FRL5CompiledOnlyRigWhosePruningMovedRestoresAsCooked::RunTest(const FString
 	if (TestTrue(TEXT("the twin at the cook's thresholds and the rig at the moved one stand"), TwinRig.IsValid() && Made.IsValid() && Moved.IsSet()
 		&& Moved->TranslationPruningThreshold == Was + 0.5f))
 	{
-		const rl5::Stats Units = Made->GetRigLogic().GetStats(nullptr);
-		const rl5::Stats TwinUnits = TwinRig->GetRigLogic().GetStats(nullptr);
+		const rl5::Stats Units = Made->GetRigLogic().GetStats();
+		const rl5::Stats TwinUnits = TwinRig->GetRigLogic().GetStats();
 		TestTrue(*FString::Printf(TEXT("every unit restored, none refused: of %u units %u restored, %u refused; the twin's %u"), Units.numUnits, Units.numRestoredUnits,
 			Units.numRefusedUnits, TwinUnits.numUnits), Units.numUnits > 0u && Units.numRestoredUnits == Units.numUnits && Units.numRefusedUnits == 0u
 			&& Units.numUnits == TwinUnits.numUnits);
@@ -2268,7 +2326,7 @@ bool FRL5CompiledOnlyRigRefusedAheadOfItsFetchReleasesItsClaimedMeshes::RunTest(
 	{
 		FRL5SharedRigsTestSeam::IssueOnAWorker(*Residency);
 		Residency->KeepAlive(FRL5MeshLOD{0}, nullptr, Fixture.Mesh.Get());
-		const int32 NumClaimed = FRL5SharedRigsTestSeam::GetNumClaimedMeshes(*Residency);
+		const int32 NumClaimed = FRL5SharedRigsTestSeam::GetClaimedCaptures(*Residency).Num();
 		// The launch, then its issue polled for: a wait may run the issue on the game thread.
 		const double Now = FPlatformTime::Seconds();
 		Residency->Advance(Now);
@@ -2280,9 +2338,9 @@ bool FRL5CompiledOnlyRigRefusedAheadOfItsFetchReleasesItsClaimedMeshes::RunTest(
 		TestTrue(TEXT("the rig is refused at its one issue, ahead of the fetch: nothing read"), !Taken.Rig.IsValid() && Taken.Result.status == rl5::Status::CompiledUnitRefused
 			&& Record.NumFetches == 1u && Record.NumUnitsFetched == 0u && Record.NumBytesFetched == 0u);
 		TestEqual(TEXT("the launch on the game thread builds no rig units filter: the refusal is the issue's, run on a worker"), Record.NumIssuesOffTheGameThread, 1u);
-		TestEqual(TEXT("the refusal holds no claimed mesh, nor its capture"), FRL5SharedRigsTestSeam::GetNumClaimedMeshes(*Residency), 0);
+		TestEqual(TEXT("the refusal holds no claimed mesh, nor its capture"), FRL5SharedRigsTestSeam::GetClaimedCaptures(*Residency).Num(), 0);
 		Residency->KeepAlive(FRL5MeshLOD{0}, nullptr, Fixture.Mesh.Get());
-		TestEqual(TEXT("a mesh told behind the refusal is not claimed"), FRL5SharedRigsTestSeam::GetNumClaimedMeshes(*Residency), 0);
+		TestEqual(TEXT("a mesh told behind the refusal is not claimed"), FRL5SharedRigsTestSeam::GetClaimedCaptures(*Residency).Num(), 0);
 	}
 	for (UDNA3Asset* Each : {Source, InAGame})
 	{
@@ -2295,7 +2353,8 @@ bool FRL5CompiledOnlyRigRefusedAheadOfItsFetchReleasesItsClaimedMeshes::RunTest(
 }
 
 // A game's rig run in half floats over an image of compiled units only dumped in floats: its Joints units, the Singleton
-// unit among them, and its ML units restore narrowed, every other unit as dumped, none refused, nothing turned to Source.
+// unit among them, and its ML units restore narrowed, every other unit as dumped, none refused, nothing turned to Source;
+// at each LOD it evaluates bit for bit as the uncooked image's rig compiled in half floats.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5CompiledOnlyRigOfAnotherFloatingPointTypeRestoresNarrowed,
 	"RigLogic5.RL5.CompiledUnits.ACompiledOnlyRigOfAnotherFloatingPointTypeRestoresEveryJointsAndMLUnitNarrowed",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -2321,16 +2380,24 @@ bool FRL5CompiledOnlyRigOfAnotherFloatingPointTypeRestoresNarrowed::RunTest(cons
 	UDNA3Asset* InAGame = nullptr;
 	const TSharedPtr<FRL5Residency> Residency = TestFalse(TEXT("the compiled cook saves"), Cooked.IsEmpty()) ? FirstUseInAGame(Cooked, InAGame) : nullptr;
 	const FRL5RigResult Taken = Residency.IsValid() ? Residency->TakeRig() : FRL5RigResult();
-	if (TestTrue(TEXT("the game's rig stands from LOD 0 over the image of compiled units only"), Taken.Rig.IsValid() && Taken.Rig->GetFirstLOD().Value == 0u
-		&& InAGame != nullptr && !InAGame->GetImage()->HoldsEveryRigUnit()))
+	if (TestNotNull(TEXT("the game loads the cooked asset"), InAGame) && TestTrue(TEXT("the game's rig stands from LOD 0 over the image of compiled units only"),
+		Taken.Rig.IsValid() && Taken.Rig->GetFirstLOD().Value == 0u && !InAGame->GetImage()->HoldsEveryRigUnit()))
 	{
-		const rl5::Stats Units = Taken.Rig->GetRigLogic().GetStats(nullptr);
+		const rl5::Stats Units = Taken.Rig->GetRigLogic().GetStats();
 		const n2io::UnitType Typed[] = {CompiledJointsUnitType(), CompiledJointsSingletonUnitType(), CompiledMLUnitType()};
 		const uint32 NumNarrowed = NumUnitsOf(InAGame->GetImage()->TryLock(), Typed);
 		TestTrue(*FString::Printf(TEXT("run in half floats: of %u units %u restored, %u adapted of %u Joints and ML units, %u refused; %u turns to Source"), Units.numUnits,
 			Units.numRestoredUnits, Units.numAdaptedUnits, NumNarrowed, Units.numRefusedUnits, FRL5SharedRigsTestSeam::GetStepRecord(*Residency).NumSourceFallbacks),
-			Units.floatingPointType == rl5::FloatingPointType::HalfFloat && Units.numUnits > 0u && Units.numRestoredUnits == Units.numUnits && NumNarrowed > 0u
+			Taken.Rig->GetRigLogic().GetLibraryRig().configuration().active().floatingPointType == rl5::FloatingPointType::HalfFloat && Units.numUnits > 0u && Units.numRestoredUnits == Units.numUnits && NumNarrowed > 0u
 			&& Units.numAdaptedUnits == NumNarrowed && Units.numRefusedUnits == 0u && FRL5SharedRigsTestSeam::GetStepRecord(*Residency).NumSourceFallbacks == 0u);
+		TOptional<FRL5Configuration> InHalfFloats = FRL5Configuration::OfAsset(*InAGame, nullptr);
+		if (InHalfFloats.IsSet())
+		{
+			InHalfFloats->FloatingPointType = ERL5FloatingPointType::HalfFloat;
+		}
+		const TSharedPtr<FRL5RigLogic> Uncooked = InHalfFloats.IsSet() ? ValueOrNull(FRL5RigLogic::Create(Rig.Image->TryLock(), InHalfFloats.GetValue())) : nullptr;
+		TestTrue(TEXT("at each LOD, bit for bit, as the uncooked image's rig in HalfFloat"),
+			Uncooked.IsValid() && AreTheSameAtEachLOD(EvaluatedAtEachLOD(Taken.Rig->GetRigLogic()), EvaluatedAtEachLOD(*Uncooked)));
 	}
 	for (UDNA3Asset* Each : {Source, InAGame})
 	{
@@ -2369,7 +2436,7 @@ bool FRL5CompiledOnlyFirstUseOfEveryCompiledUnitDamaged::RunTest(const FString& 
 	UDNA3Asset* TwinInAGame = nullptr;
 	const TSharedPtr<FRL5Residency> Twin = FirstUseInAGame(Cooked, TwinInAGame);
 	const TSharedPtr<FRL5SharedRig> TwinRig = Twin.IsValid() ? Twin->TakeRig().Rig : nullptr;
-	const rl5::Stats TwinUnits = TwinRig.IsValid() ? TwinRig->GetRigLogic().GetStats(nullptr) : rl5::Stats();
+	const rl5::Stats TwinUnits = TwinRig.IsValid() ? TwinRig->GetRigLogic().GetStats() : rl5::Stats();
 	// Every compiled unit overwritten, asked at LOD 0: those whose source the cook keeps (the id tables) compile from it,
 	// and chunk 0's Joints unit, whose deltaBlocks source the cook drops, leaves LOD 0 out. Two facts, one Error each.
 	AddExpectedErrorPlain(TEXT("units do not restore): they compile from the source the asset holds"), EAutomationExpectedErrorFlags::Contains, 1);
@@ -2382,7 +2449,7 @@ bool FRL5CompiledOnlyFirstUseOfEveryCompiledUnitDamaged::RunTest(const FString& 
 		const uint32 NumTwinFetches = FRL5SharedRigsTestSeam::GetStepRecord(*Twin).NumFetches;
 		const FRL5RigResult Taken = Residency->TakeRig();
 		const FRL5Residency::FStepRecord& Record = FRL5SharedRigsTestSeam::GetStepRecord(*Residency);
-		const rl5::Stats Units = Taken.Rig.IsValid() ? Taken.Rig->GetRigLogic().GetStats(nullptr) : rl5::Stats();
+		const rl5::Stats Units = Taken.Rig.IsValid() ? Taken.Rig->GetRigLogic().GetStats() : rl5::Stats();
 		TestTrue(*FString::Printf(TEXT("the coarser rig is kept, from LOD 1, each of its 3 units compiled from source behind its refused restore: from LOD %d, of %u units (the twin's %u) %u restored, %u refused"),
 			Taken.Rig.IsValid() ? static_cast<int32>(Taken.Rig->GetFirstLOD().Value) : INDEX_NONE, Units.numUnits, TwinUnits.numUnits, Units.numRestoredUnits, Units.numRefusedUnits),
 			Taken.Rig.IsValid() && Taken.Result.status == rl5::Status::Ok && Taken.Rig->GetFirstLOD().Value == 1u && Units.numUnits == 3u && Units.numRestoredUnits == 0u
@@ -2491,7 +2558,7 @@ bool FRL5CompiledOnlyFirstUseAtTheDamagedLODKeepsTheWholeRig::RunTest(const FStr
 	UDNA3Asset* TwinInAGame = nullptr;
 	const TSharedPtr<FRL5Residency> Twin = FirstUseInAGame(Undamaged, TwinInAGame);
 	const TSharedPtr<FRL5SharedRig> TwinRig = Twin.IsValid() ? Twin->TakeRig().Rig : nullptr;
-	const rl5::Stats TwinUnits = TwinRig.IsValid() ? TwinRig->GetRigLogic().GetStats(nullptr) : rl5::Stats();
+	const rl5::Stats TwinUnits = TwinRig.IsValid() ? TwinRig->GetRigLogic().GetStats() : rl5::Stats();
 	AddExpectedErrorPlain(FString::Printf(TEXT("a compiled unit was refused (1 of its %u units do not restore): they compile from the source the asset holds"), TwinUnits.numUnits),
 		EAutomationExpectedErrorFlags::Contains, 1);
 	UDNA3Asset* InAGame = nullptr;
@@ -2502,15 +2569,15 @@ bool FRL5CompiledOnlyFirstUseAtTheDamagedLODKeepsTheWholeRig::RunTest(const FStr
 		const uint32 NumTwinFetches = FRL5SharedRigsTestSeam::GetStepRecord(*Twin).NumFetches;
 		const FRL5RigResult Taken = Residency->TakeRig();
 		const FRL5Residency::FStepRecord& Record = FRL5SharedRigsTestSeam::GetStepRecord(*Residency);
-		const rl5::Stats Units = Taken.Rig.IsValid() ? Taken.Rig->GetRigLogic().GetStats(nullptr) : rl5::Stats();
+		const rl5::Stats Units = Taken.Rig.IsValid() ? Taken.Rig->GetRigLogic().GetStats() : rl5::Stats();
 		TestTrue(*FString::Printf(TEXT("the whole rig is kept, from LOD 0, the one unit not restored compiled from source behind its refused restore: of %u units (the twin's %u) %u restored, %u refused"),
 			Units.numUnits, TwinUnits.numUnits, Units.numRestoredUnits, Units.numRefusedUnits),
 			Taken.Rig.IsValid() && Taken.Result.status == rl5::Status::Ok && Taken.Rig->GetFirstLOD().Value == 0u && Units.numUnits == TwinUnits.numUnits
 			&& Units.numRestoredUnits + 1u == Units.numUnits && Units.numRefusedUnits == 1u);
 		TestTrue(*FString::Printf(TEXT("the twin's fetches, nothing turned to Source: %u fetches against the twin's %u, %u turns"), Record.NumFetches, NumTwinFetches, Record.NumSourceFallbacks),
 			Record.NumFetches == NumTwinFetches && Record.NumSourceFallbacks == 0u);
-		const uint32 NumLODs = TwinRig->GetRigLogic().GetLibraryRig().lods();
-		bool bSameValues = Taken.Rig.IsValid() && NumLODs > 1u && Taken.Rig->GetRigLogic().GetLibraryRig().lods() == NumLODs;
+		const uint32 NumLODs = static_cast<uint32>(TwinRig->GetRigLogic().GetLibraryRig().lods().length());
+		bool bSameValues = Taken.Rig.IsValid() && NumLODs > 1u && Taken.Rig->GetRigLogic().GetLibraryRig().lods().length() == NumLODs;
 		for (uint32 LOD = 0u; bSameValues && LOD < NumLODs; ++LOD)
 		{
 			bSameValues = AreTheSameValues(EvaluatedAt(Taken.Rig->GetRigLogic(), LOD), EvaluatedAt(TwinRig->GetRigLogic(), LOD));
@@ -2567,7 +2634,7 @@ bool FRL5CompiledOnlyArrivalCompilingFromSourceKeepsTheRig::RunTest(const FStrin
 		AdvanceAt(*Twin, FRL5MeshLOD{0}, Now, FrameEnd.GetPtrOrNull());
 	}
 	const TSharedPtr<FRL5SharedRig> TwinRig = Twin.IsValid() ? Twin->TakeRig().Rig : nullptr;
-	const rl5::Stats TwinUnits = TwinRig.IsValid() ? TwinRig->GetRigLogic().GetStats(nullptr) : rl5::Stats();
+	const rl5::Stats TwinUnits = TwinRig.IsValid() ? TwinRig->GetRigLogic().GetStats() : rl5::Stats();
 	UDNA3Asset* InAGame = nullptr;
 	const TSharedPtr<FRL5Residency> Residency = FirstUseInAGame(Damaged, InAGame, FRL5MeshLOD{1});
 	const TSharedPtr<FRL5SharedRig> AtLOD1 = Residency.IsValid() ? Residency->TakeRig().Rig : nullptr;
@@ -2581,13 +2648,13 @@ bool FRL5CompiledOnlyArrivalCompilingFromSourceKeepsTheRig::RunTest(const FStrin
 		AdvanceAt(*Residency, FRL5MeshLOD{0}, Now, FrameEnd.GetPtrOrNull());
 		const FRL5Residency::FStepRecord& Record = FRL5SharedRigsTestSeam::GetStepRecord(*Residency);
 		const uint32 NumTwinFetches = FRL5SharedRigsTestSeam::GetStepRecord(*Twin).NumFetches;
-		const rl5::Stats Units = AtLOD1->GetRigLogic().GetStats(nullptr);
+		const rl5::Stats Units = AtLOD1->GetRigLogic().GetStats();
 		TestTrue(*FString::Printf(TEXT("LOD 0 arrives into the same rig, the one unit not restored compiled from source behind its refused restore, nothing turned to Source: from LOD %u, of %u units (the twin's %u) %u restored, %u refused; %u fetches against the twin's %u, %u turns"),
 			AtLOD1->GetFirstLOD().Value, Units.numUnits, TwinUnits.numUnits, Units.numRestoredUnits, Units.numRefusedUnits, Record.NumFetches, NumTwinFetches, Record.NumSourceFallbacks),
 			Residency->GetRig().Rig == AtLOD1 && AtLOD1->GetFirstLOD().Value == 0u && Units.numUnits == TwinUnits.numUnits && Units.numRestoredUnits + 1u == Units.numUnits
 			&& Units.numRefusedUnits == 1u && Record.NumSourceFallbacks == 0u && Record.NumFetches == NumTwinFetches);
-		bool bSameValues = TwinRig->GetRigLogic().GetLibraryRig().lods() == AtLOD1->GetRigLogic().GetLibraryRig().lods();
-		for (uint32 LOD = 0u; bSameValues && LOD < TwinRig->GetRigLogic().GetLibraryRig().lods(); ++LOD)
+		bool bSameValues = TwinRig->GetRigLogic().GetLibraryRig().lods().length() == AtLOD1->GetRigLogic().GetLibraryRig().lods().length();
+		for (uint32 LOD = 0u; bSameValues && LOD <= TwinRig->GetRigLogic().GetLibraryRig().lods().last; ++LOD)
 		{
 			bSameValues = AreTheSameValues(EvaluatedAt(AtLOD1->GetRigLogic(), LOD), EvaluatedAt(TwinRig->GetRigLogic(), LOD));
 		}
@@ -2645,10 +2712,10 @@ bool FRL5CompiledOnlyFirstUseOfAJointsAndATwistsUnitDamaged::RunTest(const FStri
 	const FRL5RigResult Taken = Residency.IsValid() ? Residency->TakeRig() : FRL5RigResult();
 	if (TestTrue(TEXT("the undamaged twin stands from LOD 0, and the damaged package's rig is kept"), TwinRig.IsValid() && TwinRig->GetFirstLOD().Value == 0u && Taken.Rig.IsValid()))
 	{
-		const rl5::Stats Units = Taken.Rig->GetRigLogic().GetStats(nullptr);
+		const rl5::Stats Units = Taken.Rig->GetRigLogic().GetStats();
 		const uint32 NumTwinFetches = FRL5SharedRigsTestSeam::GetStepRecord(*Twin).NumFetches;
 		const FRL5Residency::FStepRecord& Record = FRL5SharedRigsTestSeam::GetStepRecord(*Residency);
-		const uint32 NumTwinUnits = TwinRig->GetRigLogic().GetStats(nullptr).numUnits;
+		const uint32 NumTwinUnits = TwinRig->GetRigLogic().GetStats().numUnits;
 		TestTrue(*FString::Printf(TEXT("the rig stands from LOD 1, the Twists unit compiled from source behind its refused restore, the Joints unit left out: from LOD %u, of %u units (the twin's %u) %u restored, %u refused; %u fetches against the twin's %u, %u turns"),
 			Taken.Rig->GetFirstLOD().Value, Units.numUnits, NumTwinUnits, Units.numRestoredUnits, Units.numRefusedUnits, Record.NumFetches, NumTwinFetches, Record.NumSourceFallbacks),
 			Taken.Rig->GetFirstLOD().Value == 1u && Units.numUnits + 1u == NumTwinUnits && Units.numRestoredUnits + 1u == Units.numUnits && Units.numRefusedUnits == 1u && Record.NumSourceFallbacks == 0u
@@ -2798,13 +2865,13 @@ bool FRL5CompiledOnlyFirstUseShortOfItsWindowRefusesTheFinerLODs::RunTest(const 
 		const uint32 NumWholeFetches = FRL5SharedRigsTestSeam::GetStepRecord(*Whole).NumFetches;
 		const FRL5Residency::FStepRecord& Record = FRL5SharedRigsTestSeam::GetStepRecord(*Residency);
 		const FRL5Residency::FStepRecord& ArrivedRecord = FRL5SharedRigsTestSeam::GetStepRecord(*Arrived);
-		const rl5::Stats Units = Taken.Rig->GetRigLogic().GetStats(nullptr);
+		const rl5::Stats Units = Taken.Rig->GetRigLogic().GetStats();
 		TestTrue(*FString::Printf(TEXT("the LOD-1-first order's end state: the rig keeps LOD 1 alone, every unit it holds restored, its result the other order's, nothing turned to Source; the first use's fetch alone, %u fetches against the undamaged twin's %u"),
 			Record.NumFetches, NumWholeFetches), Taken.Rig->GetFirstLOD().Value == 1u && Units.numUnits > 0u && Units.numRestoredUnits == Units.numUnits
 			&& Taken.Result.status == ArrivedTaken.Result.status && Taken.Fetch == ArrivedTaken.Fetch && Record.NumSourceFallbacks == 0u && ArrivedRecord.NumSourceFallbacks == 0u
 			&& Record.NumFetches == NumWholeFetches);
 		// By object id: the LOD-1-first rig was made from a window of LOD 1, whose slots are not laid as a rig's made from LOD 0.
-		const uint32 NumLODs = WholeRig->GetRigLogic().GetLibraryRig().lods();
+		const uint32 NumLODs = static_cast<uint32>(WholeRig->GetRigLogic().GetLibraryRig().lods().length());
 		for (uint32 LOD = 1u; LOD < NumLODs; ++LOD)
 		{
 			const TArray<float> Expected = OutputsByIdAt(WholeRig->GetRigLogic(), Rig, LOD);
@@ -2813,8 +2880,8 @@ bool FRL5CompiledOnlyFirstUseShortOfItsWindowRefusesTheFinerLODs::RunTest(const 
 			TestTrue(*FString::Printf(TEXT("at LOD %u both orders' rigs have, bit for bit by object id, the undamaged twin's outputs: %d and %d outputs against its %d"),
 				LOD, LOD0FirstOutputs.Num(), LOD1FirstOutputs.Num(), Expected.Num()), AreTheSameValues(LOD0FirstOutputs, Expected) && AreTheSameValues(LOD1FirstOutputs, Expected));
 		}
-		TestTrue(*FString::Printf(TEXT("every order's rig holds the undamaged twin's %u LODs"), NumLODs), NumLODs > 1u && Taken.Rig->GetRigLogic().GetLibraryRig().lods() == NumLODs
-			&& ArrivedRig->GetRigLogic().GetLibraryRig().lods() == NumLODs);
+		TestTrue(*FString::Printf(TEXT("every order's rig holds the undamaged twin's %u LODs"), NumLODs), NumLODs > 1u && Taken.Rig->GetRigLogic().GetLibraryRig().lods().length() == NumLODs
+			&& ArrivedRig->GetRigLogic().GetLibraryRig().lods().length() == NumLODs);
 		AdvanceAt(*Residency, FRL5MeshLOD{0}, Now + 60.0, FrameEnd.GetPtrOrNull());
 		TestTrue(TEXT("nothing finer is fetched again behind the retry delay, as in the LOD-1-first order"), FRL5SharedRigsTestSeam::GetStepRecord(*Residency).NumFetches == NumWholeFetches
 			&& Residency->GetRig().Rig == Taken.Rig && Taken.Rig->GetFirstLOD().Value == 1u);
@@ -2856,7 +2923,7 @@ bool FRL5CompiledOnlyFirstUseAtACoarseLODStands::RunTest(const FString& Paramete
 	UDNA3Asset* InAGame = nullptr;
 	const TSharedPtr<FRL5Residency> Residency = FirstUseInAGame(Cooked, InAGame, FRL5MeshLOD{1});
 	const FRL5RigResult Taken = Residency.IsValid() ? Residency->TakeRig() : FRL5RigResult();
-	const rl5::Stats Units = Taken.Rig.IsValid() ? Taken.Rig->GetRigLogic().GetStats(nullptr) : rl5::Stats();
+	const rl5::Stats Units = Taken.Rig.IsValid() ? Taken.Rig->GetRigLogic().GetStats() : rl5::Stats();
 	TestTrue(TEXT("the rig stands from LOD 1, every unit it holds restored, nothing refused"), Taken.Rig.IsValid() && Taken.Rig->GetFirstLOD().Value == 1u
 		&& Taken.Result.status == rl5::Status::Ok && Units.numUnits > 0u && Units.numRestoredUnits == Units.numUnits && InAGame->GetImage().IsValid()
 		&& !InAGame->GetImage()->HoldsEveryRigUnit());
@@ -2949,7 +3016,7 @@ bool FRL5RuntimeAssetStillTurnsToSource::RunTest(const FString& Parameters)
 	const TSharedPtr<FRL5Residency> Residency = FirstUseInAGame(Cooked, InAGame);
 	const TSharedPtr<FRL5SharedRig> Made = Residency.IsValid() ? Residency->TakeRig().Rig : nullptr;
 	TestTrue(TEXT("a rig over an image holding every rig unit stands, compiled from source"), Made.IsValid() && InAGame->GetImage()->HoldsEveryRigUnit()
-		&& Made->GetRigLogic().GetStats(nullptr).numRestoredUnits < Made->GetRigLogic().GetStats(nullptr).numUnits);
+		&& Made->GetRigLogic().GetStats().numRestoredUnits < Made->GetRigLogic().GetStats().numUnits);
 	for (UDNA3Asset* Each : {Source, InAGame})
 	{
 		if (Each != nullptr)
@@ -3220,6 +3287,81 @@ bool FRL5CookedContentARefusedRecordFallsBackToTheNamesAtEveryLevel::RunTest(con
 			&& FRL5SharedRigsTestSeam::GetNames(*Recorded.Shared) != nullptr && Recorded.Steps().NumNamesReads == NamesReadsAhead + 1u);
 		TestTrue(*FString::Printf(TEXT("%s: the mesh is mapped as Create maps it from Resolve over the whole image's names"), Each.Name), IsMappedAsResolveMapsTheWholeImage(*Recorded.Shared, *Rig.Image, n2io::PersistentId(), *Second.Mesh));
 	}
+	Source->MarkAsGarbage();
+	return true;
+}
+
+// A composed character cooked Compiled only for a game's target, the member's objects stored at its unit 0, a chunk of
+// the member's LOD 0, which the composition pairs with no LOD of the character: the cook keeps no bytes of the names units
+// there, and the image holds every names unit the rig evaluates. Over a rig made from an accepted record alone, a second
+// mesh whose record is refused - another form - is mapped by the rig's names: the holder keeps the refusal, the rig reads
+// its names once, and the mesh is mapped, table for table, as Create maps it from Resolve over the rig's names. Not over
+// the whole image's: those count the member's objects at the chunk no LOD of the character pairs, whose names units the
+// cook holds no bytes of, so a mapping's count of defined names differs by them while every table is the same.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5CookedContentARefusedRecordOverACompiledCompositionFallsBackToTheNames,
+	"RigLogic5.DNA3.Cook.CompiledAMeshWhoseRecordIsRefusedIsMappedByTheNamesOfACompositionPairingAMembersChunkWithNoLOD",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FRL5CookedContentARefusedRecordOverACompiledCompositionFallsBackToTheNames::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::LODLimitTests;
+
+	const FOneDumpOnEveryPlatform Settings;
+	const FComposedRig Whole = AuthorComposedRig(*this, FComposedRig::Composing | FComposedRig::Member, 0u);
+	const ITargetPlatform* Game = GameTarget();
+	URL5SharedRigs* Rigs = GEngine != nullptr ? GEngine->GetEngineSubsystem<URL5SharedRigs>() : nullptr;
+	const TOptional<FRL5FrameEnd> FrameEnd = Rigs != nullptr ? FRL5SharedRigsTestSeam::MakeFrameEnd(*Rigs) : TOptional<FRL5FrameEnd>();
+	UDNA3Asset* Source = Whole.Image.IsValid() ? ImportEager(Whole.Image.ToSharedRef(), 0, 255, Whole.Composition) : nullptr;
+	if (!TestNotNull(TEXT("a game's target"), Game) || !TestTrue(TEXT("outside every world's tick a frame end is made"), FrameEnd.IsSet()) || !TestNotNull(TEXT("an asset takes the image under its composition"), Source))
+	{
+		return false;
+	}
+	TArray<uint8> Cooked;
+	TSharedPtr<const FDNA3ImageBulkData> Layout;
+	{
+		int32 NumCookBuilds = 0;
+		const FCompiledCookExtension Extension(NumCookBuilds);
+		Layout = CookedAt(*Source, Game, EDNA3CookedContent::Compiled, Cooked);
+	}
+	FClaimedInAGame Recorded;
+	if (!TestFalse(TEXT("the Compiled cook saves"), Cooked.IsEmpty()) || !TestTrue(TEXT("the Compiled cook saves its layout"), Layout.IsValid()) || !Recorded.Make(*this, *Source, Cooked, true))
+	{
+		Source->MarkAsGarbage();
+		return false;
+	}
+	int32 NumMembersNamesUnits = 0;
+	int32 NumHeld = 0;
+	// The cooked image's index lies in its first inline range.
+	for (const FUnitExtent& Extent : ExtentsOf(Layout->GetFirstInlineRange()))
+	{
+		if (Extent.Entry.assetId == static_cast<n2io::AssetId>(2u) && Extent.Entry.id == static_cast<n2io::UnitId>(0u)
+			&& MakeArrayView(UE::RL5Module::Private::RigNamesUnitTypes).Contains(Extent.Entry.type))
+		{
+			++NumMembersNamesUnits;
+			NumHeld += HeldBytesOf(*Layout, Extent.Offset, Extent.Entry.size).IsSet() ? 1 : 0;
+		}
+	}
+	TestTrue(*FString::Printf(TEXT("the cook holds the bytes of none of the member's names units at its unit 0: %d of %d held"), NumHeld, NumMembersNamesUnits),
+		NumMembersNamesUnits > 0 && NumHeld == 0);
+	FAnimNodeFixture Second;
+	const TCHAR* const Unprefixed[] = {TEXT("")};
+	Second.BuildSkeletalMesh(Unprefixed);
+	Second.AttachAsset(*this, nullptr);
+	Second.Mesh->GetAssetUserData<UDNA3AssetUserData>()->DNA3Asset = Source;
+	const bool bRefused = GiveTheMeshItsCookedRecord(*Second.Mesh, [](TArrayView<uint8> Record) { Record[0] = static_cast<uint8>(FRL5MeshNames::CookedForm + 1); });
+	Second.Mesh->GetAssetUserData<UDNA3AssetUserData>()->DNA3Asset = Recorded.InAGame;
+	if (!TestTrue(TEXT("the second mesh carries a record of another form, and the rig holds no names"), bRefused && FRL5SharedRigsTestSeam::GetNames(*Recorded.Shared) == nullptr))
+	{
+		Source->MarkAsGarbage();
+		return false;
+	}
+	const uint32 NamesReadsAhead = Recorded.Steps().NumNamesReads;
+	Recorded.Shared->GetMapping(*Second.Mesh, ERL5NameCheck::Skip);
+	AdvanceAt(*Recorded.Residency, FRL5MeshLOD{0}, FPlatformTime::Seconds(), FrameEnd.GetPtrOrNull());
+	const FRL5PublishedMapping Holder = Recorded.Shared->GetMapping(*Second.Mesh, ERL5NameCheck::Skip);
+	TestTrue(TEXT("the holder keeps the refusal and is mapped by names, the rig reading its names once"),
+		Holder.Record.IsSet() && Holder.Record->HasError() && Holder.Record->GetError() == ERL5RecordRefusal::Form && !Holder.bNoNames
+		&& FRL5SharedRigsTestSeam::GetNames(*Recorded.Shared) != nullptr && Recorded.Steps().NumNamesReads == NamesReadsAhead + 1u);
+	TestTrue(TEXT("the mesh is mapped as Create maps it from Resolve over the rig's names"), IsTheTwinOfCreate(*Recorded.Shared, Holder));
 	Source->MarkAsGarbage();
 	return true;
 }

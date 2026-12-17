@@ -49,8 +49,8 @@ namespace impl {
 //
 // Stream layout:
 //   [0, sizeof(ImageHeader))             - ImageHeader (caller-supplied)
-//   [sizeof(ImageHeader), kManifestHeadSize) - IndexTable struct
-//   padding to N2IO_DEFAULT_ALIGNMENT
+//   [sizeof(ImageHeader), +sizeof(IndexTable)) - IndexTable struct
+//   zero to kManifestPrefixSize
 //   [indicesStart, +N*sizeof(Index))     - kept Index entries, ptr.relOffset
 //                                          pointing at each Unit's stream offset
 //   padding to N2IO_DEFAULT_ALIGNMENT
@@ -137,9 +137,7 @@ bool writeMergedImage(const ImageHeader& header,
     }
 
     constexpr std::uint64_t kHeaderSize = sizeof(ImageHeader);
-    constexpr std::uint64_t kIndexTableSize = sizeof(IndexTable);
-    constexpr std::uint64_t kManifestHeadSize = kHeaderSize + kIndexTableSize;
-    const std::uint64_t indicesStart = aligned<std::uint64_t>(kManifestHeadSize, N2IO_DEFAULT_ALIGNMENT);
+    const std::uint64_t indicesStart = kManifestPrefixSize;
     N2IO_IGNORE_USELESS_CAST_PUSH
     const std::uint64_t indicesEnd = indicesStart + static_cast<std::uint64_t>(numKept) * sizeof(Index);
     N2IO_IGNORE_USELESS_CAST_POP

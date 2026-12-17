@@ -48,11 +48,6 @@ bool carries(const ControlGraph& graph, std::uint32_t node) {
 
 namespace {
 
-// Whether `n` nodes, or edges, fit the graph's 32-bit numbering.
-bool numbered(std::uint64_t n) {
-    return n < kNoChunk;
-}
-
 // The ML controls configuring ControlScatter entries write, numbered.
 void numberWrittenControls(ControlWalk* walk) {
     const Frame& frame = walk->ctx.frames[walk->frameIndex];
@@ -240,22 +235,9 @@ struct ListWalk {
     }
 };
 
-// The entries of Gather `gather`'s list naming an operation of its chunk.
-void collectGatherListEdges(ControlWalk* walk, std::uint32_t gather, n2io::Buffer<const PersistentId> list) {
-    ControlGraph& graph = walk->graph;
-    const auto numEntries = list.length();
-    for (LengthType k = 0; k < numEntries; ++k) {
-        const std::uint32_t named = graph.operationNodeOf(list[k]);
-        if (carries(graph, named) && graph.chunkOf[named] == graph.chunkOf[gather]) {
-            graph.gatherListEdges.push_back(GraphEdge{named, gather});
-        }
-    }
-}
-
 // The edges of the lists of the Networks, WeightedSums and scatters, each
 // copy of a Gather another chunk names numbered on the way; a Gather's
-// list carries nothing, its entries naming its own chunk's operations kept
-// for the step edges.
+// list carries nothing.
 void collectListEdges(ControlWalk* walk) {
     ControlGraph& graph = walk->graph;
     const MLIndex& index = walk->ctx.mlIndex();
@@ -266,14 +248,10 @@ void collectListEdges(ControlWalk* walk) {
     lists.copies.lastCopy.assign(graph.operationsEnd, kNoComponent);
     for (std::uint32_t n = graph.numControls; n < graph.operationsEnd; ++n) {
         const ObjectSlot& at = index.operations.find(graph.idOf[n])->second;
-        if (!carries(graph, n)) {
+        if (!carries(graph, n) || operationTypeAt(walk->ctx, at) == dna3::MLOperationType::Gather) {
             continue;
         }
         const auto list = dependenciesAt(walk->ctx, at);
-        if (operationTypeAt(walk->ctx, at) == dna3::MLOperationType::Gather) {
-            collectGatherListEdges(walk, n, list);
-            continue;
-        }
         const auto numEntries = list.length();
         for (LengthType k = 0; k < numEntries; ++k) {
             const std::uint32_t producer = lists.producerOf(n, list[k]);
@@ -333,54 +311,6 @@ void visitEdges(const ControlWalk& walk, TVisit visit) {
     }
 }
 
-// Per node whether it is an operation or copy reaching a ControlScatter of
-// its chunk through the lists of that chunk, walked once each by an explicit
-// stack: a node met again on the walk counts as not reaching, so a list
-// cycle (MLOperationDependencyCycle's) may leave a reaching node out.
-pma::Vector<std::uint8_t> liveNodes(const ControlGraph& graph, const pma::PolyAllocator<char>& alloc) {
-    enum : std::uint8_t {
-        Unseen,
-        OnWalk,
-        Done
-    };
-    auto state = impl::makeVec<std::uint8_t>(alloc);
-    state.assign(graph.numNodes(), Unseen);
-    auto live = impl::makeVec<std::uint8_t>(alloc);
-    live.assign(graph.numNodes(), 0u);
-    auto walk = impl::makeVec<Components::WalkStep>(alloc);
-    for (std::uint32_t root = graph.numControls; root < graph.copiesEnd; ++root) {
-        if (state[root] != Unseen) {
-            continue;
-        }
-        state[root] = OnWalk;
-        walk.push_back(Components::WalkStep{root, 0u});
-        while (!walk.empty()) {
-            const std::uint32_t at = walk.back().node;
-            const std::uint32_t next = graph.behindAt(at, walk.back().edge, false);
-            if (next == kNoComponent) {
-                walk.pop_back();
-                state[at] = Done;
-                if (!walk.empty() && live[at] != 0u) {
-                    live[walk.back().node] = 1u;
-                }
-                continue;
-            }
-            ++walk.back().edge;
-            if (next < graph.numControls) {
-                live[at] = 1u;
-            } else if (next < graph.copiesEnd && graph.chunkOf[next] == graph.chunkOf[at]) {
-                if (state[next] == Unseen) {
-                    state[next] = OnWalk;
-                    walk.push_back(Components::WalkStep{next, 0u});
-                } else if (live[next] != 0u) {
-                    live[at] = 1u;
-                }
-            }
-        }
-    }
-    return live;
-}
-
 // The graph's own edges.
 struct OwnEdges {
     const ControlWalk* walk;
@@ -391,90 +321,10 @@ struct OwnEdges {
     }
 };
 
-// The step edges between live nodes.
-struct StepEdges {
-    const ControlGraph* graph;
-    const pma::Vector<std::uint8_t>* live;
-
-    template<class TVisit>
-    void operator()(TVisit visit) const {
-        const ControlGraph& g = *graph;
-        const pma::Vector<std::uint8_t>& isLive = *live;
-        for (const GraphEdge& edge : g.listEdges) {
-            if (isLive[edge.from] != 0u && isLive[edge.to] != 0u && g.chunkOf[edge.from] == g.chunkOf[edge.to]) {
-                visit(edge.to, edge.from);
-            }
-        }
-        for (const GraphEdge& edge : g.gatherListEdges) {
-            if (isLive[edge.from] != 0u && isLive[edge.to] != 0u) {
-                visit(edge.to, edge.from);
-                visit(edge.from, edge.to);
-            }
-        }
-        for (std::uint32_t scatter = g.numControls; scatter < g.operationsEnd; ++scatter) {
-            for (auto next = g.behindBegin(scatter); next != g.behindEnd(scatter); ++next) {
-                if (*next < g.numControls) {
-                    visitReadsOfItsChunk(g, isLive, scatter, *next, visit);
-                }
-            }
-        }
-    }
-
-    // Each live Gather of `scatter`'s chunk reading `control`, a step edge
-    // to `scatter` once.
-    template<class TVisit>
-    static void visitReadsOfItsChunk(const ControlGraph& g,
-                                     const pma::Vector<std::uint8_t>& isLive,
-                                     std::uint32_t scatter,
-                                     std::uint32_t control,
-                                     TVisit visit) {
-        const auto begin = g.behindBegin(control);
-        for (auto inputs = begin; inputs != g.behindEnd(control); ++inputs) {
-            const std::uint32_t gather = g.gatherOf[*inputs - g.operationsEnd];
-            const bool again = inputs != begin && *inputs == *(inputs - 1);
-            if (!again && isLive[gather] != 0u && g.chunkOf[gather] == g.chunkOf[scatter]) {
-                visit(gather, scatter);
-            }
-        }
-    }
-};
-
-// The edges `edges(visit)` calls `visit(from, to)` for, laid out per node
-// into `offset` and `behind` in the order they are met: one pass counting
-// them, one placing them; false, nothing placed, where they do not fit the
-// numbering.
-template<class TEdges>
-bool layOut(std::uint32_t numNodes, TEdges edges, pma::Vector<std::uint32_t>* offset, pma::Vector<std::uint32_t>* behind) {
-    offset->assign(std::size_t{numNodes} + 1u, 0u);
-    std::uint64_t numEdges = 0u;
-    edges([offset, &numEdges](std::uint32_t from, std::uint32_t) {
-        ++(*offset)[from + 1u];
-        ++numEdges;
-    });
-    if (!numbered(numEdges)) {
-        return false;
-    }
-    for (std::uint32_t n = 0u; n < numNodes; ++n) {
-        (*offset)[n + 1u] += (*offset)[n];
-    }
-    behind->assign((*offset)[numNodes], 0u);
-    edges([offset, behind](std::uint32_t from, std::uint32_t to) { (*behind)[(*offset)[from]++] = to; });
-    for (std::uint32_t n = numNodes; n > 0u; --n) {
-        (*offset)[n] = (*offset)[n - 1u];
-    }
-    (*offset)[0] = 0u;
-    return true;
-}
-
-// The graph's own edges and then its step edges laid out; false where they
-// do not fit the numbering.
+// The graph's edges laid out; false where they do not fit the numbering.
 bool linkEdges(ControlWalk* walk) {
     ControlGraph& graph = walk->graph;
-    if (!numbered(graph.idOf.size()) || !layOut(graph.numNodes(), OwnEdges{walk}, &graph.behindOffset, &graph.behind)) {
-        return false;
-    }
-    const auto live = liveNodes(graph, walk->ctx.alloc);
-    return layOut(graph.numNodes(), StepEdges{&graph, &live}, &graph.stepOffset, &graph.stepBehind);
+    return numbered(graph.idOf.size()) && layOut(graph.numNodes(), OwnEdges{walk}, &graph.behindOffset, &graph.behind);
 }
 
 }  // namespace

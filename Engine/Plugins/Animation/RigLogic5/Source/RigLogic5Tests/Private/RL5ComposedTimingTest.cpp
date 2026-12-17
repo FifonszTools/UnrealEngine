@@ -245,7 +245,7 @@ bool FRL5AComposedCharacterIsTimed::RunTest(const FString& Parameters)
 				const TSharedPtr<FRL5Residency> Residency = Rigs->GetResidency(*Component->Asset);
 				Shared.Add(Residency->GetRig().Rig);
 				NumResidentBytes += Residency->GetResidentSize();
-				const rl5::Stats Stats = Shared.Last()->GetRigLogic().GetStats(nullptr);
+				const rl5::Stats Stats = Shared.Last()->GetRigLogic().GetStats();
 				NumUnits += Stats.numUnits;
 				NumSteps += Stats.numSteps;
 			}

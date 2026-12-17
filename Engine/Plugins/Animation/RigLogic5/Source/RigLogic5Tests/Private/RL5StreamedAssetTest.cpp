@@ -108,7 +108,7 @@ namespace UE::RL5Module::StreamedAssetTests
 				TArray<uint8> Broken(Bytes);
 				FMemory::Memset(Broken.GetData() + Offset, 0xFF, 8);
 				const TSharedPtr<FDNA3Image> Loaded = FDNA3ImageTestSeam::Load(MoveTemp(Broken)).Image;
-				if (Loaded.IsValid() && Loaded->TryLock().Validate(dna3::ValidationTier::UnitLayout).status == dna3::Status::CorruptUnit)
+				if (Loaded.IsValid() && Loaded->TryLock()->GetDNA().validate(dna3::ValidationTier::UnitLayout).status == dna3::Status::CorruptUnit)
 				{
 					return static_cast<int32>(Offset);
 				}
@@ -389,7 +389,7 @@ bool FDNA3AssetAStoredLayoutCoversEveryByteOnce::RunTest(const FString& Paramete
 
 	// Where each unit lies against where its type and the LOD it is stored at say, that LOD found here by the one-LOD filters.
 	const TArray<FUnitExtent> Extents = ExtentsOf(Bytes);
-	const FDNA3LockedImage LockedWhole = Whole->TryLock();
+	const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedWhole = Whole->TryLock();
 	bool bInItsPayload = Extents.Num() > 0;
 	int32 NumInTheInlineData = 0;
 	int32 JointPayloads[NumLODs] = {INDEX_NONE, INDEX_NONE, INDEX_NONE};
@@ -400,7 +400,7 @@ bool FDNA3AssetAStoredLayoutCoversEveryByteOnce::RunTest(const FString& Paramete
 		const uint64 Held = Found.IsSet() ? Found->Size : 0;
 		const bool bInlineData = FDNA3ImageTestSeam::IsInlineUnit(Extent.Entry.type);
 		NumInTheInlineData += bInlineData ? 1 : 0;
-		const int32 Expected = bInlineData ? INDEX_NONE : LODOf(Extent.Entry, LockedWhole.GetDNA(), NumLODs);
+		const int32 Expected = bInlineData ? INDEX_NONE : LODOf(Extent.Entry, LockedWhole->GetDNA(), NumLODs);
 		bInItsPayload &= Range != nullptr && Range->Payload == Expected && Held >= static_cast<uint64>(Extent.Entry.size);
 		if (Range != nullptr && Extent.Entry.type == dna3::units::jointIdTable && Extent.Entry.id < static_cast<n2io::UnitId>(NumLODs))
 		{
@@ -418,7 +418,7 @@ bool FDNA3AssetAStoredLayoutCoversEveryByteOnce::RunTest(const FString& Paramete
 			return false;
 		}
 		const dna3::filters::LODFilter Window(static_cast<uint32>(FirstLOD), static_cast<uint32>(NumLODs - 1), nullptr, FDNA3ImageTestSeam::GetMemoryResources()->Get(EDNA3MemoryCategory::Scratch));
-		FDNA3FetchLock LockedStreamed = Streamed->TryLockToFetch();
+		FDNA3ImageLock<UE::DNA3Module::FMutableResidency> LockedStreamed = Streamed->TryLockToFetch();
 		const UE::Tasks::FTaskEvent Request(UE_SOURCE_LOCATION);
 		const bool bTheInlineUnits = FetchTheInlineUnits(LockedStreamed);
 		LockedStreamed.ExpectFetch(Request).Fetch(&Window, Request);
@@ -429,7 +429,7 @@ bool FDNA3AssetAStoredLayoutCoversEveryByteOnce::RunTest(const FString& Paramete
 		{
 			const n2io::Index& Entry = Extents[Index].Entry;
 			const bool bInlineData = FDNA3ImageTestSeam::IsInlineUnit(Entry.type);
-			const bool bWanted = bInlineData || LODOf(Entry, LockedWhole.GetDNA(), NumLODs) >= FirstLOD;
+			const bool bWanted = bInlineData || LODOf(Entry, LockedWhole->GetDNA(), NumLODs) >= FirstLOD;
 			bTheWindowsPayloads = Units[Index].Status == (bWanted ? n2io::UnitStatus::Ready : n2io::UnitStatus::Unfetched);
 		}
 		TestTrue(*FString::Printf(TEXT("LODs %d to the last: the fetch brings exactly the inline units and those stored at LODs %d on"), FirstLOD, FirstLOD), bTheWindowsPayloads);
@@ -438,7 +438,7 @@ bool FDNA3AssetAStoredLayoutCoversEveryByteOnce::RunTest(const FString& Paramete
 		const UE::Tasks::FTaskEvent Rest(UE_SOURCE_LOCATION);
 		LockedStreamed.ExpectFetch(Rest).Fetch(nullptr, Rest);
 		TestTrue(*FString::Printf(TEXT("LODs %d to the last: behind a fetch of the rest the image is whole and valid"), FirstLOD),
-			Rest.IsCompleted() && LockedStreamed.Commit() == n2io::ReadResult::Status::Done && NumWithStatus(UnitsOf(LockedStreamed), n2io::UnitStatus::Ready) == Units.Num() && static_cast<bool>(LockedStreamed.Validate(dna3::ValidationTier::All)));
+			Rest.IsCompleted() && LockedStreamed.Commit() == n2io::ReadResult::Status::Done && NumWithStatus(UnitsOf(LockedStreamed), n2io::UnitStatus::Ready) == Units.Num() && static_cast<bool>(LockedStreamed->GetDNA().validate(dna3::ValidationTier::All)));
 		const FDNA3ReadCount AtTheRest = FDNA3ImageTestSeam::GetReadCount(*Streamed);
 		TestTrue(*FString::Printf(TEXT("LODs %d to the last: each fetch's answered bytes, copied from the payloads in memory and none read, are the resident bytes it added to those the load's first inline range held"), FirstLOD),
 			AtTheWindow.NumBytesCopied + FirstInlineRangeUnitBytes(Bytes) == ResidentAtTheWindow && AtTheRest.NumBytesCopied - AtTheWindow.NumBytesCopied == ResidentSizeOf(LockedStreamed) - ResidentAtTheWindow
@@ -474,7 +474,7 @@ bool FDNA3AssetAStoredLayoutCoversEveryByteOnce::RunTest(const FString& Paramete
 			ComposedStoredLayout->GetNumPayloads() == static_cast<int32>(FComposedRig::NumMemberLODs) && (ComposedPutTogether = FDNA3AssetTestSeam::ReadWhole(ComposedStoredLayout.ToSharedRef())).IsSet() && HoldSameBytes(*ComposedPutTogether, ComposedBytes));
 		bool bEachInItsPayload = true;
 		int32 NumComposedInTheInlineData = 0;
-		const FDNA3LockedImage LockedComposed = Composed.Image->TryLock();
+		const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedComposed = Composed.Image->TryLock();
 		for (const FUnitExtent& Extent : ExtentsOf(ComposedBytes))
 		{
 			const TOptional<FDNA3FoundRange> Found = ComposedStoredLayout->FindRange(Extent.Offset);
@@ -482,7 +482,7 @@ bool FDNA3AssetAStoredLayoutCoversEveryByteOnce::RunTest(const FString& Paramete
 			const uint64 Held = Found.IsSet() ? Found->Size : 0;
 			const bool bInlineData = FDNA3ImageTestSeam::IsInlineUnit(Extent.Entry.type);
 			NumComposedInTheInlineData += bInlineData ? 1 : 0;
-			const int32 Expected = bInlineData ? INDEX_NONE : LODOf(Extent.Entry, LockedComposed.GetDNA(), static_cast<int32>(FComposedRig::NumMemberLODs));
+			const int32 Expected = bInlineData ? INDEX_NONE : LODOf(Extent.Entry, LockedComposed->GetDNA(), static_cast<int32>(FComposedRig::NumMemberLODs));
 			bEachInItsPayload &= Range != nullptr && Range->Payload == Expected && Held >= static_cast<uint64>(Extent.Entry.size);
 		}
 		TestTrue(TEXT("every unit of either asset lies whole in one range: of the inline data for a Required unit, of the payload of the LOD it is stored at for any other"),
@@ -574,7 +574,7 @@ bool FDNA3AssetACookedAssetLoadsBack::RunTest(const FString& Parameters)
 		const FDNA3ReadCount AtTheLoad = FDNA3ImageTestSeam::GetReadCount(*Streamed);
 		TestTrue(TEXT("the load's first inline range held the Required units and its fetch answered the bytes of the inline units beside them"),
 			FirstInlineRangeUnitBytes(Bytes) > 0u && AtTheLoad.NumBytesRead + AtTheLoad.NumBytesCopied + FirstInlineRangeUnitBytes(Bytes) == ResidentSizeOf(Streamed->TryLock()));
-		TestTrue(TEXT("its descriptor answers at once"), Streamed->TryLock().GetDNA().fragments()[0]->descriptor().numLODs() == NumLODs);
+		TestTrue(TEXT("its descriptor answers at once"), Streamed->TryLock()->GetDNA().fragments()[0]->descriptor().numLODs() == NumLODs);
 
 		FRL5RigResult GameTaken = FRL5SharedRigsTestSeam::TakeRig(*Rigs, *InAGame);
 		const TSharedPtr<FRL5SharedRig> GameRig = MoveTemp(GameTaken.Rig);
@@ -585,14 +585,14 @@ bool FDNA3AssetACookedAssetLoadsBack::RunTest(const FString& Parameters)
 		}
 		bool bUnloadedBehindTheRig = false;
 		{
-			const FDNA3LockedImage LockedStreamed = Streamed->TryLock();
+			const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedStreamed = Streamed->TryLock();
 			bUnloadedBehindTheRig = HoldsTheInlineUnitsAlone(LockedStreamed) && NumWithStatus(UnitsOf(LockedStreamed), n2io::UnitStatus::Ready) < Units.Num();
 		}
 		TestTrue(TEXT("the units are unloaded behind the rig in that call: the image holds its inline data alone"), bUnloadedBehindTheRig);
 		const TConstArrayView<float> EditorNeutral = EditorRig->GetRigLogic().GetValues(rl5::AddressSpace::Transform);
 		const TConstArrayView<float> GameNeutral = GameRig->GetRigLogic().GetValues(rl5::AddressSpace::Transform);
 		TestTrue(TEXT("and the rig is the editor's: the same LODs and neutral values"),
-			GameRig->GetRigLogic().GetLibraryRig().lods() == EditorRig->GetRigLogic().GetLibraryRig().lods() && EditorNeutral.Num() > 0 && EditorNeutral.Num() == GameNeutral.Num()
+			GameRig->GetRigLogic().GetLibraryRig().lods().length() == EditorRig->GetRigLogic().GetLibraryRig().lods().length() && EditorNeutral.Num() > 0 && EditorNeutral.Num() == GameNeutral.Num()
 			&& FMemory::Memcmp(EditorNeutral.GetData(), GameNeutral.GetData(), EditorNeutral.Num() * sizeof(float)) == 0);
 		InAGame->MarkAsGarbage();
 	}
@@ -1227,7 +1227,7 @@ bool FDNA3AssetAReleaseLeavesARangeOfAnotherTypeAsItStands::RunTest(const FStrin
 	const n2io::UnitTypeFilter InlineUnits = dna3::filters::presets::required();
 	const auto Fetches = [](FDNA3Image& Image, const n2io::ImageFilter* Filter, EStatus Answer)
 	{
-		FDNA3FetchLock Locked = Image.TryLockToFetch();
+		FDNA3ImageLock<UE::DNA3Module::FMutableResidency> Locked = Image.TryLockToFetch();
 		const UE::Tasks::FTaskEvent Fetched(UE_SOURCE_LOCATION);
 		Locked.ExpectFetch(Fetched).Fetch(Filter, Fetched);
 		return Fetched.IsCompleted() && Locked.Commit() == Answer;
@@ -1280,9 +1280,9 @@ bool FDNA3AssetAReleaseLeavesARangeOfAnotherTypeAsItStands::RunTest(const FStrin
 	const auto FetchesEveryUnit = [&Fetches](FDNA3Image& Image, uint64& OutResidentSize)
 	{
 		const bool bDone = Fetches(Image, nullptr, EStatus::Done);
-		const FDNA3LockedImage Locked = Image.TryLock();
+		const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> Locked = Image.TryLock();
 		OutResidentSize = ResidentSizeOf(Locked);
-		return bDone && static_cast<bool>(Locked.Validate(dna3::ValidationTier::UnitLayout));
+		return bDone && static_cast<bool>(Locked->GetDNA().validate(dna3::ValidationTier::UnitLayout));
 	};
 	uint64 ReleasedSize = 0;
 	uint64 TwinSize = 0;
@@ -1615,6 +1615,8 @@ bool FRL5AnimNodeSaysWhereItsStreamedImageIs::RunTest(const FString& Parameters)
 
 	AddExpectedErrorPlain(NotArriving->GetPathName() + TEXT(": the DNA3 asset's image did not arrive: the fetch of its units failed"), EAutomationExpectedErrorFlags::Contains, 1);
 	UserData->DNA3Asset = NotArriving;
+	// The user data's asset changed on a live mesh reaches the node at its anim instance's next initialization.
+	Fixture.AnimInstance->InitializeAnimation();
 	Fixture.Tick();
 	FRL5SharedRigsTestSeam::Advance(*Rigs, Now);
 	TestTrue(TEXT("on another asset the LOD the node tells starts that asset's fetch and the node is bound to no rig"), HeldNotArriving->NumFlushes == 1 && HeldNotArriving->NumHeld() > 0 && Fixture.Native()->GetRigInstance() == nullptr);
@@ -1843,7 +1845,7 @@ bool FDNA3AssetAUnitNotResidentIsNoRefusal::RunTest(const FString& Parameters)
 		// The units made resident ahead of the call, which waits for the task behind its fetch: a read held would hold it.
 		bool bResident = false;
 		{
-			FDNA3FetchLock Locked = Image->TryLockToFetch();
+			FDNA3ImageLock<UE::DNA3Module::FMutableResidency> Locked = Image->TryLockToFetch();
 			const UE::Tasks::FTaskEvent Fetched(UE_SOURCE_LOCATION);
 			Locked.ExpectFetch(Fetched).Fetch(nullptr, Fetched);
 			Held->Release([](int32) { return EStatus::Done; });
@@ -1890,7 +1892,7 @@ bool FDNA3AssetEndsWithAFetchInFlight::RunTest(const FString& Parameters)
 		return false;
 	}
 	{
-		const TSharedPtr<FDNA3Image> Whole = FDNA3ImageTestSeam::Load(TArray<uint8>(Bytes)).Image;
+		const TSharedPtr<FDNA3Image> Whole = ImportImage(*this, TArray<uint8>(Bytes));
 		FHeldByteSource* Held = nullptr;
 		UDNA3Asset* Asset = Whole.IsValid() ? MakeHeldAsset(Whole.ToSharedRef(), Bytes, Held) : nullptr;
 		if (!TestNotNull(TEXT("an asset hands out the image streamed from the held source"), Asset))
@@ -2021,9 +2023,8 @@ bool FRL5SharedRigAResidencyPendingReleaseEndsAtAFramesEnd::RunTest(const FStrin
 }
 
 // A residency pending release whose task runs. A frame's end that finds the task of a residency pending release running
-// leaves the residency standing, its task in flight with the image's one locked image in it; the first frame's end behind
-// the task ends it. Which of the worker and the frame's end comes first is not the test's to say: it
-// releases a residency behind the launch of its task until a frame's end has found one's task running.
+// - its fetch's reads held, so it cannot end there - leaves the residency standing, its task in flight with the image's
+// one locked image in it; the first frame's end behind the task ends it.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5SharedRigAResidencyPendingReleaseWhoseTaskRuns,
 	"RigLogic5.RL5.SharedRig.AResidencyPendingReleaseWhoseTaskRunsStandsUntilItEnds",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -2040,41 +2041,43 @@ bool FRL5SharedRigAResidencyPendingReleaseWhoseTaskRuns::RunTest(const FString& 
 	}
 	const TArray<uint8> Bytes(Rig.Image->GetBytes());
 	const double Now = FPlatformTime::Seconds();
-	bool bFoundRunning = false;
-	for (int32 Try = 0; Try < 64 && !bFoundRunning; ++Try)
+	FHeldByteSource* Held = nullptr;
+	const TStrongObjectPtr<UDNA3Asset> Asset(MakeHeldAsset(Rig.Image.ToSharedRef(), Bytes, Held));
+	if (!TestTrue(TEXT("an asset hands out the image streamed from the held source"), Asset.IsValid()))
 	{
-		FHeldByteSource* Held = nullptr;
-		const TStrongObjectPtr<UDNA3Asset> Asset(MakeHeldAsset(Rig.Image.ToSharedRef(), Bytes, Held));
-		if (!TestTrue(TEXT("an asset hands out the image streamed from the held source"), Asset.IsValid()))
+		return false;
+	}
+	TWeakPtr<FRL5Residency> PendingRelease;
+	{
+		const TSharedPtr<FRL5Residency> Residency = Rigs->GetResidency(*Asset);
+		PendingRelease = Residency;
+		Residency->KeepAlive(FRL5MeshLOD{0});
+		// Issues the fetch and launches the task behind it, which runs once the held reads land.
+		FRL5SharedRigsTestSeam::Advance(*Rigs, Now);
+	}
+	FDNA3AssetTestSeam::HandOut(*Asset, Rig.Image.ToSharedRef());
+	Rigs->GetResidency(*Asset);
+	// The frame's end the task is running at, its reads held.
+	FRL5SharedRigsTestSeam::Advance(*Rigs, Now);
+	{
+		const TSharedPtr<FRL5Residency> Standing = PendingRelease.Pin();
+		if (!TestTrue(TEXT("a frame's end found the task of a residency pending release running: it leaves the residency standing, its task in flight"), Standing.IsValid() && Standing->HasTaskInFlight() && !Standing->IsTaskComplete()))
 		{
+			if (Standing.IsValid())
+			{
+				Held->Release([](int32) { return EStatus::Done; });
+				Standing->WaitForTask();
+			}
 			return false;
 		}
-		TWeakPtr<FRL5Residency> PendingRelease;
-		{
-			const TSharedPtr<FRL5Residency> Residency = Rigs->GetResidency(*Asset);
-			PendingRelease = Residency;
-			Residency->KeepAlive(FRL5MeshLOD{0});
-			// Issues the fetch and launches the task behind it, which the release's landing runs.
-			FRL5SharedRigsTestSeam::Advance(*Rigs, Now);
-			Held->Release([](int32) { return EStatus::Done; });
-			Held = nullptr;
-		}
-		FDNA3AssetTestSeam::HandOut(*Asset, Rig.Image.ToSharedRef());
-		Rigs->GetResidency(*Asset);
-		// The frame's end the task is running at, or has ended ahead of.
-		FRL5SharedRigsTestSeam::Advance(*Rigs, Now);
-		if (const TSharedPtr<FRL5Residency> Standing = PendingRelease.Pin())
-		{
-			bFoundRunning = true;
-			TestTrue(TEXT("a frame's end that finds the task running leaves the residency pending release standing, its task in flight"), Standing->HasTaskInFlight());
-			TestTrue(TEXT("and its image answers no locked image while its task reads, whether the task has ended or not"), !Standing->GetImage()->TryLock().IsValid());
-			Standing->WaitForTask();
-			TestTrue(TEXT("its task is complete once it has ended"), Standing->IsTaskComplete());
-		}
-		FRL5SharedRigsTestSeam::Advance(*Rigs, Now);
-		TestTrue(TEXT("the first frame's end behind the task has ended the residency pending release"), !PendingRelease.IsValid());
+		TestTrue(TEXT("and its image answers no locked image while its task reads"), !Standing->GetImage()->TryLock().IsValid());
+		// The standing residency holds its image, which owns the held source.
+		Held->Release([](int32) { return EStatus::Done; });
+		Standing->WaitForTask();
+		TestTrue(TEXT("its task is complete once it has ended"), Standing->IsTaskComplete());
 	}
-	TestTrue(TEXT("a frame's end found the task of a residency pending release running"), bFoundRunning);
+	FRL5SharedRigsTestSeam::Advance(*Rigs, Now);
+	TestTrue(TEXT("the first frame's end behind the task has ended the residency pending release"), !PendingRelease.IsValid());
 	return true;
 }
 
@@ -2348,7 +2351,7 @@ bool FRL5SharedRigAResidencyPendingReleaseIsCountedAsItsImageStands::RunTest(con
 		const uint64 Counted = Residency->GetResidentSize();
 		bool bCounted = false;
 		{
-			const FDNA3LockedImage Behind = Image->TryLock();
+			const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> Behind = Image->TryLock();
 			bCounted = Counted > 0 && Counted == ResidentSizeOf(Behind) && HoldsTheInlineUnitsAlone(Behind);
 		}
 		if (!TestTrue(TEXT("behind its fetch and its task the residency holds its rig and has counted what the task's unload left: the inline data"),
@@ -2476,16 +2479,16 @@ bool FRL5SharedRigACollectionCancelsOrWaitsForAHeldRead::RunTest(const FString& 
 		const TWeakObjectPtr<UDNA3Asset> Collected(Asset);
 		const TWeakPtr<const FDNA3Image> Image = Asset->GetImage();
 		const TSharedRef<FHeldByteSource::FEnd> End = Held->End;
-		FDNA3FetchLock Locked = Asset->GetImage()->TryLockToFetch();
+		FDNA3ImageLock<UE::DNA3Module::FMutableResidency> Locked = Asset->GetImage()->TryLockToFetch();
 		const UE::Tasks::FTaskEvent Fetched(UE_SOURCE_LOCATION);
 		Locked.ExpectFetch(Fetched).Fetch(nullptr, Fetched);
 		if (!bLockedImageHeld)
 		{
-			Locked = FDNA3FetchLock();
+			Locked = FDNA3ImageLock<UE::DNA3Module::FMutableResidency>();
 		}
 		if (!TestTrue(TEXT("the fetch is in flight, its read held"), !Fetched.IsCompleted() && Held->NumHeld() > 0))
 		{
-			Locked = FDNA3FetchLock();
+			Locked = FDNA3ImageLock<UE::DNA3Module::FMutableResidency>();
 			Held->Release([](int32) { return n2io::ReadResult::Status::Cancelled; });
 			return false;
 		}
@@ -2506,7 +2509,7 @@ bool FRL5SharedRigACollectionCancelsOrWaitsForAHeldRead::RunTest(const FString& 
 		if (bLockedImageHeld)
 		{
 			TestTrue(TEXT("one full purge then collects the asset, the image standing behind the locked image"), !Collected.IsValid(true) && Image.IsValid() && End->Num == 0);
-			Locked = FDNA3FetchLock();
+			Locked = FDNA3ImageLock<UE::DNA3Module::FMutableResidency>();
 			TestTrue(TEXT("the image ends with the locked image, every read answered"), !Image.IsValid() && End->Num == 1 && End->NumUnanswered == 0);
 		}
 		else
@@ -2673,7 +2676,7 @@ bool FRL5SharedRigARefusalsUnitsAreUnloadedByTheTaskItsTakeLaunches::RunTest(con
 	FRL5SharedRigsTestSeam::Advance(*Rigs, Now);
 	bool bUnloaded = false;
 	{
-		const FDNA3LockedImage Behind = Image->TryLock();
+		const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> Behind = Image->TryLock();
 		bUnloaded = bReading && bUnloadLaunched && !Residency->HasTaskInFlight() && HoldsTheInlineUnitsAlone(Behind) && Residency->GetResidentSize() == ResidentSizeOf(Behind);
 	}
 	const UE::Tasks::FTaskEvent OfAnother(UE_SOURCE_LOCATION);
@@ -2688,7 +2691,7 @@ bool FRL5SharedRigARefusalsUnitsAreUnloadedByTheTaskItsTakeLaunches::RunTest(con
 	FRL5SharedRigsTestSeam::Advance(*Rigs, Now);
 	bool bKept = false;
 	{
-		const FDNA3LockedImage Behind = Image->TryLock();
+		const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> Behind = Image->TryLock();
 		bKept = Behind.IsValid() && !HoldsTheInlineUnitsAlone(Behind) && ResidentSizeOf(Behind) == Fetched;
 	}
 	TestTrue(TEXT("the frame's end behind that fetch unloads nothing of it: the refusal stands for the residency's life, the asset hands out its image still, with no second line"),
@@ -2775,13 +2778,13 @@ bool FDNA3AssetNumLODsIsTheLargestSpan::RunTest(const FString& Parameters)
 {
 	using namespace UE::RL5Module::Tests;
 
-	const TSharedPtr<FDNA3Image> Image = FDNA3ImageTestSeam::Load(AuthorLODImageBytes(*this, 3u, 2u)).Image;
+	const TSharedPtr<FDNA3Image> Image = ImportImage(*this, AuthorLODImageBytes(*this, 0u, 2u));
 	UDNA3Asset* Asset = NewObject<UDNA3Asset>(GetTransientPackage());
-	if (!TestTrue(TEXT("an asset takes an image of one asset's two fragments, of 3 and 4 LODs"), Image.IsValid() && Asset->Import(Image.ToSharedRef())))
+	if (!TestTrue(TEXT("an asset takes an image of one asset's two fragments, the first declaring no LOD count and storing no object, the second 1"), Image.IsValid() && Asset->Import(Image.ToSharedRef())))
 	{
 		return false;
 	}
-	TestEqual(TEXT("its NumLODs tag is the larger span"), RegistryTag(*Asset, TEXT("NumLODs")), FString(TEXT("4")));
+	TestEqual(TEXT("its NumLODs tag is the larger span"), RegistryTag(*Asset, TEXT("NumLODs")), FString(TEXT("1")));
 	Asset->MarkAsGarbage();
 	return true;
 }
@@ -2916,8 +2919,8 @@ bool FDNA3AssetATransactionStoresNoImageBytes::RunTest(const FString& Parameters
 
 	const TArray<uint8> Bytes = AuthorLODImageBytes(*this, 3u);
 	const TArray<uint8> OtherBytes = AuthorLODImageBytes(*this, 2u);
-	const TSharedPtr<FDNA3Image> Image = Bytes.IsEmpty() ? nullptr : FDNA3ImageTestSeam::Load(TArray<uint8>(Bytes)).Image;
-	const TSharedPtr<FDNA3Image> Other = OtherBytes.IsEmpty() ? nullptr : FDNA3ImageTestSeam::Load(TArray<uint8>(OtherBytes)).Image;
+	const TSharedPtr<FDNA3Image> Image = Bytes.IsEmpty() ? nullptr : ImportImage(*this, TArray<uint8>(Bytes));
+	const TSharedPtr<FDNA3Image> Other = OtherBytes.IsEmpty() ? nullptr : ImportImage(*this, TArray<uint8>(OtherBytes));
 	UDNA3Asset* Asset = NewObject<UDNA3Asset>(GetTransientPackage(), NAME_None, RF_Transient);
 	if (!TestTrue(TEXT("the asset takes the image"), Image.IsValid() && Other.IsValid() && Asset->Import(Image.ToSharedRef())))
 	{
@@ -2992,7 +2995,7 @@ bool FDNA3AssetASaveWaitsForEveryFetch::RunTest(const FString& Parameters)
 	using namespace UE::RL5Module::StreamedAssetTests;
 
 	const TArray<uint8> Bytes = AuthorLODImageBytes(*this, 3u);
-	const TSharedPtr<FDNA3Image> Whole = Bytes.IsEmpty() ? nullptr : FDNA3ImageTestSeam::Load(TArray<uint8>(Bytes)).Image;
+	const TSharedPtr<FDNA3Image> Whole = Bytes.IsEmpty() ? nullptr : ImportImage(*this, TArray<uint8>(Bytes));
 	FHeldByteSource* Held = nullptr;
 	UDNA3Asset* Asset = Whole.IsValid() ? MakeHeldAsset(Whole.ToSharedRef(), Bytes, Held) : nullptr;
 	if (!TestNotNull(TEXT("an asset hands out the image streamed from the held source"), Asset))
@@ -3045,7 +3048,7 @@ bool FDNA3AssetResourceSize::RunTest(const FString& Parameters)
 	using namespace UE::RL5Module::StreamedAssetTests;
 
 	const TArray<uint8> Bytes = AuthorLODImageBytes(*this, 3u);
-	const TSharedPtr<FDNA3Image> Whole = Bytes.IsEmpty() ? nullptr : FDNA3ImageTestSeam::Load(TArray<uint8>(Bytes)).Image;
+	const TSharedPtr<FDNA3Image> Whole = Bytes.IsEmpty() ? nullptr : ImportImage(*this, TArray<uint8>(Bytes));
 	UDNA3Asset* NoImage = NewObject<UDNA3Asset>(GetTransientPackage(), NAME_None, RF_Transient);
 	UDNA3Asset* WholeAsset = NewObject<UDNA3Asset>(GetTransientPackage(), NAME_None, RF_Transient);
 	FHeldByteSource* Held = nullptr;
@@ -3062,7 +3065,7 @@ bool FDNA3AssetResourceSize::RunTest(const FString& Parameters)
 	SIZE_T WhileLocked = 0;
 	const UE::Tasks::FTaskEvent Fetched(UE_SOURCE_LOCATION);
 	{
-		FDNA3FetchLock Locked = Streamed->GetImage()->TryLockToFetch();
+		FDNA3ImageLock<UE::DNA3Module::FMutableResidency> Locked = Streamed->GetImage()->TryLockToFetch();
 		Locked.ExpectFetch(Fetched).Fetch(nullptr, Fetched);
 		Held->Release([](int32) { return n2io::ReadResult::Status::Done; });
 		WhileLocked = Streamed->GetResourceSizeBytes(EResourceSizeMode::Exclusive);
@@ -3088,7 +3091,7 @@ bool FDNA3AssetResourceSizeWhileLocked::RunTest(const FString& Parameters)
 	using namespace UE::RL5Module::StreamedAssetTests;
 
 	const TArray<uint8> Bytes = AuthorLODImageBytes(*this, 3u);
-	const TSharedPtr<FDNA3Image> Whole = Bytes.IsEmpty() ? nullptr : FDNA3ImageTestSeam::Load(TArray<uint8>(Bytes)).Image;
+	const TSharedPtr<FDNA3Image> Whole = Bytes.IsEmpty() ? nullptr : ImportImage(*this, TArray<uint8>(Bytes));
 	FHeldByteSource* Held = nullptr;
 	UDNA3Asset* Streamed = Whole.IsValid() ? MakeHeldAsset(Whole.ToSharedRef(), Bytes, Held) : nullptr;
 	if (!TestNotNull(TEXT("an asset hands the image out streamed from the held source"), Streamed))
@@ -3099,7 +3102,7 @@ bool FDNA3AssetResourceSizeWhileLocked::RunTest(const FString& Parameters)
 	const UE::Tasks::FTaskEvent Fetched(UE_SOURCE_LOCATION);
 	uint64 Resident = 0;
 	{
-		FDNA3FetchLock Locked = Image->TryLockToFetch();
+		FDNA3ImageLock<UE::DNA3Module::FMutableResidency> Locked = Image->TryLockToFetch();
 		Locked.ExpectFetch(Fetched).Fetch(nullptr, Fetched);
 		Held->Release([](int32) { return n2io::ReadResult::Status::Done; });
 		Locked.Commit();
@@ -3109,7 +3112,7 @@ bool FDNA3AssetResourceSizeWhileLocked::RunTest(const FString& Parameters)
 	const SIZE_T Unlocked = Streamed->GetResourceSizeBytes(EResourceSizeMode::Exclusive);
 	SIZE_T WhileLocked = 0;
 	{
-		const FDNA3LockedImage Locked = Image->TryLock();
+		const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> Locked = Image->TryLock();
 		WhileLocked = Locked.IsValid() ? Streamed->GetResourceSizeBytes(EResourceSizeMode::Exclusive) : 0;
 	}
 	TestTrue(TEXT("every unit resident, the size while a locked image stands is the size with none standing"),
@@ -3150,7 +3153,7 @@ bool FDNA3CookValidationCopiesNoImage::RunTest(const FString& Parameters)
 		}
 		return Least;
 	};
-	const uint64 Direct = PeakRiseAcross([&Rig]() { Rig.Image->TryLock().ValidateForImport(); });
+	const uint64 Direct = PeakRiseAcross([&Rig]() { UE::DNA3Module::ValidateForImport(Rig.Image->TryLock()); });
 	bool bPassed = false;
 	const uint64 OfTheCook = PeakRiseAcross([Asset, &bPassed]() { bPassed = FDNA3AssetTestSeam::ValidateForCook(*Asset).IsEmpty(); });
 	AddInfo(FString::Printf(TEXT("the Image category's peak rise: %llu bytes asked directly, %llu across the cook's validation"), Direct, OfTheCook));
@@ -3243,7 +3246,7 @@ bool FDNA3AssetNoObjectKeepsAStoredLayout::RunTest(const FString& Parameters)
 	using namespace UE::RL5Module::StreamedAssetTests;
 
 	const TArray<uint8> Bytes = AuthorLODImageBytes(*this, 3u);
-	const TSharedPtr<FDNA3Image> Image = Bytes.IsEmpty() ? nullptr : FDNA3ImageTestSeam::Load(TArray<uint8>(Bytes)).Image;
+	const TSharedPtr<FDNA3Image> Image = Bytes.IsEmpty() ? nullptr : ImportImage(*this, TArray<uint8>(Bytes));
 	if (!TestTrue(TEXT("the image loads"), Image.IsValid()))
 	{
 		return false;
@@ -3402,7 +3405,7 @@ bool FDNA3AssetAnExportIsHeldToItsFile::RunTest(const FString& Parameters)
 
 // A unit past the inline data that breaks the unit layout. Whole in an editor the load refuses it: no image, the
 // initialization's one line. Under a.RigLogic5.StreamInEditor the load validates the inline data alone and hands out the
-// streamed image; the residency refuses the unit behind the fetch that brought it, with its one line and no
+// streamed image, which a cook refuses; the residency refuses the unit behind the fetch that brought it, with its one line and no
 // rig, and the asset hands out its image still.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDNA3AssetABrokenPayloadIsRefusedAtTheLoadWholeAndBehindItsFetch,
 	"RigLogic5.DNA3.Asset.ABrokenPayloadIsRefusedAtTheLoadWholeAndBehindItsFetchStreamed",
@@ -3440,8 +3443,8 @@ bool FDNA3AssetABrokenPayloadIsRefusedAtTheLoadWholeAndBehindItsFetch::RunTest(c
 		return false;
 	}
 	TArray<uint8> Cooked;
-	TestTrue(TEXT("a cook started from that editor writes the stored units as they were loaded, the broken one with them"),
-		CookSave(*Streamed.Asset, Cooked) && HoldsStoredLayout(Cooked, Bytes, BreakTheWord));
+	AddExpectedErrorPlain(Streamed.Asset->GetPathName() + TEXT(": the image is not cooked: the editor streams its image"), EAutomationExpectedErrorFlags::Contains, 1);
+	TestFalse(TEXT("a cook started from that editor refuses the streamed image: it writes no unit no validation read"), CookSave(*Streamed.Asset, Cooked));
 	AddExpectedErrorPlain(Streamed.Asset->GetPathName() + TEXT(": the DNA3 asset's image fails the unit layout gate behind its fetch"), EAutomationExpectedErrorFlags::Contains, 1);
 	FRL5RigResult Taken = FRL5SharedRigsTestSeam::TakeRig(*Rigs, *Streamed.Asset);
 	TSharedPtr<FRL5SharedRig> Shared = MoveTemp(Taken.Rig);
@@ -3494,7 +3497,7 @@ namespace UE::RL5Module::StreamedAssetTests
 
 		const TSharedPtr<FDNA3Image> Image = Stored.Asset->GetImage();
 		const TSharedRef<const FDNA3ImageBulkData> Kept = FDNA3AssetTestSeam::GetBulkData(*Stored.Asset);
-		FDNA3FetchLock Locked = Image->TryLockToFetch();
+		FDNA3ImageLock<UE::DNA3Module::FMutableResidency> Locked = Image->TryLockToFetch();
 		const TArray<FUnitState> Before = UnitsOf(Locked);
 		const uint64 ResidentBefore = ResidentSizeOf(Locked);
 		const TArray<FUnitExtent> Extents = ExtentsOf(Bytes);
@@ -3701,9 +3704,9 @@ bool FDNA3AssetASaveWaitsForTheFetchesOfAStreamedImage::RunTest(const FString& P
 	// PreSave unless it waits for them.
 	FHeldByteSource* Held = new FHeldByteSource(Bytes);
 	const TSharedPtr<FDNA3Image> Image = FDNA3ImageTestSeam::Load(TConstArrayView<uint8>(Bytes).Left(ManifestLength(Bytes)), TUniquePtr<FDNA3ByteSource>(Held)).Image;
-	FDNA3FetchLock Locked = Image.IsValid() ? Image->TryLockToFetch() : FDNA3FetchLock();
+	FDNA3ImageLock<UE::DNA3Module::FMutableResidency> Locked = Image.IsValid() ? Image->TryLockToFetch() : FDNA3ImageLock<UE::DNA3Module::FMutableResidency>();
 	const bool bTheInlineUnits = FetchTheInlineUnits(Locked, Held);
-	Locked = FDNA3FetchLock();
+	Locked = FDNA3ImageLock<UE::DNA3Module::FMutableResidency>();
 	if (!TestTrue(TEXT("an image over the held source loads, its inline units landed as its asset's load lands them"), bTheInlineUnits))
 	{
 		return false;
@@ -3770,7 +3773,7 @@ namespace UE::RL5Module::StreamedAssetTests
 	// NumAssets packages of one asset of ImageBytes each, saved, the assets dropped from memory.
 	static bool SaveTimedPackages(FAutomationTestBase& Test, TConstArrayView<uint8> ImageBytes, int32 NumAssets)
 	{
-		const TSharedPtr<FDNA3Image> Image = FDNA3ImageTestSeam::Load(TArray<uint8>(ImageBytes)).Image;
+		const TSharedPtr<FDNA3Image> Image = ImportImage(Test, TArray<uint8>(ImageBytes));
 		bool bSaved = Image.IsValid();
 		TArray<TWeakObjectPtr<UDNA3Asset>> InMemory;
 		for (int32 Index = 0; bSaved && Index < NumAssets; ++Index)
@@ -3987,8 +3990,8 @@ bool FRL5ResidencyTheImageIsLockedFromTheLaunchToTheTake::RunTest(const FString&
 	}
 	const TSharedRef<FDNA3Image> Image = Asset->GetImage().ToSharedRef();
 	const double Now = FPlatformTime::Seconds();
-	const TSharedPtr<FRL5Residency> First = FRL5Residency::Create(Image, FRL5Configuration::OfPlatform(Asset->GetComposition(), nullptr), EDNA3ResidencyPolicy::OnDemand, EDNA3EvictionPolicy::Never, rl5::UnitRepresentation::Compiled, TEXT("first"));
-	const TSharedPtr<FRL5Residency> Second = FRL5Residency::Create(Image, FRL5Configuration::OfPlatform(Asset->GetComposition(), nullptr), EDNA3ResidencyPolicy::OnDemand, EDNA3EvictionPolicy::Never, rl5::UnitRepresentation::Compiled, TEXT("second"));
+	const TSharedPtr<FRL5Residency> First = FRL5Residency::Create(Image, FRL5Configuration(Asset->GetComposition(), nullptr), EDNA3ResidencyPolicy::OnDemand, EDNA3EvictionPolicy::Never, rl5::UnitRepresentation::Compiled, TEXT("first"));
+	const TSharedPtr<FRL5Residency> Second = FRL5Residency::Create(Image, FRL5Configuration(Asset->GetComposition(), nullptr), EDNA3ResidencyPolicy::OnDemand, EDNA3EvictionPolicy::Never, rl5::UnitRepresentation::Compiled, TEXT("second"));
 	First->KeepAlive(FRL5MeshLOD{0});
 	// Issues the fetch and launches the task behind it, which the release's landing runs.
 	First->Advance(Now);
@@ -4039,12 +4042,12 @@ bool FRL5ResidencyWaitsForALockedImageTheCallerHolds::RunTest(const FString& Par
 	}
 	const TSharedRef<FDNA3Image> Image = Asset->GetImage().ToSharedRef();
 	const double Now = FPlatformTime::Seconds();
-	const TSharedPtr<FRL5Residency> Residency = FRL5Residency::Create(Image, FRL5Configuration::OfPlatform(Asset->GetComposition(), nullptr), EDNA3ResidencyPolicy::OnDemand, EDNA3EvictionPolicy::Never, rl5::UnitRepresentation::Compiled, TEXT("residency"));
+	const TSharedPtr<FRL5Residency> Residency = FRL5Residency::Create(Image, FRL5Configuration(Asset->GetComposition(), nullptr), EDNA3ResidencyPolicy::OnDemand, EDNA3EvictionPolicy::Never, rl5::UnitRepresentation::Compiled, TEXT("residency"));
 	Residency->KeepAlive(FRL5MeshLOD{0});
 	bool bMovedWhileLocked = true;
 	bool bSecondLockedImage = true;
 	{
-		const FDNA3LockedImage LockedImage = Image->TryLock();
+		const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedImage = Image->TryLock();
 		bSecondLockedImage = Image->TryLock().IsValid();
 		bMovedWhileLocked = !LockedImage.IsValid() || Residency->Advance(Now) || Residency->HasTaskInFlight() || Held->NumFlushes > 0 || Held->NumHeld() > 0;
 	}
@@ -4069,15 +4072,15 @@ bool FDNA3ImageAWholeImageAnswersLockedImagesOnAnyThread::RunTest(const FString&
 	{
 		return false;
 	}
-	const FDNA3LockedImage LockedFirst = Rig.Image->TryLock();
-	const FDNA3LockedImage LockedSecond = Rig.Image->TryLock();
+	const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedFirst = Rig.Image->TryLock();
+	const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedSecond = Rig.Image->TryLock();
 	TestTrue(TEXT("both locked images of the whole image are held at once, over its one DNA"),
-		!Rig.Image->IsStreamed() && LockedFirst.IsValid() && LockedSecond.IsValid() && &LockedFirst.GetDNA() == &LockedSecond.GetDNA());
-	const dna3::DNA* const OnTheGameThread = LockedFirst.IsValid() ? &LockedFirst.GetDNA() : nullptr;
+		!Rig.Image->IsStreamed() && LockedFirst.IsValid() && LockedSecond.IsValid() && &LockedFirst->GetDNA() == &LockedSecond->GetDNA());
+	const dna3::DNA* const OnTheGameThread = LockedFirst.IsValid() ? &LockedFirst->GetDNA() : nullptr;
 	const bool bOnAnotherThread = Async(EAsyncExecution::Thread, [&Rig, OnTheGameThread]()
 	{
-		const FDNA3LockedImage OnAnotherThread = Rig.Image->TryLock();
-		return OnAnotherThread.IsValid() && &OnAnotherThread.GetDNA() == OnTheGameThread;
+		const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> OnAnotherThread = Rig.Image->TryLock();
+		return OnAnotherThread.IsValid() && &OnAnotherThread->GetDNA() == OnTheGameThread;
 	}).Get();
 	TestTrue(TEXT("a third is taken and ended on another thread while the game thread holds both"), bOnAnotherThread && LockedFirst.IsValid() && LockedSecond.IsValid());
 	return true;
@@ -4763,7 +4766,7 @@ bool FDNA3AssetANonPersistentArchiveKeepsTheImage::RunTest(const FString& Parame
 	using namespace UE::RL5Module::StreamedAssetTests;
 
 	const TArray<uint8> Bytes = AuthorLODImageBytes(*this, 3u);
-	const TSharedPtr<FDNA3Image> Image = Bytes.IsEmpty() ? nullptr : FDNA3ImageTestSeam::Load(TArray<uint8>(Bytes)).Image;
+	const TSharedPtr<FDNA3Image> Image = Bytes.IsEmpty() ? nullptr : ImportImage(*this, TArray<uint8>(Bytes));
 	UDNA3Asset* Asset = NewObject<UDNA3Asset>(GetTransientPackage(), NAME_None, RF_Transient);
 	if (!TestTrue(TEXT("the asset takes the image"), Image.IsValid() && Asset->Import(Image.ToSharedRef())))
 	{
@@ -4949,8 +4952,8 @@ bool FDNA3CookACachedImageWithACompiledUnitByteChangedIsBuiltAgain::RunTest(cons
 	Changed[static_cast<int32>(Extents[Largest].Offset + static_cast<uint64>(Extents[Largest].Entry.size) / 2u)] ^= 0x01;
 	const TSharedPtr<FDNA3Image> Loaded = FDNA3ImageTestSeam::Load(TArray<uint8>(Changed)).Image;
 	if (!TestTrue(TEXT("the changed image loads, passes the structural gates and fails the hash gate alone"), Loaded.IsValid()
-		&& static_cast<bool>(Loaded->TryLock().Validate(dna3::ValidationTier::Structural))
-		&& Loaded->TryLock().Validate(dna3::ValidationTier::Hash).status == dna3::Status::CorruptManifest))
+		&& static_cast<bool>(Loaded->TryLock()->GetDNA().validate(dna3::ValidationTier::Structural))
+		&& Loaded->TryLock()->GetDNA().validate(dna3::ValidationTier::Hash).status == dna3::Status::CorruptManifest))
 	{
 		return false;
 	}
@@ -4963,6 +4966,9 @@ bool FDNA3CookACachedImageWithACompiledUnitByteChangedIsBuiltAgain::RunTest(cons
 
 // A cooked image the derived data cache holds under the cook's key, dumped under the asked configuration, one byte
 // between two of its units changed: outside every unit's hash and the manifest's, it is taken: no build, no refusal.
+// A save lays the units back to back, each starting and sized at a multiple of N2IO_DEFAULT_ALIGNMENT, so the dump holds
+// no such byte: the gap is opened here, N2IO_DEFAULT_ALIGNMENT zero bytes ahead of the second unit, every unit behind it
+// moved by as much in the index and the manifest's hash stated anew, which the index gate takes.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDNA3CookACachedImageWithAByteBetweenUnitsChangedIsTaken,
 	"RigLogic5.DNA3.Cook.ACachedImageWithAByteOfThePaddingBetweenItsUnitsChangedIsTaken",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -4980,19 +4986,37 @@ bool FDNA3CookACachedImageWithAByteBetweenUnitsChangedIsTaken::RunTest(const FSt
 	}
 	TArray<FUnitExtent> Extents = ExtentsOf(Fresh);
 	Extents.Sort([](const FUnitExtent& A, const FUnitExtent& B) { return A.Offset < B.Offset; });
-	int32 Padding = INDEX_NONE;
-	for (int32 Index = 1; Padding == INDEX_NONE && Index < Extents.Num(); ++Index)
+	bool bBackToBack = Extents.Num() > 1;
+	for (int32 Index = 1; Index < Extents.Num(); ++Index)
 	{
-		const uint64 End = Extents[Index - 1].Offset + static_cast<uint64>(Extents[Index - 1].Entry.size);
-		Padding = End < Extents[Index].Offset ? static_cast<int32>(End) : INDEX_NONE;
+		bBackToBack &= Extents[Index - 1].Offset + static_cast<uint64>(Extents[Index - 1].Entry.size) == Extents[Index].Offset;
 	}
-	if (Padding == INDEX_NONE)
+	if (!TestTrue(TEXT("the dump holds two units or more, back to back"), bBackToBack))
 	{
-		AddWarning(TEXT("skipped: the dump holds no byte between two of its units"));
-		return true;
+		return false;
 	}
+	const int32 Gap = static_cast<int32>(Extents[1].Offset);
 	TArray<uint8> Changed(Fresh);
-	Changed[Padding] ^= 0x01;
+	Changed.InsertZeroed(Gap, N2IO_DEFAULT_ALIGNMENT);
+	const char* const Base = reinterpret_cast<const char*>(Changed.GetData());
+	for (n2io::Index& Entry : *n2io::indexTableOf(reinterpret_cast<char*>(Changed.GetData())))
+	{
+		if (!Entry.ptr.isNull() && Entry.offset(Base) >= static_cast<n2io::AbsOffType>(Gap))
+		{
+			Entry.ptr.relOffset += N2IO_DEFAULT_ALIGNMENT;
+		}
+	}
+	n2io::ImageHeader* const Header = reinterpret_cast<n2io::ImageHeader*>(Changed.GetData());
+	Header->manifestHash = 0u;
+	Header->manifestHash = n2io::fnv1a64qword(Base, static_cast<std::size_t>(n2io::impl::manifestEnd(Base)));
+	Changed[Gap] ^= 0x01;
+	const TSharedPtr<FDNA3Image> Loaded = FDNA3ImageTestSeam::Load(TArray<uint8>(Changed)).Image;
+	if (!TestTrue(TEXT("the image with the gap, a byte of it changed, loads and passes the structural gates and the hash gate"), Loaded.IsValid()
+		&& static_cast<bool>(Loaded->TryLock()->GetDNA().validate(dna3::ValidationTier::Structural))
+		&& static_cast<bool>(Loaded->TryLock()->GetDNA().validate(dna3::ValidationTier::Hash))))
+	{
+		return false;
+	}
 	Cook.Store(Changed);
 	const TArray<uint8> Cooked = Cook.Cook();
 	TestTrue(TEXT("no build and no refusal: the cached image is taken"), Cook.NumCookBuilds == 0 && Cook.NumTold == 0 && !Cooked.IsEmpty());

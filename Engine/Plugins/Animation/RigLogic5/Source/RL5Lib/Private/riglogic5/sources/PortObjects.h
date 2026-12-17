@@ -275,7 +275,7 @@ namespace impl {
 template<typename TPort>
 Result declareChunk(Ports* ports,
                     std::uint32_t chunk,
-                    LODRange lods,
+                    dna3::LODRange lods,
                     AddressSpace outputSpace,
                     ConstArrayView<TPort> inputs,
                     ConstArrayView<TPort> outputs) {

@@ -64,9 +64,10 @@ RL5_NOINLINE tdm::rad3<TFVec> reexpressed(const tdm::rad3<TFVec>& euler,
  * under a converted convention; each then converted in one vector pass through tdm's conversions of the rig's sequence
  * Order over the lane vector and composed onto its joint's rotation slots: Euler angles in the rig's measure added, quaternions
  * left-multiplied. `target(i)` is element i's first rotation slot with the attributes `stride` apart, `accepts(i)` whether the
- * element is written at all; a block's targets are distinct, so the gathered compositions commute with the stores. The measure
- * scales are one vector multiply each, by one under radians. Every element's result is its own (the vector math is elementwise),
- * so a group lands the same bits whatever block it rides in.
+ * element is written at all; distinct targets make the gathered compositions commute with the stores, and a target two
+ * elements name is one in-range slot loaded and stored twice: the later store's value stands, never an access outside. The
+ * measure scales are one vector multiply each, by one under radians. Every element's result is its own (the vector math is
+ * elementwise), so a group lands the same bits whatever block it rides in.
  */
 template<typename TFVec, tdm::rot_seq Order>
 struct RotationBlock {
@@ -314,9 +315,9 @@ RL5_NOINLINE void flushRotations(MLRotationBlock* held,
 // One lane's rotation groups of one kind (`groups` the unit's, `first` and `numGroups` the scatter's span of that kind)
 // filled into the lane's held block from the network's output rows at lane `lane` (`outputs` the first row, the
 // rows `laneStride` apart), each target its rotation slots (`transforms` the store's first lane, the attributes
-// `laneStride` apart), the block written whenever it fills; a block holding the other kind is written first. The
-// targets held at once are distinct (one group per joint per scatter, the flag between scatters), so the groups of
-// a block commute.
+// `laneStride` apart), the block written whenever it fills; a block holding the other kind is written first. On data
+// dna3algo::validate passes the targets held at once are distinct (one group per joint per scatter, one ML writer a
+// joint's rotation), so the groups of a block commute; on other data two held groups may name one slot.
 template<typename TFVec, typename THalf, bool Strided, bool Quaternion, tdm::rot_seq Order>
 void holdRotationSpan(const MLTransformScatter& scatter,
                       const MLRotationGroup* groups,

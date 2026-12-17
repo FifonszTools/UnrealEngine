@@ -63,7 +63,8 @@ struct RoundTripReport {
 // INPUT -> DNA3 import and the DNA3 -> RT export recorded; `rtVsRt2` the
 // RT -> RT2 compare across all layers, behind the RT2 import's and export's
 // entries. A null one means the caller does not want those entries; on
-// failure the reports are as they were handed in. The verdicts judge this
+// failure the reports are as they were handed in but for the
+// ValidationError entries of an export the validation gate refused. The verdicts judge this
 // call's entries alone, whatever a report held before. No compare is handed
 // a blob its reader refuses: a read an import makes fails the call under
 // the import's error and note, the verifier's own - of the input behind its

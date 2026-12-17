@@ -182,8 +182,8 @@ namespace UE::RL5Module::CookTests
 			const FRL5RigResult Taken = FRL5SharedRigsTestSeam::TakeRig(*Rigs, *InAGame);
 			if (Taken.Rig.IsValid())
 			{
-				const rl5::Stats Stats = Taken.Rig->GetRigLogic().GetStats(nullptr);
-				bRuns = Stats.floatingPointType == static_cast<rl5::FloatingPointType>(Expected)
+				const rl5::Stats Stats = Taken.Rig->GetRigLogic().GetStats();
+				bRuns = Taken.Rig->GetRigLogic().GetLibraryRig().configuration().active().floatingPointType == static_cast<rl5::FloatingPointType>(Expected)
 					&& (!bCompiled || (Stats.numRefusedUnits == 0u && Stats.numRestoredUnits > 0u));
 			}
 		}
@@ -316,7 +316,7 @@ bool FDNA3CookTheSchemaFingerprintIsTheVendoredDeclarationsValue::RunTest(const 
 {
 	const uint64 Declarations = UE::DNA3Module::SchemaFingerprint();
 	TestEqual(TEXT("the plugin's door answers the library's value"), Declarations, static_cast<uint64>(dna3::fingerprint(n2io::walk::FingerprintScope::Declaration)));
-	TestEqual(TEXT("the vendored DNA3's declarations (7cb32fe3, unchanged at c62746b0): a change of them moves this pin"), Declarations, static_cast<uint64>(0x911A418FFA3C9A76ull));
+	TestEqual(TEXT("the vendored DNA3's declarations (41750e17, unchanged at fb3790a2): a change of them moves this pin"), Declarations, static_cast<uint64>(0x17614C33C506D9E2ull));
 	return true;
 }
 
@@ -344,7 +344,7 @@ bool FDNA3CookACookedImageNamesItsStatus::RunTest(const FString& Parameters)
 		TestTrue(TEXT("NothingToAdd under Source: no bytes, no error"), UnderSource.Status == EDNA3CookStatus::NothingToAdd && UnderSource.Bytes.IsEmpty() && UnderSource.Message.IsEmpty());
 	}
 	const uint8 NotAnImage[] = {1, 2, 3, 4, 5, 6, 7, 8};
-	const FDNA3CookedImage Refused = FRL5RigLogic::DumpCompiledUnits(NotAnImage, FRL5Configuration::OfPlatform(n2io::PersistentId(), Running), FDNA3ImageTestSeam::GetMemoryResources()->Get(EDNA3MemoryCategory::Scratch));
+	const FDNA3CookedImage Refused = FRL5RigLogic::DumpCompiledUnits(NotAnImage, FRL5Configuration(n2io::PersistentId(), Running), FDNA3ImageTestSeam::GetMemoryResources()->Get(EDNA3MemoryCategory::Scratch));
 	TestTrue(TEXT("Refused: an error, no bytes"), Refused.Status == EDNA3CookStatus::Refused && Refused.Bytes.IsEmpty() && !Refused.Message.IsEmpty());
 	return true;
 }
@@ -364,12 +364,12 @@ bool FDNA3CookADumpUnderAnyInstructionSetIsRefused::RunTest(const FString& Param
 		return false;
 	}
 	pma::MemoryResource* Scratch = FDNA3ImageTestSeam::GetMemoryResources()->Get(EDNA3MemoryCategory::Scratch);
-	FRL5Configuration UnderAny = FRL5Configuration::OfPlatform(n2io::PersistentId(), nullptr);
+	FRL5Configuration UnderAny = FRL5Configuration(n2io::PersistentId(), nullptr);
 	UnderAny.InstructionSet = ERL5InstructionSet::Any;
 	const FDNA3CookedImage Refused = FRL5RigLogic::DumpCompiledUnits(Rig.Image->GetBytes(), UnderAny, Scratch);
 	TestTrue(*FString::Printf(TEXT("Refused, no bytes, the library's InvalidConfiguration: %s"), *Refused.Message),
 		Refused.Status == EDNA3CookStatus::Refused && Refused.Bytes.IsEmpty() && Refused.Message == TEXT("the dump refused: InvalidConfiguration, data 0"));
-	const FRL5Configuration Stated = FRL5Configuration::OfPlatform(n2io::PersistentId(), nullptr).Resolved();
+	const FRL5Configuration Stated = FRL5Configuration(n2io::PersistentId(), nullptr).Resolved();
 	const FDNA3CookedImage Dumped = FRL5RigLogic::DumpCompiledUnits(Rig.Image->GetBytes(), Stated, Scratch);
 	return TestTrue(TEXT("the set this machine runs, stated, is dumped"), Dumped.Status == EDNA3CookStatus::Cooked && Dumped.Bytes.Num() > 0);
 }
@@ -401,7 +401,7 @@ bool FRL5CompiledUnitsARigInASequenceTheBuildDoesNotSupportIsRefusedNamingIt::Ru
 	rl5::Result Refusal;
 	{
 		// Ended ahead of the shared rig's take, which locks the same image.
-		const FDNA3LockedImage Locked = Dropped.Image->TryLock();
+		const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> Locked = Dropped.Image->TryLock();
 		Refusal = FRL5RigLogic::Validate(Locked, FRL5Configuration());
 		TestTrue(TEXT("the library refuses the rig: no kernel converts its sequence, the one it names"),
 			Refusal.status == rl5::Status::RotationSequenceNotSupported && Refusal.data == static_cast<std::size_t>(tdm::rot_seq::yzx));
@@ -409,10 +409,10 @@ bool FRL5CompiledUnitsARigInASequenceTheBuildDoesNotSupportIsRefusedNamingIt::Ru
 	TestEqual(TEXT("the refusal names the sequence"), UE::RL5Module::Private::DescribeResult(Refusal), Named);
 	TestEqual(TEXT("another status reads as the library names it"), UE::RL5Module::Private::DescribeResult(rl5::Result(rl5::Status::InvalidConfiguration, 3u)), FString(TEXT("InvalidConfiguration, data 3")));
 
-	const FDNA3CookedImage Cooked = FRL5RigLogic::DumpCompiledUnits(Dropped.Image->GetBytes(), FRL5Configuration::OfPlatform(n2io::PersistentId(), nullptr).Resolved(), Scratch);
+	const FDNA3CookedImage Cooked = FRL5RigLogic::DumpCompiledUnits(Dropped.Image->GetBytes(), FRL5Configuration(n2io::PersistentId(), nullptr).Resolved(), Scratch);
 	TestTrue(TEXT("the cook refuses the rig, its line naming the sequence"), Cooked.Status == EDNA3CookStatus::Refused && Cooked.Bytes.IsEmpty() &&
 		Cooked.Message == TEXT("the dump refused: ") + Named);
-	const FDNA3CookedImage KeptCooked = FRL5RigLogic::DumpCompiledUnits(Kept.Image->GetBytes(), FRL5Configuration::OfPlatform(n2io::PersistentId(), nullptr).Resolved(), Scratch);
+	const FDNA3CookedImage KeptCooked = FRL5RigLogic::DumpCompiledUnits(Kept.Image->GetBytes(), FRL5Configuration(n2io::PersistentId(), nullptr).Resolved(), Scratch);
 	TestTrue(TEXT("the same rig stored XZY cooks"), KeptCooked.Status == EDNA3CookStatus::Cooked && KeptCooked.Bytes.Num() > 0);
 
 	const TStrongObjectPtr<UDNA3Asset> DroppedAsset(NewObject<UDNA3Asset>(GetTransientPackage(), NAME_None, RF_Transient));
@@ -446,16 +446,16 @@ bool FDNA3CookTheCookReadsTheFloatingPointTypeOfItsTargetFromTheSettings::RunTes
 		const bool bHalfFloats = URL5Settings::OfTargetBuild(FName(*Target->IniPlatformName())).bHalfFloats;
 		const ERL5FloatingPointType ByGroup = bHalfFloats && Target->GetPlatformInfo().PlatformGroupName != FName(TEXT("Desktop")) ? ERL5FloatingPointType::HalfFloat : ERL5FloatingPointType::Float;
 		TestTrue(*FString::Printf(TEXT("%s: Auto is its platform group's type, Float where its build holds no half floats"), *Target->PlatformName()),
-			FRL5Configuration::OfPlatform(n2io::PersistentId(), Target).FloatingPointType == ByGroup);
+			FRL5Configuration(n2io::PersistentId(), Target).FloatingPointType == ByGroup);
 	}
 	const ITargetPlatform* Running = TargetPlatforms().GetRunningTargetPlatform();
 	if (TestNotNull(TEXT("the running platform's target"), Running))
 	{
 		Settings->FloatingPointType.Default = static_cast<int32>(ERL5CookedFloatingPointType::HalfFloat);
-		TestTrue(TEXT("a default of HalfFloat is the running platform's type"), FRL5Configuration::OfPlatform(n2io::PersistentId(), Running).FloatingPointType == ERL5FloatingPointType::HalfFloat);
-		TestTrue(TEXT("and the type of no named target: the editor's running platform's"), FRL5Configuration::OfPlatform(n2io::PersistentId(), nullptr).FloatingPointType == ERL5FloatingPointType::HalfFloat);
+		TestTrue(TEXT("a default of HalfFloat is the running platform's type"), FRL5Configuration(n2io::PersistentId(), Running).FloatingPointType == ERL5FloatingPointType::HalfFloat);
+		TestTrue(TEXT("and the type of no named target: the editor's running platform's"), FRL5Configuration(n2io::PersistentId(), nullptr).FloatingPointType == ERL5FloatingPointType::HalfFloat);
 		Settings->FloatingPointType.PerPlatform.Add(FName(*Running->IniPlatformName()), static_cast<int32>(ERL5CookedFloatingPointType::Float));
-		TestTrue(TEXT("the platform's own Float wins over the default"), FRL5Configuration::OfPlatform(n2io::PersistentId(), Running).FloatingPointType == ERL5FloatingPointType::Float);
+		TestTrue(TEXT("the platform's own Float wins over the default"), FRL5Configuration(n2io::PersistentId(), Running).FloatingPointType == ERL5FloatingPointType::Float);
 	}
 	Settings->FloatingPointType = AsItWas;
 	return true;
@@ -480,10 +480,10 @@ bool FRL5CompiledUnitsACookedGameRunsTheTypeTheSettingGivesItsTarget::RunTest(co
 	URL5Settings* Settings = GetMutableDefault<URL5Settings>();
 	const FPerPlatformRL5FloatingPointType AsItWas = Settings->FloatingPointType;
 	Settings->FloatingPointType = FPerPlatformRL5FloatingPointType();
-	const ERL5FloatingPointType RunningAuto = FRL5Configuration::OfPlatform(n2io::PersistentId(), Running).FloatingPointType;
+	const ERL5FloatingPointType RunningAuto = FRL5Configuration(n2io::PersistentId(), Running).FloatingPointType;
 	ITargetPlatform* const* OtherAuto = TargetPlatforms().GetTargetPlatforms().FindByPredicate([RunningAuto](const ITargetPlatform* Target)
 	{
-		return FRL5Configuration::OfPlatform(n2io::PersistentId(), Target).FloatingPointType != RunningAuto;
+		return FRL5Configuration(n2io::PersistentId(), Target).FloatingPointType != RunningAuto;
 	});
 	if (OtherAuto != nullptr)
 	{
@@ -537,8 +537,8 @@ bool FRL5CompiledUnitsAGameRefusesTheRigOfAnAssetCarryingNoConfiguration::RunTes
 	return true;
 }
 
-// A cook's Serialize writes what its PreSave made and validates nothing. Of an image the semantic validation refuses:
-// no PreSave, the save fails with its line; behind one PreSave, each save fails with the refusal's line, on the game
+// A cook's Serialize writes what its PreSave made and validates nothing. Of an image the semantic validation refuses,
+// handed out as a package saved before the import's gate would hand it out: no PreSave, the save fails with its line; behind one PreSave, each save fails with the refusal's line, on the game
 // thread and on another. Of an image every gate passes: behind its PreSave the save writes the layout.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDNA3CookACooksSerializeWritesWhatItsPreSaveMade,
 	"RigLogic5.DNA3.Cook.ACooksSerializeWritesWhatItsPreSaveMadeAndValidatesNothing",
@@ -556,10 +556,11 @@ bool FDNA3CookACooksSerializeWritesWhatItsPreSaveMade::RunTest(const FString& Pa
 	}
 	UDNA3Asset* Holder = NewObject<UDNA3Asset>(GetTransientPackage(), NAME_None, RF_Transient);
 	UDNA3Asset* Sound = NewObject<UDNA3Asset>(GetTransientPackage(), NAME_None, RF_Transient);
-	if (!TestTrue(TEXT("the assets take their images"), Holder->Import(Refused.ToSharedRef()) && Sound->Import(Rig.Image.ToSharedRef())))
+	if (!TestTrue(TEXT("an asset takes the image every gate passes and refuses the other"), !Holder->Import(Refused.ToSharedRef()) && Sound->Import(Rig.Image.ToSharedRef())))
 	{
 		return false;
 	}
+	FDNA3AssetTestSeam::HandOut(*Holder, Refused.ToSharedRef());
 	AddExpectedErrorPlain(Holder->GetPathName() + TEXT(": the image is not cooked: no PreSave of the cook for its target platform prepared it"), EAutomationExpectedErrorFlags::Contains, 1);
 	TestTrue(TEXT("no PreSave: the save fails"), CookSerializeFails(*Holder, Running));
 	PreSaveForCook(*Holder, Running);
@@ -967,7 +968,7 @@ bool FRL5SettingsTheCookDependencyHashesWhatTheCookResolved::RunTest(const FStri
 	const auto Resolves = [](const ITargetPlatform* Target)
 	{
 		const FRL5Configuration Dumped = FRL5ImageExtension::GetDumpConfiguration(n2io::PersistentId(), Target);
-		const FRL5Configuration Carried = FRL5Configuration::OfPlatform(n2io::PersistentId(), Target);
+		const FRL5Configuration Carried = FRL5Configuration(n2io::PersistentId(), Target);
 		return TArray<uint8>{static_cast<uint8>(Dumped.FloatingPointType), static_cast<uint8>(Carried.FloatingPointModel), static_cast<uint8>(Carried.InstructionSet),
 			static_cast<uint8>(Dumped.InstructionSet)};
 	};
@@ -1015,7 +1016,7 @@ bool FRL5SettingsTheCookDependencyHashesWhatTheCookResolved::RunTest(const FStri
 	}
 
 	const FRL5Configuration Dumped = FRL5ImageExtension::GetDumpConfiguration(n2io::PersistentId(), Running);
-	const FRL5Configuration Carried = FRL5Configuration::OfPlatform(n2io::PersistentId(), Running);
+	const FRL5Configuration Carried = FRL5Configuration(n2io::PersistentId(), Running);
 	const auto HashOf = [](const FRL5Configuration& Dump, const FRL5Configuration& Carry)
 	{
 		return HashThrough([&Dump, &Carry](UE::Cook::FCookDependencyContext& Context) { FRL5ImageExtension::HashCookResolution(Dump, Carry, Context); });
@@ -1159,7 +1160,7 @@ bool FRL5SettingsEachSettingReachesTheConfigurationARigIsMadeWith::RunTest(const
 	Settings->RotationPruningThreshold = 0.25f;
 	Settings->ScalePruningThreshold = 0.125f;
 	Settings->bStreamInEditor = !bStreamInEditorWas;
-	const FRL5Configuration Configuration = FRL5Configuration::OfPlatform(n2io::PersistentId(), nullptr);
+	const FRL5Configuration Configuration = FRL5Configuration(n2io::PersistentId(), nullptr);
 	TestTrue(TEXT("the instruction set and the pruning thresholds are the settings'"), Configuration.InstructionSet == ERL5InstructionSet::Scalar
 		&& Configuration.TranslationPruningThreshold == 0.5f && Configuration.RotationPruningThreshold == 0.25f && Configuration.ScalePruningThreshold == 0.125f);
 	Settings->SetConsoleVariableDefaults();
@@ -1207,7 +1208,7 @@ bool FRL5SettingsEachPerPlatformSettingResolvesForItsPlatform::RunTest(const FSt
 	const FName RunningName(*Running->IniPlatformName());
 	const FName OtherName(*Other->IniPlatformName());
 	const bool bRunningX64 = Running->IniPlatformName() == TEXT("Windows") || Running->IniPlatformName() == TEXT("Linux");
-	const FRL5Configuration Unset = FRL5Configuration::OfPlatform(n2io::PersistentId(), Running);
+	const FRL5Configuration Unset = FRL5Configuration(n2io::PersistentId(), Running);
 	TestTrue(TEXT("a platform with no value of its own: Precise, and Any its processor family's set, AVX on x64, NEON on Arm"),
 		Unset.FloatingPointModel == ERL5FloatingPointModel::Precise && Unset.InstructionSet == (bRunningX64 ? ERL5InstructionSet::AVX : ERL5InstructionSet::NEON));
 	if (bRunningX64)
@@ -1216,7 +1217,7 @@ bool FRL5SettingsEachPerPlatformSettingResolvesForItsPlatform::RunTest(const FSt
 			Extension.GetDumpConfiguration(n2io::PersistentId(), Running).InstructionSet == ERL5InstructionSet::AVX);
 		Settings->InstructionSet.PerPlatform.Add(RunningName, static_cast<int32>(ERL5InstructionSet::AVX512));
 		TestTrue(TEXT("AVX512 named on the running x64 platform, wider than its family's set: AVX512"),
-			FRL5Configuration::OfPlatform(n2io::PersistentId(), Running).InstructionSet == ERL5InstructionSet::AVX512);
+			FRL5Configuration(n2io::PersistentId(), Running).InstructionSet == ERL5InstructionSet::AVX512);
 	}
 	Settings->FloatingPointModel.PerPlatform.Add(RunningName, static_cast<int32>(ERL5FloatingPointModel::Fast));
 	Settings->FloatingPointModel.PerPlatform.Add(OtherName, static_cast<int32>(ERL5FloatingPointModel::Precise));
@@ -1224,8 +1225,8 @@ bool FRL5SettingsEachPerPlatformSettingResolvesForItsPlatform::RunTest(const FSt
 	Settings->InstructionSet.PerPlatform.Add(OtherName, static_cast<int32>(ERL5InstructionSet::AVX));
 	Settings->JointsLayout.PerPlatform.Add(RunningName, static_cast<int32>(ERL5CookedJointsLayout::EightRows));
 	Settings->JointsLayout.PerPlatform.Add(OtherName, static_cast<int32>(ERL5CookedJointsLayout::FollowTheCookingMachine));
-	const FRL5Configuration OfRunning = FRL5Configuration::OfPlatform(n2io::PersistentId(), Running);
-	const FRL5Configuration OfOther = FRL5Configuration::OfPlatform(n2io::PersistentId(), Other);
+	const FRL5Configuration OfRunning = FRL5Configuration(n2io::PersistentId(), Running);
+	const FRL5Configuration OfOther = FRL5Configuration(n2io::PersistentId(), Other);
 	TestTrue(*FString::Printf(TEXT("the floating point model: Fast for %s, Precise for %s"), *Running->PlatformName(), *Other->PlatformName()),
 		OfRunning.FloatingPointModel == ERL5FloatingPointModel::Fast && OfOther.FloatingPointModel == ERL5FloatingPointModel::Precise);
 	TestTrue(*FString::Printf(TEXT("the instruction set: SSE for %s, AVX for %s"), *Running->PlatformName(), *Other->PlatformName()),
@@ -1383,7 +1384,7 @@ bool FRL5CompiledUnitsACookedAssetCarriesTheRunTimeValues::RunTest(const FString
 	Settings->FloatingPointModel.PerPlatform.Add(RunningName, static_cast<int32>(ERL5FloatingPointModel::Fast));
 	Settings->InstructionSet = FPerPlatformRL5InstructionSet();
 	Settings->InstructionSet.PerPlatform.Add(RunningName, static_cast<int32>(ERL5InstructionSet::SSE));
-	FRL5Configuration Expected = FRL5Configuration::OfSettings(n2io::PersistentId());
+	FRL5Configuration Expected = FRL5Configuration(n2io::PersistentId());
 	Expected.FloatingPointType = ERL5FloatingPointType::Float;
 	Expected.FloatingPointModel = ERL5FloatingPointModel::Fast;
 	Expected.InstructionSet = ERL5InstructionSet::SSE;
@@ -1417,16 +1418,17 @@ bool FRL5CompiledUnitsACookedAssetCarriesTheRunTimeValues::RunTest(const FString
 		FRL5Configuration UnderAVX = *Read;
 		UnderAVX.InstructionSet = ERL5InstructionSet::AVX;
 		const TSharedPtr<FRL5RigLogic> OnThisMachine = ValueOrNull(FRL5RigLogic::Create(Rig.Image->TryLock(), UnderAVX));
-		const bool bLaidSixteen = OnThisMachine.IsValid() && OnThisMachine->GetStats(nullptr).instructionSet == rl5::InstructionSet::AVX;
+		const bool bLaidSixteen = OnThisMachine.IsValid() && OnThisMachine->GetLibraryRig().configuration().active().instructionSet == rl5::InstructionSet::AVX;
 		const FLoggedLines FromSource(TEXT(" units compile from source: "));
 		const FLoggedLines Adapted(TEXT(" of its restored units are adapted to SSE in Float"));
 		const FRL5RigResult Taken = FRL5SharedRigsTestSeam::TakeRig(*Rigs, *InAGame);
 		const TSharedPtr<FRL5RigLogic> Twin = ValueOrNull(FRL5RigLogic::Create(Rig.Image->TryLock(), *Read));
 		if (Taken.Rig.IsValid() && Twin.IsValid())
 		{
-			const rl5::Stats Game = Taken.Rig->GetRigLogic().GetStats(nullptr);
-			const rl5::Stats Made = Twin->GetStats(nullptr);
-			bRuns = Game.instructionSet == Made.instructionSet && Game.floatingPointType == Made.floatingPointType && Game.floatingPointModel == Made.floatingPointModel;
+			const rl5::Stats Game = Taken.Rig->GetRigLogic().GetStats();
+			const rl5::ActiveFeatures GameActive = Taken.Rig->GetRigLogic().GetLibraryRig().configuration().active();
+			const rl5::ActiveFeatures MadeActive = Twin->GetLibraryRig().configuration().active();
+			bRuns = GameActive.instructionSet == MadeActive.instructionSet && GameActive.floatingPointType == MadeActive.floatingPointType && GameActive.floatingPointModel == MadeActive.floatingPointModel;
 			if (bLaidSixteen)
 			{
 				const uint32 NumJointsUnits = NumUnitsOf(InAGame->GetImage()->TryLock(), {CompiledJointsUnitType(), CompiledJointsSingletonUnitType()});
@@ -1480,7 +1482,7 @@ bool FRL5CompiledUnitsTheCookKeyMovesWithTheJointsLayout::RunTest(const FString&
 	const FString UnderEight = Extension.GetCookKey(Running);
 	Settings->JointsLayout.PerPlatform.Add(RunningName, static_cast<int32>(ERL5CookedJointsLayout::FollowTheCookingMachine));
 	const FString UnderTheCookingMachine = Extension.GetCookKey(Running);
-	const ERL5InstructionSet Here = FRL5Configuration::OfPlatform(n2io::PersistentId(), Running).Resolved().InstructionSet;
+	const ERL5InstructionSet Here = FRL5Configuration(n2io::PersistentId(), Running).Resolved().InstructionSet;
 	Settings->FloatingPointModel = ModelWas;
 	Settings->InstructionSet = InstructionSetWas;
 	Settings->JointsLayout = LayoutWas;
@@ -1519,10 +1521,10 @@ bool FRL5CompiledUnitsACookedJointsLayoutRestoresUnderEverySet::RunTest(const FS
 	}
 	const auto RunsOnThisMachine = [&Rig, Running](ERL5InstructionSet Set)
 	{
-		FRL5Configuration Under = FRL5Configuration::OfPlatform(n2io::PersistentId(), Running);
+		FRL5Configuration Under = FRL5Configuration(n2io::PersistentId(), Running);
 		Under.InstructionSet = Set;
 		const TSharedPtr<FRL5RigLogic> Made = ValueOrNull(FRL5RigLogic::Create(Rig.Image->TryLock(), Under));
-		return Made.IsValid() && Made->GetStats(nullptr).instructionSet == static_cast<rl5::InstructionSet>(Set);
+		return Made.IsValid() && Made->GetLibraryRig().configuration().active().instructionSet == static_cast<rl5::InstructionSet>(Set);
 	};
 	if (!RunsOnThisMachine(ERL5InstructionSet::AVX))
 	{
@@ -1567,7 +1569,7 @@ bool FRL5CompiledUnitsACookedJointsLayoutRestoresUnderEverySet::RunTest(const FS
 			const TSharedPtr<FRL5Residency> Residency = Rigs->GetResidency(*InAGame);
 			if (Taken.Rig.IsValid() && Twin.IsValid() && Residency.IsValid())
 			{
-				const rl5::Stats Stats = Taken.Rig->GetRigLogic().GetStats(nullptr);
+				const rl5::Stats Stats = Taken.Rig->GetRigLogic().GetStats();
 				const FRL5Residency::FStepRecord& Record = FRL5SharedRigsTestSeam::GetStepRecord(*Residency);
 				const uint32 NumJointsUnits = NumUnitsOf(InAGame->GetImage()->TryLock(), {CompiledJointsUnitType(), CompiledJointsSingletonUnitType()});
 				const bool bCounted = Stats.numUnits > 0u && Stats.numRestoredUnits == Stats.numUnits && Stats.numRefusedUnits == 0u && Stats.numBlockLayoutUnits == 0u
@@ -1781,8 +1783,8 @@ bool FRL5CompiledUnitsACookedPackageOfOtherDeclarationsCompilesFromSource::RunTe
 		const TSharedPtr<FRL5Residency> Residency = Rigs->GetResidency(*InAGame);
 		if (TwinTaken.Rig.IsValid() && Taken.Rig.IsValid() && Residency.IsValid())
 		{
-			const rl5::Stats TwinStats = TwinTaken.Rig->GetRigLogic().GetStats(nullptr);
-			const rl5::Stats Stats = Taken.Rig->GetRigLogic().GetStats(nullptr);
+			const rl5::Stats TwinStats = TwinTaken.Rig->GetRigLogic().GetStats();
+			const rl5::Stats Stats = Taken.Rig->GetRigLogic().GetStats();
 			AddInfo(FString::Printf(TEXT("units %u: the twin restored %u, refused %u; the other declarations' restored %u, refused %u"), Stats.numUnits,
 				TwinStats.numRestoredUnits, TwinStats.numRefusedUnits, Stats.numRestoredUnits, Stats.numRefusedUnits));
 			bTwinRestores = TwinStats.numRestoredUnits > 0u && TwinStats.numRefusedUnits == 0u;
@@ -1904,8 +1906,8 @@ bool FDNA3AssetAnEditorsPackageOfAnotherSchemaAtTheRunningFileVersionLoadsNoImag
 	const int32 Offset = EditorSchemaFingerprintOffset(Saved);
 	bool bAtTheRunningFileVersion = true;
 	{
-		const FDNA3LockedImage Locked = Rig.Image->TryLock();
-		for (const dna3::Fragment* Fragment : Locked.GetDNA().fragments())
+		const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> Locked = Rig.Image->TryLock();
+		for (const dna3::Fragment* Fragment : Locked->GetDNA().fragments())
 		{
 			bAtTheRunningFileVersion = bAtTheRunningFileVersion && Fragment->fileVersion() == dna3::FileVersion::latest;
 		}

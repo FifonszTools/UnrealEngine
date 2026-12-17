@@ -453,6 +453,14 @@ inline bool sameAsset(const dna3::Fragment& a, const dna3::Fragment& b) {
     return sameAsset(a, assetOf(b));
 }
 
+// Whether `cell`, a cell of a part column of the composition `composition`,
+// names a member asset: a non-null part id of the composition's database.
+// With the composing asset, the membership rule dna3algo::memberLodOf
+// states, which its walks and CompositionFilter read.
+inline bool namesMember(n2io::PersistentId composition, n2io::PersistentId cell) {
+    return cell.databaseId() == composition.databaseId() && !(cell == n2io::PersistentId{});
+}
+
 // Whether a Partitioned table of the registry assigns `type`.
 bool assignedOnAxis(n2io::ObjectType type);
 

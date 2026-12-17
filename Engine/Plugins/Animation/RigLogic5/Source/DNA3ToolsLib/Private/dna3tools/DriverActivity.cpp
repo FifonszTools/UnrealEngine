@@ -4,6 +4,7 @@
 
 #include "dna3tools/Activity.h"
 #include "dna3tools/Containers.h"
+#include "dna3tools/DNAConversion.h"
 #include "dna3tools/FormatOrder.h"
 #include "dna3tools/Ids.h"
 #include "dna3tools/Objects.h"
@@ -31,7 +32,7 @@ namespace {
 using LodSet = pma::Vector<n2io::UnitId>;
 using LodSetMap = pma::UnorderedMap<n2io::PersistentId, LodSet>;
 
-struct JointRow {
+struct EntryAt {
     std::uint16_t chunk;
     std::uint32_t slot;
 };
@@ -55,6 +56,15 @@ bool insertLods(LodSet& set, const LodSet& lods) {
     N2IO_IGNORE_USELESS_CAST_PUSH
     return insertLods(set, lods.data(), static_cast<n2io::LengthType>(lods.size()));
     N2IO_IGNORE_USELESS_CAST_POP
+}
+
+// Inserts the LODs of `lods` that the sorted `listing` holds.
+void insertListedLods(LodSet& set, const LodSet& lods, const LodSet& listing) {
+    for (const n2io::UnitId lod : lods) {
+        if (std::binary_search(listing.begin(), listing.end(), lod)) {
+            insertLods(set, &lod, 1u);
+        }
+    }
 }
 
 LodSet& requiredOf(LodSetMap& required, const n2io::PersistentId& joint, const pma::PolyAllocator<char>& alloc) {
@@ -220,6 +230,287 @@ bool moveAuxiliaryRows(ViewFn view,
     return true;
 }
 
+enum class MovedKind : std::uint8_t {
+    Joint,
+    AnimatedMap
+};
+
+// What a kind of moved object is placed in and reported under: the id
+// table, the Report entry, its subject and noun, and what reads the object
+// at the LOD it moves to.
+struct MoveTraits {
+    n2io::UnitType table;
+    Report::Code code;
+    const char* subject;
+    const char* noun;
+    const char* reader;
+};
+
+MoveTraits moveTraitsOf(MovedKind kind) {
+    if (kind == MovedKind::Joint) {
+        return {dna3::units::jointIdTable, Report::Code::JointsRehomedToDriverLOD, "joints", "joint(s)", "a driver"};
+    }
+    return {dna3::units::animatedMapIdTable,
+            Report::Code::AnimatedMapsRehomedToMappingLOD,
+            "animatedMaps",
+            "animated map(s)",
+            "a mapping row"};
+}
+
+// An object required at a LOD its placement does not reach, at `at`, in the
+// chunk of LOD `from` (the fragment's LOD count: of no LOD): it moves to
+// `to`, the chunk whose set is every LOD up to `needed`, the greatest it is
+// required at - the one placement that reaches them all - a joint's
+// auxiliary entries with it. `depth` is a joint's in the hierarchy (a
+// map's 0); `replaced` is the activity the move retires.
+struct Pending {
+    n2io::PersistentId object;
+    MovedKind kind;
+    EntryAt at;
+    n2io::UnitId from;
+    std::size_t depth;
+    std::uint16_t needed;
+    n2io::UnitId to;
+    LodSet replaced;
+};
+
+// The formats the pass judges: `length` tags, whether each authored the
+// fragment, the LOD sets each that did records, and the index of the
+// importer among them (`length` when it is none of them).
+struct AuthoringFormats {
+    const Format* tags;
+    const bool* authoring;
+    const LodSetMap* lodSets;
+    std::size_t length;
+    std::size_t importer;
+};
+
+// The LODs each animated map is required at: those the importer's LOD set
+// lists it at (the importer paired it onto a placement another format's
+// import made, and lists it elsewhere) and a mapping row reads it at; a
+// placer is an authoring format other than the importer.
+LodSetMap requiredMapLods(const dna3::Fragment& cfrag,
+                          const AuthoringFormats& formats,
+                          std::uint16_t numLODs,
+                          const pma::PolyAllocator<char>& alloc) {
+    auto required = impl::makeHashed<LodSetMap>(alloc);
+    const n2io::ObjectType mapType[] = {dna3::objects::AnimatedMap};
+    if (formats.importer == formats.length) {
+        return required;
+    }
+    const Format importer = formats.tags[formats.importer];
+    auto placers = impl::makeVec<PidIndexMap>(alloc);
+    for (std::size_t t = 0; t < formats.length; ++t) {
+        if (formats.authoring[t] && t != formats.importer) {
+            placers.push_back(unnumberedObjects(cfrag, formats.tags[t], mapType, alloc));
+        }
+    }
+    const LodSetMap& listed = formats.lodSets[formats.importer];
+    if (placers.empty() || listed.empty()) {
+        return required;
+    }
+    const auto unnumbered = unnumberedObjects(cfrag, importer, mapType, alloc);
+    const auto importPlaced = [&placers](const n2io::PersistentId& map) {
+        for (const PidIndexMap& unnumberedByPlacer : placers) {
+            if (unnumberedByPlacer.count(map) == 0u) {
+                return true;
+            }
+        }
+        return false;
+    };
+    const std::uint32_t span = cfrag.unitIdSpan();
+    for (std::uint32_t L = 0; L < span; ++L) {
+        const auto rows = cfrag.animatedMapMappings(L).mappings();
+        if (rows.length() == 0u) {
+            continue;
+        }
+        const auto active = activityOf(cfrag, dna3::units::animatedMapMapping, L, numLODs, alloc);
+        for (n2io::LengthType i = 0; i < rows.length(); ++i) {
+            const n2io::PersistentId map = rows[i].animatedMapId;
+            const auto listing = listed.find(map);
+            if (listing != listed.end() && unnumbered.count(map) == 0u && importPlaced(map)) {
+                insertListedLods(requiredOf(required, map, alloc), active, listing->second);
+            }
+        }
+    }
+    return required;
+}
+
+// Appends to `pending` each placed map `required` holds at a LOD its
+// placement does not reach; false, reported, where no chunk states the LODs
+// up to a row's.
+bool appendMapMoves(const dna3::Fragment& cfrag,
+                    const LodSetMap& required,
+                    std::uint16_t numLODs,
+                    pma::Vector<Pending>* pending,
+                    const pma::PolyAllocator<char>& alloc) {
+    if (required.empty()) {
+        return true;
+    }
+    const auto slots = objectSlots(cfrag, dna3::objects::AnimatedMap, alloc);
+    const ChunkLODs chunks{cfrag, dna3::units::animatedMapIdTable, alloc};
+    for (auto it = required.begin(); it != required.end(); ++it) {
+        const auto slot = slots.find(it->first);
+        if (slot == slots.end()) {
+            continue;
+        }
+        const dna3algo::ObjectSlot& at = slot->second;
+        auto placed = activityOf(cfrag, dna3::units::animatedMapIdTable, at.unit, numLODs, alloc);
+        auto lods = placed;
+        if (!insertLods(lods, it->second)) {
+            continue;
+        }
+        const n2io::UnitId to = lods.back() < numLODs ? chunks.ownerChunkOf(lods.back()) : ChunkLODs::kNoChunk;
+        if (to == ChunkLODs::kNoChunk) {
+            std::fprintf(stderr,
+                         "authorDriverActivity: animated map ordinal %u is read up to LOD %u and no chunk states the "
+                         "LODs up to it; the pass refuses\n",
+                         it->first.ordinal(),
+                         lods.back());
+            return false;
+        }
+        const Pending move{it->first,
+                           MovedKind::AnimatedMap,
+                           EntryAt{static_cast<std::uint16_t>(at.unit), static_cast<std::uint32_t>(at.slot)},
+                           chunks.ownerOf(at.unit),
+                           0u,
+                           static_cast<std::uint16_t>(lods.back()),
+                           to,
+                           std::move(placed)};
+        pending->push_back(move);
+    }
+    return true;
+}
+
+// Where `p`'s object sits in its chunk now; kInvalidSlot when it is gone.
+n2io::LengthType slotOf(const dna3::Fragment& cfrag, const Pending& p) {
+    if (p.kind == MovedKind::Joint) {
+        return cfrag.joints(p.at.chunk).ids().slot(p.object);
+    }
+    return cfrag.animatedMaps(p.at.chunk).ids().slot(p.object);
+}
+
+// The number of pending moves from `first`, at `slot`, that move as one:
+// each of its kind, in its chunk, at the next slot, bound for its LOD.
+std::size_t spanLengthAt(const dna3::Fragment& cfrag,
+                         const pma::Vector<Pending>& pending,
+                         std::size_t first,
+                         n2io::LengthType slot) {
+    const Pending& p = pending[first];
+    std::size_t spanLength = 1u;
+    while (first + spanLength < pending.size()) {
+        const Pending& next = pending[first + spanLength];
+        if (next.kind != p.kind || next.at.chunk != p.at.chunk || next.needed != p.needed ||
+            slotOf(cfrag, next) != slot + spanLength) {
+            break;
+        }
+        ++spanLength;
+    }
+    return spanLength;
+}
+
+// `p`'s chunk as a report names it.
+void fromText(const Pending& p, std::uint16_t numLODs, char (&text)[24]) {
+    if (p.from == numLODs) {
+        std::snprintf(text, sizeof(text), "no LOD");
+    } else {
+        std::snprintf(text, sizeof(text), "LOD %u", static_cast<unsigned>(p.from));
+    }
+}
+
+// Moves the `spanLength` objects from `slot` that `p` heads to the end of
+// its destination, a joint's auxiliary entries with them; false, reported,
+// when a write refused.
+bool moveSpan(dna3::Fragment& fragment, const Pending& p, n2io::LengthType slot, std::size_t spanLength) {
+    const dna3::Fragment& cfrag = fragment;
+    const auto to = static_cast<std::uint16_t>(p.to);
+    N2IO_IGNORE_USELESS_CAST_PUSH
+    const auto length = static_cast<n2io::LengthType>(spanLength);
+    N2IO_IGNORE_USELESS_CAST_POP
+    if (p.kind == MovedKind::AnimatedMap) {
+        if (moveToLod([&](std::uint16_t L) { return fragment.animatedMaps(L); }, p.at.chunk, slot, length, to)) {
+            return true;
+        }
+    } else {
+        const n2io::LengthType toRow = cfrag.joints(to).ids().length();
+        if (moveToLod([&](std::uint16_t L) { return fragment.joints(L); }, p.at.chunk, slot, length, to)) {
+            return moveAuxiliaryRows([&](std::uint32_t L) { return fragment.jointVisualMetadata(L); },
+                                     [&](std::uint32_t L) { return cfrag.jointVisualMetadata(L); },
+                                     p.object,
+                                     p.at.chunk,
+                                     slot,
+                                     to,
+                                     toRow,
+                                     length) &&
+                   moveAuxiliaryRows([&](std::uint32_t L) { return fragment.jointSymmetries(L); },
+                                     [&](std::uint32_t L) { return cfrag.jointSymmetries(L); },
+                                     p.object,
+                                     p.at.chunk,
+                                     slot,
+                                     to,
+                                     toRow,
+                                     length);
+        }
+    }
+    std::fprintf(stderr,
+                 "REHOME %s: move refused for ordinal %u (chunk %u -> %u; %s active at LOD %u); the pass refuses and "
+                 "the fragment is restored\n",
+                 moveTraitsOf(p.kind).subject,
+                 p.object.ordinal(),
+                 static_cast<unsigned>(p.at.chunk),
+                 p.to,
+                 moveTraitsOf(p.kind).reader,
+                 static_cast<unsigned>(p.needed));
+    return false;
+}
+
+// One entry on `report` for each kind of object `pending` moved, naming
+// every one of that kind in the order moved, with its two LODs.
+void noteMoves(Report& report,
+               const pma::Vector<Pending>& pending,
+               std::uint16_t numLODs,
+               const pma::PolyAllocator<char>& alloc) {
+    const MovedKind kinds[] = {MovedKind::Joint, MovedKind::AnimatedMap};
+    for (const MovedKind kind : kinds) {
+        const MoveTraits named = moveTraitsOf(kind);
+        auto moved = impl::makeString(alloc);
+        std::size_t movedLength = 0;
+        for (const Pending& p : pending) {
+            if (p.kind != kind) {
+                continue;
+            }
+            char from[24];
+            fromText(p, numLODs, from);
+            char line[160];
+            std::snprintf(line,
+                          sizeof(line),
+                          "%sordinal %u: %s -> %u (%s active at LOD %u)",
+                          movedLength == 0u ? "" : "; ",
+                          p.object.ordinal(),
+                          from,
+                          static_cast<unsigned>(p.needed),
+                          named.reader,
+                          static_cast<unsigned>(p.needed));
+            moved += line;
+            ++movedLength;
+        }
+        if (movedLength == 0u) {
+            continue;
+        }
+        char head[128];
+        std::snprintf(head,
+                      sizeof(head),
+                      "%s: %zu %s rehomed, each to the LOD of %s that reads it - ",
+                      named.subject,
+                      movedLength,
+                      named.noun,
+                      named.reader);
+        auto note = impl::makeString(head, std::strlen(head), alloc);
+        note += moved;
+        addNote(report, named.code, note.c_str());
+    }
+}
+
 }  // namespace
 
 DriverVerdict authorDriverActivity(dna3::Fragment& fragment,
@@ -234,10 +525,10 @@ DriverVerdict authorDriverActivity(dna3::Fragment& fragment,
     const auto numLODs = resolveNumLODs(cfrag);
     const auto formatExtension = attachFormatExtension(fragment, alloc.getMemoryResource());
 
-    auto rowOf = impl::makeHashed<pma::UnorderedMap<n2io::PersistentId, JointRow>>(alloc);
+    auto rowOf = impl::makeHashed<pma::UnorderedMap<n2io::PersistentId, EntryAt>>(alloc);
     bool definedTwice = false;
     forEachDefinedObject(cfrag, dna3::objects::Joint, [&](const n2io::PersistentId& id, const dna3algo::ObjectSlot& at) {
-        const JointRow row{static_cast<std::uint16_t>(at.unit), static_cast<std::uint32_t>(at.slot)};
+        const EntryAt row{static_cast<std::uint16_t>(at.unit), static_cast<std::uint32_t>(at.slot)};
         const auto placed = rowOf.emplace(id, row);
         if (!placed.second) {
             // A joint defined in two units is a defect of the image the
@@ -256,7 +547,33 @@ DriverVerdict authorDriverActivity(dna3::Fragment& fragment,
     if (definedTwice) {
         return DriverVerdict::Refused;
     }
-    if (rowOf.empty()) {
+
+    const Format tags[] = {Format::DNA, Format::RDF};
+    const std::size_t kTags = sizeof(tags) / sizeof(tags[0]);
+    bool authoring[kTags] = {};
+    for (std::size_t t = 0; t < kTags; ++t) {
+        authoring[t] = formatAuthored(cfrag, tags[t]);
+    }
+    // The authoring formats' LOD sets.
+    auto lodSets = impl::makeVec<LodSetMap>(alloc);
+    lodSets.reserve(kTags);
+    std::size_t importerTag = kTags;
+    for (std::size_t t = 0; t < kTags; ++t) {
+        auto recorded = impl::makeHashed<LodSetMap>(alloc);
+        if (authoring[t]) {
+            recorded = readFormatLODSets(cfrag, tags[t], alloc);
+        }
+        lodSets.push_back(recorded);
+        if (importer != nullptr && tags[t] == *importer) {
+            importerTag = t;
+        }
+    }
+    const AuthoringFormats formats{tags, authoring, lodSets.data(), kTags, importerTag};
+    auto pending = impl::makeVec<Pending>(alloc);
+    if (!appendMapMoves(cfrag, requiredMapLods(cfrag, formats, numLODs, alloc), numLODs, &pending, alloc)) {
+        return DriverVerdict::Refused;
+    }
+    if (rowOf.empty() && pending.empty()) {
         return DriverVerdict::Applied;
     }
 
@@ -293,10 +610,17 @@ DriverVerdict authorDriverActivity(dna3::Fragment& fragment,
                 if (mesh == meshActivity.end() || mesh->second.empty()) {
                     continue;
                 }
+                // The mesh's LODs are read once: the compiler cannot prove an
+                // insertion into `required` leaves them be, and re-reads
+                // their length per joint otherwise.
+                const n2io::UnitId* meshLods = mesh->second.data();
+                N2IO_IGNORE_USELESS_CAST_PUSH
+                const auto meshLength = static_cast<n2io::LengthType>(mesh->second.size());
+                N2IO_IGNORE_USELESS_CAST_POP
                 const auto joints = skin.jointIds();
                 for (n2io::LengthType k = 0; k < joints.length(); ++k) {
                     if (!isNull(joints[k])) {
-                        insertLods(requiredOf(required, joints[k], alloc), mesh->second);
+                        insertLods(requiredOf(required, joints[k], alloc), meshLods, meshLength);
                     }
                 }
             }
@@ -448,20 +772,8 @@ DriverVerdict authorDriverActivity(dna3::Fragment& fragment,
         [](const dna3::DirectionConstraints<dna3::ReadOnly>& v) { return v.upObjectJointIds(); },
         alloc);
 
-    // The authoring formats, each with its LOD sets; every listing in a
-    // set is a requirement.
-    const Format tags[] = {Format::DNA, Format::RDF};
-    const std::size_t kTags = sizeof(tags) / sizeof(tags[0]);
-    bool authoring[kTags] = {};
-    auto lodSets = impl::makeVec<LodSetMap>(alloc);
-    lodSets.reserve(kTags);
+    // Every listing in an authoring format's LOD set is a requirement.
     for (std::size_t t = 0; t < kTags; ++t) {
-        authoring[t] = formatAuthored(cfrag, tags[t]);
-        auto recorded = impl::makeHashed<LodSetMap>(alloc);
-        if (authoring[t]) {
-            recorded = readFormatLODSets(cfrag, tags[t], alloc);
-        }
-        lodSets.push_back(recorded);
         for (auto it = lodSets[t].begin(); it != lodSets[t].end(); ++it) {
             if (!it->second.empty() && rowOf.count(it->first) != 0u) {
                 insertLods(requiredOf(required, it->first, alloc), it->second);
@@ -546,19 +858,6 @@ DriverVerdict authorDriverActivity(dna3::Fragment& fragment,
         }
     }
 
-    // A pending joint is one required at a LOD its placement does not
-    // reach: it moves to `to`, the chunk whose set is every LOD up to the
-    // greatest it is required at, `needed` - the one placement that reaches them all,
-    // up from its chunk or out of the chunk of no LOD - its auxiliary rows
-    // with it. `replaced` is the activity the move retires.
-    struct Pending {
-        n2io::PersistentId joint;
-        JointRow row;
-        std::size_t depth;
-        std::uint16_t needed;
-        n2io::UnitId to;
-        LodSet replaced;
-    };
     const ChunkLODs chunks{cfrag, dna3::units::jointIdTable, alloc};
     const auto depthOf = [&parentOf, &rowOf](const n2io::PersistentId& joint) {
         std::size_t depth = 0;
@@ -572,7 +871,6 @@ DriverVerdict authorDriverActivity(dna3::Fragment& fragment,
     const n2io::ObjectType jointType[] = {dna3::objects::Joint};
     const auto unnumbered =
         importer != nullptr ? unnumberedObjects(cfrag, *importer, jointType, alloc) : impl::makeHashed<PidIndexMap>(alloc);
-    auto pending = impl::makeVec<Pending>(alloc);
     for (auto it = required.begin(); it != required.end(); ++it) {
         const auto row = rowOf.find(it->first);
         if (row == rowOf.end() || unnumbered.count(it->first) != 0u) {
@@ -603,8 +901,15 @@ DriverVerdict authorDriverActivity(dna3::Fragment& fragment,
                          lods.back());
             return DriverVerdict::Refused;
         }
-        pending.push_back(
-            Pending{it->first, row->second, depthOf(it->first), static_cast<std::uint16_t>(lods.back()), to, std::move(placed)});
+        const Pending move{it->first,
+                           MovedKind::Joint,
+                           row->second,
+                           chunks.ownerOf(row->second.chunk),
+                           depthOf(it->first),
+                           static_cast<std::uint16_t>(lods.back()),
+                           to,
+                           std::move(placed)};
+        pending.push_back(move);
     }
 
     // Each authoring format's LOD sets as the pass leaves them, judged against
@@ -612,14 +917,15 @@ DriverVerdict authorDriverActivity(dna3::Fragment& fragment,
     // not rewritten.
     auto pendingOf = impl::makeHashed<pma::UnorderedMap<n2io::PersistentId, std::size_t>>(alloc);
     for (std::size_t i = 0; i < pending.size(); ++i) {
-        pendingOf.emplace(pending[i].joint, i);
+        pendingOf.emplace(pending[i].object, i);
     }
-    const auto equalsPlacement = [&](const n2io::PersistentId& joint, const LodSet& set) {
-        const auto p = pendingOf.find(joint);
+    const auto equalsPlacement = [&](const n2io::PersistentId& object, const LodSet& set) {
+        const auto p = pendingOf.find(object);
         if (p != pendingOf.end()) {
-            return sameActivity(cfrag, dna3::units::jointIdTable, pending[p->second].to, numLODs, set);
+            const Pending& move = pending[p->second];
+            return sameActivity(cfrag, moveTraitsOf(move.kind).table, move.to, numLODs, set);
         }
-        const auto row = rowOf.find(joint);
+        const auto row = rowOf.find(object);
         return row != rowOf.end() && sameActivity(cfrag, dna3::units::jointIdTable, row->second.chunk, numLODs, set);
     };
     auto canonical = impl::makeVec<pma::Vector<FormatLODSet>>(alloc);
@@ -637,9 +943,9 @@ DriverVerdict authorDriverActivity(dna3::Fragment& fragment,
                 const FormatLODSet kept{it->first, it->second};
                 entries.push_back(kept);
             }
-            for (std::size_t i = 0; i < pending.size(); ++i) {
-                if (lodSets[t].count(pending[i].joint) == 0u) {
-                    const FormatLODSet replaced{pending[i].joint, pending[i].replaced};
+            for (const Pending& p : pending) {
+                if (lodSets[t].count(p.object) == 0u) {
+                    const FormatLODSet replaced{p.object, p.replaced};
                     entries.push_back(replaced);
                     rewrite[t] = true;
                 }
@@ -670,20 +976,22 @@ DriverVerdict authorDriverActivity(dna3::Fragment& fragment,
     // entries stay ahead (a child already there precedes a parent moved in
     // after it - no reader orders a chunk's entries by hierarchy; the
     // exports rank by format order), and moved entries land in this order:
-    // hierarchy depth first (a moved parent before its moved children,
-    // wherever each came from), then source chunk and slot (entries of one
-    // depth keep their source order). A move shifts the slots behind it,
-    // in the chunk it leaves as much as the one it joins, so every entry's
-    // slot is resolved when it is moved; entries adjacent in this order
-    // that sit at adjacent slots of one chunk and go to one chunk move as
-    // one. The moved joints' entry is composed before each span's move and
-    // kept until the pass commits: a refusal restores every move and
-    // reports that instead.
+    // the joints, then the maps; hierarchy depth first (a moved parent
+    // before its moved children, wherever each came from), then source
+    // chunk and slot (entries of one depth keep their source order). A move
+    // shifts the slots behind it, in the chunk it leaves as much as the one
+    // it joins, so every entry's slot is resolved when it is moved; entries
+    // adjacent in this order that sit at adjacent slots of one chunk and go
+    // to one chunk move as one. The report names the moves once the pass
+    // commits: a refusal restores every move and reports that instead.
     std::sort(pending.begin(), pending.end(), [](const Pending& a, const Pending& b) {
+        if (a.kind != b.kind) {
+            return a.kind < b.kind;
+        }
         if (a.depth != b.depth) {
             return a.depth < b.depth;
         }
-        return a.row.chunk != b.row.chunk ? a.row.chunk < b.row.chunk : a.row.slot < b.row.slot;
+        return a.at.chunk != b.at.chunk ? a.at.chunk < b.at.chunk : a.at.slot < b.at.slot;
     });
     // One transaction over every pending entry and LOD set: captured before
     // the first write, restored when any move or write refuses.
@@ -702,79 +1010,20 @@ DriverVerdict authorDriverActivity(dna3::Fragment& fragment,
         }
         return DriverVerdict::Refused;
     };
-    auto moved = impl::makeString(alloc);
-    std::size_t movedLength = 0;
     for (std::size_t i = 0; i < pending.size();) {
         const Pending& p = pending[i];
-        const std::uint32_t chunk = p.row.chunk;
-        const n2io::LengthType slot = cfrag.joints(chunk).ids().slot(p.joint);
-        const std::uint32_t needed = p.needed;
-        const n2io::UnitId to = p.to;
-        char from[24];
-        if (chunks.ownerOf(chunk) == numLODs) {
-            std::snprintf(from, sizeof(from), "no LOD");
-        } else {
-            std::snprintf(from, sizeof(from), "LOD %u", static_cast<unsigned>(chunks.ownerOf(chunk)));
-        }
+        const n2io::LengthType slot = slotOf(cfrag, p);
         if (slot == n2io::kInvalidSlot) {
             std::fprintf(stderr,
-                         "authorDriverActivity: joint ordinal %u is no longer at LOD %u; the pass refuses and the fragment "
+                         "authorDriverActivity: %s ordinal %u is no longer at chunk %u; the pass refuses and the fragment "
                          "is restored\n",
-                         p.joint.ordinal(),
-                         chunk);
+                         moveTraitsOf(p.kind).subject,
+                         p.object.ordinal(),
+                         static_cast<unsigned>(p.at.chunk));
             return restore();
         }
-        std::size_t spanLength = 1u;
-        while (i + spanLength < pending.size()) {
-            const Pending& next = pending[i + spanLength];
-            if (next.row.chunk != chunk || next.needed != needed ||
-                cfrag.joints(chunk).ids().slot(next.joint) != slot + spanLength) {
-                break;
-            }
-            ++spanLength;
-        }
-        for (std::size_t k = 0; k < spanLength; ++k) {
-            char line[160];
-            std::snprintf(line,
-                          sizeof(line),
-                          "%sordinal %u: %s -> %u (a driver active at LOD %u)",
-                          movedLength == 0u ? "" : "; ",
-                          pending[i + k].joint.ordinal(),
-                          from,
-                          needed,
-                          needed);
-            moved += line;
-            ++movedLength;
-        }
-        auto dstIds = fragment.joints(to).ids();
-        auto srcIds = fragment.joints(chunk).ids();
-        const auto dstSlot = dstIds.length();
-        if (!srcIds.move(slot, &dstIds, dstSlot, spanLength)) {
-            std::fprintf(stderr,
-                         "REHOME joints: move refused for ordinal %u (%s -> %u; a driver active at LOD %u); the pass "
-                         "refuses and the fragment is restored\n",
-                         p.joint.ordinal(),
-                         from,
-                         needed,
-                         needed);
-            return restore();
-        }
-        if (!moveAuxiliaryRows([&](std::uint32_t L) { return fragment.jointVisualMetadata(L); },
-                               [&](std::uint32_t L) { return cfrag.jointVisualMetadata(L); },
-                               p.joint,
-                               chunk,
-                               slot,
-                               to,
-                               dstSlot,
-                               spanLength) ||
-            !moveAuxiliaryRows([&](std::uint32_t L) { return fragment.jointSymmetries(L); },
-                               [&](std::uint32_t L) { return cfrag.jointSymmetries(L); },
-                               p.joint,
-                               chunk,
-                               slot,
-                               to,
-                               dstSlot,
-                               spanLength)) {
+        const std::size_t spanLength = spanLengthAt(cfrag, pending, i, slot);
+        if (!moveSpan(fragment, p, slot, spanLength)) {
             return restore();
         }
         i += spanLength;
@@ -788,16 +1037,7 @@ DriverVerdict authorDriverActivity(dna3::Fragment& fragment,
             return restore();
         }
     }
-    if (movedLength != 0u) {
-        char head[96];
-        std::snprintf(head,
-                      sizeof(head),
-                      "joints: %zu joint(s) rehomed, each to the LOD of a driver that reads it - ",
-                      movedLength);
-        auto note = impl::makeString(head, std::strlen(head), alloc);
-        note += moved;
-        addNote(report, Report::Code::JointsRehomedToDriverLOD, note.c_str());
-    }
+    noteMoves(report, pending, numLODs, alloc);
     return DriverVerdict::Applied;
 }
 

@@ -156,7 +156,7 @@ struct QuaternionRows {
         bool number = true;
         bool sloped = true;
         for (std::size_t k = 0ul; k < 4ul; ++k) {
-            number = number && std::isfinite(components[k]->value);
+            number = number && isFinite(components[k]->value);
             sloped = sloped && isFinite(*components[k]);
         }
         const std::uint32_t row = out->row(AddressSpace::Transform, output[0]);

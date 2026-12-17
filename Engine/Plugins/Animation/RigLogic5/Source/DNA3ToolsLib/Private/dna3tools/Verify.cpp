@@ -124,8 +124,8 @@ RoundTripReport verifyDNARoundTrip(av::ConstArrayView<char> dna,
     const std::size_t recordedInputVsRt = toRt.length();
     const std::size_t recordedRtVsRt2 = toRt2.length();
     const auto refuse = [&](const char* error) -> RoundTripReport {
-        ReportAccess::withdrawFrom(toRt, recordedInputVsRt);
-        ReportAccess::withdrawFrom(toRt2, recordedRtVsRt2);
+        ReportAccess::withdrawFrom(toRt, recordedInputVsRt, Report::Code::ValidationError);
+        ReportAccess::withdrawFrom(toRt2, recordedRtVsRt2, Report::Code::ValidationError);
         report.error = error;
         return report;
     };
@@ -214,8 +214,8 @@ RoundTripReport verifyRDFRoundTrip(av::ConstArrayView<char> rdf,
     const std::size_t recordedInputVsRt = toRt.length();
     const std::size_t recordedRtVsRt2 = toRt2.length();
     const auto refuse = [&](const char* error) -> RoundTripReport {
-        ReportAccess::withdrawFrom(toRt, recordedInputVsRt);
-        ReportAccess::withdrawFrom(toRt2, recordedRtVsRt2);
+        ReportAccess::withdrawFrom(toRt, recordedInputVsRt, Report::Code::ValidationError);
+        ReportAccess::withdrawFrom(toRt2, recordedRtVsRt2, Report::Code::ValidationError);
         report.error = error;
         return report;
     };

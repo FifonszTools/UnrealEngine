@@ -5,6 +5,7 @@
 
 #include "DNA3Asset.h"
 #include "DNA3Image.h"
+#include "DNA3ImportReport.h"
 #include "RL5Configuration.h"
 #include "RL5EvaluationOracle.h"
 #include "RL5RigInstance.h"
@@ -77,8 +78,8 @@ namespace UE::RL5Module::Tests
 		return SuitePath(*FPaths::Combine(TEXT("rl5expected"), FPaths::GetBaseFilename(ImagePath) + TEXT(".rl5expected")));
 	}
 
-	// Null with an error for a file the library does not load; null with a warning for an image the semantic
-	// validation refuses, which a rig's creation assumes and a suite may hold.
+	// The image FDNA3Image::Import makes of a suite's file, the one an asset takes. Null with an error for a file the load
+	// gates refuse; null with a warning for one the import's other gates refuse, which a suite may hold.
 	static TSharedPtr<FDNA3Image> LoadSuiteImage(FAutomationTestBase& Test, const FString& Path)
 	{
 		TArray<uint8> Bytes;
@@ -86,18 +87,17 @@ namespace UE::RL5Module::Tests
 		{
 			return nullptr;
 		}
-		const TSharedPtr<FDNA3Image> Image = FDNA3ImageTestSeam::Load(MoveTemp(Bytes)).Image;
-		if (!Test.TestTrue(*FString::Printf(TEXT("the library loads %s"), *Path), Image.IsValid()))
+		FDNA3ImportedImage Imported = FDNA3Image::Import(MoveTemp(Bytes));
+		if (!Test.TestTrue(*FString::Printf(TEXT("the library loads %s"), *Path), Imported.Report.Refusal != EDNA3ImportRefusal::Load))
 		{
 			return nullptr;
 		}
-		// The walk gates each fragment's UnitLayout first.
-		if (!dna3algo::validate(Image->TryLock().GetDNA()))
+		if (!Imported.Image.IsValid())
 		{
-			Test.AddWarning(FString::Printf(TEXT("skipped: %s does not pass the semantic validation"), *Path));
+			Test.AddWarning(FString::Printf(TEXT("skipped: %s does not pass the import's gates: %s"), *Path, *Imported.Report.Verdict));
 			return nullptr;
 		}
-		return Image;
+		return Imported.Image;
 	}
 
 	// The first suite image a rig can be created from.
@@ -159,9 +159,11 @@ namespace UE::RL5Module::Tests
 		FRL5Configuration Configuration;
 		Configuration.InstructionSet = static_cast<ERL5InstructionSet>(InstructionSet);
 		Configuration.RotationType = static_cast<ERL5RotationType>(RotationType);
+		Configuration.FloatingPointType = ERL5FloatingPointType::HalfFloat;
 		rl5::Configuration LibraryConfiguration;
 		LibraryConfiguration.cpu.instructionSet = InstructionSet;
 		LibraryConfiguration.rotationType = RotationType;
+		LibraryConfiguration.cpu.floatingPointType = rl5::FloatingPointType::HalfFloat;
 
 		const TSharedPtr<FRL5RigLogic> Rig = ValueOrNull(FRL5RigLogic::Create(LockedImage, Configuration));
 		const pma::ScopedPtr<rl5::Modules> Modules{rl5::Modules::builtins()};
@@ -183,13 +185,12 @@ namespace UE::RL5Module::Tests
 			return false;
 		}
 
-		const rl5::Stats Stats = Rig->GetStats(Instance.Get());
-		rl5::Stats LibraryStats = {};
-		LibraryRig->stats(LibraryInstance.get(), &LibraryStats);
+		const rl5::ActiveFeatures Active = Rig->GetLibraryRig().configuration().active();
+		const rl5::ActiveFeatures LibraryActive = LibraryRig->configuration().active();
 		const bool bSameKernels =
-			Stats.instructionSet == LibraryStats.instructionSet &&
-			Stats.floatingPointType == LibraryStats.floatingPointType &&
-			Stats.floatingPointModel == LibraryStats.floatingPointModel;
+			Active.instructionSet == LibraryActive.instructionSet &&
+			Active.floatingPointType == LibraryActive.floatingPointType &&
+			Active.floatingPointModel == LibraryActive.floatingPointModel;
 		if (!Test.TestTrue(*FString::Printf(TEXT("%s: both rigs resolve to the same kernels"), *What), bSameKernels))
 		{
 			return false;
@@ -298,6 +299,7 @@ namespace UE::RL5Module::Tests
 		FRL5Configuration Configuration;
 		Configuration.InstructionSet = static_cast<ERL5InstructionSet>(Case.requestedInstructionSet);
 		Configuration.RotationType = static_cast<ERL5RotationType>(Case.rotationType);
+		Configuration.FloatingPointType = ERL5FloatingPointType::HalfFloat;
 
 		const rl5::Result Verdict = FRL5RigLogic::Validate(LockedImage, Configuration);
 		Test.TestTrue(*FString::Printf(TEXT("%s: Validate accepts the rig"), *What), static_cast<bool>(Verdict));
@@ -319,16 +321,16 @@ namespace UE::RL5Module::Tests
 		// A request is a ceiling the build and the machine resolve, and another resolution runs other kernels,
 		// whose bits differ by design. The scalar kernels resolve alike everywhere, so that case always compares.
 		// Default is RL5Lib's one kernel set, the Precise TUs under the editor's Precise flags, held to the standalone Precise bits.
-		const rl5::Stats Stats = Rig->GetStats(Instance.Get());
-		const rl5::FloatingPointModel RunModel = Stats.floatingPointModel == rl5::FloatingPointModel::Default ? rl5::FloatingPointModel::Precise : Stats.floatingPointModel;
+		const rl5::ActiveFeatures Active = Rig->GetLibraryRig().configuration().active();
+		const rl5::FloatingPointModel RunModel = Active.floatingPointModel == rl5::FloatingPointModel::Default ? rl5::FloatingPointModel::Precise : Active.floatingPointModel;
 		const bool bSameKernels =
-			static_cast<uint8>(Stats.instructionSet) == Case.resolvedInstructionSet &&
-			static_cast<uint8>(Stats.floatingPointType) == Case.resolvedFloatingPointType &&
+			static_cast<uint8>(Active.instructionSet) == Case.resolvedInstructionSet &&
+			static_cast<uint8>(Active.floatingPointType) == Case.resolvedFloatingPointType &&
 			static_cast<uint8>(RunModel) == Case.resolvedFloatingPointModel;
 		if (!bSameKernels)
 		{
 			const FString Message = FString::Printf(TEXT("%s: resolves here to instruction set %d, floating point type %d, model %d; the expected outputs were generated with %d, %d, %d"),
-				*What, static_cast<int32>(Stats.instructionSet), static_cast<int32>(Stats.floatingPointType), static_cast<int32>(Stats.floatingPointModel),
+				*What, static_cast<int32>(Active.instructionSet), static_cast<int32>(Active.floatingPointType), static_cast<int32>(Active.floatingPointModel),
 				Case.resolvedInstructionSet, Case.resolvedFloatingPointType, Case.resolvedFloatingPointModel);
 			if (Case.requestedInstructionSet == static_cast<uint8>(rl5::InstructionSet::Scalar))
 			{
@@ -405,8 +407,8 @@ namespace UE::RL5Module::Tests
 		{
 			return 0;
 		}
-		const FDNA3LockedImage LockedImage = Image.TryLock();
-		const std::vector<n2io::PersistentId> Joints = rl5oracle::definedJoints(LockedImage.GetDNA());
+		const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedImage = Image.TryLock();
+		const std::vector<n2io::PersistentId> Joints = rl5oracle::definedJoints(LockedImage->GetDNA());
 		uint32 ComparedCount = 0;
 		for (uint32 Index = 0; Index < Header.caseCount; ++Index)
 		{
@@ -451,15 +453,15 @@ bool FRL5WrappersEvaluateAsTheLibrary::RunTest(const FString& Parameters)
 		{
 			continue;
 		}
-		const FDNA3LockedImage LockedImage = Image->TryLock();
+		const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedImage = Image->TryLock();
 		const TSharedPtr<FRL5RigLogic> DefaultRig = ValueOrNull(FRL5RigLogic::Create(LockedImage, FRL5Configuration()));
 		if (!TestTrue(*FString::Printf(TEXT("%s: the rig is created"), *Path), DefaultRig.IsValid()))
 		{
 			continue;
 		}
-		const uint32 LowestLOD = DefaultRig->GetLibraryRig().lods() - 1;
+		const uint32 LowestLOD = DefaultRig->GetLibraryRig().lods().last;
 		const FString Label = FPaths::GetBaseFilename(Path);
-		const std::vector<n2io::PersistentId> Joints = rl5oracle::definedJoints(LockedImage.GetDNA());
+		const std::vector<n2io::PersistentId> Joints = rl5oracle::definedJoints(LockedImage->GetDNA());
 		for (const rl5::RotationType RotationType : RotationTypes)
 		{
 			for (const rl5::InstructionSet InstructionSet : InstructionSets)
@@ -605,7 +607,7 @@ bool FRL5AssetSavedAndLoadedBackEvaluatesTheSameBits::RunTest(const FString& Par
 		return false;
 	}
 
-	const std::vector<n2io::PersistentId> Joints = rl5oracle::definedJoints(Image->TryLock().GetDNA());
+	const std::vector<n2io::PersistentId> Joints = rl5oracle::definedJoints(Image->TryLock()->GetDNA());
 	TArray<uint8> BytesBefore;
 
 	FString SavedAssetId;
@@ -643,7 +645,7 @@ bool FRL5AssetSavedAndLoadedBackEvaluatesTheSameBits::RunTest(const FString& Par
 		const TSharedPtr<FRL5SharedRig> Shared = FRL5SharedRigsTestSeam::TakeRig(*Rigs, *Loaded).Rig;
 		if (TestTrue(TEXT("the loaded asset compiles its shared rig"), Shared.IsValid()))
 		{
-			const std::vector<n2io::PersistentId> LoadedJoints = rl5oracle::definedJoints(LoadedImage->TryLock().GetDNA());
+			const std::vector<n2io::PersistentId> LoadedJoints = rl5oracle::definedJoints(LoadedImage->TryLock()->GetDNA());
 			TestTrue(TEXT("the loaded image defines the same joints"), LoadedJoints == Joints);
 			const TArray<uint8> BytesAfter = EvaluatedBytes(*this, Shared->GetRigLogic(), LoadedJoints);
 			TestTrue(TEXT("the loaded asset's rig evaluates to the same bits"), BytesAfter == BytesBefore);
@@ -656,13 +658,14 @@ bool FRL5AssetSavedAndLoadedBackEvaluatesTheSameBits::RunTest(const FString& Par
 	return true;
 }
 
-// A default-constructed FRL5Configuration is the library's default Configuration: the wrapper's rig resolves
-// to the kernels, floating point type and slots of a rig the library creates with no Configuration, half-float
-// weights wherever a vector set runs, and computes the same bits.
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5DefaultConfigurationIsTheLibrarysDefault,
-	"RigLogic5.RL5.Create.DefaultConfigurationIsTheLibrarysDefault",
+// A default-constructed FRL5Configuration is the library's default Configuration but for its storage, HalfFloat
+// where the library's is Float: the wrapper's rig resolves to the kernels, floating point type and slots of a rig
+// the library creates under its default Configuration asked HalfFloat, half-float weights wherever a vector set
+// runs, and computes the same bits.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5DefaultConfigurationIsTheLibrarysDefaultAskedHalfFloat,
+	"RigLogic5.RL5.Create.DefaultConfigurationIsTheLibrarysDefaultAskedHalfFloat",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
-bool FRL5DefaultConfigurationIsTheLibrarysDefault::RunTest(const FString& Parameters)
+bool FRL5DefaultConfigurationIsTheLibrarysDefaultAskedHalfFloat::RunTest(const FString& Parameters)
 {
 	using namespace UE::RL5Module::Tests;
 
@@ -678,10 +681,12 @@ bool FRL5DefaultConfigurationIsTheLibrarysDefault::RunTest(const FString& Parame
 	TestTrue(TEXT("the default floating point type is HalfFloat"), Configuration.FloatingPointType == ERL5FloatingPointType::HalfFloat);
 	TestTrue(TEXT("the default floating point model is Precise"), Configuration.FloatingPointModel == ERL5FloatingPointModel::Precise);
 
-	const FDNA3LockedImage LockedImage = Image->TryLock();
+	const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedImage = Image->TryLock();
 	const TSharedPtr<FRL5RigLogic> Rig = ValueOrNull(FRL5RigLogic::Create(LockedImage, Configuration));
 	const pma::ScopedPtr<rl5::Modules> Modules{rl5::Modules::builtins()};
-	const pma::ScopedPtr<rl5::RigLogic> LibraryRig{rl5::RigLogic::create(LockedImage.GetDNA(), *Modules)};
+	rl5::Configuration LibraryConfiguration;
+	LibraryConfiguration.cpu.floatingPointType = rl5::FloatingPointType::HalfFloat;
+	const pma::ScopedPtr<rl5::RigLogic> LibraryRig{rl5::RigLogic::create(LockedImage->GetDNA(), *Modules, &LibraryConfiguration)};
 	if (!TestTrue(TEXT("both rigs are created"), Rig.IsValid() && static_cast<bool>(LibraryRig)))
 	{
 		return false;
@@ -694,26 +699,28 @@ bool FRL5DefaultConfigurationIsTheLibrarysDefault::RunTest(const FString& Parame
 		return false;
 	}
 
-	const rl5::Stats Stats = Rig->GetStats(Instance.Get());
+	const rl5::Stats Stats = Rig->GetStats();
 	rl5::Stats LibraryStats = {};
-	LibraryRig->stats(LibraryInstance.get(), &LibraryStats);
+	LibraryRig->stats(&LibraryStats);
+	const rl5::ActiveFeatures Active = Rig->GetLibraryRig().configuration().active();
+	const rl5::ActiveFeatures LibraryActive = LibraryRig->configuration().active();
 	const bool bSameStats =
-		Stats.instructionSet == LibraryStats.instructionSet &&
-		Stats.floatingPointType == LibraryStats.floatingPointType &&
-		Stats.floatingPointModel == LibraryStats.floatingPointModel &&
-		Stats.numLODs == LibraryStats.numLODs &&
+		Active.instructionSet == LibraryActive.instructionSet &&
+		Active.floatingPointType == LibraryActive.floatingPointType &&
+		Active.floatingPointModel == LibraryActive.floatingPointModel &&
+		Rig->GetLibraryRig().lods().length() == LibraryRig->lods().length() &&
 		Stats.numUnits == LibraryStats.numUnits &&
 		Stats.numSteps == LibraryStats.numSteps &&
 		Stats.numControlSlots == LibraryStats.numControlSlots &&
 		Stats.numTransformSlots == LibraryStats.numTransformSlots;
 	TestTrue(TEXT("both rigs resolve alike"), bSameStats);
-	TestTrue(TEXT("the floating point model resolves to Default: one kernel set, under RL5Lib's flags"), Stats.floatingPointModel == rl5::FloatingPointModel::Default);
+	TestTrue(TEXT("the floating point model resolves to Default: one kernel set, under RL5Lib's flags"), Active.floatingPointModel == rl5::FloatingPointModel::Default);
 	// The scalar set loads floats alone.
-	const rl5::FloatingPointType ExpectedType = (Stats.instructionSet == rl5::InstructionSet::Scalar) ? rl5::FloatingPointType::Float : rl5::FloatingPointType::HalfFloat;
-	TestTrue(TEXT("half-float weights are resolved wherever a vector set runs"), Stats.floatingPointType == ExpectedType);
+	const rl5::FloatingPointType ExpectedType = (Active.instructionSet == rl5::InstructionSet::Scalar) ? rl5::FloatingPointType::Float : rl5::FloatingPointType::HalfFloat;
+	TestTrue(TEXT("half-float weights are resolved wherever a vector set runs"), Active.floatingPointType == ExpectedType);
 
 	const rl5::ControlList RawControls = Rig->GetLibraryRig().controls(rl5::ControlType::Raw);
-	const std::vector<n2io::PersistentId> Joints = rl5oracle::definedJoints(LockedImage.GetDNA());
+	const std::vector<n2io::PersistentId> Joints = rl5oracle::definedJoints(LockedImage->GetDNA());
 	Feed(*Instance, 0, RawControls, Joints, 0);
 	Feed(*InputsOnly, 0, RawControls, Joints, 0);
 	FeedLibrary(*LibraryInstance, RawControls, Joints, 0);
@@ -734,8 +741,9 @@ bool FRL5DefaultConfigurationIsTheLibrarysDefault::RunTest(const FString& Parame
 	return true;
 }
 
-// The lanes of one instance are independent characters: the same characters placed one lane further on
-// in a second instance, each with its own inputs and LOD, compute the same bits there.
+// Bit-compared: a character shifted one lane within the first eight lanes, or kept at lane 8, and every padding lane against its slot's neutral.
+// Characters 7 and 8 shifted across the tile's edge are not: a lane outside a full tile sums Joints and ML rows in another order, and what is computed from
+// an ML row's outputs, the controls every other module reads, inherits the difference (Configuration.h, Precise).
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5LanesAreIndependentCharacters,
 	"RigLogic5.RL5.Evaluate.LanesAreIndependentCharacters",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -748,70 +756,183 @@ bool FRL5LanesAreIndependentCharacters::RunTest(const FString& Parameters)
 	{
 		return true;
 	}
-	const FDNA3LockedImage LockedImage = Image->TryLock();
+	const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedImage = Image->TryLock();
 	const TSharedPtr<FRL5RigLogic> Rig = ValueOrNull(FRL5RigLogic::Create(LockedImage, FRL5Configuration()));
 	if (!TestTrue(TEXT("the rig is created"), Rig.IsValid()))
 	{
 		return false;
 	}
 
-	const uint32 NumLanes = 3;
 	const rl5::ControlList RawControls = Rig->GetLibraryRig().controls(rl5::ControlType::Raw);
-	const std::vector<n2io::PersistentId> Joints = rl5oracle::definedJoints(LockedImage.GetDNA());
+	const std::vector<n2io::PersistentId> Joints = rl5oracle::definedJoints(LockedImage->GetDNA());
 	TestTrue(TEXT("the rig has raw controls"), RawControls.length() > 0u);
 	// Character 1 is one LOD down where the rig has one.
-	const uint32 LowerLOD = FMath::Min(1u, Rig->GetLibraryRig().lods() - 1);
-
-	// Character c sits at lane (c + Shift) % NumLanes.
-	const auto MakeEvaluated = [&](uint32 Shift) -> TUniquePtr<FRL5RigInstance>
-	{
-		TUniquePtr<FRL5RigInstance> Instance = FRL5RigInstance::Create(*Rig, NumLanes);
-		if (!Instance.IsValid())
-		{
-			return nullptr;
-		}
-		for (uint32 Character = 0; Character < NumLanes; ++Character)
-		{
-			const uint32 Lane = (Character + Shift) % NumLanes;
-			Instance->GetLibraryInstance().setLOD(Lane, (Character == 1) ? LowerLOD : 0);
-			Feed(*Instance, Lane, RawControls, Joints, Character);
-		}
-		Rig->Evaluate(*Instance);
-		return Instance;
-	};
-	const TUniquePtr<FRL5RigInstance> InPlace = MakeEvaluated(0);
-	const TUniquePtr<FRL5RigInstance> Shifted = MakeEvaluated(1);
-	if (!TestTrue(TEXT("both instances are created"), InPlace.IsValid() && Shifted.IsValid()))
-	{
-		return false;
-	}
-
-	const uint32 Stride = InPlace->GetLibraryInstance().laneStride();
-	TestTrue(TEXT("the lane stride holds the lanes"), Stride >= NumLanes);
-	TestEqual(TEXT("both instances stride alike"), Shifted->GetLibraryInstance().laneStride(), Stride);
+	const uint32 LowerLOD = FMath::Min(1u, Rig->GetLibraryRig().lods().last);
 	bool bOutputsMove = false;
-	for (const uint8 Space : rl5oracle::kSpaces)
+	// A set that tiles rounds the stride up to whole tile vectors, 9 lanes to 16 under AVX and AVX-512 and to 12 under NEON;
+	// 3 and 8 lanes, and every lane count under SSE and Scalar, stride as the lanes: padding lanes exist at 9 on those alone.
+	for (const uint32 NumLanes : {3u, 8u, 9u})
 	{
-		const TConstArrayView<float> A = static_cast<const FRL5RigInstance&>(*InPlace).GetValues(static_cast<rl5::AddressSpace>(Space));
-		const TConstArrayView<float> B = static_cast<const FRL5RigInstance&>(*Shifted).GetValues(static_cast<rl5::AddressSpace>(Space));
-		if (!TestEqual(*FString::Printf(TEXT("space %d: value count"), Space), B.Num(), A.Num()))
+		// The lanes a tile of eight, the widest an instruction set runs, holds; every narrower tile divides it.
+		const uint32 NumTiled = FMath::Min(NumLanes, 8u);
+		// Character c below Within sits at lane (c + Shift) % Within, every other at lane c.
+		const auto LaneOf = [](uint32 Character, uint32 Shift, uint32 Within)
+		{
+			return Character < Within ? (Character + Shift) % Within : Character;
+		};
+		const auto MakeEvaluated = [&](uint32 Shift, uint32 Within) -> TUniquePtr<FRL5RigInstance>
+		{
+			TUniquePtr<FRL5RigInstance> Instance = FRL5RigInstance::Create(*Rig, NumLanes);
+			if (!Instance.IsValid())
+			{
+				return nullptr;
+			}
+			for (uint32 Character = 0; Character < NumLanes; ++Character)
+			{
+				const uint32 Lane = LaneOf(Character, Shift, Within);
+				Instance->GetLibraryInstance().setLOD(Lane, (Character == 1) ? LowerLOD : 0);
+				Feed(*Instance, Lane, RawControls, Joints, Character);
+			}
+			Rig->Evaluate(*Instance);
+			return Instance;
+		};
+		const TUniquePtr<FRL5RigInstance> InPlace = MakeEvaluated(0, NumTiled);
+		const TUniquePtr<FRL5RigInstance> Shifted = MakeEvaluated(1, NumTiled);
+		// Never fed nor evaluated: its lane 0 holds each slot's neutral.
+		const TUniquePtr<FRL5RigInstance> Fresh = FRL5RigInstance::Create(*Rig, NumLanes);
+		if (!TestTrue(*FString::Printf(TEXT("%u lanes: the instances are created"), NumLanes), InPlace.IsValid() && Shifted.IsValid() && Fresh.IsValid()))
 		{
 			return false;
 		}
-		const int32 SlotCount = A.Num() / static_cast<int32>(Stride);
-		for (uint32 Character = 0; Character < NumLanes; ++Character)
+
+		const uint32 Stride = InPlace->GetLibraryInstance().laneStride();
+		TestTrue(*FString::Printf(TEXT("%u lanes: the lane stride holds the lanes"), NumLanes), Stride >= NumLanes);
+		TestTrue(*FString::Printf(TEXT("%u lanes: the instances stride alike"), NumLanes),
+			Shifted->GetLibraryInstance().laneStride() == Stride && Fresh->GetLibraryInstance().laneStride() == Stride);
+		int32 NumPaddingCompared = 0;
+		for (const uint8 Space : rl5oracle::kSpaces)
 		{
-			int32 Differing = 0;
+			const TConstArrayView<float> A = static_cast<const FRL5RigInstance&>(*InPlace).GetValues(static_cast<rl5::AddressSpace>(Space));
+			const TConstArrayView<float> B = static_cast<const FRL5RigInstance&>(*Shifted).GetValues(static_cast<rl5::AddressSpace>(Space));
+			const TConstArrayView<float> N = static_cast<const FRL5RigInstance&>(*Fresh).GetValues(static_cast<rl5::AddressSpace>(Space));
+			const int32 SlotCount = A.Num() / static_cast<int32>(Stride);
+			if (!TestTrue(*FString::Printf(TEXT("%u lanes, space %d: value count, whole rows of the stride"), NumLanes, Space),
+				B.Num() == A.Num() && N.Num() == A.Num() && A.Num() == SlotCount * static_cast<int32>(Stride)))
+			{
+				return false;
+			}
+			for (uint32 Character = 0; Character < NumLanes; ++Character)
+			{
+				int32 Differing = 0;
+				for (int32 Slot = 0; Slot < SlotCount; ++Slot)
+				{
+					const float& InPlaceValue = A[static_cast<int32>(rl5::address(static_cast<rl5::Slot>(Slot), Character, Stride))];
+					const float& ShiftedValue = B[static_cast<int32>(rl5::address(static_cast<rl5::Slot>(Slot), LaneOf(Character, 1u, NumTiled), Stride))];
+					Differing += (FMemory::Memcmp(&InPlaceValue, &ShiftedValue, sizeof(float)) != 0) ? 1 : 0;
+					// Two characters holding different bits in one slot: the comparison above is not of equal lanes.
+					const float& OtherCharacter = A[static_cast<int32>(rl5::address(static_cast<rl5::Slot>(Slot), (Character + 1) % NumLanes, Stride))];
+					bOutputsMove |= (Space != 0) && (FMemory::Memcmp(&InPlaceValue, &OtherCharacter, sizeof(float)) != 0);
+				}
+				TestEqual(*FString::Printf(TEXT("%u lanes, character %u, space %d: slots differing between the two placements"), NumLanes, Character, Space), Differing, 0);
+			}
+			int32 PaddingDiffering = 0;
 			for (int32 Slot = 0; Slot < SlotCount; ++Slot)
 			{
-				const float& InPlaceValue = A[static_cast<int32>(rl5::address(static_cast<rl5::Slot>(Slot), Character, Stride))];
-				const float& ShiftedValue = B[static_cast<int32>(rl5::address(static_cast<rl5::Slot>(Slot), (Character + 1) % NumLanes, Stride))];
-				Differing += (FMemory::Memcmp(&InPlaceValue, &ShiftedValue, sizeof(float)) != 0) ? 1 : 0;
-				// Two characters holding different bits in one slot: the comparison above is not of equal lanes.
-				const float& OtherCharacter = A[static_cast<int32>(rl5::address(static_cast<rl5::Slot>(Slot), (Character + 1) % NumLanes, Stride))];
-				bOutputsMove |= (Space != 0) && (FMemory::Memcmp(&InPlaceValue, &OtherCharacter, sizeof(float)) != 0);
+				const float& Neutral = N[static_cast<int32>(rl5::address(static_cast<rl5::Slot>(Slot), 0u, Stride))];
+				for (uint32 Lane = NumLanes; Lane < Stride; ++Lane)
+				{
+					const int32 Element = static_cast<int32>(rl5::address(static_cast<rl5::Slot>(Slot), Lane, Stride));
+					PaddingDiffering += (FMemory::Memcmp(&A[Element], &Neutral, sizeof(float)) != 0) ? 1 : 0;
+					PaddingDiffering += (FMemory::Memcmp(&B[Element], &Neutral, sizeof(float)) != 0) ? 1 : 0;
+					++NumPaddingCompared;
+				}
 			}
-			TestEqual(*FString::Printf(TEXT("character %u, space %d: slots differing between the two placements"), Character, Space), Differing, 0);
+			TestEqual(*FString::Printf(TEXT("%u lanes, space %d: padding lane values not the slot's neutral behind the evaluate"), NumLanes, Space), PaddingDiffering, 0);
+		}
+		if (Stride > NumLanes)
+		{
+			TestTrue(*FString::Printf(TEXT("%u lanes in a stride of %u: padding lanes are compared"), NumLanes, Stride), NumPaddingCompared > 0);
+		}
+		if (NumLanes > NumTiled)
+		{
+			// Character c at lane (c + 1) % NumLanes: characters NumTiled - 1 and NumTiled cross the tile's edge, every other
+			// stays inside the tile.
+			const TUniquePtr<FRL5RigInstance> Crossing = MakeEvaluated(1, NumLanes);
+			if (!TestTrue(*FString::Printf(TEXT("%u lanes: the instance crossing the tile's edge is created and strides alike"), NumLanes),
+				Crossing.IsValid() && Crossing->GetLibraryInstance().laneStride() == Stride))
+			{
+				return false;
+			}
+			// This test's own bound, not Configuration.h's: the contract's 2 (n + 2) 2^-23 (sum |w x| + |b|) scales with terms the
+			// outputs do not show. A relative 1e-4, an absolute 1e-6 near zero: a tripwire for a gross difference; the ULP figure
+			// said below is what a person reads.
+			constexpr float Relative = 1.0e-4f;
+			constexpr float Floor = 1.0e-6f;
+			// Sign-magnitude bits ordered as integers: a negative float mirrored below zero.
+			const auto Ordered = [](float Value) -> int64
+			{
+				int32 Bits = 0;
+				FMemory::Memcpy(&Bits, &Value, sizeof(float));
+				return Bits < 0 ? static_cast<int64>(MIN_int32) - Bits : static_cast<int64>(Bits);
+			};
+			int64 LargestUlps = 0;
+			int32 NumBitsDiffering = 0;
+			int32 NumOutside = 0;
+			for (const uint8 Space : rl5oracle::kSpaces)
+			{
+				const TConstArrayView<float> A = static_cast<const FRL5RigInstance&>(*InPlace).GetValues(static_cast<rl5::AddressSpace>(Space));
+				const TConstArrayView<float> C = static_cast<const FRL5RigInstance&>(*Crossing).GetValues(static_cast<rl5::AddressSpace>(Space));
+				if (!TestEqual(*FString::Printf(TEXT("%u lanes, space %d: value count of the instance crossing the tile's edge"), NumLanes, Space), C.Num(), A.Num()))
+				{
+					return false;
+				}
+				const int32 SlotCount = A.Num() / static_cast<int32>(Stride);
+				for (uint32 Character = 0; Character < NumLanes; ++Character)
+				{
+					const uint32 Lane = (Character + 1) % NumLanes;
+					const bool bCrossesTheEdge = Character >= NumTiled || Lane >= NumTiled;
+					for (int32 Slot = 0; Slot < SlotCount; ++Slot)
+					{
+						const float InPlaceValue = A[static_cast<int32>(rl5::address(static_cast<rl5::Slot>(Slot), Character, Stride))];
+						const float CrossingValue = C[static_cast<int32>(rl5::address(static_cast<rl5::Slot>(Slot), Lane, Stride))];
+						const bool bSameBits = FMemory::Memcmp(&InPlaceValue, &CrossingValue, sizeof(float)) == 0;
+						if (!bCrossesTheEdge)
+						{
+							NumBitsDiffering += bSameBits ? 0 : 1;
+							continue;
+						}
+						LargestUlps = FMath::Max(LargestUlps, FMath::Abs(Ordered(InPlaceValue) - Ordered(CrossingValue)));
+						// A NaN on either side fails, its bits matching or not; an infinity passes on matching bits alone.
+						const bool bNaN = FMath::IsNaN(InPlaceValue) || FMath::IsNaN(CrossingValue);
+						const bool bWithin = bSameBits
+							|| (FMath::IsFinite(InPlaceValue) && FMath::IsFinite(CrossingValue)
+								&& FMath::Abs(InPlaceValue - CrossingValue) <= FMath::Max(Floor, Relative * FMath::Max(FMath::Abs(InPlaceValue), FMath::Abs(CrossingValue))));
+						NumOutside += (bNaN || !bWithin) ? 1 : 0;
+					}
+				}
+			}
+			TestEqual(*FString::Printf(TEXT("%u lanes: slots differing between the two placements outside the characters crossing the tile's edge"), NumLanes), NumBitsDiffering, 0);
+			TestEqual(*FString::Printf(TEXT("%u lanes: values of the characters crossing the tile's edge farther apart than the test's tripwire"), NumLanes), NumOutside, 0);
+			FString FirstDiffering;
+			int32 NumNamed = 0;
+			for (int32 JointIndex = 0; JointIndex < static_cast<int32>(Joints.size()) && NumNamed < 3; ++JointIndex)
+			{
+				for (uint8 Attribute = static_cast<uint8>(dna3::JointAttribute::TranslationX); Attribute <= static_cast<uint8>(dna3::JointAttribute::ScaleZ) && NumNamed < 3; ++Attribute)
+				{
+					for (uint32 Character = 0; Character < NumLanes && NumNamed < 3; ++Character)
+					{
+						const float InPlaceValue = InPlace->GetLibraryInstance().transform(Character, Joints[JointIndex], static_cast<dna3::JointAttribute>(Attribute));
+						const float CrossingValue = Crossing->GetLibraryInstance().transform((Character + 1) % NumLanes, Joints[JointIndex], static_cast<dna3::JointAttribute>(Attribute));
+						if (FMemory::Memcmp(&InPlaceValue, &CrossingValue, sizeof(float)) != 0)
+						{
+							FirstDiffering += FString::Printf(TEXT(" character %u, joint %u, attribute %u: %.9g against %.9g;"), Character, Joints[JointIndex].ordinal(), static_cast<uint32>(Attribute), InPlaceValue, CrossingValue);
+							++NumNamed;
+						}
+					}
+				}
+			}
+			AddInfo(FString::Printf(TEXT("%u lanes in a stride of %u: the characters moved across the tile's edge are at most %lld ULPs apart; the first differing joint attributes:%s"),
+				NumLanes, Stride, static_cast<long long>(LargestUlps), FirstDiffering.IsEmpty() ? TEXT(" none") : *FirstDiffering));
 		}
 	}
 	TestTrue(TEXT("the characters' outputs differ from one another"), bOutputsMove);

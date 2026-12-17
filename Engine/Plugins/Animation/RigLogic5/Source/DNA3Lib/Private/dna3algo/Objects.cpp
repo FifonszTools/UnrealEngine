@@ -8,6 +8,7 @@
 #include "dna3algo/Names.h"
 #include "dna3algo/PSDLayerWalk.h"
 #include "dna3algo/PhaseChains.h"
+#include "dna3algo/PhaseGraph.h"
 #include "dna3algo/Referrers.h"
 
 #include <dna3/DNA.h>
@@ -35,6 +36,8 @@ ObjectEnumerator::~ObjectEnumerator() = default;
 ReferrerEnumerator::~ReferrerEnumerator() = default;
 
 PSDLayerEnumerator::~PSDLayerEnumerator() = default;
+
+PSDDefinitionEnumerator::~PSDDefinitionEnumerator() = default;
 
 namespace {
 
@@ -405,6 +408,13 @@ struct PSDTableUnits {
                type == dna3::units::expressionIdTable;
     }
 };
+
+// Whether a scratch per entry of every table the PSD walks read is
+// addressable.
+bool psdScratchesHold(const dna3::Fragment& fragment) {
+    return impl::scratchHolds(fragment.expressionPhases().ids()) && impl::scratchHolds(fragment.psdDefinitions().ids()) &&
+           impl::scratchHolds(fragment.expressions().expressionPhaseIds());
+}
 
 // A verdict's IndexTable pass: `loaded` is false once a unit `TChecked`
 // names that the LOD `lod` evaluates - every one of them where `sets` is
@@ -891,32 +901,6 @@ Result referrers(const dna3::Fragment& fragment, n2io::PersistentId id, Referrer
     return sink.delivery.verdict();
 }
 
-n2io::PersistentId psdDefinitionOf(const dna3::Fragment& fragment, n2io::PersistentId control) {
-    if (control == n2io::PersistentId{}) {
-        return n2io::PersistentId{};
-    }
-    const auto phases = fragment.expressionPhases();
-    const auto ids = phases.ids();
-    const auto driving = phases.drivingControlIds();
-    const n2io::LengthType numEntries = ids.length() < driving.length() ? ids.length() : driving.length();
-    n2io::LengthType slot = n2io::kInvalidSlot;
-    for (n2io::LengthType i = 0; i < numEntries; ++i) {
-        if (driving[i] == control && !(ids[i] == n2io::PersistentId{})) {
-            slot = i;
-            break;
-        }
-    }
-    if (slot == n2io::kInvalidSlot) {
-        return n2io::PersistentId{};
-    }
-    slot = impl::splitChainEnd(ids, phases.functionTypes(), phases.inputPhaseIds(), slot);
-    if (slot == n2io::kInvalidSlot) {
-        return n2io::PersistentId{};
-    }
-    const n2io::LengthType definition = impl::tripletOfCorrective(fragment, ids[slot]).definition;
-    return definition == n2io::kInvalidSlot ? n2io::PersistentId{} : fragment.psdDefinitions().ids()[definition];
-}
-
 Result psdLayerOf(const dna3::Fragment& fragment, n2io::PersistentId correctivePhase, dna3::MemoryResource* memRes) {
     if (unitsUnfetched(fragment, PSDTableUnits{})) {
         return Result{Status::Incomplete, 0u};
@@ -925,8 +909,7 @@ Result psdLayerOf(const dna3::Fragment& fragment, n2io::PersistentId correctiveP
     if (triplet.definition == n2io::kInvalidSlot) {
         return Result{Status::InvalidTarget, 0u};
     }
-    if (!impl::scratchHolds(fragment.expressionPhases().ids()) || !impl::scratchHolds(fragment.psdDefinitions().ids()) ||
-        !impl::scratchHolds(fragment.expressions().expressionPhaseIds())) {
+    if (!psdScratchesHold(fragment)) {
         return Result{Status::ValidationFailed, 0u};
     }
     impl::PSDLayerWalk walk{fragment, pma::PolyAllocator<char>{memRes}};
@@ -944,8 +927,7 @@ Result psdLayers(const dna3::Fragment& fragment, PSDLayerEnumerator* enumerator,
     if (unitsUnfetched(fragment, PSDTableUnits{})) {
         return Result{Status::Incomplete, 0u};
     }
-    if (!impl::scratchHolds(fragment.expressionPhases().ids()) || !impl::scratchHolds(fragment.psdDefinitions().ids()) ||
-        !impl::scratchHolds(fragment.expressions().expressionPhaseIds())) {
+    if (!psdScratchesHold(fragment)) {
         return Result{Status::ValidationFailed, 0u};
     }
     impl::PSDLayerWalk walk{fragment, pma::PolyAllocator<char>{memRes}};
@@ -964,6 +946,19 @@ Result psdLayers(const dna3::Fragment& fragment, PSDLayerEnumerator* enumerator,
         }
     }
     return delivery.verdict();
+}
+
+Result psdDefinitions(const dna3::Fragment& fragment, PSDDefinitionEnumerator* enumerator, dna3::MemoryResource* memRes) {
+    if (enumerator == nullptr) {
+        return Result{Status::NullArgument, 0u};
+    }
+    if (unitsUnfetched(fragment, PSDTableUnits{})) {
+        return Result{Status::Incomplete, 0u};
+    }
+    if (!psdScratchesHold(fragment)) {
+        return Result{Status::ValidationFailed, 0u};
+    }
+    return impl::deliverControlDefinitions(fragment, enumerator, pma::PolyAllocator<char>{memRes});
 }
 
 Result referrers(const dna3::DNA& dna, n2io::PersistentId id, ReferrerEnumerator* enumerator) {

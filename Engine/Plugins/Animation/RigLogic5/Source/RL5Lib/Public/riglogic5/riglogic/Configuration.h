@@ -55,10 +55,10 @@ enum class FloatingPointType : std::uint8_t {
 // conversions) and the rest of the evaluation compile as the build environment sets, on every
 // compiler. The arms are pinned with the toolchain's scoped floating point pragmas, and a build
 // with those regions carries both. `Default` asks for no model by name: with the regions on it
-// selects Precise, which Stats reports; with the regions off (RL5_BUILD_WITH_FP_REGIONS off, and
+// selects Precise, which `Configuration::active` answers; with the regions off (RL5_BUILD_WITH_FP_REGIONS off, and
 // every MSVC before VS 2022) the kernels compile as the build's compiler flags set, neither
-// promise above is the library's, and every request evaluates with that model and Stats reports
-// `Default`.
+// promise above is the library's, and every request evaluates with that model and `Configuration::active`
+// answers `Default`.
 enum class FloatingPointModel : std::uint8_t {
     Default,
     Precise,
@@ -75,7 +75,9 @@ enum class RotationType : std::uint8_t {
 // Read by the CPU built-ins only: the context their creators receive.
 struct CPUOptions {
     InstructionSet instructionSet = InstructionSet::Any;
-    FloatingPointType floatingPointType = FloatingPointType::HalfFloat;
+    // HalfFloat, named here, holds Joints and ML values in halves where the build has half floats and the processor
+    // converts them (F16C on x86); otherwise Float runs, on the same instruction set.
+    FloatingPointType floatingPointType = FloatingPointType::Float;
     FloatingPointModel floatingPointModel = FloatingPointModel::Precise;
     // Whether the kernels issue software prefetches: the one-lane Joints and ML network kernels for their weights
     // ahead of their loads, at the distance the kernels' constant sets per instruction set and value type, and the
@@ -95,8 +97,7 @@ struct ActiveFeatures {
 // Plain data, read once by RigLogic::create and RigLogic::validate. Which modules a rig holds, built-in or not, and
 // where each runs is the Modules table, not configuration.
 struct RL5API_TYPE Configuration {
-    // What every module of a rig made under this Configuration on this machine runs, and its `Stats` reports: no rig
-    // is made. It reads `cpu` alone.
+    // What every module of a rig made under this Configuration on this machine runs: no rig is made. It reads `cpu` alone.
     RL5API_MEMBER ActiveFeatures active() const;
 
     RotationType rotationType = RotationType::Quaternions;  // the representation the engine consumes
@@ -123,7 +124,7 @@ struct RL5API_TYPE Configuration {
     // the rig's LOD axis is the composing asset's, the asset of that fragment, and the rig is made of the fragments
     // of that asset and of the member assets the composition names - the asset of every part its attachments and
     // correspondences name and every asset it stores a LOD map of. A member's fragment is evaluated at the rig's
-    // LOD k as at its own LOD dna3algo::memberLodOf gives its asset there, held to the fragment's last LOD: a
+    // LOD k as at its source LOD dna3algo::memberLodOf gives its asset there, held to the fragment's last LOD: a
     // composition storing no LOD map for it pairs it as no composition does. A fragment declaring no LOD count is
     // evaluated at no LOD. The members and their pairing are all the rig reads of the composition: its bindings
     // (attachments, followers) are not evaluated. An id of another kind, or one no resident fragment holds, is an

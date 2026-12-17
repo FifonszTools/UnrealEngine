@@ -201,9 +201,9 @@ Result Ports::configure(std::uint32_t chunk, const ChunkConfig& config) {
     if (!pImpl->declarable() || (pImpl->context == nullptr)) {
         return Status::ModuleRefused;
     }
-    const LODRange span = pImpl->context->lods();
+    const dna3::LODRange span = pImpl->context->metadata().lods;
     if ((chunk > pImpl->ports.chunks.size()) || ((config.type == ChunkType::Prepare) && (config.store != StorePolicy::Compose)) ||
-        (config.lods.first < span.first) || (config.lods.first >= config.lods.end) || (config.lods.end > span.end)) {
+        (config.lods.first < span.first) || (config.lods.first > config.lods.last) || (config.lods.last > span.last)) {
         return Status::ModuleRefused;
     }
     pImpl->ports.configure(chunk, config);
@@ -243,7 +243,7 @@ SlotList Ports::writeSlots(std::uint32_t chunk, AddressSpace addressSpace) const
 
 ChunkConfig Ports::configuration(std::uint32_t chunk) const {
     const UnitPorts& declarations = pImpl->declarations();
-    ChunkConfig config{kNoLOD};
+    ChunkConfig config{dna3::kNoLOD};
     if (chunk < declarations.chunks.size()) {
         const ChunkPorts& declared = declarations.chunks[chunk];
         config.lods = declared.lods();
@@ -261,7 +261,7 @@ Slot Ports::slotOf(AddressSpace addressSpace, PersistentId object) const {
     return pImpl->objectSlots()->slotOf(addressSpace, object);
 }
 
-Slot Ports::slotBaseOf(AddressSpace addressSpace, ObjectType kind, n2io::UnitId unitId) const {
+Slot Ports::slotBaseOf(AddressSpace addressSpace, ObjectType kind, UnitId unitId) const {
     if ((pImpl->frame == nullptr) || (pImpl->context == nullptr)) {
         return kInvalidSlot;
     }
@@ -272,18 +272,16 @@ Slot Ports::slotBaseOf(AddressSpace addressSpace, ObjectType kind, n2io::UnitId 
 }
 
 CompileContext::CompileContext(const Fragment& fragment,
-                               n2io::UnitId unitId,
+                               UnitType unitType,
                                const CompilationMetadata& metadata,
                                Ports* ports,
-                               ConstArrayView<const ComputeUnit*> publishedRow,
-                               UnitRepresentation singletonRepresentation,
+                               const ModuleUnits& published,
                                const ResidentUnits& units) :
     fragment_{&fragment},
-    unitId_{unitId},
+    unitType_{unitType},
     metadata_{&metadata},
     ports_{ports},
-    publishedRow_{publishedRow},
-    singletonRepresentation_{singletonRepresentation},
+    published_{&published},
     units_{&units} {
 }
 
@@ -291,40 +289,32 @@ const Fragment& CompileContext::fragment() const {
     return *fragment_;
 }
 
-n2io::UnitId CompileContext::unitId() const {
-    return unitId_;
+UnitType CompileContext::unitType() const {
+    return unitType_;
 }
 
-LODRange CompileContext::lods() const {
-    return spanOf(units_->setOf(unitId_));
-}
-
-const CompilationMetadata& CompileContext::metadata() const {
+CompilationMetadata CompileContext::metadata() const {
     return *metadata_;
 }
 
 Ports* CompileContext::ports() {
     return ports_;
 }
-ConstArrayView<const ComputeUnit*> CompileContext::published() const {
-    return (publishedRow_.size() == 0u) ? publishedRow_
-                                        : ConstArrayView<const ComputeUnit*>{publishedRow_.data(), publishedRow_.size() - 1u};
-}
 
-const ComputeUnit* CompileContext::singleton() const {
-    return (publishedRow_.size() == 0u) ? nullptr : publishedRow_[publishedRow_.size() - 1u];
+const ComputeUnit* CompileContext::published(UnitType unitType, UnitId unitId) const {
+    return published_->at(unitType, unitId);
 }
 
 bool CompileContext::loaded(ConstArrayView<UnitType> unitTypes) const {
-    return units_->unitsReadable(unitTypes, unitId_);
+    return units_->unitsReadable(unitTypes, metadata_->unitId);
 }
 
 const ResidentUnits& CompileContextAccess::units(const CompileContext& context) {
     return *context.units_;
 }
 
-UnitRepresentation CompileContextAccess::singletonRepresentation(const CompileContext& context) {
-    return context.singletonRepresentation_;
+const ModuleUnits& CompileContextAccess::published(const CompileContext& context) {
+    return *context.published_;
 }
 
 ComputeUnitMetadata ComputeUnit::metadata() const {
@@ -344,7 +334,7 @@ ComputeModule::~ComputeModule() = default;
 Result ComputeModule::dump(const ComputeUnit* /*unused*/,
                            const Ports& /*unused*/,
                            Fragment* fragment,
-                           n2io::UnitId /*unused*/) const {
+                           n2io::UnitKey /*unused*/) const {
     return (fragment == nullptr) ? Status::NullArgument : Status::Ok;
 }
 
@@ -453,6 +443,20 @@ Backend Modules::backend(UnitType unitType) const {
         }
     }
     return pImpl->backend;
+}
+
+void Modules::setRepresentation(UnitType unitType, UnitRepresentation representation) {
+    for (auto& selection : pImpl->representations) {
+        if (selection.unitType == unitType) {
+            selection.representation = representation;
+            return;
+        }
+    }
+    pImpl->representations.push_back(RepresentationSelection{unitType, representation});
+}
+
+UnitRepresentation Modules::representation(UnitType unitType) const {
+    return pImpl->representationOf(unitType);
 }
 
 }  // namespace rl5

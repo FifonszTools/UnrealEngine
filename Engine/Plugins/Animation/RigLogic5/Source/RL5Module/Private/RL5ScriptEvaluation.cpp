@@ -64,7 +64,7 @@ namespace UE::RL5Module::Private
 	// Whether the rig evaluates LOD: below its LOD count and inside the LOD limit held to it.
 	static bool IsEvaluated(const FRL5SharedRig& Rig, uint32 LOD)
 	{
-		return LOD < Rig.GetRigLogic().GetLibraryRig().lods() && Rig.GetLODLimit().EvaluatedLODOf(LOD) == LOD;
+		return LOD <= Rig.GetRigLogic().GetLibraryRig().lods().last && Rig.GetLODLimit().EvaluatedLODOf(LOD) == LOD;
 	}
 
 	// Of the evaluated instance, the objects that hold NumValuesPerName slots of the space each, in the names' order.
@@ -110,7 +110,7 @@ namespace UE::RL5Module::Private
 		// Names: the rig's, which EvaluateOnce found read.
 		void Read(TArray<FRL5EvaluationOutputs>& Outputs)
 		{
-			const rl5::Stats Stats = Rig.GetRigLogic().GetStats(nullptr);
+			const rl5::Stats Stats = Rig.GetRigLogic().GetStats();
 			const FRL5RigNames& Names = *Rig.GetNames();
 			if (Stats.numTransformSlots > 0u)
 			{
@@ -159,7 +159,7 @@ namespace UE::RL5Module::Private
 		check(IsInGameThread());
 		if (!IsEvaluated(Rig, LOD))
 		{
-			return RefusedValue(EDNA3ScriptStatus::InvalidArgument, FString::Printf(TEXT("lod %u is not a LOD the rig evaluates: its %u LODs under its LOD limit"), LOD, Rig.GetRigLogic().GetLibraryRig().lods()));
+			return RefusedValue(EDNA3ScriptStatus::InvalidArgument, FString::Printf(TEXT("lod %u is not a LOD the rig evaluates: its %u LODs under its LOD limit"), LOD, static_cast<uint32>(Rig.GetRigLogic().GetLibraryRig().lods().length())));
 		}
 		// A rig every holder of which maps by its cooked record has read no names to evaluate by.
 		if (Rig.GetNames() == nullptr)
@@ -364,11 +364,13 @@ FRL5RigStats URL5SharedRigs::GetRigStats(UDNA3Asset* Asset)
 		return Stats;
 	}
 	// What a.RigLogic5.ListResidencies reads of the rig.
-	const rl5::Stats Of = Rig->GetRigLogic().GetStats(nullptr);
-	Stats.InstructionSet = static_cast<ERL5InstructionSet>(Of.instructionSet);
-	Stats.FloatingPointType = static_cast<ERL5FloatingPointType>(Of.floatingPointType);
-	Stats.FloatingPointModel = static_cast<ERL5FloatingPointModel>(Of.floatingPointModel);
-	Stats.NumLODs = Of.numLODs;
+	const rl5::Stats Of = Rig->GetRigLogic().GetStats();
+	const rl5::RigLogic& Library = Rig->GetRigLogic().GetLibraryRig();
+	const rl5::ActiveFeatures Active = Library.configuration().active();
+	Stats.InstructionSet = static_cast<ERL5InstructionSet>(Active.instructionSet);
+	Stats.FloatingPointType = static_cast<ERL5FloatingPointType>(Active.floatingPointType);
+	Stats.FloatingPointModel = static_cast<ERL5FloatingPointModel>(Active.floatingPointModel);
+	Stats.NumLODs = static_cast<int64>(Library.lods().length());
 	Stats.NumUnits = Of.numUnits;
 	Stats.NumSteps = Of.numSteps;
 	Stats.NumOrderedLODs = Of.numOrderedLODs;
@@ -378,7 +380,6 @@ FRL5RigStats URL5SharedRigs::GetRigStats(UDNA3Asset* Asset)
 	Stats.NumAnimatedMapSlots = Of.numAnimatedMapSlots;
 	Stats.NumMaskSlots = Of.numMaskSlots;
 	Stats.NumIntermediateSlots = Of.numIntermediateSlots;
-	Stats.NumLanes = Of.numLanes;
 	Stats.NumRestoredUnits = Of.numRestoredUnits;
 	Stats.NumRefusedUnits = Of.numRefusedUnits;
 	Stats.NumDamagedUnits = Of.numDamagedUnits;
@@ -404,12 +405,12 @@ FRL5CompiledUnitsStatus URL5SharedRigs::GetCompiledUnitsStatus(UDNA3Asset* Asset
 	}
 	// The library's counts of the units the rig holds, as the residency's first use reads them; the residency keeps no
 	// verdict of the compiled units' validation, so a refusal is named by its count.
-	const rl5::Stats Units = Rig->GetRigLogic().GetStats(nullptr);
+	const rl5::Stats Units = Rig->GetRigLogic().GetStats();
 	const uint32 NumFromSource = Units.numUnits - Units.numRestoredUnits;
 	Status.Status = NumFromSource == 0u ? FString(TEXT("Ok"))
 		: FString::Printf(TEXT("%u of its %u units compile from source: %u behind a refused restore, %u whose compiled units are laid at a block layout %s does not lay again, %u with no compiled unit restored under the residency's representation %s"),
 			NumFromSource, Units.numUnits, Units.numRefusedUnits, Units.numBlockLayoutUnits,
-			*StaticEnum<ERL5InstructionSet>()->GetNameStringByValue(static_cast<int64>(Units.instructionSet)),
+			*StaticEnum<ERL5InstructionSet>()->GetNameStringByValue(static_cast<int64>(Rig->GetRigLogic().GetLibraryRig().configuration().active().instructionSet)),
 			NumFromSource - Units.numRefusedUnits - Units.numBlockLayoutUnits,
 			Status.Representation == ERL5UnitRepresentation::Compiled ? TEXT("Compiled") : TEXT("Source"));
 	return Status;

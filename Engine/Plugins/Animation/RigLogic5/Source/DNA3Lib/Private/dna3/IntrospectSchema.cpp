@@ -169,6 +169,14 @@ Result foldOf(ext::ExtensionDispatch& extension, UnitDeclarations* declarations)
 
 }  // namespace
 
+bool AttachedUnitDeclarations::isAttachedUnitNeeded(const n2io::ImageFilter* filter,
+                                                    const n2io::UnitQuery& unit,
+                                                    const n2io::FilterContext* context) {
+    return filter->isUnitNeeded(
+        queryOf<format::DNASchema>(unit.type, unit.version, unit.id, unit.assetId, unit.fragmentId, unit.flags, unit.table),
+        context);
+}
+
 void AttachedUnitDeclarations::fold(n2io::UnitType unitType, n2io::VersionType unitVersion) {
     UnitDeclarations declarations{unitType, unitVersion, FileVersion::latest};
     N2IO_UNUSED(
@@ -177,7 +185,6 @@ void AttachedUnitDeclarations::fold(n2io::UnitType unitType, n2io::VersionType u
     type = unitType;
     version = unitVersion;
     declared = declarations.declared;
-    required = declarations.required;
     // A type no extension declares is looked up in the base schema, which
     // declares it at other versions alone where it does.
     if (!declarations.typeDeclared) {
@@ -185,6 +192,12 @@ void AttachedUnitDeclarations::fold(n2io::UnitType unitType, n2io::VersionType u
     }
     typeDeclared = declarations.typeDeclared;
     declaration = declarations.declaration;
+    // Of another version's declaration n2io clears a forged Derived bit by
+    // its flags::Required alone: the type is Required where any walked
+    // declaration of it states it, whichever the walk hands last.
+    if (!declarations.declared && declarations.required) {
+        declaration.flags |= n2io::flags::Required;
+    }
 }
 
 }  // namespace impl

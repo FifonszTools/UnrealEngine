@@ -79,16 +79,9 @@ enum class NewerImage {
     Refused
 };
 
-// Whether the load of `subject` answered NewerFileVersion - the image
-// stands as stored, at a file version above the newest this build types -
-// stated under `caller` with what the caller does of it. A reader states it
-// behind the structural gate: an image that gate refuses is a refusal,
-// nothing of it read. Any other answer prints nothing.
-inline bool noteNewerFileVersion(const char* caller, const char* subject, const dna3::Result& loaded, NewerImage image) {
-    if (loaded.status != dna3::Status::NewerFileVersion) {
-        return false;
-    }
-    const auto stated = static_cast<n2io::VersionType>(loaded.data);
+// `subject`'s file version `stated`, above the newest this build types,
+// stated under `caller` with what the caller does of it.
+inline void noteNewerFileVersion(const char* caller, const char* subject, n2io::VersionType stated, NewerImage image) {
     const auto latest = static_cast<n2io::VersionType>(dna3::FileVersion::latest);
     std::fprintf(stderr,
                  "%s: %s states file version %u.%u; this build types none above %u.%u and %s\n",
@@ -99,6 +92,18 @@ inline bool noteNewerFileVersion(const char* caller, const char* subject, const 
                  static_cast<unsigned>(n2io::high16(latest)),
                  static_cast<unsigned>(n2io::low16(latest)),
                  image == NewerImage::Read ? "reads it as stored, a unit it does not declare left unread" : "refuses it");
+}
+
+// Whether the load of `subject` answered NewerFileVersion - the image
+// stands as stored, at a file version above the newest this build types -
+// noted under `caller`. A reader notes it behind the structural gate: an
+// image that gate refuses is a refusal, nothing of it read. Any other answer
+// prints nothing.
+inline bool noteNewerFileVersion(const char* caller, const char* subject, const dna3::Result& loaded, NewerImage image) {
+    if (loaded.status != dna3::Status::NewerFileVersion) {
+        return false;
+    }
+    noteNewerFileVersion(caller, subject, static_cast<n2io::VersionType>(loaded.data), image);
     return true;
 }
 

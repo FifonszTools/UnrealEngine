@@ -36,7 +36,7 @@ public:
     Result compile(CompileContext* context, ComputeUnit* unit) const override;
     // Refused (ModuleRefused, the solver table's type) where a chunk states other LODs than the span the unit's chunk
     // states, the ones a restore declares.
-    Result dump(const ComputeUnit* unit, const Ports& ports, Fragment* fragment, n2io::UnitId unitId) const override;
+    Result dump(const ComputeUnit* unit, const Ports& ports, Fragment* fragment, n2io::UnitKey key) const override;
     Result restore(CompileContext* context, ComputeUnit* unit) const override;
     void evaluate(const ComputeUnit* unit, ComputePoolState* pool, ComputeState* state, const Chunk& chunk) const override;
     LocalJacobian* createLocalJacobian(const ComputeUnit* unit, MemoryResource* memRes) const override;

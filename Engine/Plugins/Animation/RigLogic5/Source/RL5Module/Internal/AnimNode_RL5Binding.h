@@ -15,14 +15,11 @@
 #include "Templates/SharedPointer.h"
 #include "UObject/ObjectKey.h"
 
-#include <n2io/PersistentId.h>
 #include <riglogic5/types/Status.h>
 
-class FDNA3Image;
 class FRL5Residency;
 class UAnimInstance;
 class UDNA3Asset;
-class UDNA3AssetUserData;
 class USkeletalMesh;
 struct FAnimInstanceProxy;
 struct FBoneContainer;
@@ -31,27 +28,28 @@ struct FBoneContainer;
 // of its last bind.
 struct FAnimNode_RL5::FBinding
 {
-	// A joint of the current LOD's mapping on a bone of the required-bones set.
+	// A joint of the current LOD's mapping on a bone of the required-bones set, as the pose's write or read takes it: its
+	// first Transform slot and its Written or Read attributes.
 	struct FPoseJoint
 	{
 		FCompactPoseBoneIndex Bone;
-		int32 Joint;
+		rl5::Slot Base;
+		uint16 Attributes;
 	};
+	static_assert(sizeof(FPoseJoint) == 8, "the pose's write reads one 8-byte entry a joint");
 
 	// What a bind read its outcome from. No bind returns on a default key: it is not bNoResidency and names no residency.
 	struct FBindKey
 	{
+		// The inputs a bind reads ahead of its fast returns; Asset and the generations are read through the key itself.
 		bool HasTheInputsOf(const FBindKey& Other) const
 		{
-			return Mesh == Other.Mesh && UserData == Other.UserData && Asset == Other.Asset && Image == Other.Image
-				&& Composition == Other.Composition && MeshLOD.Value == Other.MeshLOD.Value && Threshold == Other.Threshold && bMeshLODIsReal == Other.bMeshLODIsReal;
+			return Mesh == Other.Mesh && MeshLOD.Value == Other.MeshLOD.Value && Threshold == Other.Threshold && bMeshLODIsReal == Other.bMeshLODIsReal;
 		}
 
 		TObjectKey<USkeletalMesh> Mesh;
-		TObjectKey<const UDNA3AssetUserData> UserData;
 		TObjectKey<const UDNA3Asset> Asset;
-		TWeakPtr<const FDNA3Image> Image;
-		n2io::PersistentId Composition;
+		uint32 ImageGeneration = 0;
 		FRL5MeshLOD MeshLOD;
 		int32 Threshold = INDEX_NONE;
 		bool bMeshLODIsReal = false;
@@ -115,6 +113,11 @@ struct FAnimNode_RL5::FBinding
 	// in use once an update finds it real, by LODToTellOf; a Compare bind is the anim instance's initialization's, which
 	// tells none.
 	// Compare also compares the mesh's names and reference rotations with the mapping's.
+	// A steady frame - an update's bind on an unchanged key - compares the mesh, its LOD and whether it is real, the
+	// threshold, the holder's capture against the mesh (skeleton, bone and morph target counts), the asset's image
+	// generation and the residency's bind generation, then tells; it reads no user data. User data added, removed or
+	// replaced on a live mesh, with no initialization and no LOD change, is found by the bind behind the next CacheBones
+	// or initialization, as the legacy node finds it.
 	void Bind(const UAnimInstance* AnimInstance, ERL5NameCheck NameCheck, int32 Threshold);
 	// Game thread: Mesh's streaming state, unset where the engine holds none valid; TestStreamingState where a test set it.
 	TOptional<FRL5MeshStreamingState> GetStreamingState(const USkeletalMesh& Mesh) const;
@@ -131,7 +134,8 @@ struct FAnimNode_RL5::FBinding
 		EPassThrough NewPassThrough, const rl5::Result& NewRigResult);
 	void LogOutcome(int32 Threshold) const;
 	// RigLOD, the mapping's LOD of MeshLOD and no finer than EvictedBelowLOD, and its joints on RequiredBones. The highest
-	// Transform slot of the joints listed, INDEX_NONE where none is.
+	// Transform slot of the joints listed, INDEX_NONE where none is. From the node's CacheBones and its evaluation, which the
+	// engine runs one at a time on a node: no evaluation reads the lists while they are made.
 	int32 CacheBoneIndices(const FBoneContainer& RequiredBones, FRL5MeshLOD MeshLOD);
 	// The one guard of the evaluation's joint reads: the listed joints' highest slot inside the rig's Transform values and
 	// its lane 0 address inside the instance's. False behind it, or behind an instance's refusal of the LOD, a defect each:
@@ -172,8 +176,17 @@ struct FAnimNode_RL5::FBinding
 	// Made by the first evaluation behind a bind, never by a bind: the game thread makes no instance, and a steady
 	// evaluation allocates nothing.
 	TUniquePtr<FRL5RigInstance> Instance;
+	// The written joints in passes: a bone's first joint in the first pass, its second in the next, and so on, each pass
+	// ordered by Attributes. The write runs in runs of one mask, and a bone two joints write takes them in the mapping's
+	// order, so the pose is the mapping's order's.
 	TArray<FPoseJoint> Outputs;
+	// In the mapping's order.
 	TArray<FPoseJoint> Inputs;
+	// CacheBoneIndices' scratch, kept so a stale pose's cache allocates nothing once grown. By compact bone: its written
+	// joints met so far, the pass of the next one.
+	TArray<int32> NumWrittenOnBone;
+	// A written joint keyed by its pass above its mask.
+	TArray<TPair<uint64, FPoseJoint>> OrderedOutputs;
 	FRL5RigLOD RigLOD;
 	// The first rig LOD the rig held resident where an evaluation found RigLOD retired; 0 otherwise.
 	FRL5RigLOD EvictedBelowLOD;
@@ -182,6 +195,8 @@ struct FAnimNode_RL5::FBinding
 	bool bPoseStale = true;
 	// Whether the binding's binds tell the residency the mesh LOD: none is told before an update finds it real.
 	bool bMeshLODIsReal = false;
+	// Whether an earlier update found the mesh LOD measured by a render beside a LOD Sync's forced LOD.
+	bool bMeshLODMeasured = false;
 	bool bOutcomeLogged = true;
 	bool bAdditiveLogged = false;
 	// FPlatformTime's seconds at the last bind; an evaluation copies it, reading no clock.

@@ -257,20 +257,29 @@ void scanConstraintColumns(const Context& ctx, Reporter& reporter, std::uint32_t
     });
 }
 
-// A mapping record's four floats are four columns of its table.
+// A mapping record's four floats are four columns of its table `table`;
+// its band runs from fromValue to toValue.
 template<typename TMapping>
 void scanMapping(Reporter& reporter,
                  const TMapping& mapping,
+                 const char* table,
                  std::uint32_t chunk,
                  PersistentId object,
-                 LengthType index,
-                 LengthType subIndex) {
+                 LengthType index) {
     const float values[] = {mapping.fromValue, mapping.toValue, mapping.slope, mapping.cut};
     const char* const fields[] = {"fromValue", "toValue", "slope", "cut"};
     for (std::size_t k = 0; k < 4u; ++k) {
         if (!std::isfinite(values[k])) {
-            reportOffender(reporter, chunk, fields[k], object, index, subIndex, values[k]);
+            reportOffender(reporter, chunk, fields[k], object, index, 0u, values[k]);
         }
+    }
+    if (std::isfinite(mapping.fromValue) && std::isfinite(mapping.toValue) && mapping.fromValue > mapping.toValue) {
+        Issue issue = makeIssue(IssueCode::MappingBandReversed, chunk, "fromValue");
+        issue.unit = table;
+        issue.object = object;
+        issue.index = index;
+        issue.measure = mapping.fromValue;
+        reporter.report(issue);
     }
 }
 
@@ -408,7 +417,7 @@ void checkNonFiniteFrame(const Context& ctx, Reporter& reporter, const Frame& fr
             const auto entries = f.animatedMapMappings(chunk).mappings();
             const auto length = entries.length();
             for (LengthType m = 0; m < length && reporter.keepWalking(); ++m) {
-                scanMapping(reporter, entries[m], chunk, PersistentId{}, m, 0u);
+                scanMapping(reporter, entries[m], "animatedMapMappings", chunk, PersistentId{}, m);
             }
         }
         if (admitted(dna3::units::guiToRawMapping, chunk)) {
@@ -416,7 +425,7 @@ void checkNonFiniteFrame(const Context& ctx, Reporter& reporter, const Frame& fr
             const auto length = entries.length();
             for (LengthType m = 0; m < length && reporter.keepWalking(); ++m) {
                 if (objectAdmitted(ctx, entries[m].guiId)) {
-                    scanMapping(reporter, entries[m], chunk, entries[m].guiId, m, 0u);
+                    scanMapping(reporter, entries[m], "guiToRawMappings", chunk, entries[m].guiId, m);
                 }
             }
         }

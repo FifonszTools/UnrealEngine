@@ -34,7 +34,7 @@ void FRL5Residency::WaitForReleases()
 	FRL5Module::GetReleasePipe().WaitUntilEmpty();
 }
 
-void FRL5Residency::CountTheDestroyed(FRL5Arrival& Released)
+void FRL5Residency::CountTheDestroyed(FRL5ResidencyUpdate& Released)
 {
 	Released.ForTestRecord([&Released](const TSharedPtr<FRL5ReleaseCounts>& Counts)
 	{

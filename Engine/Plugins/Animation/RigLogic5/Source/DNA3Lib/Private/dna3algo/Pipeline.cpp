@@ -1854,16 +1854,13 @@ bool forEachComponentRow(TFragment& f,
     return true;
 }
 
-constexpr n2io::FlagsType kUnknownDerived = n2io::flags::Unknown | n2io::flags::Derived;
-
-// The Ready units of a fragment whose entry carries n2io::flags::Derived:
-// `undeclared` where one of them is a unit nothing walked declares.
+// The Ready units of a fragment a filter keeps: `undeclared` where one of
+// them is a unit nothing walked declares.
 struct DerivedUnits : n2io::Enumerator {
     bool visit(n2io::Unit unit) override {
-        const n2io::FlagsType flags = unit.flags();
-        if (unit.status() == n2io::UnitStatus::Ready && (flags & n2io::flags::Derived) != 0u) {
+        if (unit.status() == n2io::UnitStatus::Ready) {
             ++numUnits;
-            undeclared = undeclared || (flags & kUnknownDerived) == kUnknownDerived;
+            undeclared = undeclared || (unit.flags() & n2io::flags::Unknown) != 0u;
         }
         return true;
     }
@@ -1872,9 +1869,12 @@ struct DerivedUnits : n2io::Enumerator {
     bool undeclared = false;
 };
 
-DerivedUnits derivedUnitsOf(dna3::Fragment& f) {
+// The Ready units of `f` the eviction of its Derived units takes, of those
+// `inner` keeps (null: every unit).
+DerivedUnits derivedUnitsOf(const dna3::Fragment& f, const n2io::ImageFilter* inner = nullptr) {
+    const n2io::UnitFlagsFilter derived{n2io::flags::Derived, n2io::flags::None, inner};
     DerivedUnits units;
-    N2IO_UNUSED(f.enumerate(&units));
+    N2IO_UNUSED(f.enumerate(&units, &derived));
     return units;
 }
 
@@ -1886,17 +1886,15 @@ bool holdsUndeclaredDerivedUnit(PassContext& ctx) {
 
 // Behind every refusal of Remove that writes nothing and ahead of its first
 // edit: every Derived unit of each Mutable fragment holding one nothing
-// declares (dna3::impl::evictDerivedUnits), one DerivedUnitsEvicted record
-// a fragment that lost any, counted by its Ready Derived units before and
-// after.
+// declares, one DerivedUnitsEvicted record a fragment that lost any,
+// counted by the units its evict takes.
 void evictDerivedUnits(PassContext& ctx) {
     forEachMutableFragment(ctx, [&ctx](dna3::Fragment& f) {
-        const DerivedUnits before = derivedUnitsOf(f);
-        if (!before.undeclared) {
+        if (!derivedUnitsOf(f).undeclared) {
             return;
         }
-        dna3::impl::evictDerivedUnits(&f);
-        const n2io::SizeType evicted = before.numUnits - derivedUnitsOf(f).numUnits;
+        const n2io::UnitFlagsFilter derived{n2io::flags::Derived, n2io::flags::None};
+        const n2io::SizeType evicted = f.evict(&derived).data;
         if (evicted == 0u) {
             return;
         }
@@ -2237,41 +2235,27 @@ void relinkChildrenOfSelected(PassContext& ctx, const Selection& selection, cons
 
 // Gated before the closure reads and the relink writes: the nulling walk
 // would refuse its incomplete scope only after the relink. A unit nothing
-// declares that carries n2io::flags::Derived on a type no walked schema
-// declares Required is known enough: evictDerivedUnits takes it from a
-// Mutable fragment, and the edits write no other.
+// declares whose query carries n2io::flags::Derived is known enough: the
+// eviction of the Derived units takes it from a Mutable fragment, and the
+// edits write no other.
 bool unitsKnown(PassContext& ctx) {
-    struct KnownScan : n2io::Enumerator {
-        explicit KnownScan(const dna3::Fragment& fragment_) :
-            fragment{fragment_} {
+    struct AnyUnit : n2io::Enumerator {
+        bool visit(n2io::Unit /*unit*/) override {
+            found = true;
+            return false;
         }
 
-        bool visit(n2io::Unit unit) override {
-            const n2io::FlagsType flags = unit.flags();
-            if ((flags & n2io::flags::Unknown) == 0u) {
-                return true;
-            }
-            if ((flags & kUnknownDerived) == kUnknownDerived) {
-                dna3::UnitDeclarations declarations{unit.type(), unit.version(), fragment.fileVersion()};
-                N2IO_UNUSED(dna3::introspect(fragment, &declarations));
-                known = !declarations.required;
-            } else {
-                known = false;
-            }
-            return known;
-        }
-
-        const dna3::Fragment& fragment;
-        bool known = true;
+        bool found = false;
     };
+    const n2io::UnitFlagsFilter unknown{n2io::flags::Unknown, n2io::flags::Derived};
     bool known = true;
-    forEachContextFragment(ctx, [&known](const dna3::Fragment& frag) {
+    forEachContextFragment(ctx, [&known, &unknown](const dna3::Fragment& frag) {
         if (!known) {
             return;
         }
-        KnownScan scan{frag};
-        frag.enumerate(&scan);
-        known = scan.known;
+        AnyUnit scan;
+        N2IO_UNUSED(frag.enumerate(&scan, &unknown));
+        known = !scan.found;
     });
     return known;
 }
@@ -2383,8 +2367,8 @@ bool nullBoundMembers(const pma::Vector<DetachUnlessSwept::NulledBoundEntry>& en
 }
 
 // Whether a removal's reach skips the unit `unit` of `fragment`: under
-// `evicting`, every unit dna3::impl::evictDerivedUnits takes, asked once a
-// unit of the walk.
+// `evicting`, every unit the eviction of its Derived units takes, asked
+// once a unit of the walk.
 struct EvictedUnits {
     const dna3::Fragment* fragment;
     bool evicting;
@@ -2398,7 +2382,8 @@ struct EvictedUnits {
         }
         if (!asked || !(unit == last)) {
             last = unit;
-            lastEvicted = dna3::impl::isEvictedAsDerived(*fragment, unit);
+            const n2io::ExactUnitFilter exact{unit.type, unit.version, unit.id};
+            lastEvicted = derivedUnitsOf(*fragment, &exact).numUnits != 0u;
             asked = true;
         }
         return lastEvicted;

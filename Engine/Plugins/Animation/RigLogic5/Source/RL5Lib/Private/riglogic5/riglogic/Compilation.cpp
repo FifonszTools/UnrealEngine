@@ -23,7 +23,8 @@ bool tablePending(const TableListing& at, std::uint32_t chunk) {
         const SlotBase* held = reservedTable(at.bases, at.fragment, chunk, table->kind, table->space);
         return (held == nullptr) || held->pending;
     });
-    return listsPending && holdsALOD(at.loaded.setOf(chunk));
+    const dna3::LODSet set = at.loaded.setOf(chunk);
+    return listsPending && holdsALOD(set) && (impl::layoutLodOf(at.lods, set) != UINT32_MAX);
 }
 
 bool CompileFrame::awaits(FragmentKey of) const {
@@ -36,8 +37,7 @@ bool CompileFrame::awaits(FragmentKey of) const {
     if (of != fragment) {
         return false;
     }
-    const TableListing at{*bases, fragment, *loaded};
-    const dna3::LODSet set = loaded->setOf(unitId);
+    const TableListing at{*bases, fragment, *loaded, lods};
     const auto idSpan = static_cast<std::uint32_t>(loaded->ready().size());
     for (std::uint32_t chunk = 0u; chunk < idSpan; ++chunk) {
         if (tablePending(at, chunk) && holdsEvery(loaded->setOf(chunk), set)) {
@@ -45,6 +45,10 @@ bool CompileFrame::awaits(FragmentKey of) const {
         }
     }
     return false;
+}
+
+bool CompileFrame::awaitsTable(std::uint32_t chunk) const {
+    return (loaded != nullptr) && (impl::layoutLodOf(lods, loaded->setOf(chunk)) != UINT32_MAX);
 }
 
 Reservation::Reservation(MemoryResource* memRes) :
@@ -113,6 +117,12 @@ UnitRepresentation Compilation::representation(std::size_t entry) const {
 
 CompilationStatus Compilation::status(std::size_t entry) const {
     return (entry < pImpl->entries.size()) ? pImpl->entries[entry].status : CompilationStatus::Ok;
+}
+
+void Compilation::force(CompilationId id) {
+    if (!pImpl->forces(id)) {
+        pImpl->forced.push_back(id);
+    }
 }
 
 }  // namespace rl5

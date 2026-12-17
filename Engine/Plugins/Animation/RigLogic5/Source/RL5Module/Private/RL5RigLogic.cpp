@@ -35,6 +35,7 @@
 #include <riglogic5/modules/Swing.h>
 #include <riglogic5/modules/Twist.h>
 #include <riglogic5/riglogic/CompiledUnits.h>
+#include <riglogic5/riglogic/Filters.h>
 #include <riglogic5/riglogic/Modules.h>
 
 namespace UE::RL5Module::Private
@@ -132,27 +133,23 @@ namespace UE::RL5Module::Private
 	static_assert(static_cast<uint8>(ERL5RotationType::Quaternions) == static_cast<uint8>(rl5::RotationType::Quaternions));
 }
 
-FRL5Configuration FRL5Configuration::OfSettings(n2io::PersistentId Composition)
+FRL5Configuration::FRL5Configuration(n2io::PersistentId InComposition)
+	: TranslationPruningThreshold(GetDefault<URL5Settings>()->TranslationPruningThreshold)
+	, RotationPruningThreshold(GetDefault<URL5Settings>()->RotationPruningThreshold)
+	, ScalePruningThreshold(GetDefault<URL5Settings>()->ScalePruningThreshold)
+	, Composition(InComposition)
 {
-	const URL5Settings& Settings = *GetDefault<URL5Settings>();
-	FRL5Configuration Result;
-	Result.TranslationPruningThreshold = Settings.TranslationPruningThreshold;
-	Result.RotationPruningThreshold = Settings.RotationPruningThreshold;
-	Result.ScalePruningThreshold = Settings.ScalePruningThreshold;
-	Result.Composition = Composition;
-	return Result;
 }
 
 #if WITH_EDITOR
-FRL5Configuration FRL5Configuration::OfPlatform(n2io::PersistentId Composition, const ITargetPlatform* Target)
+FRL5Configuration::FRL5Configuration(n2io::PersistentId InComposition, const ITargetPlatform* Target)
+	: FRL5Configuration(InComposition)
 {
 	const URL5Settings& Settings = *GetDefault<URL5Settings>();
 	const FName Platform(*(Target != nullptr ? Target : GetTargetPlatformManagerRef().GetRunningTargetPlatform())->IniPlatformName());
-	FRL5Configuration Result = OfSettings(Composition);
-	Result.FloatingPointType = Settings.GetFloatingPointType(Platform);
-	Result.FloatingPointModel = Settings.GetFloatingPointModel(Platform);
-	Result.InstructionSet = Settings.GetInstructionSet(Platform);
-	return Result;
+	FloatingPointType = Settings.GetFloatingPointType(Platform);
+	FloatingPointModel = Settings.GetFloatingPointModel(Platform);
+	InstructionSet = Settings.GetInstructionSet(Platform);
 }
 #endif
 
@@ -163,7 +160,7 @@ TOptional<FRL5Configuration> FRL5Configuration::OfAsset(const UDNA3Asset& Asset,
 	if (Cooked.Num() == 4 && Cooked[0] == CookedConfigurationForm && Cooked[1] <= static_cast<uint8>(ERL5FloatingPointType::HalfFloat)
 		&& Cooked[2] <= static_cast<uint8>(ERL5FloatingPointModel::Fast) && Cooked[3] <= static_cast<uint8>(ERL5InstructionSet::NEON))
 	{
-		FRL5Configuration Result = OfSettings(Asset.GetComposition());
+		FRL5Configuration Result(Asset.GetComposition());
 		Result.FloatingPointType = static_cast<ERL5FloatingPointType>(Cooked[1]);
 		Result.FloatingPointModel = static_cast<ERL5FloatingPointModel>(Cooked[2]);
 		Result.InstructionSet = static_cast<ERL5InstructionSet>(Cooked[3]);
@@ -172,7 +169,7 @@ TOptional<FRL5Configuration> FRL5Configuration::OfAsset(const UDNA3Asset& Asset,
 #if WITH_EDITOR
 	if (Running != nullptr)
 	{
-		return OfPlatform(Asset.GetComposition(), Running);
+		return FRL5Configuration(Asset.GetComposition(), Running);
 	}
 #endif
 	return TOptional<FRL5Configuration>();
@@ -319,7 +316,7 @@ FDNA3CookedImage FRL5RigLogic::DumpCompiledUnits(TConstArrayView<uint8> Image, c
 }
 #endif
 
-rl5::RigUnitsFilter FRL5RigLogic::MakeUnitsFilter(const FDNA3LockedImage& Locked, const FRL5Configuration& Configuration, rl5::LODRange LODs, rl5::UnitRepresentation Representation, const n2io::ImageFilter* Inner)
+rl5::RigUnitsFilter FRL5RigLogic::MakeUnitsFilter(const FDNA3LockedImage& Locked, const FRL5Configuration& Configuration, dna3::LODRange LODs, rl5::UnitRepresentation Representation, const n2io::ImageFilter* Inner)
 {
 	pma::MemoryResource* const Scratch = Locked.GetMemoryResources()->Get(EDNA3MemoryCategory::Scratch);
 	const rl5::Configuration LibraryConfiguration = UE::RL5Module::Private::ToLibrary(Configuration);
@@ -343,7 +340,12 @@ uint32 FRL5RigLogic::PairedLODOf(const dna3::DNA& DNA, n2io::PersistentId Compos
 	{
 		return MAX_uint32;
 	}
-	return FMath::Min(static_cast<uint32>(dna3algo::memberLodOf(DNA, Composition, Fragment.assetId(), LOD)), NumDeclaredLODs - 1u);
+	const dna3algo::Result Paired = dna3algo::memberLodOf(DNA, Composition, Fragment.assetId(), LOD);
+	if (!Paired)
+	{
+		return MAX_uint32;
+	}
+	return FMath::Min(static_cast<uint32>(Paired.data), NumDeclaredLODs - 1u);
 }
 
 FRL5RigLogic::FRL5RigLogic(const TSharedRef<FDNA3MemoryResources>& InMemoryResources)
@@ -359,10 +361,10 @@ TConstArrayView<float> FRL5RigLogic::GetValues(rl5::AddressSpace AddressSpace) c
 	return TConstArrayView<float>(Values.data(), static_cast<int32>(Values.size()));
 }
 
-rl5::Stats FRL5RigLogic::GetStats(const FRL5RigInstance* Instance) const
+rl5::Stats FRL5RigLogic::GetStats() const
 {
 	rl5::Stats Stats = {};
-	Rig->stats(Instance != nullptr ? &Instance->GetLibraryInstance() : nullptr, &Stats);
+	Rig->stats(&Stats);
 	return Stats;
 }
 

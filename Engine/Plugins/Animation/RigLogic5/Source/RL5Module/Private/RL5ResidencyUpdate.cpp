@@ -1,7 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
-#include "RL5Arrival.h"
+#include "RL5ResidencyUpdate.h"
 
 #include "DNA3Image.h"
 #include "DNA3Module.h"
@@ -51,7 +51,7 @@ namespace
 	}
 }
 
-void FRL5Arrival::NameUnits(const FDNA3LockedImage& Locked, n2io::PersistentId Composition)
+void FRL5ResidencyUpdate::ListUnitIds(const FDNA3LockedImage& Locked, n2io::PersistentId Composition)
 {
 	const dna3::DNA& DNA = Locked.GetDNA();
 	const TConstArrayView<rl5::UnitType> UnitTypes = Rig->GetRigLogic().GetUnitTypes();
@@ -62,7 +62,7 @@ void FRL5Arrival::NameUnits(const FDNA3LockedImage& Locked, n2io::PersistentId C
 	{
 		return;
 	}
-	const TArray<uint32> MemberAssetIds = Locked.GetCompositionAssetIds(Composition);
+	const TArray<uint32> MemberAssetIds = UE::DNA3Module::GetCompositionAssetIds(Locked, Composition);
 	TArray<uint32, TInlineAllocator<16>> PairedLODs;
 	for (const dna3::Fragment* Fragment : DNA.fragments())
 	{
@@ -104,7 +104,7 @@ void FRL5Arrival::NameUnits(const FDNA3LockedImage& Locked, n2io::PersistentId C
 	}
 }
 
-void FRL5Arrival::Compile(const FDNA3LockedImage& Locked)
+void FRL5ResidencyUpdate::Compile(const FDNA3LockedImage& Locked)
 {
 	SCOPE_CYCLE_COUNTER(STAT_RigLogic5_ResidencyArrivalCompileTime);
 	const FRL5RigLogic& RigLogic = Rig->GetRigLogic();
@@ -137,17 +137,17 @@ void FRL5Arrival::Compile(const FDNA3LockedImage& Locked)
 	}
 }
 
-bool FRL5Arrival::ReadNames(const FDNA3LockedImage& Locked, n2io::PersistentId Composition)
+bool FRL5ResidencyUpdate::CaptureRigNames(const FDNA3LockedImage& Locked, n2io::PersistentId Composition)
 {
 	if (!bReadsNames || !Result)
 	{
 		return false;
 	}
-	Names.Emplace(FRL5RigNames::Read(Locked, Rig->GetRigLogic().GetLibraryRig().lods(), Composition));
+	Names.Emplace(FRL5RigNames::Read(Locked, static_cast<uint32>(Rig->GetRigLogic().GetLibraryRig().lods().length()), Composition));
 	return true;
 }
 
-void FRL5Arrival::Link()
+void FRL5ResidencyUpdate::Link()
 {
 	const FRL5RigLogic& RigLogic = Rig->GetRigLogic();
 	if (Result)
@@ -160,33 +160,33 @@ void FRL5Arrival::Link()
 	{
 		Plan.reset();
 		Mappings.Empty();
-		Meshes.Empty();
-		HolderKeys.Empty();
-		Records.Empty();
-		return;
+		Holders = FRL5HolderListing();
 	}
-	MapHolders(RigLogic, *Plan);
 }
 
-void FRL5Arrival::Map()
-{
-	const FRL5RigLogic& RigLogic = Rig->GetRigLogic();
-	// What the schedule left in the plan: the rig's former plans and the units it no longer keeps.
-	Plan.reset();
-	MapHolders(RigLogic, *RigLogic.GetLibraryRig().plan());
-}
-
-void FRL5Arrival::MapHolders(const FRL5RigLogic& RigLogic, const rl5::EvaluationPlan& FromPlan)
+void FRL5ResidencyUpdate::Map()
 {
 	using namespace UE::RL5Module::Private;
 
+	const FRL5RigLogic& RigLogic = Rig->GetRigLogic();
+	if (Pass == EPass::Map)
+	{
+		// What the schedule left in the plan: the rig's former plans and the units it no longer keeps.
+		Plan.reset();
+	}
+	else if (Plan.get() == nullptr)
+	{
+		// Behind a refused Link, which ended the holders.
+		return;
+	}
+	const rl5::EvaluationPlan& FromPlan = Plan.get() != nullptr ? *Plan : *RigLogic.GetLibraryRig().plan();
 	// The names this pass read, else the rig's.
 	const FRL5RigNames* RigNames = Names.IsSet() ? &Names.GetValue() : Rig->GetNames();
 	Mappings.Reset();
-	for (int32 Index = 0; Index < Meshes.Num(); ++Index)
+	for (int32 Index = 0; Index < Holders.Meshes.Num(); ++Index)
 	{
-		const FRL5MeshCapture& Mesh = *Meshes[Index];
-		TOptional<FRL5RecordVerdict>& Record = Records[Index];
+		const FRL5MeshCapture& Mesh = *Holders.Meshes[Index];
+		TOptional<FRL5RecordVerdict>& Record = Holders.Records[Index];
 		if (!Record.IsSet())
 		{
 			Record.Emplace(RecordOf(Mesh, Rig->GetRecordKey()));
@@ -195,7 +195,7 @@ void FRL5Arrival::MapHolders(const FRL5RigLogic& RigLogic, const rl5::Evaluation
 	}
 }
 
-bool FRL5Arrival::Reserve(FRL5RigLogic& RigLogic, const FDNA3LockedImage& Locked)
+bool FRL5ResidencyUpdate::Reserve(FRL5RigLogic& RigLogic, const FDNA3LockedImage& Locked)
 {
 	SCOPE_CYCLE_COUNTER(STAT_RigLogic5_ResidencyArrivalReserveTime);
 	check(IsInGameThread());
@@ -217,7 +217,7 @@ bool FRL5Arrival::Reserve(FRL5RigLogic& RigLogic, const FDNA3LockedImage& Locked
 	return true;
 }
 
-void FRL5Arrival::GiveUp(FRL5RigLogic& RigLogic) const
+void FRL5ResidencyUpdate::RetireIds(FRL5RigLogic& RigLogic) const
 {
 	check(IsInGameThread());
 	for (const FRL5Reserving& Each : Reservations)
@@ -229,7 +229,7 @@ void FRL5Arrival::GiveUp(FRL5RigLogic& RigLogic) const
 	}
 }
 
-uint32 FRL5Arrival::EndReservations(FRL5RigLogic& RigLogic)
+uint32 FRL5ResidencyUpdate::EndReservations(FRL5RigLogic& RigLogic)
 {
 	check(IsInGameThread());
 	TArray<pma::ScopedPtr<rl5::Reservation>> Ended;

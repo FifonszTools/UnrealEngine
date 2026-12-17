@@ -170,22 +170,33 @@ DNA3ALGO_API Result inactiveObjects(const dna3::Fragment& fragment,
 // unit is unfetched, whatever the descriptor holds.
 DNA3ALGO_API Result deltaGroupControls(const dna3::Fragment& fragment, n2io::PersistentId group, ObjectEnumerator* enumerator);
 
-// The PSD definition of PSD control `control`: the phase the control
-// drives (the first `drivingControlIds` cell naming it), a Split's source
-// chain followed to its end, is the corrective of a triplet of exactly
-// that definition, the first triplet holding it. Null when the control
-// drives no phase of the fragment, the chain breaks (a Split with no
-// input, an unresolved phase, a cycle) or ends at a phase no triplet holds
-// as corrective. Allocation-free, reading the phase, expression and
-// definition tables of this fragment alone: a scan of the phase table, of
-// the definitions and of the lists' entries; for a phase no definition
-// states as its corrective, at each place ahead of its last in an
-// expression list of two phases or more holding it, a scan of the
-// definitions, and where a definition states the phase there as its
-// corrective, a scan of that list and a pass over the lists - P such
-// places cost P x (definitions + the list's length + the lists' entries),
-// on a fragment that passed validate too: no finding bounds it.
-DNA3ALGO_API n2io::PersistentId psdDefinitionOf(const dna3::Fragment& fragment, n2io::PersistentId control);
+// One control per visit, with the PSD definition it derives. Return false
+// to stop the walk.
+class DNA3ALGO_API_TYPE PSDDefinitionEnumerator {
+public:
+    DNA3ALGO_API_MEMBER virtual ~PSDDefinitionEnumerator();
+
+    virtual bool visit(n2io::PersistentId control, n2io::PersistentId definition) = 0;
+};
+
+// Every control that drives a PSD corrective, one visit a control with the
+// definition it derives, in the phase table's order, whatever table holds
+// the control. A control is read at the phase holding an id whose
+// drivingControlIds cell names it; that phase, a Split's source chain followed to its end, is the
+// corrective of the first triplet holding it, whose definition the control
+// derives. A control is passed by where its chain breaks (a Split with no
+// input, a source the phase table does not key, a cycle) or ends at a
+// phase no triplet holds as corrective. Checked before anything is
+// delivered: NullArgument for a null `enumerator`, Incomplete and
+// ValidationFailed as psdLayers'. Then Cancelled when the enumerator stops
+// the delivery, else Ok; `data` the pairs delivered. Reads this fragment's
+// phase, expression and definition tables alone. Allocates on `memRes`
+// (nullptr = the pma default) the phase graph psdLayers' walk reads, freed
+// before the call returns; besides the graph, a pass over the phase table
+// and each Split chain walked once.
+DNA3ALGO_API Result psdDefinitions(const dna3::Fragment& fragment,
+                                   PSDDefinitionEnumerator* enumerator,
+                                   dna3::MemoryResource* memRes = nullptr);
 
 // The nesting layer of the first PSD triplet holding `correctivePhase` as
 // its corrective; the target is matched by id, where an input stands for a
@@ -199,17 +210,26 @@ DNA3ALGO_API n2io::PersistentId psdDefinitionOf(const dna3::Fragment& fragment, 
 // Unlike the queries that take no memory resource it allocates: `memRes`
 // (nullptr = the pma default) backs memory freed before the call
 // returns: a bounded number of entries per phase and per distinct base
-// input of each complex phase, and, for each complex phase on the walk's
-// path at once, one per complex phase below it - over nested input sets up
-// to a quadratic count of complex phases. Its search for the triplet costs
-// as psdDefinitionOf's past the control's phase. A call that reaches the
+// input of each complex phase, one per complex phase each complex phase
+// the walk reaches contains through no other it contains, and, for each
+// complex phase on the walk's path at once, one per complex phase listed
+// or so contained below it - over nested input sets up to a quadratic
+// count of complex phases. Its search for the triplet is a scan of the
+// definitions and of the lists' entries; for a phase no definition states
+// as its corrective, at each place ahead of its last in an expression list
+// of two phases or more holding it, a scan of the definitions, and where a
+// definition states the phase there as its corrective, a scan of that list
+// and a pass over the lists - P such places cost P x (definitions + the
+// list's length + the lists' entries), on a fragment that passed validate
+// too: no finding bounds it. A call that reaches the
 // walk passes over both tables, steps every offset NumPSDStepsByPosition
-// counts - N definitions stating phase 0 of one L-phase list, N x (L - 1),
-// held to kMaxNumPSDStepsByPosition only on a fragment that passed
-// validate - and, for each complex phase it settles, passes over the
-// complex phases sharing a base input with it; asked of M correctives it
-// builds M walks, psdLayers one: a caller wanting every layer calls
-// psdLayers.
+// counts - N definitions stating phase 0 of one L-phase list, N x (L -
+// 1), held to kMaxNumPSDStepsByPosition only on a fragment that passed
+// validate - and, for each complex phase the walk reaches, passes over
+// the complex phases whose rarest base input it holds, searching its base
+// inputs for those of the shorter ones, and over those contained in each
+// it keeps; asked of M correctives it builds M walks, psdLayers one: a
+// caller wanting every layer calls psdLayers.
 DNA3ALGO_API Result psdLayerOf(const dna3::Fragment& fragment,
                                n2io::PersistentId correctivePhase,
                                dna3::MemoryResource* memRes = nullptr);

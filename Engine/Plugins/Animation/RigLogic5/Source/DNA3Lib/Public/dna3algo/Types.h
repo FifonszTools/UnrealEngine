@@ -83,9 +83,7 @@ enum class Status : std::uint16_t {
     // definedObjects) answered dna3::Status::CorruptUnit, or
     // bindingsOf read a composition whose edge, pair or LOD-map
     // columns are not one length (validation's RequiredColumnAbsent or
-    // StructuralInvalid), whose pair names a correspondence mode that is
-    // neither Positional nor Role (CompositionCorrespondenceInvalid), whose
-    // edge parent or Role pair part gives a joint a role whose types cell
+    // StructuralInvalid), whose edge parent or Role pair part gives a joint a role whose types cell
     // names no role type - Invalid or outside the enumerators
     // (PartRoleTypeInvalid), or not held by the role table - or whose composing
     // asset declares a numLODs past dna3::kMaxNumLODs (the UnitLayout

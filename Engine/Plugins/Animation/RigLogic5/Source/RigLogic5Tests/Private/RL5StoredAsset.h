@@ -58,7 +58,7 @@ namespace UE::RL5Module::Tests
 			TArray<uint8> Broken(Bytes);
 			FMemory::Memset(Broken.GetData() + Offset, 0xFF, 8);
 			const TSharedPtr<FDNA3Image> Loaded = FDNA3ImageTestSeam::Load(MoveTemp(Broken)).Image;
-			if (Loaded.IsValid() && Loaded->TryLock().Validate(dna3::ValidationTier::UnitLayout).status == dna3::Status::CorruptUnit)
+			if (Loaded.IsValid() && Loaded->TryLock()->GetDNA().validate(dna3::ValidationTier::UnitLayout).status == dna3::Status::CorruptUnit)
 			{
 				return Offset;
 			}
@@ -150,8 +150,8 @@ namespace UE::RL5Module::Tests
 	inline bool Describes(const UDNA3Asset& Asset, std::initializer_list<uint32> AssetIds)
 	{
 		const TSharedPtr<const FDNA3Image> Image = Asset.GetImage();
-		const FDNA3LockedImage LockedImage = Image.IsValid() ? Image->TryLock() : FDNA3LockedImage();
-		if (!Image.IsValid() || LockedImage.GetDNA().fragments().size() != AssetIds.size())
+		const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedImage = Image.IsValid() ? Image->TryLock() : FDNA3ImageLock<UE::DNA3Module::FFixedResidency>();
+		if (!Image.IsValid() || LockedImage->GetDNA().fragments().size() != AssetIds.size())
 		{
 			return false;
 		}
@@ -159,7 +159,7 @@ namespace UE::RL5Module::Tests
 		std::size_t Index = 0;
 		for (const uint32 AssetId : AssetIds)
 		{
-			const dna3::Fragment* Fragment = LockedImage.GetDNA().fragments()[Index];
+			const dna3::Fragment* Fragment = LockedImage->GetDNA().fragments()[Index];
 			bDescribes = bDescribes && static_cast<uint32>(Fragment->assetId()) == AssetId && static_cast<uint32>(Fragment->fragmentId()) == 0u;
 			++Index;
 		}
@@ -269,7 +269,7 @@ namespace UE::RL5Module::Tests
 
 			TWeakObjectPtr<UDNA3Asset> InMemory;
 			{
-				const TSharedPtr<FDNA3Image> Image = FDNA3ImageTestSeam::Load(TArray<uint8>(ImageBytes)).Image;
+				const TSharedPtr<FDNA3Image> Image = ImportImage(InTest, TArray<uint8>(ImageBytes));
 				UPackage* Saved = CreatePackage(*PackageName);
 				UDNA3Asset* ToSave = NewObject<UDNA3Asset>(Saved, Name, RF_Public | RF_Standalone);
 				InMemory = ToSave;

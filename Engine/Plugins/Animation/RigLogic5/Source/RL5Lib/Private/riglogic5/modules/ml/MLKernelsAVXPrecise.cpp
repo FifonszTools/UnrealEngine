@@ -12,6 +12,7 @@ TRIMD_PRECISE_FP_BEGIN
 #endif
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <limits>
 #include <vector>
 

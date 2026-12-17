@@ -189,7 +189,7 @@ class CoarserOperations {
 public:
     CoarserOperations(const Fragment& fragment,
                       const ResidentUnits& resident,
-                      ConstArrayView<const ComputeUnit*> published,
+                      const ModuleUnits& published,
                       MemoryResource* memRes) :
         fragment_{fragment},
         resident_{resident},
@@ -265,7 +265,7 @@ private:
             return;
         }
         const ConstArrayView<UnitType> sources{kMLOperationWidths.sources, kMLOperationWidths.numSources};
-        const MLComputeUnit* kept = publishedAt<MLComputeUnit>(published_, id);
+        const MLComputeUnit* kept = static_cast<const MLComputeUnit*>(published_.at(published_.unitType, id));
         if (((kept != nullptr) && kept->keeps) || !fragment_.unit(dna3::units::mlOperationIdTable, id)) {
             standings[id] = Standing::Held;
             units[id] = ((kept != nullptr) && kept->keeps) ? &kept->produced : nullptr;
@@ -289,7 +289,7 @@ private:
 
     const Fragment& fragment_;
     const ResidentUnits& resident_;
-    ConstArrayView<const ComputeUnit*> published_;
+    ModuleUnits published_;
     MemoryResource* memRes_;
     dna3::LODSets sets;
     Vector<Standing> standings;
@@ -589,7 +589,7 @@ std::uint32_t MLSource::recordWidth(dna3::MLOperationType type, std::uint32_t ta
 
 Result MLSource::read(const Fragment& fragment,
                       const ResidentUnits& resident,
-                      ConstArrayView<const ComputeUnit*> published,
+                      const ModuleUnits& published,
                       Captured<MLOperationUnit>* captured,
                       n2io::UnitId unitId,
                       MemoryResource* memRes) {
@@ -851,7 +851,7 @@ void storedWidths(const TOperations& operations, const TCounted& counted, Vector
 
 bool operationWidths(const Fragment& fragment,
                      const ResidentUnits& loaded,
-                     ConstArrayView<const ComputeUnit*> published,
+                     const ModuleUnits& published,
                      std::uint32_t lod,
                      Vector<std::uint32_t>* widths) {
     const ConstArrayView<UnitType> sources{kMLOperationWidths.sources, kMLOperationWidths.numSources};
@@ -865,7 +865,7 @@ bool operationWidths(const Fragment& fragment,
         // The unit published at `lod` keeps the width of every operation a row counts for (readOperations), read by its
         // compile from the rows not loaded here.
         constexpr UnitType kOperations[] = {dna3::units::mlOperationIdTable};
-        const MLComputeUnit* kept = publishedAt<MLComputeUnit>(published, lod);
+        const MLComputeUnit* kept = static_cast<const MLComputeUnit*>(published.at(published.unitType, lod));
         if ((kept == nullptr) || !kept->keeps || !loaded.unitsReadable(kOperations, lod)) {
             return false;
         }

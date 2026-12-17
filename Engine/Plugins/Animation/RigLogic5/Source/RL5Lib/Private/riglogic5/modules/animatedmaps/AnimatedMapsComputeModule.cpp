@@ -72,7 +72,7 @@ namespace {
 Result compileTables(CompileContext* context, AnimatedMapsUnit* compiled) {
     const Fragment& fragment = context->fragment();
     Ports* ports = context->ports();
-    const n2io::UnitId unitId = context->unitId();
+    const n2io::UnitId unitId = context->metadata().unitId;
     MemoryResource* memRes = compiled->memRes;
     AnimatedMapsSource source{memRes};
     const Result read = source.read(fragment, CompileContextAccess::units(*context), unitId);
@@ -90,7 +90,7 @@ Result compileTables(CompileContext* context, AnimatedMapsUnit* compiled) {
     }
     const Result declared = impl::declareChunk(ports,
                                                0u,
-                                               context->lods(),
+                                               context->metadata().lods,
                                                AddressSpace::AnimatedMap,
                                                ConstArrayView<PersistentId>{source.inputs.objects},
                                                ConstArrayView<PersistentId>{source.outputs.objects});
@@ -132,17 +132,17 @@ Result AnimatedMapsModule::compile(CompileContext* context, ComputeUnit* unit) c
     return tables ? formed : tables;
 }
 
-Result AnimatedMapsModule::dump(const ComputeUnit* unit, const Ports& ports, Fragment* fragment, n2io::UnitId unitId) const {
+Result AnimatedMapsModule::dump(const ComputeUnit* unit, const Ports& ports, Fragment* fragment, n2io::UnitKey key) const {
     if (fragment == nullptr) {
         return Status::NullArgument;
     }
     const auto& source = *static_cast<const AnimatedMapsUnit*>(unit);
     // The one chunk's LODs are the span the unit's chunk states: restore declares them again from it.
-    const LODRange lods = ports.configuration(0u).lods;
-    const LODRange span = spanOf(setAt(lodSetsOf(*fragment), unitId));
-    const bool dumped = (ports.chunks() == 1u) && (lods.first == span.first) && (lods.end == span.end) &&
+    const dna3::LODRange lods = ports.configuration(0u).lods;
+    const dna3::LODRange span = spanOf(setAt(lodSetsOf(*fragment), key.id));
+    const bool dumped = (ports.chunks() == 1u) && (lods.first == span.first) && (lods.last == span.last) &&
                         (impl::dumpCompiledTables<format::CompiledAnimatedMapsUnit>(dna3::ext::image(fragment),
-                                                                                    unitId,
+                                                                                    key.id,
                                                                                     source,
                                                                                     ports,
                                                                                     {},
@@ -153,7 +153,7 @@ Result AnimatedMapsModule::dump(const ComputeUnit* unit, const Ports& ports, Fra
 
 Result AnimatedMapsModule::restore(CompileContext* context, ComputeUnit* unit) const {
     auto* target = static_cast<AnimatedMapsUnit*>(unit);
-    const n2io::UnitId unitId = context->unitId();
+    const n2io::UnitId unitId = context->metadata().unitId;
     const Result refused{Status::ModuleRefused, dna3::units::animatedMapMapping};
     using Unit = format::CompiledAnimatedMapsUnit;
     impl::CompiledArrays arrays;
@@ -175,7 +175,7 @@ Result AnimatedMapsModule::restore(CompileContext* context, ComputeUnit* unit) c
     target->numLODs = context->metadata().numLODs;
     const Result declared = impl::declareChunk(context->ports(),
                                                0u,
-                                               context->lods(),
+                                               context->metadata().lods,
                                                AddressSpace::AnimatedMap,
                                                ConstArrayView<Slot>{target->inputSlots.data(), target->inputSlots.size()},
                                                ConstArrayView<Slot>{target->outputSlots.data(), target->outputSlots.size()});

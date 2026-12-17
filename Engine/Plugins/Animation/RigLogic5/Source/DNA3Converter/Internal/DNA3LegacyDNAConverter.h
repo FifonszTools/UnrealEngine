@@ -33,7 +33,8 @@ struct FDNA3LegacyPreflight
 	// each skeletal mesh whose UDNAAssetUserData names it among the registry's referencers of its package, each
 	// loaded; for a mesh carrying the older UDNAAsset, that mesh.
 	TArray<USkeletalMesh*> Meshes;
-	// The legacy DNA converted and validated in memory.
+	// The legacy DNA converted in memory, past the load and structural gates: the semantic validation judges the import's
+	// image as stored.
 	FDNA3ImportSource Source;
 	// The system ConvertedFrom's legacy configuration names; unset where it names none.
 	TOptional<FDNA3CoordinateSystem> Configured;

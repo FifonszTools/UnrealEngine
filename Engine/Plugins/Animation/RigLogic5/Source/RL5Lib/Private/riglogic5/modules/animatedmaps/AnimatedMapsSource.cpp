@@ -31,9 +31,8 @@ Result AnimatedMapsSource::read(const Fragment& fragment, const ResidentUnits& r
         const dna3::AnimatedMapMapping& mapping = rows[i];
         inputs.add(mapping.controlId);
         outputs.add(mapping.animatedMapId);
-        const bool reversed = mapping.fromValue > mapping.toValue;
-        fromValues.push_back(reversed ? mapping.toValue : mapping.fromValue);
-        toValues.push_back(reversed ? mapping.fromValue : mapping.toValue);
+        fromValues.push_back(mapping.fromValue);
+        toValues.push_back(mapping.toValue);
         slopeValues.push_back(mapping.slope);
         cutValues.push_back(mapping.cut);
     }

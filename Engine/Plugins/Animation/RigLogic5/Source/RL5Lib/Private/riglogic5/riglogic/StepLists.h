@@ -124,6 +124,32 @@ struct StepLists {
         values.resize(kept);
     }
 
+    // Keeps of each compacted list the values `keeps(step, value)` holds for, in their order.
+    template<typename TKeeps>
+    void retain(TKeeps keeps) {
+        const std::size_t steps = first.size() - 1ul;
+        std::uint32_t kept = 0u;
+        std::uint32_t begin = 0u;
+        for (std::size_t step = 0ul; step < steps; ++step) {
+            const std::uint32_t end = first[step + 1ul];
+            first[step] = kept;
+            for (std::uint32_t v = begin; v < end; ++v) {
+                if (keeps(step, values[v])) {
+                    values[kept++] = values[v];
+                }
+            }
+            begin = end;
+        }
+        first[steps] = kept;
+        values.resize(kept);
+    }
+
+    // Grows compacted lists to `steps` lists, those past the former ones empty.
+    void extend(std::size_t steps) {
+        const std::uint32_t end = first.back();
+        first.resize(steps + 1ul, end);
+    }
+
     // Per key the values `pairs` yields with it, in the reverse of the order it yields them: `pairs(visit)` calls
     // `visit(key, value)` for each pair, and the caller holds every key below `numKeys` and the same pairs both times
     // `invert` calls it. While placing, `first[key]` is where the key's unplaced values end, which leaves it at the

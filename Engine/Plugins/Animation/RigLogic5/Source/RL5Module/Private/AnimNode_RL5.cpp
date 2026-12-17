@@ -3,20 +3,28 @@
 
 #include "AnimNode_RL5.h"
 
+#include "Algo/StableSort.h"
 #include "AnimNode_RL5Binding.h"
 #include "Animation/AnimCurveElementFlags.h"
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimInstanceProxy.h"
 #include "Animation/AnimTrace.h"
 #include "BoneContainer.h"
+#include "Components/LODSyncComponent.h"
+#include "Components/PrimitiveComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Containers/ArrayView.h"
 #include "DNA3Asset.h"
 #include "DNA3AssetUserData.h"
+#include "DNA3Module.h"
 #include "Engine/Engine.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/StreamableRenderAsset.h"
+#include "GameFramework/Actor.h"
+#include "HAL/IConsoleManager.h"
+#include "HAL/LowLevelMemTracker.h"
 #include "HAL/PlatformTime.h"
+#include "LODSyncInterface.h"
 #include "Logging/MessageLog.h"
 #include "Logging/TokenizedMessage.h"
 #include "Misc/App.h"
@@ -64,15 +72,90 @@ namespace UE::RL5Module::Private
 		return FString::Printf(TEXT("mesh LOD %d is past LODThreshold %d"), MeshLOD, Threshold);
 	}
 
-	// Whether the engine's LOD of the component is one a bind may tell: forced, or no render decides it - no mesh object
-	// once the render state stands, or none can ever render - or a render did. Until a first render the measured LOD is
-	// its seed, 0. A host that cannot render, a server among them, evaluates at the component's LOD, its forced or
-	// minimum LOD where the game sets one: the LOD the pose's required bones follow.
-	static bool IsMeshLODReal(const USkinnedMeshComponent& Component)
+	// What an update finds of its component's LOD.
+	enum class EMeshLODFound : uint8
 	{
-		return Component.GetForcedLOD() > 0
-			|| (Component.GetMeshObject() == nullptr && (!FApp::CanEverRender() || Component.IsRenderStateCreated()))
-			|| Component.bRecentlyRendered;
+		// No render decided it.
+		Seed,
+		// Forced by the owner's LOD Sync at auto, a driver or the component rendered within the engine's recently-rendered
+		// window. The render thread writes a render time while the game thread ticks, so the render may have landed behind
+		// this frame's LOD Sync tick, which then forced its placeholder; the frame's end waits for that render, so the LOD
+		// Sync's next tick is the first sure to have forced the measured LOD: real from the next update that finds it so.
+		Measured,
+		Real,
+	};
+
+	// The forced LOD as an update finds it: Real unless the owner's LOD Sync writes it at auto - its ForcedLOD unset, the
+	// component listed other than Disabled, a Drive entry resolved as the LOD Sync resolves its drivers, by name among the
+	// owner's primitives that sync their LOD, and no console variable forcing a LOD. That LOD is the drivers' desired LOD,
+	// a placeholder - their predicted LOD or a stale measured one, not always 0 - while no driver was rendered within the
+	// engine's recently-rendered window. A ForcedLOD past the LOD Sync's LOD count, which it keeps private, falls back to
+	// auto there and is Real here: the side that never withholds a stated LOD. Read on every update until the LOD is real:
+	// the engine signals no change of a sync's components.
+	static EMeshLODFound FindForcedMeshLOD(const USkinnedMeshComponent& Component)
+	{
+		const AActor* Owner = Component.GetOwner();
+		const ULODSyncComponent* LODSync = Owner != nullptr ? Owner->FindComponentByClass<ULODSyncComponent>() : nullptr;
+		if (LODSync == nullptr || LODSync->ForcedLOD >= 0)
+		{
+			return EMeshLODFound::Real;
+		}
+		const FName Name = Component.GetFName();
+		const bool bSynced = LODSync->ComponentsToSync.ContainsByPredicate([Name](const FComponentSync& Sync) { return Sync.Name == Name && Sync.SyncOption != ESyncOption::Disabled; });
+		if (!bSynced)
+		{
+			return EMeshLODFound::Real;
+		}
+		// The drivers as the LOD Sync resolves them: by name among the owner's primitives that sync their LOD.
+		bool bDriven = false;
+		bool bDriverRendered = false;
+		Owner->ForEachComponent<UPrimitiveComponent>(false, [LODSync, &bDriven, &bDriverRendered](const UPrimitiveComponent* Primitive)
+		{
+			const FName PrimitiveName = Primitive->GetFName();
+			if (Cast<ILODSyncInterface>(Primitive) != nullptr && LODSync->ComponentsToSync.ContainsByPredicate([PrimitiveName](const FComponentSync& Sync) { return Sync.Name == PrimitiveName && Sync.SyncOption == ESyncOption::Drive; }))
+			{
+				bDriven = true;
+				bDriverRendered = bDriverRendered || Primitive->WasRecentlyRendered();
+			}
+		});
+		if (!bDriven)
+		{
+			return EMeshLODFound::Real;
+		}
+		// Last: each lookup takes the console manager's lock. The engine reads r.SkeletalMeshForceLOD outside shipping
+		// alone, where it registers it.
+		const TCHAR* const ForcingVariables[] = {
+			TEXT("r.ForceLOD"),
+#if !UE_BUILD_SHIPPING
+			TEXT("r.SkeletalMeshForceLOD"),
+#endif
+		};
+		for (const TCHAR* VariableName : ForcingVariables)
+		{
+			const IConsoleVariable* Variable = IConsoleManager::Get().FindConsoleVariable(VariableName, false);
+			if (Variable != nullptr && Variable->GetInt() >= 0)
+			{
+				return EMeshLODFound::Real;
+			}
+		}
+		return Component.bRecentlyRendered || bDriverRendered ? EMeshLODFound::Measured : EMeshLODFound::Seed;
+	}
+
+	// The engine's LOD of the component as an update finds it: Real where none renders it - no mesh object once the
+	// render state stands, or none can ever render - or it is forced, as FindForcedMeshLOD judges, or a render decided it.
+	// Until a first render the measured LOD is a seed. A host that cannot render, a server among them, evaluates at the
+	// component's LOD, its forced or minimum LOD where the game sets one: the LOD the pose's required bones follow.
+	static EMeshLODFound FindMeshLOD(const USkinnedMeshComponent& Component)
+	{
+		if (Component.GetMeshObject() == nullptr && (!FApp::CanEverRender() || Component.IsRenderStateCreated()))
+		{
+			return EMeshLODFound::Real;
+		}
+		if (Component.GetForcedLOD() > 0)
+		{
+			return FindForcedMeshLOD(Component);
+		}
+		return Component.bRecentlyRendered ? EMeshLODFound::Real : EMeshLODFound::Seed;
 	}
 }
 
@@ -137,6 +220,12 @@ void FAnimNode_RL5::CacheBones_AnyThread(const FAnimationCacheBonesContext& Cont
 	{
 		return;
 	}
+	// Behind the source's CacheBones: the tag counts the node's own allocations alone.
+	LLM_SCOPE_BYTAG(Animation_RigLogic5);
+	// The engine's call behind every LOD change and recalculation of the required bones, a mesh swapped without an
+	// initialization among them: the next PreUpdate's bind, on the game thread, which the engine never runs beside this,
+	// finds a default key and binds whole.
+	Binding->BindKey = FBinding::FBindKey();
 	if (Binding->Holder.Mapping.IsValid())
 	{
 		Binding->CacheBoneIndices(Context.AnimInstanceProxy->GetRequiredBones(), FRL5MeshLOD{Context.AnimInstanceProxy->GetLODLevel()});
@@ -159,12 +248,14 @@ void FAnimNode_RL5::Update_AnyThread(const FAnimationUpdateContext& Context)
 
 void FAnimNode_RL5::OnInitializeAnimInstance(const FAnimInstanceProxy* InProxy, const UAnimInstance* InAnimInstance)
 {
+	LLM_SCOPE_BYTAG(Animation_RigLogic5);
 	FAnimNode_Base::OnInitializeAnimInstance(InProxy, InAnimInstance);
 	if (!Binding.IsValid())
 	{
 		Binding = MakeUnique<FBinding>();
 	}
 	Binding->bMeshLODIsReal = false;
+	Binding->bMeshLODMeasured = false;
 	// A mesh rebuilt in place re-initializes its components' anim instances: the one bind that reads its names and
 	// reference rotations.
 	Binding->Bind(InAnimInstance, ERL5NameCheck::Compare, GetLODThreshold());
@@ -197,16 +288,25 @@ void FAnimNode_RL5::FBinding::Bind(const UAnimInstance* AnimInstance, ERL5NameCh
 	check(IsInGameThread());
 	USkeletalMeshComponent* Component = AnimInstance != nullptr ? AnimInstance->GetSkelMeshComponent() : nullptr;
 	USkeletalMesh* Mesh = Component != nullptr ? Component->GetSkeletalMeshAsset() : nullptr;
-	const UDNA3AssetUserData* UserData = Mesh != nullptr ? Mesh->GetAssetUserData<UDNA3AssetUserData>() : nullptr;
-	UDNA3Asset* Asset = UserData != nullptr ? UserData->DNA3Asset.Get() : nullptr;
 	const int32 MeshLOD = AnimInstance != nullptr ? AnimInstance->GetLODLevel() : 0;
 	const bool bCompare = NameCheck == ERL5NameCheck::Compare;
 	// An update's bind alone finds its LOD real: it runs behind its component's tick, which decides the frame's LOD ahead
 	// of the animation. The initialization's runs outside a tick and reads the LOD of the tick before it, or the seed,
 	// whatever forced LOD the tick behind it applies: it tells none.
-	bMeshLODIsReal = bMeshLODIsReal || (!bCompare && Component != nullptr && UE::RL5Module::Private::IsMeshLODReal(*Component));
+	if (!bMeshLODIsReal && !bCompare && Component != nullptr)
+	{
+		using UE::RL5Module::Private::EMeshLODFound;
+		const EMeshLODFound Found = UE::RL5Module::Private::FindMeshLOD(*Component);
+		bMeshLODIsReal = Found == EMeshLODFound::Real || (Found == EMeshLODFound::Measured && bMeshLODMeasured);
+		bMeshLODMeasured = bMeshLODMeasured || Found == EMeshLODFound::Measured;
+	}
 	EvictionDelaySeconds = FRL5Residency::GetEvictionDelaySeconds();
 	BindSeconds = FPlatformTime::Seconds();
+	// A bind that compares names does not wait: no later bind compares them.
+	if (!bCompare && Threshold != INDEX_NONE && MeshLOD > Threshold && Rig.IsValid() && !HasOutlivedEvictionDelay(BindSeconds))
+	{
+		return;
+	}
 	// A real LOD's tell widens to a finer LOD the mesh's streaming asks; the LOD evaluated and the threshold's test stay the
 	// update's.
 	TOptional<FRL5MeshLOD> ToldLOD;
@@ -214,18 +314,9 @@ void FAnimNode_RL5::FBinding::Bind(const UAnimInstance* AnimInstance, ERL5NameCh
 	{
 		ToldLOD.Emplace(LODToTellOf(FRL5MeshLOD{MeshLOD}, Mesh != nullptr ? GetStreamingState(*Mesh) : TOptional<FRL5MeshStreamingState>()));
 	}
-	// A bind that compares names does not wait: no later bind compares them.
-	if (!bCompare && Threshold != INDEX_NONE && MeshLOD > Threshold && Rig.IsValid() && !HasOutlivedEvictionDelay(BindSeconds))
-	{
-		return;
-	}
 
 	FBindKey Key;
 	Key.Mesh = Mesh;
-	Key.UserData = UserData;
-	Key.Asset = Asset;
-	Key.Image = Asset != nullptr ? Asset->GetImage() : TSharedPtr<const FDNA3Image>();
-	Key.Composition = Asset != nullptr ? Asset->GetComposition() : n2io::PersistentId();
 	Key.MeshLOD = FRL5MeshLOD{MeshLOD};
 	Key.Threshold = Threshold;
 	Key.bMeshLODIsReal = bMeshLODIsReal;
@@ -233,19 +324,22 @@ void FAnimNode_RL5::FBinding::Bind(const UAnimInstance* AnimInstance, ERL5NameCh
 	// with no mesh is not current all the same.
 	if (!bCompare && Key.HasTheInputsOf(BindKey) && (!Holder.Mesh.IsValid() || (Mesh != nullptr && Holder.Mesh->IsCurrent(*Mesh, ERL5NameCheck::Skip))))
 	{
-		const TSharedPtr<FRL5Residency> Keyed = BindKey.Residency.Pin();
 		if (BindKey.bNoResidency)
 		{
 			return;
 		}
+		const UDNA3Asset* KeyedAsset = BindKey.Asset.ResolveObjectPtr();
+		const TSharedPtr<FRL5Residency> Keyed = KeyedAsset != nullptr && KeyedAsset->GetImageGeneration() == BindKey.ImageGeneration ? BindKey.Residency.Pin() : TSharedPtr<FRL5Residency>();
 		if (Keyed.IsValid() && Keyed->GetBindGeneration() == BindKey.Generation)
 		{
-			// A key past the threshold tells nothing: its slow path told nothing either. A tell that takes an ended first
-			// use moves the generation: the slow path behind it binds the rig in this PreUpdate.
-			if (Threshold == INDEX_NONE || MeshLOD <= Threshold)
+			// A key past the threshold tells nothing: its slow path told nothing either.
+			if (Threshold != INDEX_NONE && MeshLOD > Threshold)
 			{
-				Keyed->KeepAlive(ToldLOD);
+				return;
 			}
+			// A tell that takes an ended first use moves the generation: the slow path behind it binds the rig in this
+			// PreUpdate.
+			Keyed->KeepAlive(ToldLOD);
 			if (Keyed->GetBindGeneration() == BindKey.Generation)
 			{
 				return;
@@ -253,6 +347,12 @@ void FAnimNode_RL5::FBinding::Bind(const UAnimInstance* AnimInstance, ERL5NameCh
 		}
 	}
 
+	// Past the fast returns: the scope runs on a rebind, never on a steady frame.
+	LLM_SCOPE_BYTAG(Animation_RigLogic5);
+	const UDNA3AssetUserData* UserData = Mesh != nullptr ? Mesh->GetAssetUserData<UDNA3AssetUserData>() : nullptr;
+	UDNA3Asset* Asset = UserData != nullptr ? UserData->DNA3Asset.Get() : nullptr;
+	Key.Asset = Asset;
+	Key.ImageGeneration = Asset != nullptr ? Asset->GetImageGeneration() : 0u;
 	URL5SharedRigs* Rigs = GEngine != nullptr ? GEngine->GetEngineSubsystem<URL5SharedRigs>() : nullptr;
 	rl5::Result NewRigResult;
 	TSharedPtr<FRL5SharedRig> NewRig;
@@ -363,15 +463,32 @@ void FAnimNode_RL5::FBinding::Bind(const UAnimInstance* AnimInstance, ERL5NameCh
 	ApplyOutcome(FRL5MeshLOD{MeshLOD}, MeshName, NewRig, NewHolder, NewPassThrough, NewRigResult);
 #if WITH_EDITOR
 	// The person's channel: the editor's load errors, behind tokens of the mesh and the asset. The log's own line is
-	// the evaluation's. A skeleton refused is the pair's entry, written with its verdict.
-	if (PassThrough == EPassThrough::RigRefused)
+	// the evaluation's. A skeleton refused is the pair's entry, written with its verdict. A mesh carrying no DNA3 asset
+	// is the author's to cure, here alone: a dedicated server loads no asset user data.
+	const bool bRigRefused = PassThrough == EPassThrough::RigRefused;
+	if (bRigRefused || PassThrough == EPassThrough::NoUserData || PassThrough == EPassThrough::NoAsset)
 	{
 		FMessageLog LoadErrors(TEXT("LoadErrors"));
 		LoadErrors.SuppressLoggingToOutputLog(true);
-		LoadErrors.Warning()
-			->AddToken(FUObjectToken::Create(Mesh))
-			->AddToken(FTextToken::Create(FText::FromString(TEXT("RigLogic 5 node passing the source pose through: ") + DescribePassThrough(FRL5MeshLOD{MeshLOD}, Threshold))))
-			->AddToken(FUObjectToken::Create(Asset));
+		const TSharedRef<FTokenizedMessage> Entry = LoadErrors.Warning();
+		if (bRigRefused)
+		{
+			Entry->AddToken(FUObjectToken::Create(Mesh))
+				->AddToken(FTextToken::Create(FText::FromString(TEXT("RigLogic 5 node passing the source pose through: ") + DescribePassThrough(FRL5MeshLOD{MeshLOD}, Threshold))))
+				->AddToken(FUObjectToken::Create(Asset));
+		}
+		else if (PassThrough == EPassThrough::NoUserData)
+		{
+			Entry->AddToken(FTextToken::Create(FText::FromString(TEXT("A RigLogic 5 node drives the rig of the DNA3 asset its mesh carries, and the mesh"))))
+				->AddToken(FUObjectToken::Create(Mesh))
+				->AddToken(FTextToken::Create(FText::FromString(TEXT("has no DNA3 Data: on it the node passes the pose through. Add DNA3 Data to the mesh's Asset User Data and pick the DNA3 asset in it."))));
+		}
+		else
+		{
+			Entry->AddToken(FTextToken::Create(FText::FromString(TEXT("A RigLogic 5 node drives the rig of the DNA3 asset its mesh carries, and the DNA3 Data of the mesh"))))
+				->AddToken(FUObjectToken::Create(Mesh))
+				->AddToken(FTextToken::Create(FText::FromString(TEXT("names no DNA3 asset: on it the node passes the pose through. Pick the DNA3 asset in the mesh's DNA3 Data."))));
+		}
 	}
 #endif
 }
@@ -500,26 +617,34 @@ int32 FAnimNode_RL5::FBinding::CacheBoneIndices(const FBoneContainer& RequiredBo
 	const TArray<FRL5JointMapping>& Joints = Holder.Mapping->GetLOD(RigLOD).Joints;
 	Outputs.Reset();
 	Inputs.Reset();
+	NumWrittenOnBone.Reset();
+	NumWrittenOnBone.SetNumZeroed(RequiredBones.GetCompactPoseNumBones());
+	OrderedOutputs.Reset();
 	int32 HighestSlot = INDEX_NONE;
-	for (int32 Joint = 0; Joint < Joints.Num(); ++Joint)
+	for (const FRL5JointMapping& Joint : Joints)
 	{
-		const FCompactPoseBoneIndex Bone = RequiredBones.MakeCompactPoseIndex(Joints[Joint].Bone);
+		const FCompactPoseBoneIndex Bone = RequiredBones.MakeCompactPoseIndex(Joint.Bone);
 		if (!Bone.IsValid())
 		{
 			continue;
 		}
-		if (Joints[Joint].Written != 0)
+		if (Joint.Written != 0)
 		{
-			Outputs.Add({Bone, Joint});
+			const uint64 Pass = static_cast<uint64>(NumWrittenOnBone[Bone.GetInt()]++);
+			OrderedOutputs.Emplace((Pass << 16) | Joint.Written, FPoseJoint{Bone, Joint.Base, Joint.Written});
 		}
-		if (Joints[Joint].Read != 0)
+		if (Joint.Read != 0)
 		{
-			Inputs.Add({Bone, Joint});
+			Inputs.Add({Bone, Joint.Base, Joint.Read});
 		}
-		for (const rl5::Slot Slot : Joints[Joint].Slots)
-		{
-			HighestSlot = FMath::Max(HighestSlot, static_cast<int32>(Slot));
-		}
+		HighestSlot = FMath::Max(HighestSlot, static_cast<int32>(Joint.Base) + FRL5JointMapping::NumAttributes - 1);
+	}
+	// Stable: a key's joints stay in the mapping's order.
+	Algo::StableSortBy(OrderedOutputs, [](const TPair<uint64, FPoseJoint>& Each) { return Each.Key; });
+	Outputs.Reserve(OrderedOutputs.Num());
+	for (const TPair<uint64, FPoseJoint>& Each : OrderedOutputs)
+	{
+		Outputs.Add(Each.Value);
 	}
 	return HighestSlot;
 }
@@ -619,12 +744,11 @@ void FAnimNode_RL5::Evaluate_AnyThread(FPoseContext& Output)
 		{
 			SCOPE_CYCLE_COUNTER(STAT_RigLogic5_ReadInputsTime);
 			const FPoseContext& Input = Output;
-			const FRL5LODMapping& Read = Mapped.GetLOD(Bound.RigLOD);
 			Mapped.ReadControls(Input.Curve, Instance.GetValues(rl5::AddressSpace::Control), LaneStride, ERL5ControlRange::Clamped);
 			Mapped.ReadMasks(Input.Curve, Instance.GetValues(rl5::AddressSpace::Mask), LaneStride);
 			for (const FBinding::FPoseJoint& Joint : Bound.Inputs)
 			{
-				FRL5MeshMapping::Decompose(Read.Joints[Joint.Joint], Input.Pose[Joint.Bone], Neutral, Transforms, LaneStride);
+				FRL5MeshMapping::Decompose(Joint.Base, Joint.Attributes, Input.Pose[Joint.Bone], Neutral, Transforms, LaneStride);
 			}
 		}
 		const uint64 EvaluateCycles = Bound.StartTestClock();
@@ -643,17 +767,17 @@ void FAnimNode_RL5::Evaluate_AnyThread(FPoseContext& Output)
 
 	rl5::Result Evaluated = ReadAndEvaluate();
 	// A retire under a node not updated since took RigLOD: a stated outcome, not a defect. The node goes to the first LOD
-	// the rig holds resident and evaluates there; where none is, the source pose passes. A LOD resident() answered true
+	// the rig holds resident and evaluates there; where none is, the source pose passes. A LOD resident() answered Ok
 	// for is refused by SetLOD only behind a defect, which CachePose's ensure names.
 	if (Evaluated.status == rl5::Status::NotResident)
 	{
 		INC_DWORD_STAT(STAT_RigLogic5_EvictedLODEvaluateCount);
 		uint32 Resident = Bound.RigLOD.Value + 1u;
-		while (Resident < RigLogic.GetLibraryRig().lods() && !RigLogic.GetLibraryRig().resident(Resident))
+		while (Resident <= RigLogic.GetLibraryRig().lods().last && !RigLogic.GetLibraryRig().resident(Resident))
 		{
 			++Resident;
 		}
-		if (Resident >= RigLogic.GetLibraryRig().lods() || Resident >= Mapped.GetNumLODs() || Resident > Bound.Rig->GetLODLimit().Max)
+		if (Resident > RigLogic.GetLibraryRig().lods().last || Resident >= Mapped.GetNumLODs() || Resident > Bound.Rig->GetLODLimit().Max)
 		{
 			INC_DWORD_STAT(STAT_RigLogic5_PassThroughNodeCount);
 			return;
@@ -685,7 +809,7 @@ void FAnimNode_RL5::Evaluate_AnyThread(FPoseContext& Output)
 		SCOPE_CYCLE_COUNTER(STAT_RigLogic5_WritePoseTime);
 		for (const FBinding::FPoseJoint& Joint : Bound.Outputs)
 		{
-			FRL5MeshMapping::Compose(LOD.Joints[Joint.Joint], Neutral, Transforms, LaneStride, Output.Pose[Joint.Bone]);
+			FRL5MeshMapping::Compose(Joint.Base, Joint.Attributes, Neutral, Transforms, LaneStride, Output.Pose[Joint.Bone]);
 		}
 	}
 	const uint64 CurvesCycles = Bound.StartTestClock();

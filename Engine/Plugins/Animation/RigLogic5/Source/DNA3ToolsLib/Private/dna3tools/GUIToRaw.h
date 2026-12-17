@@ -110,7 +110,8 @@ bool stateGUIToRawEntries(dna3::Fragment& fragment,
                           const pma::PolyAllocator<char>& alloc);
 
 // One mapping as a legacy format lists it: parallel columns, one position
-// per entry.
+// per entry. A legacy DNA's animated map entries, the same conditional table,
+// take the same columns.
 struct LegacyGUIToRawList {
     pma::Vector<std::uint16_t> inputs;
     pma::Vector<std::uint16_t> outputs;
@@ -251,10 +252,18 @@ enum class GUIToRawListVerdict {
     Different
 };
 
-// Values compare by their bits.
+// The verdicts' "same entries" compare values by their bits, a band
+// stated with from past to as its swap: the entries the evaluators read
+// alike, whichever way round each list spells a band.
 GUIToRawListVerdict compareLegacyGUIToRawLists(const LegacyGUIToRawList& a,
                                                const LegacyGUIToRawList& b,
                                                const pma::PolyAllocator<char>& alloc);
+
+// Of the entries of two lists that compare Same or Reordered, the number
+// whose band `a` states with from past to and `b` with the two swapped.
+std::size_t numBandsReversedApart(const LegacyGUIToRawList& a,
+                                  const LegacyGUIToRawList& b,
+                                  const pma::PolyAllocator<char>& alloc);
 
 // Whether some (input, output) pair both lists hold forms another number
 // of runs in one than in the other - judged whatever else the lists

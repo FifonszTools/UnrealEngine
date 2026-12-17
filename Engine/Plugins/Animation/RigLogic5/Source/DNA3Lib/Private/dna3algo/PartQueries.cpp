@@ -103,10 +103,6 @@ bool forEachSlotUnder(const impl::FragmentForest& forest,
     if (at == impl::kNoPartSlot) {
         return true;
     }
-    const bool cyclic = impl::chainReaches(forest, at, part);
-    if (cyclic && !includeSelf) {
-        return true;
-    }
     const auto ids = forest.parts(0u).ids();
     return forEachSlot(forest, order, [&](n2io::LengthType s) {
         if (!impl::isKeyed(forest, impl::PartSlot{0u, s})) {
@@ -115,7 +111,7 @@ bool forEachSlotUnder(const impl::FragmentForest& forest,
         if (ids[s] == part) {
             return !includeSelf || visitSlot(s);
         }
-        if (cyclic || !impl::chainReaches(forest, impl::PartSlot{0u, s}, part)) {
+        if (!impl::chainReaches(forest, impl::PartSlot{0u, s}, part)) {
             return true;
         }
         return visitSlot(s);

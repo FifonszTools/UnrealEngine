@@ -458,6 +458,11 @@ struct ImageMetadata {
 
 namespace impl {
 
+// Where every writer lays the first entry: the header and the IndexTable
+// struct, aligned. The bytes between are the manifest head's padding, zero
+// in the canonical form.
+constexpr AbsOffType kManifestPrefixSize = aligned<AbsOffType>(sizeof(ImageHeader) + sizeof(IndexTable), N2IO_DEFAULT_ALIGNMENT);
+
 // The byte after the last Index entry - unaligned; the first unit starts at
 // the next N2IO_DEFAULT_ALIGNMENT boundary. Trusts a manifest gated before.
 inline AbsOffType manifestEnd(const char* base) {

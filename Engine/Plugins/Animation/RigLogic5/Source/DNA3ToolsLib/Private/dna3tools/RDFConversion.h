@@ -508,7 +508,10 @@ bool rdfJointToDNA3(const rdf::RigDefinitionReader& reader, dna3::Fragment& frag
 // at every LOD (rdfGlobalChunk). Each control flavour (Raw / PSD / ML / RBF) has its own IdTable unit.
 // False, reported, when a merge pairs RDF's GUI-to-raw mapping onto a
 // stored one that states other entries (none included).
-bool rdfControlToDNA3(const rdf::RigDefinitionReader& reader, dna3::Fragment& fragment, const pma::PolyAllocator<char>& alloc);
+bool rdfControlToDNA3(const rdf::RigDefinitionReader& reader,
+                      dna3::Fragment& fragment,
+                      Report& report,
+                      const pma::PolyAllocator<char>& alloc);
 
 // No-op on import: per-LOD activation lives on each domain's slot maps.
 // The descriptor's declared numLODs tells the reverse direction how many
@@ -526,7 +529,11 @@ void rdfLODToDNA3(const rdf::LODReader& /*reader*/, dna3::Fragment& /*fragment*/
 // False, reported, when a merge finds a stored mesh of an RDF mesh's name
 // stating another topology or LOD listing, none for a mesh RDF exports to
 // the rig, or a stored mesh exported to the rig that no RDF mesh names.
-bool rdfMeshToDNA3(const rdf::RigDefinitionReader& reader, dna3::Fragment& fragment, const pma::PolyAllocator<char>& alloc);
+// A paired mesh's cap storedInfluenceCap raises is reported in `report`.
+bool rdfMeshToDNA3(const rdf::RigDefinitionReader& reader,
+                   dna3::Fragment& fragment,
+                   Report& report,
+                   const pma::PolyAllocator<char>& alloc);
 
 // Region - RDF's named joint partitions: one untyped part per region (no
 // LOD axis; RDF has no per-LOD region activation), the parts recorded in
@@ -632,7 +639,7 @@ bool rdfPSDDefinitionToDNA3(const rdf::RigDefinitionReader& reader,
 // driving control is stored null, a net stating more inputs than values
 // or more values than inputs keeps the leading pairs, a net whose output
 // names no phase is dropped, and a net naming a PSD definition other than
-// the one its control's output derives (dna3algo::psdDefinitionOf) is
+// the one its control's output derives (dna3algo::psdDefinitions) is
 // recorded, the export writing the derived one. False, reported, when two
 // nets compute one control, or a merge finds a net computing a control
 // the stored rig does not hold or states no net for, the stored control
@@ -661,8 +668,8 @@ bool rdfSwingToDNA3(const rdf::RigDefinitionReader& reader,
 // RBFPose. Input raw controls + output expressions (stored as the control
 // driving the phase the expression index names), in the chunk active at every LOD. RDF
 // carries no per-pose scale or output weight. An input past the raw
-// controls or an output naming a phase with no driving control is dropped
-// under `report`. `poses` receives the id assigned to each pose, at the
+// controls or an output naming a phase with no driving control, or one
+// driven by no RBF control, is dropped under `report`. `poses` receives the id assigned to each pose, at the
 // pose's index.
 bool rdfRBFPoseToDNA3(const rdf::RigDefinitionReader& reader,
                       dna3::Fragment& fragment,
@@ -960,7 +967,7 @@ void dna3PSDDefinitionToRDF(const dna3::Fragment& fragment,
 // One RDF net per PSD control of the RDF net order, named as RDF spelt
 // it where the order records names and after its control otherwise, its
 // definition the one the control's output derives
-// (dna3algo::psdDefinitionOf); a control deriving none is recorded in
+// (dna3algo::psdDefinitions); a control deriving none is recorded in
 // `report`. RDF reads a definition per net and
 // has no index meaning none, yet a definition is judged by the Sum,
 // NoOperation and Subtract expressions it names and by its name being part

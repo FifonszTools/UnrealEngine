@@ -15,7 +15,7 @@
 struct FDNA3ReadCount
 {
 	// Counted by readAsync, ahead of its answer. Plain members: in the product the fragments' fetch inside
-	// FDNA3FetchLock::Fetch is the one caller of readAsync, and a fetch lock has one holder, on one thread at a time.
+	// FDNA3ImageLock::Fetch is the one caller of readAsync, and a FMutableResidency lock has one holder, on one thread at a time.
 	FDNA3IssuedReads Issued;
 	// Read from storage: a bulk read of a payload its package holds.
 	uint64 NumBytesRead = 0;
@@ -86,7 +86,7 @@ private:
 #endif
 };
 
-// One FDNA3FetchLock::Fetch: the answers its fragments owe it, and what they came to - Done, or the first of Cancelled
+// One FDNA3ImageLock::Fetch: the answers its fragments owe it, and what they came to - Done, or the first of Cancelled
 // and Failed one of them answered with. Written by the answers, on the thread owning the image; held by the image from
 // the Fetch to the answer that settles it.
 class FDNA3FetchRequest
@@ -101,7 +101,6 @@ public:
 
 private:
 	friend class FDNA3Image;
-	friend class FDNA3FetchLock;
 
 	static void OnFragmentFetched(void* UserData, n2io::ReadResult Result);
 	// One fragment's answer, or Fetch's own Done once it has issued every fragment.

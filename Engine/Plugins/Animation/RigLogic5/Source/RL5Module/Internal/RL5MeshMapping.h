@@ -24,6 +24,7 @@
 
 class FDNA3LockedImage;
 class FRL5RigLogic;
+class UDNA3AssetUserData;
 class USkeletalMesh;
 struct FRL5MeshNames;
 
@@ -118,7 +119,8 @@ struct FRL5JointMapping
 	static constexpr uint16 AllAttributes = 0x3FF;
 
 	FMeshPoseBoneIndex Bone = FMeshPoseBoneIndex(INDEX_NONE);
-	rl5::Slot Slots[NumAttributes] = {};
+	// The joint's first Transform slot: attribute a is at Base + a, the library's quaternion layout of a joint's span.
+	rl5::Slot Base = 0;
 	// Bit a: a step of the LOD writes attribute a.
 	uint16 Written = 0;
 	// Bit a: a step of the LOD reads attribute a and no step of any LOD writes it.
@@ -167,9 +169,14 @@ struct FRL5MeshCapture
 {
 	RL5MODULE_API static TSharedRef<const FRL5MeshCapture> Read(const USkeletalMesh& Mesh);
 
-	// Whether the mesh still has the skeleton, the bone and morph target counts and the names record read here; with
-	// Compare, the same bone and morph target names in the same order and the same reference rotations as well.
+	// Whether the mesh still has the skeleton and the bone and morph target counts read here; with Compare, the same bone
+	// and morph target names in the same order and the same reference rotations as well. Loads through the mesh alone: a
+	// node's steady frame asks it.
 	RL5MODULE_API bool IsCurrent(const USkeletalMesh& Mesh, ERL5NameCheck NameCheck) const;
+	// Whether UserData, the mesh's as UserDataOf finds it, still carries the names record read here.
+	RL5MODULE_API bool IsRecordCurrent(const UDNA3AssetUserData* UserData) const;
+	// The mesh's first DNA3 user data, as GetAssetUserData finds it, through the array's const face; null where none.
+	RL5MODULE_API static const UDNA3AssetUserData* UserDataOf(const USkeletalMesh& Mesh);
 
 	FGuid SkeletonGuid;
 	// The mesh's DNA3 user data's cooked names record (UDNA3AssetUserData::GetCookedMeshData); null where none was
@@ -180,15 +187,13 @@ struct FRL5MeshCapture
 	TArray<int32> BoneParents;
 	TArray<FQuat> ReferenceRotations;
 	TMap<FName, int32> BoneIndices;
-	// The mesh's morph target name list, by morph target index: the list the engine builds its index map from, not the
-	// UMorphTarget array, a copy that may lag it.
+	// The mesh's morph target name list, by morph target index: the list the engine builds its index map from.
 	TArray<FName> MorphTargets;
 	TMap<FName, int32> MorphTargetIndices;
 	uint32 NameHash = 0;
 	uint32 ReferenceRotationHash = 0;
 
 private:
-	static TSharedPtr<const TArray<uint8>> CookedNamesOf(const USkeletalMesh& Mesh);
 	static uint32 NameHashOf(const USkeletalMesh& Mesh);
 	static uint32 ReferenceRotationHashOf(const USkeletalMesh& Mesh);
 };
@@ -249,14 +254,14 @@ public:
 	// What this mapping compared; the gate's verdict is FRL5PublishedMapping's.
 	RL5MODULE_API const FRL5SkeletonFrame& GetSkeletonFrame() const;
 
-	// Neutral is the rig's Transform values and Delta the instance's, read unchecked: every slot of Joint lies inside Neutral
-	// and its lane 0 address at LaneStride inside Delta, a bound the caller holds - an evaluation's, by its binding's cached
-	// pose.
-	// Sets the written attributes of a bone-space transform to the neutral composed with the instance's delta: translation
+	// Neutral is the rig's Transform values and Delta the instance's, read unchecked: every slot of the joint at Base lies
+	// inside Neutral and its lane 0 address at LaneStride inside Delta, a bound the caller holds - an evaluation's, by its
+	// binding's cached pose.
+	// Sets the Written attributes of a bone-space transform to the neutral composed with the instance's delta: translation
 	// and scale added in single precision, the rotation delta applied first in the joint's own frame.
-	static void Compose(const FRL5JointMapping& Joint, const float* Neutral, const float* Delta, uint32 LaneStride, FTransform& InOutTransform);
-	// Sets the read attributes' deltas from a bone-space transform, Compose's inverse.
-	static void Decompose(const FRL5JointMapping& Joint, const FTransform& Transform, const float* Neutral, float* Delta, uint32 LaneStride);
+	static void Compose(rl5::Slot Base, uint16 Written, const float* Neutral, const float* Delta, uint32 LaneStride, FTransform& InOutTransform);
+	// Sets the Read attributes' deltas from a bone-space transform, Compose's inverse.
+	static void Decompose(rl5::Slot Base, uint16 Read, const FTransform& Transform, const float* Neutral, float* Delta, uint32 LaneStride);
 
 	// Sets every mapped raw control from the curve of its name, 0 for a control without a curve.
 	template <typename CurveType>
@@ -276,10 +281,15 @@ public:
 		}
 	}
 
-	// Sets the curve of every mapped slot to the slot's value, adding the curves Curve lacks.
+	// Sets the curve of every mapped slot to the slot's value, adding the curves Curve lacks. With no slot mapped Curve is
+	// left as it stands, unmerged.
 	template <typename CurveType>
 	static void WriteCurves(const FIndexedCurve& Mapped, TConstArrayView<float> Values, uint32 LaneStride, UE::Anim::ECurveElementFlags Flags, CurveType& Curve)
 	{
+		if (Mapped.Num() == 0)
+		{
+			return;
+		}
 		UE::Anim::FNamedValueArrayUtils::Union(Curve, Mapped,
 			[Values, LaneStride, Flags](UE::Anim::FCurveElement& Result, const UE::Anim::FCurveElementIndexed& Source, UE::Anim::ENamedValueUnionFlags)
 			{
@@ -325,12 +335,10 @@ private:
 	FRL5SkeletonFrame SkeletonFrame;
 };
 
-inline void FRL5MeshMapping::Compose(const FRL5JointMapping& Joint, const float* Neutral, const float* Delta, uint32 LaneStride, FTransform& InOutTransform)
+inline void FRL5MeshMapping::Compose(rl5::Slot Base, uint16 Written, const float* Neutral, const float* Delta, uint32 LaneStride, FTransform& InOutTransform)
 {
-	const rl5::Slot* S = Joint.Slots;
-	const auto N = [Neutral, S](int32 Attribute) { return Neutral[S[Attribute]]; };
-	const auto D = [Delta, S, LaneStride](int32 Attribute) { return Delta[Address(S[Attribute], LaneStride)]; };
-	const uint16 Written = Joint.Written;
+	const auto N = [Neutral, Base](int32 Attribute) { return Neutral[Base + Attribute]; };
+	const auto D = [Delta, Base, LaneStride](int32 Attribute) { return Delta[Address(Base + Attribute, LaneStride)]; };
 	if (Written == FRL5JointMapping::AllAttributes)
 	{
 		InOutTransform = FTransform(
@@ -370,12 +378,10 @@ inline void FRL5MeshMapping::Compose(const FRL5JointMapping& Joint, const float*
 	}
 }
 
-inline void FRL5MeshMapping::Decompose(const FRL5JointMapping& Joint, const FTransform& Transform, const float* Neutral, float* Delta, uint32 LaneStride)
+inline void FRL5MeshMapping::Decompose(rl5::Slot Base, uint16 Read, const FTransform& Transform, const float* Neutral, float* Delta, uint32 LaneStride)
 {
-	const rl5::Slot* S = Joint.Slots;
-	const auto N = [Neutral, S](int32 Attribute) { return Neutral[S[Attribute]]; };
-	const auto D = [Delta, S, LaneStride](int32 Attribute) -> float& { return Delta[Address(S[Attribute], LaneStride)]; };
-	const uint16 Read = Joint.Read;
+	const auto N = [Neutral, Base](int32 Attribute) { return Neutral[Base + Attribute]; };
+	const auto D = [Delta, Base, LaneStride](int32 Attribute) -> float& { return Delta[Address(Base + Attribute, LaneStride)]; };
 	const FVector Translation = Transform.GetTranslation();
 	const FVector Scale = Transform.GetScale3D();
 	for (int32 Axis = 0; Axis < 3; ++Axis)

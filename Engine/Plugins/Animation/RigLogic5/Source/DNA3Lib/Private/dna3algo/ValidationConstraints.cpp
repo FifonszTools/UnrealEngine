@@ -5,8 +5,10 @@
 
 #include "dna3algo/Common.h"
 #include "dna3algo/DeltaRows.h"
+#include "dna3algo/ValidationEvaluationGraph.h"
 
 #include <dna3/Fragment.h>
+#include <dna3/LODSets.h>
 #include <dna3/Types.h>
 #include <dna3/views/DeltaBlockProxy.h>
 #include <dna3/views/DeltaBlocks.h>
@@ -145,28 +147,6 @@ struct ClaimedAttributes {
 
 using ConstraintClaims = pma::UnorderedMap<PersistentId, ClaimedAttributes>;
 
-// A constraint writing a joint and the tag bits it lists for it, a writer
-// refused as a duplicate included: the consumer orders every entry by what
-// it reads and writes, so the cycle walk sees every entry's edges, not the
-// slot holders' alone.
-struct JointWriter {
-    PersistentId constraint;
-    std::uint32_t slots;
-};
-
-using JointWriters = pma::UnorderedMap<PersistentId, pma::Vector<JointWriter>>;
-
-void recordWriter(JointWriters& writers, PersistentId joint, PersistentId constraint, dna3::JointAttribute attribute) {
-    auto& list = writers[joint];
-    for (auto& known : list) {
-        if (known.constraint == constraint) {
-            known.slots |= attributeBit(attribute);
-            return;
-        }
-    }
-    list.push_back(JointWriter{constraint, attributeBit(attribute)});
-}
-
 const ConstraintWriter* lowestWriter(const ClaimedAttributes& claimed, std::uint32_t mask) {
     const auto overlap = claimed.slots & mask;
     if (overlap == 0u) {
@@ -229,21 +209,15 @@ void reportAttributesInvalid(Reporter& reporter,
     reporter.report(issue);
 }
 
-// One slot claimed for `writer`; a slot another writer holds reports, the
-// refused writer recorded as the joint's all the same into `writers`, null
-// where no selected type reads them.
+// One slot claimed for `writer`; a slot another writer holds reports.
 void claimConstraintSlot(Reporter& reporter,
                          ConstraintClaims& claims,
-                         JointWriters* writers,
                          PersistentId joint,
                          dna3::JointAttribute attribute,
                          const ConstraintWriter& writer,
                          LengthType position) {
     if (isNull(joint)) {
         return;
-    }
-    if (writers != nullptr) {
-        recordWriter(*writers, joint, writer.constraint, attribute);
     }
     auto& claimed = claims[joint];
     const ConstraintWriter* holder = claimedWriter(claimed, attribute);
@@ -271,8 +245,7 @@ void claimConstraintAttributes(Reporter& reporter,
                                std::uint32_t chunk,
                                const TView& view,
                                bool checked,
-                               ConstraintClaims& claims,
-                               JointWriters* writers) {
+                               ConstraintClaims& claims) {
     const auto ids = view.ids();
     const auto constrained = view.constrainedJointIds();
     const auto attributes = view.attributes();
@@ -316,7 +289,7 @@ void claimConstraintAttributes(Reporter& reporter,
                 ++numQuaternions;
                 continue;
             }
-            claimConstraintSlot(reporter, claims, writers, joint, attribute, writer, k);
+            claimConstraintSlot(reporter, claims, joint, attribute, writer, k);
         }
         if (numQuaternions == 0u) {
             continue;
@@ -328,31 +301,8 @@ void claimConstraintAttributes(Reporter& reporter,
             continue;
         }
         for (std::size_t q = 0; q < numQuaternions && reporter.keepWalking(); ++q) {
-            claimConstraintSlot(reporter, claims, writers, joint, list[quaternionAt[q]], writer, quaternionAt[q]);
+            claimConstraintSlot(reporter, claims, joint, list[quaternionAt[q]], writer, quaternionAt[q]);
         }
-    }
-}
-
-// One dependency edge from `constraint` to `writer`, once per pair.
-void addConstraintEdge(AdjacencyMap& edges, PersistentId constraint, PersistentId writer) {
-    auto& list = edges[constraint];
-    for (const auto& known : list) {
-        if (known == writer) {
-            return;
-        }
-    }
-    list.push_back(writer);
-}
-
-// The dependency edges from `constraint` to every constraint writing
-// `joint`; a joint no constraint writes is no edge.
-void addConstraintEdges(AdjacencyMap& edges, const JointWriters& writers, PersistentId constraint, PersistentId joint) {
-    const auto found = writers.find(joint);
-    if (found == writers.end()) {
-        return;
-    }
-    for (const auto& writer : found->second) {
-        addConstraintEdge(edges, constraint, writer.constraint);
     }
 }
 
@@ -402,15 +352,17 @@ PersistentId commonAncestor(const PidToPid& parentOf, PersistentId a, std::size_
 }
 
 // `joint`'s chain up to `stop`, exclusive - the whole chain, root
-// included, for a null `stop` - handed to `onJoint` until it returns false,
-// the walk's verdict; `joint`'s chain reaches a root and `stop` is on it or
-// null.
+// included, for a null `stop` - handed to `onJoint(joint, opens)` until it
+// returns false, the walk's verdict, `opens` true for `joint` itself;
+// `joint`'s chain reaches a root and `stop` is on it or null.
 template<class TOnJoint>
 bool forEachChainJoint(const PidToPid& parentOf, PersistentId joint, PersistentId stop, TOnJoint&& onJoint) {
+    bool opens = true;
     while (joint != stop) {
-        if (!onJoint(joint)) {
+        if (!onJoint(joint, opens)) {
             return false;
         }
+        opens = false;
         const auto parent = jointParentOf(parentOf, joint);
         if (parent == joint) {
             return true;
@@ -428,8 +380,9 @@ struct ParentFrame {
 };
 
 // The joints a read of `joint` composes through into `frame`, handed to
-// `onJoint` until it returns false, the walk's verdict, the read joint's
-// side first; nothing when the read joint's chain reaches no root. A read of
+// `onJoint(joint, opens)` until it returns false, the walk's verdict, the
+// read joint's side first, `opens` true for the first joint of each side;
+// nothing when the read joint's chain reaches no root. A read of
 // the frame's own joint takes the frame's depth: the parent read climbs
 // nothing it does not emit.
 template<class TOnJoint>
@@ -446,28 +399,6 @@ bool forEachPathJoint(const PidToPid& parentOf, PersistentId joint, const Parent
     return isNull(frame.joint) || forEachChainJoint(parentOf, frame.joint, ancestor, onJoint);
 }
 
-// One chunk's walk of its constraint paths: every joint a path composes
-// through is a step, an edge of the cycle walk's where `writers` is not
-// null, counted where `counted`, which stops the walk past
-// kMaxNumConstraintPathSteps.
-struct PathWalk {
-    const JointWriters* writers;
-    AdjacencyMap* edges;
-    bool counted;
-    std::uint64_t numSteps;
-};
-
-bool walkStep(PathWalk& walk, PersistentId constraint, PersistentId read) {
-    if (walk.writers != nullptr && !isNull(constraint)) {
-        addConstraintEdges(*walk.edges, *walk.writers, constraint, read);
-    }
-    if (!walk.counted) {
-        return true;
-    }
-    ++walk.numSteps;
-    return walk.numSteps <= kMaxNumConstraintPathSteps;
-}
-
 // False for a joint no table defines, one with a null parent cell and one
 // whose parent's chain reaches no root: its reads are no edge.
 bool parentFrameOf(const PidToPid& parentOf, PersistentId joint, ParentFrame& frame) {
@@ -480,37 +411,89 @@ bool parentFrameOf(const PidToPid& parentOf, PersistentId joint, ParentFrame& fr
     return frame.depth != kNoDepth;
 }
 
-// Every keyed entry of one table seeds the cycle walk where `walk` takes
-// edges, and every entry's targets' paths are walked; false once the walk
-// stops.
-template<class TView>
-bool walkTargetPaths(pma::Vector<PersistentId>& seeds, PathWalk& walk, const PidToPid& parentOf, const TView& view) {
-    const auto ids = view.ids();
-    const auto constrained = view.constrainedJointIds();
-    const auto targets = view.targetJointIds();
-    const auto length = ids.length();
-    for (LengthType s = 0; s < length; ++s) {
-        if (isNull(ids[s]) && !walk.counted) {
-            continue;
+EvaluationNode::Role roleOf(const dna3::TransformConstraints<dna3::ReadOnly>&) {
+    return EvaluationNode::Role::TransformConstraint;
+}
+
+EvaluationNode::Role roleOf(const dna3::DirectionConstraints<dna3::ReadOnly>&) {
+    return EvaluationNode::Role::DirectionConstraint;
+}
+
+// One chunk's constraint tables over the joint hierarchy their paths
+// climb. A step is one joint of a path, handed to `onRead(role, s, joint,
+// opens)` until it returns false, each walk's verdict, `opens` true where
+// the joint starts a chain of the path; an entry whose constrained joint
+// has no frame takes none.
+struct ConstraintPaths {
+    const PidToPid& parentOf;
+    dna3::TransformConstraints<dna3::ReadOnly> entries;
+    dna3::DirectionConstraints<dna3::ReadOnly> aims;
+
+    // Every step, the transform table's targets, the aim table's, then
+    // the aim entries' up objects.
+    template<class TOnRead>
+    void walk(TOnRead&& onRead) const {
+        if (walkTargets(entries, onRead) && walkTargets(aims, onRead)) {
+            N2IO_UNUSED(walkUpObjects(onRead));
         }
-        if (!isNull(ids[s]) && walk.writers != nullptr) {
-            seeds.push_back(ids[s]);
+    }
+
+    template<class TView, class TOnRead>
+    bool walkTargets(const TView& view, TOnRead&& onRead) const {
+        const auto ids = view.ids();
+        const auto constrained = view.constrainedJointIds();
+        const auto targets = view.targetJointIds();
+        for (LengthType s = 0; s < ids.length(); ++s) {
+            ParentFrame frame;
+            const auto onJoint = [&](PersistentId read, bool opens) { return onRead(roleOf(view), s, read, opens); };
+            const auto row = impl::rowOf(targets, s);
+            if (!parentFrameOf(parentOf, idAt(constrained, s), frame)) {
+                continue;
+            }
+            for (LengthType k = 0; k < row.length(); ++k) {
+                if (!forEachPathJoint(parentOf, row[k], frame, onJoint)) {
+                    return false;
+                }
+            }
         }
-        ParentFrame frame;
-        if (!parentFrameOf(parentOf, idAt(constrained, s), frame)) {
-            continue;
-        }
-        const auto onJoint = [&](PersistentId read) { return walkStep(walk, ids[s], read); };
-        const auto row = impl::rowOf(targets, s);
-        const auto numRows = row.length();
-        for (LengthType k = 0; k < numRows; ++k) {
-            if (!forEachPathJoint(parentOf, row[k], frame, onJoint)) {
+        return true;
+    }
+
+    // The up object's path of each aim entry under the modes that read it;
+    // a mode outside the enum reads nothing.
+    template<class TOnRead>
+    bool walkUpObjects(TOnRead&& onRead) const {
+        const auto ids = aims.ids();
+        const auto constrained = aims.constrainedJointIds();
+        const auto modes = aims.worldUpModes();
+        const auto ups = aims.upObjectJointIds();
+        for (LengthType s = 0; s < ids.length(); ++s) {
+            ParentFrame frame;
+            const auto mode = cellAt(modes, s);
+            if (!worldUpModeKnown(mode) || !readsUpObject(mode) || !parentFrameOf(parentOf, idAt(constrained, s), frame)) {
+                continue;
+            }
+            const auto onJoint = [&](PersistentId read, bool opens) {
+                return onRead(EvaluationNode::Role::DirectionConstraint, s, read, opens);
+            };
+            if (!forEachPathJoint(parentOf, idAt(ups, s), frame, onJoint)) {
                 return false;
             }
         }
+        return true;
     }
-    return true;
-}
+};
+
+// The steps a chunk's path walk has taken; past kMaxNumConstraintPathSteps
+// a counted walk ends.
+struct PathSteps {
+    std::uint64_t numSteps;
+
+    bool take() {
+        ++numSteps;
+        return numSteps <= kMaxNumConstraintPathSteps;
+    }
+};
 
 void checkTransformConstraintConfigs(const Context& ctx,
                                      Reporter& reporter,
@@ -635,39 +618,6 @@ void checkDirectionConstraints(const Context& ctx,
     });
 }
 
-// Every keyed aim entry's edges to the translation writers of its own
-// joint where `walk` takes edges, and every aim entry's up object's path
-// under the modes that read it; a mode outside the enum reads nothing.
-void walkAimReads(PathWalk& walk, const PidToPid& parentOf, const dna3::DirectionConstraints<dna3::ReadOnly>& aims) {
-    const auto ids = aims.ids();
-    const auto constrained = aims.constrainedJointIds();
-    const auto length = ids.length();
-    for (LengthType s = 0; s < length; ++s) {
-        if (isNull(ids[s]) && !walk.counted) {
-            continue;
-        }
-        const auto joint = idAt(constrained, s);
-        const bool edged = walk.writers != nullptr && !isNull(ids[s]);
-        const auto written = edged ? walk.writers->find(joint) : JointWriters::const_iterator{};
-        if (edged && written != walk.writers->end()) {
-            for (const auto& writer : written->second) {
-                if (writer.constraint != ids[s] && (writer.slots & impl::familySlots(impl::kTranslationFamily)) != 0u) {
-                    addConstraintEdge(*walk.edges, ids[s], writer.constraint);
-                }
-            }
-        }
-        const auto mode = cellAt(aims.worldUpModes(), s);
-        ParentFrame frame;
-        if (!worldUpModeKnown(mode) || !readsUpObject(mode) || !parentFrameOf(parentOf, joint, frame)) {
-            continue;
-        }
-        const auto onJoint = [&](PersistentId read) { return walkStep(walk, ids[s], read); };
-        if (!forEachPathJoint(parentOf, idAt(aims.upObjectJointIds(), s), frame, onJoint)) {
-            return;
-        }
-    }
-}
-
 void reportConstraintOutputDuplicate(Reporter& reporter,
                                      const char* unit,
                                      const char* field,
@@ -779,20 +729,16 @@ void checkClaimsAgainstOtherWriters(Reporter& reporter, const Frame& frame, cons
 
 // Pass one checks every admitted entry's attributes list and claims every
 // entry's slots in walk order; pass two checks each admitted table's
-// configuration cells and walks each chunk's paths once, its steps the
-// read edges against the claims and, Shapes selected, against the
-// ceiling; pass three the twist, swing, scatter and delta block writers
-// against them; the edges, collected once some entry claims a slot (no
-// writer, no edge), close with the cycle walk. The claims and the edges
-// span the set whatever the scope: the codes they feed are Whole-extent.
+// configuration cells and, Shapes selected, counts each chunk's path steps
+// against the ceiling; pass three the twist, swing, scatter and delta
+// block writers against the claims. The claims span the set whatever the
+// scope: the codes they feed are Whole-extent.
 void checkConstraints(const Context& ctx, Reporter& reporter) {
     const bool values = ctx.config.selects(IssueType::Values);
     const bool shapes = ctx.config.selects(IssueType::Shapes);
     const bool references = ctx.config.selects(IssueType::References);
-    const bool graphs = ctx.config.selects(IssueType::Graphs);
     const bool writersChecked = ctx.config.selects(IssueType::Writers);
     auto claims = impl::makeHashed<ConstraintClaims>(ctx.alloc);
-    auto writers = impl::makeHashed<JointWriters>(ctx.alloc);
     for (std::size_t fx = 0; fx < ctx.frames.size() && reporter.keepWalking(); ++fx) {
         const Frame& frame = ctx.frames[fx];
         const dna3::Fragment& f = *frame.fragment;
@@ -806,19 +752,15 @@ void checkConstraints(const Context& ctx, Reporter& reporter) {
                                       chunk,
                                       f.transformConstraints(chunk),
                                       values && unitAdmitted(ctx, frame, kTransformConstraints.type, chunk),
-                                      claims,
-                                      graphs ? &writers : nullptr);
+                                      claims);
             claimConstraintAttributes(reporter,
                                       kDirectionConstraints,
                                       chunk,
                                       f.directionConstraints(chunk),
                                       values && unitAdmitted(ctx, frame, kDirectionConstraints.type, chunk),
-                                      claims,
-                                      graphs ? &writers : nullptr);
+                                      claims);
         }
     }
-    auto seeds = impl::makeVec<PersistentId>(ctx.alloc);
-    auto edges = impl::makeHashed<AdjacencyMap>(ctx.alloc);
     for (std::size_t fx = 0; fx < ctx.frames.size() && reporter.keepWalking(); ++fx) {
         const Frame& frame = ctx.frames[fx];
         const dna3::Fragment& f = *frame.fragment;
@@ -836,17 +778,15 @@ void checkConstraints(const Context& ctx, Reporter& reporter) {
                 checkDirectionConstraints(ctx, reporter, chunk, aims, values, references);
             }
             const bool held = entries.ids().length() != 0u || aims.ids().length() != 0u;
-            const bool edged = graphs && !claims.empty();
-            PathWalk walk{edged ? &writers : nullptr, &edges, shapes && held && activeAnywhere(frame, chunk), 0u};
-            if (held && (edged || walk.counted)) {
-                const PidToPid& parentOf = ctx.jointParents();
-                if (walkTargetPaths(seeds, walk, parentOf, entries) && walkTargetPaths(seeds, walk, parentOf, aims)) {
-                    walkAimReads(walk, parentOf, aims);
-                }
+            if (!shapes || !held || !activeAnywhere(frame, chunk)) {
+                continue;
             }
-            if (walk.numSteps > kMaxNumConstraintPathSteps) {
+            PathSteps steps{0u};
+            ConstraintPaths{ctx.jointParents(), entries, aims}.walk(
+                [&steps](EvaluationNode::Role, LengthType, PersistentId, bool) { return steps.take(); });
+            if (steps.numSteps > kMaxNumConstraintPathSteps) {
                 Issue issue = makeIssue(IssueCode::NumConstraintPathSteps, chunk, "targetJointIds");
-                issue.subIndex = walk.numSteps;
+                issue.subIndex = steps.numSteps;
                 issue.measure = static_cast<float>(kMaxNumConstraintPathSteps);
                 reporter.report(issue);
             }
@@ -862,8 +802,207 @@ void checkConstraints(const Context& ctx, Reporter& reporter) {
             checkClaimsAgainstOtherWriters(reporter, ctx.frames[fx], claims);
         }
     }
-    if (graphs) {
-        detectCycles(reporter, seeds, edges, IssueCode::ConstraintDependencyCycle, "constrainedJointIds", ctx.alloc);
+}
+
+namespace {
+
+// Each keyed entry's listed components written.
+template<class TView>
+void addConstraintWrites(EvaluationGraph& graph, const EntryChunk& placed, const TView& view) {
+    const EvaluationNode::Role role = roleOf(view);
+    const auto ids = view.ids();
+    const auto constrained = view.constrainedJointIds();
+    const auto attributes = view.attributes();
+    for (LengthType s = 0; s < ids.length(); ++s) {
+        if (isNull(ids[s])) {
+            continue;
+        }
+        const auto list = impl::rowOf(attributes, s);
+        std::uint32_t families = 0u;
+        for (LengthType k = 0; k < list.length(); ++k) {
+            const EvaluationNode component = componentNode(idAt(constrained, s), list[k]);
+            const bool listable = role == EvaluationNode::Role::TransformConstraint || rotationRow(list[k]);
+            if (storableAttribute(list[k]) && listable && (families & (1u << component.detail)) == 0u) {
+                families |= 1u << component.detail;
+                graph.writes(placed.entryOf(ids[s], role), placed.set, component);
+            }
+        }
+    }
+}
+
+// Each keyed entry's weight controls read.
+template<class TView>
+void addConstraintWeightReads(EvaluationGraph& graph, const EntryChunk& placed, const TView& view) {
+    const auto ids = view.ids();
+    const auto weights = view.targetWeightControlIds();
+    for (LengthType s = 0; s < ids.length(); ++s) {
+        if (isNull(ids[s])) {
+            continue;
+        }
+        const auto controls = impl::rowOf(weights, s);
+        for (LengthType k = 0; k < controls.length(); ++k) {
+            graph.reads(placed.entryOf(ids[s], roleOf(view)), placed.set, controlNode(controls[k]));
+        }
+    }
+}
+
+// Each keyed aim entry reads its own joint's translation, the origin its
+// direction leaves from.
+void addAimOriginReads(EvaluationGraph& graph, const EntryChunk& placed, const dna3::DirectionConstraints<dna3::ReadOnly>& aims) {
+    const auto ids = aims.ids();
+    const auto constrained = aims.constrainedJointIds();
+    for (LengthType s = 0; s < ids.length(); ++s) {
+        if (!isNull(ids[s])) {
+            graph.reads(placed.entryOf(ids[s], EvaluationNode::Role::DirectionConstraint),
+                        placed.set,
+                        componentNode(idAt(constrained, s), dna3::JointAttribute::TranslationX));
+        }
+    }
+}
+
+// The entry that last read each ChainTransforms relay.
+using PathReaders = impl::Map<EvaluationNode, EvaluationNode, EvaluationNodeHash>;
+
+// The graph's side of one chunk's path walk. A joint is read as every
+// component of it - the path composes the joint's whole transform. The
+// joints of one chain of a path, gathered in `chain` in walk order, are
+// read through the fewest ChainTransforms relays covering them, the longest
+// first, each read once by each walk of an entry's paths however many of
+// its targets need it (an entry's steps of one walk are taken together). No
+// step past the ceiling is read, whichever kinds are selected: a cycle
+// closing behind the stop is not reported.
+struct ChunkPathReads {
+    EvaluationGraph& graph;
+    PathReaders& lastReader;
+    pma::Vector<PersistentId>& chain;
+    EntryChunk placed;
+    ConstraintPaths paths;
+    PathSteps steps;
+    EvaluationNode reader;
+
+    template<class TView>
+    bool addTargets(const TView& view) {
+        const auto ids = view.ids();
+        const bool walked = paths.walkTargets(view, [&](EvaluationNode::Role role, LengthType s, PersistentId joint, bool opens) {
+            if (opens) {
+                openChain(placed.entryOf(ids[s], role));
+            }
+            return read(joint);
+        });
+        readChain();
+        return walked;
+    }
+
+    bool addUpObjects() {
+        const auto ids = paths.aims.ids();
+        const bool walked = paths.walkUpObjects([&](EvaluationNode::Role role, LengthType s, PersistentId joint, bool opens) {
+            if (opens) {
+                openChain(placed.entryOf(ids[s], role));
+            }
+            return read(joint);
+        });
+        readChain();
+        return walked;
+    }
+
+    // The chain read so far read by its entry, and `entry`'s next.
+    void openChain(const EvaluationNode& entry) {
+        readChain();
+        reader = entry;
+    }
+
+    // A step to `joint`; false past the ceiling.
+    bool read(PersistentId joint) {
+        if (!steps.take()) {
+            return false;
+        }
+        if (!isNull(reader.id)) {
+            chain.push_back(joint);
+        }
+        return true;
+    }
+
+    // `reader` -> the relays covering `chain`, which empties.
+    void readChain() {
+        const std::size_t length = chain.size();
+        for (std::size_t at = 0u; at < length;) {
+            std::uint32_t exponent = 0u;
+            while ((std::size_t{2} << exponent) <= length - at) {
+                ++exponent;
+            }
+            const EvaluationNode relay = chainRelay(at, exponent);
+            const auto last = lastReader.find(relay);
+            if (last == lastReader.end() || !(last->second == reader)) {
+                lastReader[relay] = reader;
+                graph.reads(reader, placed.set, relay);
+            }
+            at += std::size_t{1} << exponent;
+        }
+        chain.clear();
+    }
+
+    // The relay of the 2^`exponent` joints of `chain` from `at` up, entered
+    // with the relays it reads where absent: the lower half's first. The
+    // recursion's depth is the exponent, below 64.
+    EvaluationNode chainRelay(std::size_t at, std::uint32_t exponent) {
+        const EvaluationNode relay{chain[at], 0u, exponent, EvaluationNode::Role::ChainTransforms};
+        if (graph.edges.count(relay) != 0u) {
+            return relay;
+        }
+        if (exponent == 0u) {
+            graph.reads(relay, placed.set, componentNode(chain[at], dna3::JointAttribute::TranslationX));
+            graph.reads(relay, placed.set, componentNode(chain[at], dna3::JointAttribute::EulerX));
+            graph.reads(relay, placed.set, componentNode(chain[at], dna3::JointAttribute::ScaleX));
+            return relay;
+        }
+        const std::size_t half = std::size_t{1} << (exponent - 1u);
+        const EvaluationNode lower = chainRelay(at, exponent - 1u);
+        const EvaluationNode upper = chainRelay(at + half, exponent - 1u);
+        graph.reads(relay, placed.set, lower);
+        graph.reads(relay, placed.set, upper);
+        return relay;
+    }
+};
+
+// The writes and reads of one chunk's constraints, table by table.
+void addConstraintChunkEdges(ChunkPathReads& reads) {
+    EvaluationGraph& graph = reads.graph;
+    const auto& entries = reads.paths.entries;
+    const auto& aims = reads.paths.aims;
+    addConstraintWrites(graph, reads.placed, entries);
+    const bool walked = reads.addTargets(entries);
+    addConstraintWeightReads(graph, reads.placed, entries);
+    addConstraintWrites(graph, reads.placed, aims);
+    const bool aimsWalked = walked && reads.addTargets(aims);
+    addConstraintWeightReads(graph, reads.placed, aims);
+    addAimOriginReads(graph, reads.placed, aims);
+    if (aimsWalked) {
+        N2IO_UNUSED(reads.addUpObjects());
+    }
+}
+
+}  // namespace
+
+void addConstraintEdges(const Context& ctx, EvaluationGraph& graph) {
+    auto lastReader = impl::makeHashed<PathReaders>(ctx.alloc);
+    auto chain = impl::makeVec<PersistentId>(ctx.alloc);
+    for (std::size_t fx = 0; fx < ctx.frames.size(); ++fx) {
+        const Frame& frame = ctx.frames[fx];
+        for (const auto chunk : frame.chunkIds) {
+            if (!activeAnywhere(frame, chunk)) {
+                continue;
+            }
+            ChunkPathReads reads{graph,
+                                 lastReader,
+                                 chain,
+                                 EntryChunk{static_cast<std::uint32_t>(fx), chunk, entryActivity(frame, chunk)},
+                                 ConstraintPaths{ctx.jointParents(),
+                                                 frame.fragment->transformConstraints(chunk),
+                                                 frame.fragment->directionConstraints(chunk)},
+                                 PathSteps{0u},
+                                 EvaluationNode{}};
+            addConstraintChunkEdges(reads);
+        }
     }
 }
 

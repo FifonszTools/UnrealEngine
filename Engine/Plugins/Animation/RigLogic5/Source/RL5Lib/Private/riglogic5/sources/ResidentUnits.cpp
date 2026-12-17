@@ -88,17 +88,24 @@ dna3::LODSets lodSetsOf(const Fragment& fragment) {
     return (context.sets == dna3::impl::FragmentContext::Sets::Held) ? context.statement : dna3::LODSets{};
 }
 
-LODRange spanOf(const dna3::LODSet& set) {
-    return holdsALOD(set) ? LODRange{set.span.first, set.span.last + 1u} : kNoLOD;
+dna3::LODRange spanOf(const dna3::LODSet& set) {
+    return holdsALOD(set) ? set.span : dna3::kNoLOD;
+}
+
+dna3::LODRange lodsThrough(dna3::LODRange span) {
+    return (span.first <= span.last) ? dna3::LODRange{0u, span.last} : dna3::kNoLOD;
+}
+
+dna3::LODRange lodsBelow(std::uint32_t numLODs) {
+    return (numLODs == 0u) ? dna3::kNoLOD : dna3::LODRange{0u, numLODs - 1u};
 }
 
 std::uint32_t numLODsOf(const dna3::LODSet& set) {
-    const LODRange span = spanOf(set);
-    std::uint32_t numLODs = span.end - span.first;
+    n2io::LengthType held = spanOf(set).length();
     for (const dna3::LODRange& gap : set.gaps) {
-        numLODs -= gap.last + 1u - gap.first;
+        held -= gap.length();
     }
-    return numLODs;
+    return static_cast<std::uint32_t>(held);
 }
 
 bool holdsEvery(const dna3::LODSet& outer, const dna3::LODSet& inner) {
@@ -335,11 +342,8 @@ std::uint32_t ResidentUnits::numLODs() const {
     return declared;
 }
 
-dna3::LODSet ResidentUnits::setOfUnit(n2io::UnitId unitId) const {
-    if (unitId != kSingletonUnitId) {
-        return setOf(unitId);
-    }
-    return (declared == 0u) ? dna3::LODSet{dna3::kNoLOD, {}} : dna3::LODSet{dna3::LODRange{0u, declared - 1u}, {}};
+dna3::LODSet ResidentUnits::declaredSet() const {
+    return dna3::LODSet{lodsBelow(declared), {}};
 }
 
 bool ResidentUnits::setsRefused() const {

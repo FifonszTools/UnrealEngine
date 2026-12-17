@@ -6,6 +6,7 @@
 #include "DNA3Asset.h"
 #include "DNA3AssetFactory.h"
 #include "DNA3AssetImportData.h"
+#include "DNA3AssetTestSeam.h"
 #include "DNA3EditorTestSupport.h"
 #include "DNA3Image.h"
 #include "DNA3ImportOptions.h"
@@ -135,15 +136,18 @@ namespace UE::DNA3Editor::ReferringFragmentTests
 			Lines[0].Text.Contains(Holds, ESearchCase::CaseSensitive) && Lines[0].Text.Contains(TEXT(" bytes; no warnings; "), ESearchCase::CaseSensitive);
 	}
 
-	// The asset holding the referring fragment alone: no import makes it, Import takes it.
+	// The asset holding the referring fragment alone, which no import makes and UDNA3Asset::Import refuses: handed out as
+	// a package saved before that gate would hand it out.
 	static TStrongObjectPtr<UDNA3Asset> HoldTheReferringFragmentAlone(FAutomationTestBase& Test, FReferringRig& OutRig)
 	{
 		TStrongObjectPtr<UDNA3Asset> Asset(NewObject<UDNA3Asset>(GetTransientPackage(), NAME_None, RF_Transient));
 		const TSharedPtr<FDNA3Image> Image = FDNA3ImageTestSeam::Load(AuthorBytes(Test, FReferringRig::Referring, OutRig)).Image;
-		if (!Test.TestTrue(TEXT("an asset takes the image of the referring fragment alone through Import, which validates the unit layout alone"), Image.IsValid() && Asset->Import(Image.ToSharedRef())))
+		if (!Test.TestTrue(TEXT("UDNA3Asset::Import refuses the image of the referring fragment alone"), Image.IsValid() && !Asset->Import(Image.ToSharedRef())))
 		{
 			Asset.Reset();
+			return Asset;
 		}
+		FDNA3AssetTestSeam::HandOut(*Asset, Image.ToSharedRef());
 		return Asset;
 	}
 
@@ -264,8 +268,8 @@ bool FDNA3ImportAFragmentAnotherRefersIntoStandsAlone::RunTest(const FString& Pa
 	}
 	TestTrue(TEXT("and logs its one line: one fragment, its five joints and two raw controls, no warning"), IsTheLineOfAnImport(Made.Lines, TEXT(": asset 1 of database 0, 1 fragment, 1 LOD, 5 joints, 2 raw controls, ")));
 	const TSharedPtr<const FDNA3Image> Held = Made.Asset->GetImage();
-	const FDNA3LockedImage LockedHeld = Held.IsValid() ? Held->TryLock() : FDNA3LockedImage();
-	TestTrue(TEXT("the asset holds that fragment and no other"), Held.IsValid() && LockedHeld.GetDNA().fragments().size() == 1 && static_cast<uint32>(LockedHeld.GetDNA().fragments()[0]->fragmentId()) == 0u && Made.Asset->AssetImportData != nullptr && Made.Asset->AssetImportData->FragmentIds == TArray<uint32>({0u}));
+	const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedHeld = Held.IsValid() ? Held->TryLock() : FDNA3ImageLock<UE::DNA3Module::FFixedResidency>();
+	TestTrue(TEXT("the asset holds that fragment and no other"), Held.IsValid() && LockedHeld->GetDNA().fragments().size() == 1 && static_cast<uint32>(LockedHeld->GetDNA().fragments()[0]->fragmentId()) == 0u && Made.Asset->AssetImportData != nullptr && Made.Asset->AssetImportData->FragmentIds == TArray<uint32>({0u}));
 	const TArray<uint8> Alone = AuthorBytes(*this, FReferringRig::ReferredTo, Rig);
 	TestTrue(TEXT("and stores, byte for byte, the image of that fragment authored alone"), Alone.Num() > 0 && SameBytes(ImageBytes(Made.Asset.Get()), Alone));
 	const FDNA3ImportSource AsAFile = ReadFileOf(*this, FReferringRig::ReferredTo);
@@ -287,8 +291,8 @@ bool FDNA3ImportAFragmentAnotherRefersIntoStandsAlone::RunTest(const FString& Pa
 // The fragment that refers into another, alone. Out of the file of both the import refuses it, the asset it
 // was to go into left as it stood: the image as stored fails the semantic validation, one DanglingReference
 // of fragment 1 whose reference is a joint of the ordinal its twist reads; a file of that fragment alone
-// fails the same as read, and its import is refused. Handed to an asset through Import, which validates the
-// unit layout alone, the image is taken and handed out, the asset's own gate passed. The library, whose
+// passes as read and its import is refused for the same finding as stored; UDNA3Asset::Import refuses the image. Handed out by an asset
+// as a package saved before that gate would hand it out. The library, whose
 // contract covers no image the semantic validation refuses, answers this one with the refusal it documents
 // for a port that names no object: no rig, UnknownObject of the twists' unit, the asset's rig from then on.
 // A node on a mesh of the fragment's joints carrying that asset holds no rig instance: every bone is the
@@ -300,8 +304,7 @@ bool FDNA3ImportAFragmentReferringIntoAnotherDoesNotStandAlone::RunTest(const FS
 {
 	using namespace UE::DNA3Editor::ReferringFragmentTests;
 
-	AddExpectedError(TEXT("the image as stored"), EAutomationExpectedErrorFlags::Contains, 2);
-	AddExpectedError(TEXT("the image as read"), EAutomationExpectedErrorFlags::Contains, 2);
+	AddExpectedError(TEXT("the image as stored"), EAutomationExpectedErrorFlags::Contains, 4);
 	// The rig's refusal, and the node's line at its evaluation.
 	AddExpectedError(TEXT("the rig was refused"), EAutomationExpectedErrorFlags::Contains, 2);
 
@@ -328,11 +331,12 @@ bool FDNA3ImportAFragmentReferringIntoAnotherDoesNotStandAlone::RunTest(const FS
 	}
 
 	const FDNA3ImportSource AsAFile = ReadFileOf(*this, FReferringRig::Referring);
-	TestTrue(TEXT("a file of the referring fragment alone is refused by the semantic validation"), !AsAFile.Image.IsValid() && AsAFile.Report.Refusal == EDNA3ImportRefusal::Semantic);
-	TestEqual(TEXT("for the same one finding, as read"), Listed(AsAFile.Report.IssueStats), FString(TEXT("Error DanglingReference x1")));
+	TestTrue(TEXT("a file of the referring fragment alone passes as read"), AsAFile.Image.IsValid() && AsAFile.Report.Refusal == EDNA3ImportRefusal::None);
 	const TStrongObjectPtr<UDNA3Asset> Empty(NewObject<UDNA3Asset>(GetTransientPackage(), NAME_None, RF_Transient));
 	const TArray<uint8> EmptyState = SerializedState(*Empty);
-	TestTrue(TEXT("its import is refused and leaves the asset it was aimed at as it was"), !UDNA3AssetFactory::ImportSource(AsAFile, *GetDefault<UDNA3ImportOptions>(), Empty.Get()) && SerializedState(*Empty) == EmptyState);
+	FDNA3ImportReport AsStored;
+	TestTrue(TEXT("its import is refused and leaves the asset it was aimed at as it was"), !UDNA3AssetFactory::ImportSource(AsAFile, *GetDefault<UDNA3ImportOptions>(), Empty.Get(), nullptr, &AsStored) && SerializedState(*Empty) == EmptyState);
+	TestTrue(TEXT("for the same one finding, as stored"), AsStored.Refusal == EDNA3ImportRefusal::Semantic && Listed(AsStored.IssueStats) == TEXT("Error DanglingReference x1"));
 
 	const TStrongObjectPtr<UDNA3Asset> Alone = HoldTheReferringFragmentAlone(*this, Rig);
 	URL5SharedRigs* SharedRigs = GEngine != nullptr ? GEngine->GetEngineSubsystem<URL5SharedRigs>() : nullptr;
@@ -341,12 +345,12 @@ bool FDNA3ImportAFragmentReferringIntoAnotherDoesNotStandAlone::RunTest(const FS
 		return false;
 	}
 	const TSharedPtr<const FDNA3Image> Image = Alone->GetImage();
-	if (!TestTrue(TEXT("the asset hands out the image, its own gate passed: nothing a load validates names the reference"), Image.IsValid()))
+	if (!TestTrue(TEXT("the asset hands out the image: nothing a load validates names the reference"), Image.IsValid()))
 	{
 		return false;
 	}
-	const FDNA3LockedImage LockedImage = Image->TryLock();
-	TestTrue(TEXT("the asset holds the referring fragment and no other"), LockedImage.GetDNA().fragments().size() == 1 && static_cast<uint32>(LockedImage.GetDNA().fragments()[0]->fragmentId()) == 1u);
+	const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedImage = Image->TryLock();
+	TestTrue(TEXT("the asset holds the referring fragment and no other"), LockedImage->GetDNA().fragments().size() == 1 && static_cast<uint32>(LockedImage->GetDNA().fragments()[0]->fragmentId()) == 1u);
 
 	const rl5::Result Refusal = FRL5RigLogic::Validate(LockedImage, FRL5Configuration());
 	TestTrue(TEXT("the library refuses the rig: a port of the twists' unit names an object no fragment of the image holds"), Refusal.status == rl5::Status::UnknownObject && Refusal.data == static_cast<std::size_t>(dna3::units::twistIdTable));
@@ -360,6 +364,32 @@ bool FDNA3ImportAFragmentReferringIntoAnotherDoesNotStandAlone::RunTest(const FS
 	TestPassesTheSourcePoseThrough(*this, TEXT("the referring fragment's mesh"), Fixture, ControlValuesOfOne);
 	TestTrue(TEXT("the twist joint stands at its reference rotation beside a driver bone a quarter turn from its neutral"),
 		IsTheTurn(RotationOf(Fixture, 0, FAuthoredRig::DriverJoint), QuarterTurn) && IsTheTurn(RotationOf(Fixture, 0, FAuthoredRig::TwistJoint), FQuat::Identity));
+	return true;
+}
+
+// An import refused ahead of its validation empties the report it is handed: no earlier import's refusal or finding
+// stays in it.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDNA3ImportARefusalAheadOfTheValidationEmptiesTheReport,
+	"RigLogic5.DNA3.Import.ARefusalAheadOfTheValidationEmptiesTheReportItIsHanded",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FDNA3ImportARefusalAheadOfTheValidationEmptiesTheReport::RunTest(const FString& Parameters)
+{
+	using namespace UE::DNA3Editor::ReferringFragmentTests;
+
+	AddExpectedError(TEXT("the image holds no asset 99"), EAutomationExpectedErrorFlags::Contains, 1);
+	const FDNA3ImportSource AsAFile = ReadFileOf(*this, FReferringRig::ReferredTo);
+	if (!TestTrue(TEXT("the file passes as read"), AsAFile.Image.IsValid()))
+	{
+		return false;
+	}
+	const TStrongObjectPtr<UDNA3Asset> Empty(NewObject<UDNA3Asset>(GetTransientPackage(), NAME_None, RF_Transient));
+	const TStrongObjectPtr<UDNA3ImportOptions> Options(NewObject<UDNA3ImportOptions>(GetTransientPackage(), NAME_None, RF_Transient));
+	Options->AssetId = 99;
+	FDNA3ImportReport Report;
+	Report.Refusal = EDNA3ImportRefusal::Semantic;
+	Report.NumErrors = 1;
+	TestFalse(TEXT("an asset id the image does not hold is refused"), UDNA3AssetFactory::ImportSource(AsAFile, *Options, Empty.Get(), nullptr, &Report));
+	TestTrue(TEXT("and the report it is handed holds no refusal and no error"), Report.Refusal == EDNA3ImportRefusal::None && Report.NumErrors == 0);
 	return true;
 }
 
@@ -382,8 +412,8 @@ bool FDNA3ImportAFragmentAndTheOneItRefersIntoStandInOneAsset::RunTest(const FSt
 	}
 	TestTrue(TEXT("and logs its one line: two fragments, their ten joints and four raw controls, no warning"), IsTheLineOfAnImport(Made.Lines, TEXT(": asset 1 of database 0, 2 fragments, 1 LOD, 10 joints, 4 raw controls, ")));
 	const TSharedPtr<const FDNA3Image> Held = Made.Asset->GetImage();
-	const FDNA3LockedImage LockedHeld = Held.IsValid() ? Held->TryLock() : FDNA3LockedImage();
-	TestTrue(TEXT("the asset holds both fragments"), Held.IsValid() && LockedHeld.GetDNA().fragments().size() == 2 && static_cast<uint32>(LockedHeld.GetDNA().fragments()[0]->fragmentId()) == 0u && static_cast<uint32>(LockedHeld.GetDNA().fragments()[1]->fragmentId()) == 1u && Made.Asset->AssetImportData != nullptr && Made.Asset->AssetImportData->FragmentIds.IsEmpty());
+	const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedHeld = Held.IsValid() ? Held->TryLock() : FDNA3ImageLock<UE::DNA3Module::FFixedResidency>();
+	TestTrue(TEXT("the asset holds both fragments"), Held.IsValid() && LockedHeld->GetDNA().fragments().size() == 2 && static_cast<uint32>(LockedHeld->GetDNA().fragments()[0]->fragmentId()) == 0u && static_cast<uint32>(LockedHeld->GetDNA().fragments()[1]->fragmentId()) == 1u && Made.Asset->AssetImportData != nullptr && Made.Asset->AssetImportData->FragmentIds.IsEmpty());
 	const TArray<uint8> Whole = AuthorBytes(*this, FReferringRig::Both, Rig);
 	TestTrue(TEXT("and stores the file as read, byte for byte"), Whole.Num() > 0 && SameBytes(ImageBytes(Made.Asset.Get()), Whole));
 	const FDNA3ImportSource AsAFile = ReadFileOf(*this, FReferringRig::Both);
@@ -405,7 +435,7 @@ bool FDNA3ImportAFragmentAndTheOneItRefersIntoStandInOneAsset::RunTest(const FSt
 // Two meshes, each of one fragment's joints, side by side. The mesh of the referred-to fragment carries the
 // asset that fragment was imported into alone: its node writes, bone for bone and curve for curve, what the
 // node of a mesh of both fragments under the asset of both writes for that fragment. The mesh of the
-// referring fragment has no asset an import made; carrying the asset Import made of that fragment alone,
+// referring fragment has no asset an import made; carrying an asset handed that fragment alone as a package,
 // its node holds no rig instance and its bones are the source pose's. Carrying the asset of both instead,
 // its node evaluates the rig of both as the library's own does, and its twist joint is not turned though
 // its own driver bone is a quarter turn from its neutral: the joint its twist reads is the other

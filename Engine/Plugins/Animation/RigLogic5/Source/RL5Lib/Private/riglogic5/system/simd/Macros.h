@@ -11,20 +11,22 @@
 // are parsed inside: MSVC inlines an inline body into a float_control region only when it parsed the body inside that
 // region (parsed outside, every vector load and every tdm conversion becomes a call and the kernel fuses nothing),
 // Clang applies the pragmas where a template is parsed, gcc where a function is defined. Inside the model region the
-// TU includes <algorithm>, <cmath>, <limits>, <vector> and <pma/PolyAllocator.h> and then opens TRiMD's TRIMD_TARGET_<SET>_BEGIN
-// under TRIMD_TARGET_REGION_DECLARED (trimd/Platform.h refuses the region of a set the build leaves out, or of another platform,
-// and the TU defines its fallback entry outside any), closing it with TRIMD_TARGET_<SET>_END right before the model region's END:
-// gcc and clang give a function the target of the region its template was parsed in, so the bodies of these five headers that a
-// kernel calls out of line (vector growth and the allocator's construct, which clang leaves out of line in a Release build; the
-// float <cmath> functions and std::numeric_limits<float> in a build that does not inline), one linker-chosen copy with the plain
-// TUs', stay baseline code, while trimd, tdm and the kernels parsed inside the instruction-set region are elevated (a trimd
-// intrinsic parsed outside it does not compile into a region function; a standard function defined outside and declared again
-// inside, <algorithm>'s forward declarations of <vector>'s algorithms, is an ignored-attribute error on clang, so those two go
-// first together). The model-tagged symbols are each arm's own; an untagged inline function a Fast TU shares with another TU
-// compiles under the region's model here and must compile to the other TUs' arithmetic, which the symbol rule of TRiMD's
-// tools/check_fp_model.py holds, as it holds every untagged function a region TU shares with the rest to baseline code.
-// trimd/FPModel.h carries the pairs and every trimd header but trimd/Macros.h reaches it, so its include guard would close with
-// the machinery off were it parsed first: this header precedes every other trimd include (Detect.h takes it first).
+// TU includes <algorithm>, <cmath>, <iterator>, <limits>, <vector> and <pma/PolyAllocator.h> and then opens TRiMD's
+// TRIMD_TARGET_<SET>_BEGIN under TRIMD_TARGET_REGION_DECLARED (trimd/Platform.h refuses the region of a set the build leaves out,
+// or of another platform, and the TU defines its fallback entry outside any), closing it with TRIMD_TARGET_<SET>_END right before
+// the model region's END: gcc and clang give a function the target of the region its template was parsed in, so the bodies of
+// these headers that a kernel calls out of line (vector growth and the allocator's construct, which clang leaves out of line
+// in a Release build; the float <cmath> functions and std::numeric_limits<float> in a build that does not inline), one
+// linker-chosen copy with the plain TUs', stay baseline code, while trimd, tdm and the kernels parsed inside the instruction-set
+// region are elevated (a trimd intrinsic parsed outside it does not compile into a region function; a standard function defined
+// outside and declared again inside, <algorithm>'s forward declarations of <vector>'s algorithms, is an ignored-attribute error
+// on clang, so those two go first together, and so does <iterator>: over libstdc++ 9 its stream iterators bring
+// std::basic_streambuf, whose friends declare again the operator>> and getline <string> defines, reached through
+// pma/PolyAllocator.h, an error on clang 9). The model-tagged symbols are each arm's own; an untagged inline function a Fast TU
+// shares with another TU compiles under the region's model here and must compile to the other TUs' arithmetic, which the symbol
+// rule of TRiMD's tools/check_fp_model.py holds, as it holds every untagged function a region TU shares with the rest to baseline
+// code. trimd/FPModel.h carries the pairs and every trimd header but trimd/Macros.h reaches it, so its include guard would close
+// with the machinery off were it parsed first: this header precedes every other trimd include (Detect.h takes it first).
 // TRIMD_ENABLE_FP_REGIONS only unlocks the pragma machinery; it relaxes nothing by itself.
 //
 // trimd/Platform.h reads the declared region at its first parse and composes it from the TRIMD_ENABLE_* knobs defined

@@ -21,40 +21,6 @@
 
 namespace dna3 {
 
-class Fragment;
-
-namespace impl {
-
-// Evicts every unit of `frag`'s partition that is Derived: by its
-// declaration for a unit the base schema or an attached extension
-// declares, by the entry's n2io::flags::Derived bit otherwise, unless one
-// of them declares the type Required. The keys go on the fragment's
-// resource for the one evict. Exported for the reference edit an author's
-// ext::introspect instantiates.
-// The clean runs it where it gives a unit that is not Derived another hash
-// - Fragment::clean, DNA::clean and every Canonical save - and so does
-// Fragment::evict taking a unit that is not Derived; Fragment::remap, the
-// reference edits and dna3algo::Remove run it ahead of their first edit,
-// the byte-order swaps by n2io's own eviction.
-// A guard, no verdict: `frag` is non-null on a Mutable backing, which each
-// of those verbs gates ahead of its call; any other is a defect (asserted).
-DNA3API void evictDerivedUnits(Fragment* frag);
-
-// Whether evictDerivedUnits takes the unit `unit` names from `frag`; false
-// where `frag`'s partition holds none there. For a verb asking, ahead of
-// the eviction, what its edits reach among the units it keeps.
-DNA3API bool isEvictedAsDerived(const Fragment& frag, n2io::UnitKey unit);
-
-// Whether Fragment::remap and the reference edits of `frag` may run
-// evictDerivedUnits: `frag`'s partition holds a unit neither the base
-// schema nor an attached extension declares that evictDerivedUnits takes.
-// An attached extension's declared Derived unit alone runs no eviction:
-// the extension's own pass edits it. One walk of the partition's entries,
-// no unit read: a unit no declaration names is Derived by its entry.
-DNA3API bool evictsDerivedUnits(const Fragment& frag);
-
-}  // namespace impl
-
 // Views are forward-declared: a by-value return type needs completeness at
 // the call site only. Include the view header you call through, or
 // <dna3/Views.h> for all of them.
@@ -202,9 +168,6 @@ enum class FileVersion : n2io::VersionType {
 
 class Fragment;
 
-// `Backing` is the author tier's bridge to the underlying image: consumer
-// TUs see only the name, so the Fragment definition is identical in every
-// TU (ODR).
 namespace ext {
 
 struct Backing;
@@ -303,9 +266,14 @@ public:
 
     // Drop payload bytes of every Ready Unit passing `filter` (null =
     // the whole partition) but the Required ones; header and IndexTable
-    // never evict. On a resident Mutable backing an evict taking a Unit
-    // that is not Derived takes every Derived Unit of the partition with it
-    // (impl::evictDerivedUnits); one of Derived Units alone takes no other.
+    // never evict.
+    // `filter` is asked with a Unit's flags under the declaration of its
+    // (type, version), an attached extension's included, else its entry's:
+    // n2io::UnitFlagsFilter{n2io::flags::Derived, n2io::flags::None} passes
+    // the Derived Units, the eviction the clean, remap, the reference edits
+    // and dna3algo::Remove run. On a resident Mutable backing an evict
+    // taking a Unit that is not Derived takes every Derived Unit of the
+    // partition with it; one of Derived Units alone takes no other.
     // `Result::data` = Units evicted, those included.
     //
     // Reloadable: the Unit's block returns to the allocator at once - a
@@ -736,9 +704,16 @@ public:
     // mutation invalidates the IndexTable slot. A handle carries the
     // `flags::Unknown` overlay when neither the base schema nor an attached
     // extension declares its (type, version): such a resident unit refuses
-    // remap, the whole-fragment edit walks and the dna3algo passes
-    // (UnknownUnit), one an attached extension declares is remapped and
-    // edited through the extension. Under a `filter`, the Units it keeps
+    // remap, the reference edit walk and dna3algo::Remove with the forms
+    // that run it (UnknownUnit); one an attached extension declares is
+    // remapped and reference-edited through the extension. The dna3algo
+    // value edits - the coordinate system and measure conversions,
+    // transformRig, reparent, JointTransforms::commit and their passes -
+    // edit the units the base schema declares and leave every other unit
+    // as stored, whether or not an extension declaring it is attached; the
+    // ones no schema declares are the Units listed under an
+    // n2io::UnitFlagsFilter selecting flags::Unknown.
+    // Under a `filter`, the Units it keeps
     // alone, asked as fetch asks it. A refused walk - a null sink, or
     // `filter` answering over a statement not held - is false, nothing
     // visited.
@@ -1012,7 +987,6 @@ private:
     // author tier's only way into pImpl.
     friend class DNA;
     friend struct ext::Backing;
-    friend void impl::evictDerivedUnits(Fragment* frag);
 
     struct Impl;
     ScopedPtr<Impl, PolyAllocatorDestroy<Impl>> pImpl;

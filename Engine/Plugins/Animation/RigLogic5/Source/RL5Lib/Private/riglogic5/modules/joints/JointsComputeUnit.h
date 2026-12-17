@@ -92,7 +92,7 @@ public:
     GroupLengths oneLaneLengths;
     GroupLengths severalLanesLengths;
     tdm::rot_seq rotationSequence;
-    // In the unit at kSingletonUnitId: the fragment's delta group table, what the compiles of its chunks read.
+    // In the module's Singleton unit: the fragment's delta group table, what the compiles of its chunks read.
     Captured<DeltaGroupUnit> deltaGroups;
 };
 

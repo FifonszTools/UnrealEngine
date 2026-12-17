@@ -24,11 +24,12 @@ void append(std::vector<char>* out, const void* bytes, std::size_t size)
 
 // The frame's inputs, as the plugin's test feeds them: every raw control, then every joint's rotation
 // delta, which the rig refuses for a joint a module writes.
-void feed(rl5::RigInstance* instance, rl5::ConstArrayView<rl5::PersistentId> rawControls, const std::vector<rl5::PersistentId>& joints, std::uint32_t frame)
+void feed(rl5::RigInstance* instance, const rl5::ControlList& rawControls, const std::vector<rl5::PersistentId>& joints, std::uint32_t frame)
 {
-	for (std::size_t i = 0u; i < rawControls.size(); ++i)
+	std::uint32_t index = 0u;
+	for (const rl5::PersistentId control : rawControls)
 	{
-		instance->setControl(0u, rawControls[i], rl5oracle::controlValue(frame, static_cast<std::uint32_t>(i)));
+		instance->setControl(0u, control, rl5oracle::controlValue(frame, index++));
 	}
 	for (std::size_t i = 0u; i < joints.size(); ++i)
 	{
@@ -70,6 +71,7 @@ Outcome appendCase(const rl5::DNA& dna,
 	rl5::Configuration configuration;
 	configuration.rotationType = rotationType;
 	configuration.cpu.instructionSet = instructionSet;
+	configuration.cpu.floatingPointType = rl5::FloatingPointType::HalfFloat;
 
 	rl5::ScopedPtr<rl5::Modules> modules{rl5::Modules::builtins()};
 	auto rig = rl5::makeScoped<rl5::RigLogic>(dna, *modules, &configuration);
@@ -84,15 +86,14 @@ Outcome appendCase(const rl5::DNA& dna,
 		return Outcome::Refused;
 	}
 
-	rl5::Stats stats = {};
-	rig->stats(instance.get(), &stats);
+	const rl5::ActiveFeatures active = rig->configuration().active();
 
 	rl5oracle::Case record = {};
 	record.requestedInstructionSet = static_cast<std::uint8_t>(instructionSet);
 	record.rotationType = static_cast<std::uint8_t>(rotationType);
-	record.resolvedInstructionSet = static_cast<std::uint8_t>(stats.instructionSet);
-	record.resolvedFloatingPointType = static_cast<std::uint8_t>(stats.floatingPointType);
-	record.resolvedFloatingPointModel = static_cast<std::uint8_t>(stats.floatingPointModel);
+	record.resolvedInstructionSet = static_cast<std::uint8_t>(active.instructionSet);
+	record.resolvedFloatingPointType = static_cast<std::uint8_t>(active.floatingPointType);
+	record.resolvedFloatingPointModel = static_cast<std::uint8_t>(active.floatingPointModel);
 	record.lod = lod;
 
 	std::vector<char> frames;
@@ -181,7 +182,7 @@ int main(int argc, char** argv)
 			std::cout << "RigLogic creation failed" << std::endl;
 			return 1;
 		}
-		lodCount = rig->lods();
+		lodCount = static_cast<std::uint32_t>(rig->lods().length());
 	}
 
 	// Named sets, never Any: each is a ceiling this build and machine resolve, recorded with the case.

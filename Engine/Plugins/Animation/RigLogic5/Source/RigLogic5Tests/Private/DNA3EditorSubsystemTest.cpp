@@ -69,13 +69,18 @@ namespace UE::DNA3Editor::ScriptTests
 		TwoLODCounts,
 		// Every joint under one name: findings of the semantic walk for each joint after the first.
 		OneJointName,
+		// Sound's asset 1 beside an asset 2 of TwoLODCounts' two fragments: DescriptorMismatch in asset 2 alone.
+		SoundBesideTwoLODCounts,
+		// Sound's rig with its delta block's first row tagged JointAttribute::Invalid: a tag the load and structural gates
+		// never judge and the coordinate system conversion refuses (InvalidDeltaRow) ahead of its first write.
+		UnknownDeltaRowTag,
 	};
 
 	// The canonical image of the authored rig; empty, with the error, where a step refuses.
 	static TArray<uint8> AuthorBytes(FAutomationTestBase& Test, EAuthored Authored)
 	{
 		auto DNA = pma::makeScoped<dna3::DNA>(FDNA3ImageTestSeam::GetMemoryResources()->Get(EDNA3MemoryCategory::Scratch));
-		FAuthoredRig Rigs[2];
+		FAuthoredRig Rigs[3];
 		auto Fragment = AuthorRigFragment(Rigs[0], 1u, 0u, Authored == EAuthored::TwoLODCounts ? 4u : 1u, 0u, TEXT(""));
 		if (Authored == EAuthored::OneJointName)
 		{
@@ -85,10 +90,18 @@ namespace UE::DNA3Editor::ScriptTests
 				SetText(Joints.names()[Slot], TEXT("joint"));
 			}
 		}
+		if (Authored == EAuthored::UnknownDeltaRowTag)
+		{
+			Fragment->deltaBlocks(0u).blocks()[0].attributes()[0] = dna3::JointAttribute::Invalid;
+		}
 		bool bAttached = static_cast<bool>(DNA->attach(std::move(Fragment)));
 		if (Authored == EAuthored::TwoLODCounts)
 		{
 			bAttached = bAttached && DNA->attach(AuthorRigFragment(Rigs[1], 1u, 1u, 2u, 1u, TEXT("short_")));
+		}
+		if (Authored == EAuthored::SoundBesideTwoLODCounts)
+		{
+			bAttached = bAttached && DNA->attach(AuthorRigFragment(Rigs[1], 2u, 0u, 4u, 0u, TEXT("other_"))) && DNA->attach(AuthorRigFragment(Rigs[2], 2u, 1u, 2u, 1u, TEXT("short_")));
 		}
 		if (!bAttached)
 		{
@@ -98,12 +111,12 @@ namespace UE::DNA3Editor::ScriptTests
 		return CanonicalBytes(Test, *DNA);
 	}
 
-	// A DNA3 asset holding Bytes as the load gates give them, in a package of its own in the content folder Folder, left
-	// clean; null, with the error, where they do not load. Neither is transient: MarkPackageDirty skips an object
+	// A DNA3 asset holding Bytes as an import makes them, in a package of its own in the content folder Folder, left
+	// clean; null, with the error, where a gate refuses them. Neither is transient: MarkPackageDirty skips an object
 	// transient along its outer chain, and a dirty flag left clean over a transient one pins nothing.
 	static UDNA3Asset* StoreAsset(FAutomationTestBase& Test, const FString& Folder, const TCHAR* Name, TArray<uint8> Bytes)
 	{
-		const TSharedPtr<FDNA3Image> Image = FDNA3ImageTestSeam::Load(MoveTemp(Bytes)).Image;
+		const TSharedPtr<FDNA3Image> Image = ImportImage(Test, MoveTemp(Bytes));
 		UPackage* Package = CreatePackage(*(Folder / Name));
 		UDNA3Asset* Asset = NewObject<UDNA3Asset>(Package, FName(Name), RF_Public | RF_Standalone | RF_Transactional);
 		if (!Image.IsValid() || !Asset->Import(Image.ToSharedRef()))
@@ -120,7 +133,7 @@ namespace UE::DNA3Editor::ScriptTests
 	// whole image hands out any number of locked images: the lock that refuses another holder is a streamed image's.
 	static UDNA3Asset* StreamedAsset(FAutomationTestBase& Test, const FString& Folder, const TCHAR* Name, const TArray<uint8>& Bytes)
 	{
-		const TSharedPtr<FDNA3Image> Whole = FDNA3ImageTestSeam::Load(TArray<uint8>(Bytes)).Image;
+		const TSharedPtr<FDNA3Image> Whole = ImportImage(Test, TArray<uint8>(Bytes));
 		FHeldByteSource* Held = nullptr;
 		UDNA3Asset* Asset = Whole.IsValid() ? MakeHeldAsset(Whole.ToSharedRef(), Bytes, Held, n2io::PersistentId(), CreatePackage(*(Folder / Name)), FName(Name)) : nullptr;
 		if (Asset == nullptr || !Asset->GetImage()->IsStreamed())
@@ -284,6 +297,25 @@ bool FDNA3ScriptValidateFileReportsWhatTheImportOfTheSameBytesReports::RunTest(c
 	return true;
 }
 
+// An import asking every tier but the structural ones, with the semantic walk, runs every tier, the walk adding those:
+// its image is fully validated.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDNA3ImportTheTiersTheSemanticWalkCompletesFullyValidateTheImage,
+	"RigLogic5.DNA3.Import.AnImportWhoseSemanticWalkAddsTheStructuralTiersItLeavesOutFullyValidatesTheImage",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FDNA3ImportTheTiersTheSemanticWalkCompletesFullyValidateTheImage::RunTest(const FString& Parameters)
+{
+	using namespace UE::DNA3Editor::ScriptTests;
+
+	TArray<uint8> Sound = AuthorBytes(*this, EAuthored::Sound);
+	if (Sound.IsEmpty())
+	{
+		return false;
+	}
+	const FDNA3ImportedImage Imported = FDNA3Image::Import(MoveTemp(Sound), dna3::ValidationTier::Hash | dna3::ValidationTier::OrdinalCounters | dna3::ValidationTier::Padding, true);
+	TestTrue(TEXT("the image is made and fully validated"), Imported.Image.IsValid() && Imported.Image->TryLock()->IsFullyValidated());
+	return true;
+}
+
 // validate_asset runs the tiers asked over the asset's image and nothing else: the structural tiers over an image the
 // semantic walk refuses are Ok, the import's tiers refuse it with the findings validate_file reports of its bytes; a
 // null asset, no image, a held lock and an asset mid-load are refused by their statuses; no refusal changes the asset's
@@ -298,9 +330,15 @@ bool FDNA3ScriptValidateAssetRunsTheTiersAskedAndNoOther::RunTest(const FString&
 	UDNA3EditorSubsystem* Script = Subsystem(*this);
 	const TArray<uint8> Refused = AuthorBytes(*this, EAuthored::TwoLODCounts);
 	const FScopedFile RefusedFile(*this, TEXT("ScriptValidateAsset.dna3"), Refused);
-	UDNA3Asset* Asset = StoreAsset(*this, TEXT("/Temp/RigLogic5Tests/Validate"), TEXT("ScriptValidateAsset"), Refused);
+	// The refused image handed out as a package saved before the import's gate would hand it out.
+	UDNA3Asset* Asset = StoreAsset(*this, TEXT("/Temp/RigLogic5Tests/Validate"), TEXT("ScriptValidateAsset"), AuthorBytes(*this, EAuthored::Sound));
+	const TSharedPtr<FDNA3Image> RefusedImage = FDNA3ImageTestSeam::Load(TArray<uint8>(Refused)).Image;
+	if (Asset != nullptr && RefusedImage.IsValid())
+	{
+		FDNA3AssetTestSeam::HandOut(*Asset, RefusedImage.ToSharedRef());
+	}
 	UDNA3Asset* Streamed = StreamedAsset(*this, TEXT("/Temp/RigLogic5Tests/Validate"), TEXT("ScriptValidateStreamed"), AuthorBytes(*this, EAuthored::Sound));
-	if (Script == nullptr || Asset == nullptr || Streamed == nullptr || RefusedFile.Path.IsEmpty())
+	if (Script == nullptr || Asset == nullptr || !RefusedImage.IsValid() || Streamed == nullptr || RefusedFile.Path.IsEmpty())
 	{
 		Release(Asset);
 		Release(Streamed);
@@ -318,7 +356,7 @@ bool FDNA3ScriptValidateAssetRunsTheTiersAskedAndNoOther::RunTest(const FString&
 	TestEqual(TEXT("a null asset is InvalidArgument"), Script->ValidateAsset(nullptr, {}, 1000).Status, EDNA3ScriptStatus::InvalidArgument);
 	{
 		const TSharedPtr<FDNA3Image> Image = Streamed->GetImage();
-		const FDNA3LockedImage Held = Image->TryLock();
+		const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> Held = Image->TryLock();
 		TestTrue(TEXT("premise: the test holds the streamed image's lock"), Held.IsValid() && Image->IsLocked());
 		TestEqual(TEXT("an image another holder has locked is ImageLocked"), Script->ValidateAsset(Streamed, {}, 1000).Status, EDNA3ScriptStatus::ImageLocked);
 	}
@@ -434,7 +472,7 @@ bool FDNA3ScriptImportFileStoresWhatTheFactorysImportStores::RunTest(const FStri
 	}
 	TestEqual(TEXT("at the destination"), Asset->GetPathName(), Destination.PackageName(TEXT("ScriptImport.ScriptImport")));
 	TestTrue(TEXT("holding the bytes the factory's import holds"), SameBytes(ImageBytes(Asset), ImageBytes(Twin)));
-	TestTrue(TEXT("the report is the source's: nothing refused"), Pending->Value.Report.Refusal == EDNA3ImportRefusal::None);
+	TestTrue(TEXT("the report is the asset's image as stored: nothing refused"), Pending->Value.Report.Refusal == EDNA3ImportRefusal::None);
 	TestTrue(TEXT("the package is left dirty, unsaved"), Asset->GetPackage()->IsDirty());
 	// The engine logs the refused second completion.
 	AddExpectedErrorPlain(TEXT("more than once"), EAutomationExpectedErrorFlags::Contains, 1);
@@ -446,7 +484,7 @@ bool FDNA3ScriptImportFileStoresWhatTheFactorysImportStores::RunTest(const FStri
 
 // Every refusal of import_file completes the result with an error whose first word is its status, keeps the report on
 // the result, and leaves the destination as it was: no object where there was none, an asset there with its bytes and
-// its package's dirty flag.
+// its package's dirty flag. Of a file of two assets, an Error in one refuses that one's import alone.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDNA3ScriptImportFileRefusalsLeaveTheDestinationAsItWas,
 	"RigLogic5.DNA3.Script.ImportFileRefusalsLeaveTheDestinationAsItWas",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -457,15 +495,17 @@ bool FDNA3ScriptImportFileRefusalsLeaveTheDestinationAsItWas::RunTest(const FStr
 	UDNA3EditorSubsystem* Script = Subsystem(*this);
 	const FScopedFile Sound(*this, TEXT("ScriptImportSound.dna3"), AuthorBytes(*this, EAuthored::Sound));
 	const FScopedFile Refused(*this, TEXT("ScriptImportRefused.dna3"), AuthorBytes(*this, EAuthored::TwoLODCounts));
-	const FConvertProjectFixture Destination(*this, TEXT("ScriptImportRefusals"));
+	const FScopedFile Mixed(*this, TEXT("ScriptImportMixed.dna3"), AuthorBytes(*this, EAuthored::SoundBesideTwoLODCounts));
+	const FConvertProjectFixture Destination(*this, TEXT("ScriptRefusals"));
 	const FString Folder = Destination.Root.LeftChop(1);
 	UDNA3Asset* Standing = StoreAsset(*this, Folder, TEXT("ScriptImportStanding"), AuthorBytes(*this, EAuthored::OneJointName));
 	UDNA3Asset* Locked = StreamedAsset(*this, Folder, TEXT("ScriptImportLocked"), AuthorBytes(*this, EAuthored::Sound));
-	if (Script == nullptr || Sound.Path.IsEmpty() || Refused.Path.IsEmpty() || Standing == nullptr || Locked == nullptr)
+	if (Script == nullptr || Sound.Path.IsEmpty() || Refused.Path.IsEmpty() || Mixed.Path.IsEmpty() || Standing == nullptr || Locked == nullptr)
 	{
 		return false;
 	}
 	// The factory's refusal lines name the file; whether each logs is the factory's, so they are ignored, never required.
+	// The fixture's tag holds no "ScriptImport": its error of a directory left behind is not ignored with them.
 	AddExpectedError(TEXT("ScriptImport"), EAutomationExpectedErrorFlags::Contains, -1);
 	const FScopedPermissionEntries Entries;
 	UDNA3ImportOptions* Options = AuthoredOptions();
@@ -484,6 +524,19 @@ bool FDNA3ScriptImportFileRefusalsLeaveTheDestinationAsItWas::RunTest(const FStr
 	const FDNA3ScriptResult Validation = Refuses(TEXT("a file the semantic walk refuses"), Refused.Path, TEXT("ScriptImportRefused"), Options, EDNA3ScriptStatus::ValidationRefused);
 	TestTrue(TEXT("its report stays on the result, with its errors"), Validation.Report.Refusal == EDNA3ImportRefusal::Semantic && Validation.Report.NumErrors > 0);
 	TestFalse(TEXT("leaving no object"), HoldsAnObject(*Destination.PackageName(TEXT("ScriptImportRefused")), TEXT("ScriptImportRefused")));
+	UDNA3ImportOptions* TakingTheSound = AuthoredOptions();
+	TakingTheSound->AssetId = 1;
+	const TStrongObjectPtr<UDNA3AsyncResult> Taken(Script->ImportFile(Mixed.Path, Folder, TEXT("ScriptImportMixedSound"), TakingTheSound));
+	UDNA3Asset* TakenAsset = Taken->Value.Assets.Num() == 1 ? Cast<UDNA3Asset>(Taken->Value.Assets[0]) : nullptr;
+	TestTrue(TEXT("of a file of a sound asset and one the semantic walk refuses, the sound one taken is Ok, its report passed"),
+		Taken->bIsComplete && Taken->Value.Status == EDNA3ScriptStatus::Ok && Taken->Value.Report.Refusal == EDNA3ImportRefusal::None);
+	TestTrue(TEXT("and its asset's image fully validated"), TakenAsset != nullptr && TakenAsset->GetImage().IsValid() && TakenAsset->GetImage()->TryLock()->IsFullyValidated());
+	UDNA3ImportOptions* TakingTheRefused = AuthoredOptions();
+	TakingTheRefused->AssetId = 2;
+	const FDNA3ScriptResult AssetRefused = Refuses(TEXT("the one the semantic walk refuses taken"), Mixed.Path, TEXT("ScriptImportMixedRefused"), TakingTheRefused, EDNA3ScriptStatus::ValidationRefused);
+	TestTrue(TEXT("its report is that asset's image as stored, with its errors, and its message names the asset"), AssetRefused.Report.Refusal == EDNA3ImportRefusal::Semantic && AssetRefused.Report.NumErrors > 0
+		&& AssetRefused.Message.Contains(TEXT(": asset 2: the image as stored failed the semantic validation: "), ESearchCase::CaseSensitive));
+	TestFalse(TEXT("leaving no object"), HoldsAnObject(*Destination.PackageName(TEXT("ScriptImportMixedRefused")), TEXT("ScriptImportMixedRefused")));
 	UDNA3ImportOptions* Absent = AuthoredOptions();
 	Absent->AssetId = 99;
 	Refuses(TEXT("options naming no asset of the file"), Sound.Path, TEXT("ScriptImportNothing"), Absent, EDNA3ScriptStatus::NothingSelected);
@@ -500,7 +553,7 @@ bool FDNA3ScriptImportFileRefusalsLeaveTheDestinationAsItWas::RunTest(const FStr
 	const FAssetState Before(Standing);
 	{
 		const TSharedPtr<FDNA3Image> Image = Locked->GetImage();
-		const FDNA3LockedImage Holder = Image->TryLock();
+		const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> Holder = Image->TryLock();
 		TestTrue(TEXT("premise: the test holds the streamed image's lock"), Holder.IsValid() && Image->IsLocked());
 		Refuses(TEXT("over an asset whose image is locked"), Sound.Path, TEXT("ScriptImportLocked"), Options, EDNA3ScriptStatus::ImageLocked);
 		TestTrue(TEXT("leaving the locked asset its image"), Locked->GetImage() == Image);
@@ -509,8 +562,55 @@ bool FDNA3ScriptImportFileRefusalsLeaveTheDestinationAsItWas::RunTest(const FStr
 	IAssetTools::Get().GetWritableFolderPermissionList()->AddDenyListItem(FName(PermissionOwner), FStringView(Folder));
 	Refuses(TEXT("a destination outside the writable folders"), Sound.Path, TEXT("ScriptImportStanding"), Options, EDNA3ScriptStatus::NotPermitted);
 	TestTrue(TEXT("no refusal changed the standing asset's bytes or its package's dirty flag"), FAssetState(Standing) == Before);
+	Release(TakenAsset);
 	Release(Other);
 	Release(Locked);
+	Release(Standing);
+	return true;
+}
+
+// Of a defective asset import_file converts: the conversion refusing its data is CoordinateSystemRefused, the report
+// naming the conversion and the message the conversion's line; one it converts, the semantic walk refuses as stored, ValidationRefused
+// with that report. Neither leaves an object where there was none or changes an asset there.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDNA3ScriptImportFileOfADefectiveAssetUnderAConversionStoresNothing,
+	"RigLogic5.DNA3.Script.ImportFileOfADefectiveAssetUnderAConversionStoresNothing",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FDNA3ScriptImportFileOfADefectiveAssetUnderAConversionStoresNothing::RunTest(const FString& Parameters)
+{
+	using namespace UE::DNA3Editor::ScriptTests;
+
+	UDNA3EditorSubsystem* Script = Subsystem(*this);
+	const FScopedFile UnknownTag(*this, TEXT("ScriptImportUnknownRowTag.dna3"), AuthorBytes(*this, EAuthored::UnknownDeltaRowTag));
+	const FScopedFile Refused(*this, TEXT("ScriptImportConvertedRefused.dna3"), AuthorBytes(*this, EAuthored::TwoLODCounts));
+	const FConvertProjectFixture Destination(*this, TEXT("ScriptConverted"));
+	const FString Folder = Destination.Root.LeftChop(1);
+	UDNA3Asset* Standing = StoreAsset(*this, Folder, TEXT("ScriptImportConvertedStanding"), AuthorBytes(*this, EAuthored::Sound));
+	if (Script == nullptr || UnknownTag.Path.IsEmpty() || Refused.Path.IsEmpty() || Standing == nullptr)
+	{
+		Release(Standing);
+		return false;
+	}
+	AddExpectedError(TEXT("ScriptImport"), EAutomationExpectedErrorFlags::Contains, -1);
+	UDNA3ImportOptions* Mirrored = AuthoredOptions();
+	Mirrored->CoordinateSystem.XAxis = EDNA3AxisDirection::Left;
+
+	const TStrongObjectPtr<UDNA3AsyncResult> Converting(Script->ImportFile(UnknownTag.Path, Folder, TEXT("ScriptImportUnknownRowTag"), Mirrored));
+	TestTrue(TEXT("the conversion refusing the asset's data: CoordinateSystemRefused, the error led by it, the report naming the conversion and its verdict, the message the conversion's line"),
+		Converting->bIsComplete && Converting->Value.Status == EDNA3ScriptStatus::CoordinateSystemRefused && Converting->Error.StartsWith(TEXT("CoordinateSystemRefused"))
+		&& Converting->Value.Report.Refusal == EDNA3ImportRefusal::CoordinateSystem && Converting->Value.Report.Verdict == TEXT("InvalidDeltaRow")
+		&& Converting->Value.Report.NumErrors == 0 && Converting->Value.Message.Contains(TEXT("the coordinate system conversion refused the image: InvalidDeltaRow"), ESearchCase::CaseSensitive));
+	TestFalse(TEXT("leaving no object"), HoldsAnObject(*Destination.PackageName(TEXT("ScriptImportUnknownRowTag")), TEXT("ScriptImportUnknownRowTag")));
+	const TStrongObjectPtr<UDNA3AsyncResult> AsStored(Script->ImportFile(Refused.Path, Folder, TEXT("ScriptImportConvertedRefused"), Mirrored));
+	TestTrue(TEXT("an asset converted and refused by the semantic walk as stored: ValidationRefused, its report and line the image as stored"),
+		AsStored->bIsComplete && AsStored->Value.Status == EDNA3ScriptStatus::ValidationRefused && AsStored->Value.Report.Refusal == EDNA3ImportRefusal::Semantic
+		&& AsStored->Value.Report.NumErrors > 0 && AsStored->Value.Message.Contains(TEXT("the image as stored failed the semantic validation: "), ESearchCase::CaseSensitive));
+	TestFalse(TEXT("leaving no object"), HoldsAnObject(*Destination.PackageName(TEXT("ScriptImportConvertedRefused")), TEXT("ScriptImportConvertedRefused")));
+
+	const FAssetState Before(Standing);
+	const TStrongObjectPtr<UDNA3AsyncResult> OverConverting(Script->ImportFile(UnknownTag.Path, Folder, TEXT("ScriptImportConvertedStanding"), Mirrored));
+	const TStrongObjectPtr<UDNA3AsyncResult> OverAsStored(Script->ImportFile(Refused.Path, Folder, TEXT("ScriptImportConvertedStanding"), Mirrored));
+	TestTrue(TEXT("over an asset, the two refusals are those statuses"), OverConverting->Value.Status == EDNA3ScriptStatus::CoordinateSystemRefused && OverAsStored->Value.Status == EDNA3ScriptStatus::ValidationRefused);
+	TestTrue(TEXT("and change neither its bytes nor its package's dirty flag"), FAssetState(Standing) == Before);
 	Release(Standing);
 	return true;
 }
@@ -624,7 +724,7 @@ bool FDNA3ScriptExportImageRefusalsWriteNoFile::RunTest(const FString& Parameter
 	TestEqual(TEXT("an asset with no image is NoImage"), Script->ExportImage(Empty, Path).Status, EDNA3ScriptStatus::NoImage);
 	{
 		const TSharedPtr<FDNA3Image> Image = Streamed->GetImage();
-		const FDNA3LockedImage Locked = Image->TryLock();
+		const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> Locked = Image->TryLock();
 		TestTrue(TEXT("premise: the test holds the streamed image's lock"), Locked.IsValid() && Image->IsLocked());
 		TestEqual(TEXT("a locked image is ImageLocked"), Script->ExportImage(Streamed, Path).Status, EDNA3ScriptStatus::ImageLocked);
 	}

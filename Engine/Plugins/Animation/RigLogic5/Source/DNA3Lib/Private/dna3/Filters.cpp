@@ -11,7 +11,6 @@
 #include "dna3/SchemaTypeList.h"
 #include "dna3/TypeDefs.h"
 #include "dna3/ValidationImpl.h"
-#include "dna3/views/Compositions.h"
 #include "dna3/views/Descriptor.h"
 
 #include <n2io/Flags.h>
@@ -104,10 +103,7 @@ void FragmentScope::recapture() const {
 
 bool FragmentScope::isAttachedUnitNeeded(const n2io::UnitQuery& unit) const {
     AttachedUnitDeclarations attached{*declaring};
-    return filter->isUnitNeeded(
-        attached
-            .queryOf<format::DNASchema>(unit.type, unit.version, unit.id, unit.assetId, unit.fragmentId, unit.flags, unit.table),
-        &context);
+    return attached.isAttachedUnitNeeded(filter, unit, &context);
 }
 
 n2io::UnitKeyRange FragmentScope::keyRange() const {
@@ -233,82 +229,11 @@ bool AssetIdListFilter::isUnitRangeNeeded(const n2io::UnitRangeQuery& range, con
     return pImpl->holds(range.assetId);
 }
 
-struct CompositionFilter::Impl {
-    pma::Vector<n2io::AssetId> assetIds;
-    const n2io::ImageFilter* inner;
-
-    Impl(const n2io::ImageFilter* inner_, MemoryResource* memRes) :
-        assetIds{PolyAllocator<n2io::AssetId>{memRes}},
-        inner{inner_} {
-    }
-
-    // Whether a unit of `assetId` is kept ahead of the inner filter.
-    bool keeps(n2io::AssetId assetId) const {
-        bool kept = false;
-        for (auto a : assetIds) {
-            kept = kept || a == assetId;
-        }
-        return kept;
-    }
-
-    void keep(n2io::AssetId assetId) {
-        for (auto a : assetIds) {
-            if (a == assetId) {
-                return;
-            }
-        }
-        assetIds.push_back(assetId);
-    }
-};
-
-CompositionFilter::CompositionFilter(const Fragment& owner,
-                                     n2io::PersistentId composition,
-                                     const n2io::ImageFilter* inner_,
-                                     MemoryResource* memRes) :
-    pImpl{makeScoped(PolyAllocatorCreate<Impl>{memRes}, PolyAllocatorDestroy<Impl>{memRes}, inner_, memRes)} {
-    const auto compositions = owner.compositions();
-    const auto slot = compositions.ids().slot(composition);
-    if (slot == n2io::kInvalidSlot) {
-        return;
-    }
-    pImpl->keep(composition.assetId());
-    const n2io::Buffer<n2io::Buffer<const n2io::PersistentId>> columns[4] = {compositions.attachmentParentPartIds(),
-                                                                             compositions.attachmentChildPartIds(),
-                                                                             compositions.followerPartIds(),
-                                                                             compositions.providerPartIds()};
-    for (const auto& column : columns) {
-        if (slot >= column.length()) {
-            continue;
-        }
-        const auto cells = column[slot];
-        const auto length = cells.length();
-        for (n2io::LengthType k = 0; k < length; ++k) {
-            if (!(cells[k] == n2io::PersistentId{})) {
-                pImpl->keep(cells[k].assetId());
-            }
-        }
-    }
-}
-
-CompositionFilter::CompositionFilter(CompositionFilter&&) noexcept = default;
-CompositionFilter& CompositionFilter::operator=(CompositionFilter&&) noexcept = default;
-CompositionFilter::~CompositionFilter() = default;
-
-bool CompositionFilter::isUnitNeeded(const n2io::UnitQuery& unit, const n2io::FilterContext* context) const {
-    return pImpl->keeps(unit.assetId) && (pImpl->inner == nullptr || n2io::isRequiredUnit<format::DNASchema>(unit.type) ||
-                                          pImpl->inner->isUnitNeeded(unit, context));
-}
-
-bool CompositionFilter::isUnitRangeNeeded(const n2io::UnitRangeQuery& range, const n2io::FilterContext* context) const {
-    return pImpl->keeps(range.assetId) && (pImpl->inner == nullptr || n2io::isRequiredUnit<format::DNASchema>(range.type) ||
-                                           pImpl->inner->isUnitRangeNeeded(range, context));
-}
-
 namespace {
 
-// A Derived-flagged unit the Derived units' eviction takes, asked as the
-// eviction asks it: an undeclared unit of a type a walked schema states
-// Required is never taken for a forged bit. Measured exception: out of
+// A Derived-flagged unit the Derived units' eviction takes: its query under
+// the attached declarations carries n2io::flags::Derived, which n2io clears
+// where a declaration of the type states it Required. Measured exception: out of
 // line, as inlined its frame costs every ask of FragmentFilter::isUnitNeeded
 // (a filtered DNA load of 64 fragments, 5,504 entries: 183,112,365
 // instructions inlined, 171,147,053 out of line; callgrind, gcc-11 -O3).
@@ -318,15 +243,11 @@ N2IO_NO_INLINE bool isLeftOutAsDerived(const n2io::UnitQuery& unit, const n2io::
     if (changedImage == nullptr) {
         return false;
     }
-    n2io::Index entry{};
-    entry.type = unit.type;
-    entry.version = unit.version;
-    entry.assetId = unit.assetId;
-    entry.fragmentId = unit.fragmentId;
-    entry.id = unit.id;
-    entry.flags = unit.flags;
     impl::AttachedUnitDeclarations attached{changedImage};
-    return impl::isEvictedAsDerived<format::DNASchema>(entry, attached);
+    const n2io::UnitQuery declared =
+        attached
+            .queryOf<format::DNASchema>(unit.type, unit.version, unit.id, unit.assetId, unit.fragmentId, unit.flags, unit.table);
+    return (declared.flags & n2io::flags::Derived) != 0u;
 }
 
 }  // namespace

@@ -7,6 +7,7 @@
 #include "DNA3Module.h"
 #include "DNA3RigLODs.h"
 #include "Engine/SkeletalMesh.h"
+#include "HAL/LowLevelMemTracker.h"
 #include "HAL/PlatformTime.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "RL5Configuration.h"
@@ -23,6 +24,7 @@
 #include <dna3/Fragment.h>
 #include <n2io/Image.h>
 #include <n2io/Streaming.h>
+#include <riglogic5/riglogic/Filters.h>
 #include <riglogic5/riglogic/RigLogic.h>
 
 DECLARE_CYCLE_STAT(TEXT("Residency Task Time"), STAT_RigLogic5_ResidencyTaskTime, STATGROUP_RigLogic5);
@@ -32,7 +34,7 @@ DECLARE_CYCLE_STAT(TEXT("Residency Arrival Gate Time"), STAT_RigLogic5_Residency
 namespace UE::RL5Module::Private
 {
 	// Of what a window keeps, what an arrival into a rig holding the window Held keeps fetches: the Partitioned units Held
-	// does not keep and the units the names are read from where bReadsNames, which FRL5Arrival::ReadNames reads anew over
+	// does not keep and the units the names are read from where bReadsNames, which FRL5ResidencyUpdate::CaptureRigNames reads anew over
 	// every LOD; no Singleton. A reserve reads none, and a compile reads one only where no unit the rig published keeps
 	// what it needs of it: the library keeps what a compile reads of the Singletons in the unit of the chunk stating every
 	// declared LOD, which its create compiles at the first use whatever the window lists there, so a fragment stating no
@@ -76,7 +78,7 @@ namespace UE::RL5Module::Private
 	{
 		FRigUnits(const IDNA3ImageExtension* InExtension, const FDNA3LockedImage& Locked, const FRL5Configuration& Configuration, FRL5RigLOD RigLOD, const FDNA3LODLimit& LODLimit, rl5::UnitRepresentation Representation, TOptional<FRL5RigLOD> HeldLOD, bool bInReadsNames)
 			: Arriving(HeldLOD.IsSet() ? MakeUnique<FArrivingUnits>(MakeUnique<FRigUnits>(InExtension, Locked, Configuration, HeldLOD.GetValue(), LODLimit, Representation, TOptional<FRL5RigLOD>(), bInReadsNames), bInReadsNames) : nullptr)
-			, Window(FRL5RigLogic::MakeUnitsFilter(Locked, Configuration, rl5::LODRange{RigLOD.Value, LODLimit.Max + 1u}, Representation, Arriving.Get()))
+			, Window(FRL5RigLogic::MakeUnitsFilter(Locked, Configuration, dna3::LODRange{RigLOD.Value, LODLimit.Max}, Representation, Arriving.Get()))
 			, RigTypes(InExtension)
 			, bReadsNames(bInReadsNames)
 		{
@@ -172,7 +174,7 @@ uint64 FRL5ResidencyTask::ResidentSizeOf(const FDNA3LockedImage& Locked)
 	return Size;
 }
 
-void FRL5ResidencyTask::Launch(FDNA3FetchLock&& Locked, EFetch Fetched, TOptional<FFirstUse>&& FirstUse, TOptional<FRL5Arrival>&& Arrival, const FRL5Configuration& Configuration)
+void FRL5ResidencyTask::Launch(FDNA3ImageLock<UE::DNA3Module::FMutableResidency>&& Locked, EFetch Fetched, TOptional<FFirstUse>&& FirstUse, TOptional<FRL5ResidencyUpdate>&& Arrival, const FRL5Configuration& Configuration)
 {
 	check(IsInGameThread() && !IsInFlight());
 	TaskInFlight = Arrival.IsSet() ? ETask::Arrival : FirstUse.IsSet() ? ETask::FirstUse : ETask::Unload;
@@ -286,6 +288,7 @@ FRL5ResidencyTask::FTaskResult FRL5ResidencyTask::IssueFetch(FTaskResult&& Hande
 	using namespace UE::RL5Module::Private;
 
 	TRACE_CPUPROFILER_EVENT_SCOPE(FRL5ResidencyTask::IssueFetch);
+	LLM_SCOPE_BYTAG(Animation_RigLogic5);
 	FTaskResult Issued = MoveTemp(Handed);
 	// Timed to the return by hand: a scope's end would land behind the move of the result out.
 	const uint64 StartCycles = FPlatformTime::Cycles64();
@@ -307,9 +310,9 @@ FRL5ResidencyTask::FTaskResult FRL5ResidencyTask::IssueFetch(FTaskResult&& Hande
 		// miss, retried for ever. Every such reason is one fact, the filter keeping a unit with no bytes, read from the
 		// inline units and the manifest alone over every LOD any window asks: asked here, ahead of the fetch, its refusal is
 		// the task's RigResult, Run makes no rig and nothing is fetched.
-		if (!Issued.Locked.HoldsEveryRigUnit() && !Issued.Locked.HoldsBytesOf(MakeRigUnits(Issued.Extension, Issued.Locked, Configuration, FirstUse.Representation, FirstUse.bImageHoldsNames).Get()))
+		if (!Issued.Locked->HoldsEveryRigUnit() && !Issued.Locked->HoldsBytesOf(MakeRigUnits(Issued.Extension, Issued.Locked, Configuration, FirstUse.Representation, FirstUse.bImageHoldsNames).Get()))
 		{
-			Issued.RigResult = CompiledOnlyRefusal(&Issued.Locked, Configuration);
+			Issued.RigResult = CompiledOnlyRefusal(&*Issued.Locked, Configuration);
 			OnFetched.Trigger();
 		}
 		else
@@ -336,12 +339,13 @@ FRL5ResidencyTask::FTaskResult FRL5ResidencyTask::Run(FTaskResult&& Handed, cons
 	using namespace UE::RL5Module::Private;
 
 	TRACE_CPUPROFILER_EVENT_SCOPE(FRL5ResidencyTask::Run);
+	LLM_SCOPE_BYTAG(Animation_RigLogic5);
 	SCOPE_CYCLE_COUNTER(STAT_RigLogic5_ResidencyTaskTime);
 	FTaskResult Result = MoveTemp(Handed);
 	// Timed to the return by hand: a scope's end would land behind the move of the result out.
 	Result.StartCycles = FPlatformTime::Cycles64();
 	TOptional<FFirstUse> FirstUse = MoveTemp(Result.FirstUse);
-	TOptional<FRL5Arrival> Arrival = MoveTemp(Result.Arrival);
+	TOptional<FRL5ResidencyUpdate> Arrival = MoveTemp(Result.Arrival);
 	Result.FirstUse.Reset();
 	Result.Arrival.Reset();
 	// The fetch this task was launched behind has landed: its answers come here, on the thread owning the image now.
@@ -373,7 +377,7 @@ FRL5ResidencyTask::FTaskResult FRL5ResidencyTask::Run(FTaskResult&& Handed, cons
 	return Result;
 }
 
-FRL5ResidencyTask::FTaskResult FRL5ResidencyTask::RunArrival(FTaskResult&& Result, FRL5Arrival&& Arrival, const FRL5Configuration& Configuration)
+FRL5ResidencyTask::FTaskResult FRL5ResidencyTask::RunArrival(FTaskResult&& Result, FRL5ResidencyUpdate&& Arrival, const FRL5Configuration& Configuration)
 {
 	using namespace UE::RL5Module::Private;
 
@@ -381,32 +385,34 @@ FRL5ResidencyTask::FTaskResult FRL5ResidencyTask::RunArrival(FTaskResult&& Resul
 	FTaskResult Ran = MoveTemp(Result);
 	switch (Arrival.Pass)
 	{
-	case FRL5Arrival::EPass::Gate:
+	case FRL5ResidencyUpdate::EPass::Gate:
 	{
 		SCOPE_CYCLE_COUNTER(STAT_RigLogic5_ResidencyArrivalGateTime);
 		const FRigUnits RigUnits(Ran.Extension, Ran.Locked, Configuration, Arrival.FirstLOD, Arrival.Rig->GetLODLimit(), Arrival.Representation, Arrival.EndLOD, Arrival.bReadsNames);
-		Ran.ImageResult = Ran.Locked.Validate(dna3::ValidationTier::UnitLayout, &RigUnits);
+		Ran.ImageResult = Ran.Locked->GetDNA().validate(dna3::ValidationTier::UnitLayout, &RigUnits);
 		if (Ran.ImageResult)
 		{
-			Arrival.NameUnits(Ran.Locked, Configuration.Composition);
+			Arrival.ListUnitIds(Ran.Locked, Configuration.Composition);
 		}
 		break;
 	}
-	case FRL5Arrival::EPass::Compile:
+	case FRL5ResidencyUpdate::EPass::Compile:
 		Arrival.Compile(Ran.Locked);
 		ReadArrivalNames(Ran, Arrival, Configuration);
 		Arrival.Link();
+		Arrival.Map();
 		break;
-	case FRL5Arrival::EPass::Link:
+	case FRL5ResidencyUpdate::EPass::Link:
 		Arrival.Link();
+		Arrival.Map();
 		break;
-	case FRL5Arrival::EPass::Map:
+	case FRL5ResidencyUpdate::EPass::Map:
 		// Where bReadsNames (FRL5Residency::LaunchMapPass), behind a fetch of a streamed image's names' units of the rig's
 		// window, gated as pass Gate gates an arrival's: the names read ahead of the map.
-		if (Arrival.bReadsNames && Ran.Locked.IsStreamed())
+		if (Arrival.bReadsNames && Ran.Locked->IsStreamed())
 		{
 			const FRigUnits RigUnits(Ran.Extension, Ran.Locked, Configuration, Arrival.FirstLOD, Arrival.Rig->GetLODLimit(), Arrival.Representation, Arrival.EndLOD, true);
-			Ran.ImageResult = Ran.Locked.Validate(dna3::ValidationTier::UnitLayout, &RigUnits);
+			Ran.ImageResult = Ran.Locked->GetDNA().validate(dna3::ValidationTier::UnitLayout, &RigUnits);
 		}
 		if (!Ran.ImageResult)
 		{
@@ -420,7 +426,7 @@ FRL5ResidencyTask::FTaskResult FRL5ResidencyTask::RunArrival(FTaskResult&& Resul
 	return Ran;
 }
 
-void FRL5ResidencyTask::ReadArrivalNames(FTaskResult& Ran, FRL5Arrival& Arrival, const FRL5Configuration& Configuration)
+void FRL5ResidencyTask::ReadArrivalNames(FTaskResult& Ran, FRL5ResidencyUpdate& Arrival, const FRL5Configuration& Configuration)
 {
 	if (!Arrival.bReadsNames)
 	{
@@ -428,7 +434,7 @@ void FRL5ResidencyTask::ReadArrivalNames(FTaskResult& Ran, FRL5Arrival& Arrival,
 	}
 	TOptional<UE::RL5Module::Private::FStepSeconds> Timed;
 	Ran.ForTestRecord([&Timed](FTaskRecord& Record) { Timed.Emplace(Record.NamesSeconds); });
-	const bool bNamesRead = Arrival.ReadNames(Ran.Locked, Configuration.Composition);
+	const bool bNamesRead = Arrival.CaptureRigNames(Ran.Locked, Configuration.Composition);
 	Ran.ForTestRecord([bNamesRead](FTaskRecord& Record) { Record.NumNamesReads += bNamesRead ? 1u : 0u; });
 }
 
@@ -439,12 +445,12 @@ FRL5ResidencyTask::FTaskResult FRL5ResidencyTask::RunFirstUse(FTaskResult&& Resu
 	TRACE_CPUPROFILER_EVENT_SCOPE(FRL5ResidencyTask::RunFirstUse);
 	FTaskResult Ran = MoveTemp(Result);
 	// A whole image passed the gate where its asset handed it out.
-	if (Ran.Locked.IsStreamed())
+	if (Ran.Locked->IsStreamed())
 	{
 		TOptional<FStepSeconds> Timed;
 		Ran.ForTestRecord([&Timed](FTaskRecord& Record) { Timed.Emplace(Record.UnitLayoutSeconds); });
 		const FRigUnits RigUnits(Ran.Extension, Ran.Locked, Configuration, FirstUse.FirstLOD, FirstUse.LODLimit, FirstUse.Representation, TOptional<FRL5RigLOD>(), FirstUse.ReadsNames());
-		Ran.ImageResult = Ran.Locked.Validate(dna3::ValidationTier::UnitLayout, &RigUnits);
+		Ran.ImageResult = Ran.Locked->GetDNA().validate(dna3::ValidationTier::UnitLayout, &RigUnits);
 	}
 	else
 	{

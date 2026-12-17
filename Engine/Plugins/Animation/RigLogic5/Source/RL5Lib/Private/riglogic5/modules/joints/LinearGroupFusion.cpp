@@ -273,7 +273,8 @@ struct Clusters {
         std::uint64_t total = rows[i] + rows[j];
         total *= fusedColumns;
         const std::uint64_t zeros = total - authoredBoth;
-        if (zeros * 100u > total * kFusedZeroSharePercent) {
+        // Two heads over no value have no share: refused here, so no comparison ever meets the NaN of 0 / 0.
+        if ((total == 0u) || (zeros * 100u > total * kFusedZeroSharePercent)) {
             return kInfinite;
         }
         return static_cast<double>(zeros) / static_cast<double>(total);

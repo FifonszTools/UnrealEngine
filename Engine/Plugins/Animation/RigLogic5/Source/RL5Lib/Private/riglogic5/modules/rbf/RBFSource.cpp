@@ -112,7 +112,7 @@ N2IO_IGNORE_USELESS_CAST_PUSH
 
 Result RBFSource::read(const Fragment& fragment,
                        const ResidentUnits& resident,
-                       ConstArrayView<const ComputeUnit*> published,
+                       const ModuleUnits& published,
                        n2io::UnitId unit,
                        MemoryResource* memRes) {
     constexpr UnitType kTables[] = {dna3::units::rbfSolverIdTable, dna3::units::rbfPoseIdTable, dna3::units::jointIdTable};
@@ -138,7 +138,8 @@ Result RBFSource::read(const Fragment& fragment,
         if ((poseUnit != unit) && !(sets.setOf(poseUnit, &poseSet) && holdsEvery(poseSet, set))) {
             continue;
         }
-        const RBFComputeUnit* kept = (poseUnit != unit) ? publishedAt<RBFComputeUnit>(published, poseUnit) : nullptr;
+        const RBFComputeUnit* kept =
+            (poseUnit != unit) ? static_cast<const RBFComputeUnit*>(published.at(published.unitType, poseUnit)) : nullptr;
         const RBFPoseUnit* captured = (kept != nullptr) ? kept->poses.get() : nullptr;
         const n2io::Unit table = fragment.unit(dna3::units::rbfPoseIdTable, poseUnit);
         if (captured != nullptr) {

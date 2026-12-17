@@ -196,7 +196,8 @@ Result UnitSlotLayout::number(const CompileFrame& reserved, FragmentKey fragment
             const format::CompiledSlotTable& table = tables[t];
             const SlotBase* held = reservedTable(*reserved.bases, fragment, table.unitId, table.objectType, table.space);
             // Bounded at each entry: a sum of lengths not compared with the reservation's would wrap past 65537 of them.
-            if (((held != nullptr) && (held->length != table.length)) || (next + table.length > kInvalidSlot)) {
+            if (((held != nullptr) && (held->length != table.length)) ||
+                ((held == nullptr) && !reserved.awaitsTable(table.unitId)) || (next + table.length > kInvalidSlot)) {
                 return Status::ModuleRefused;
             }
             Slot base = kInvalidSlot;

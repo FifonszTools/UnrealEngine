@@ -3,10 +3,14 @@
 
 #pragma once
 
+#include "riglogic5/utils/Macros.h"
+
 #include <tdm/Types.h>
 
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
 #include <limits>
 
 namespace rl5 {
@@ -156,20 +160,36 @@ bool operator!=(const Dual<T, N>& lhs, const Dual<T, N>& rhs) {
     return lhs.value != rhs.value;
 }
 
-// Whether a squared length is one a rotation can be normalized or divided by with slopes: a normal number, which
-// one under the least normal, zero included, one past the largest and no number are not.
-template<typename T>
-bool hasLength(T length2) {
-    return (length2 >= std::numeric_limits<T>::min()) && (length2 <= std::numeric_limits<T>::max());
+// Whether a squared length is one a rotation can be normalized or divided by with slopes: a positive normal number,
+// which one under the least normal, zero included, one past the largest and no number are not. Judged on the bits,
+// as isFinite is: a fast floating point model answers a comparison with no number as it likes, and drops it as finite.
+// The three are forced inline, as every bit helper the kernels of every set call: a copy one TU emitted would be one
+// symbol for every set, the linker keeping any set's.
+FORCE_INLINE bool hasLength(float length2) {
+    std::uint32_t bits;
+    std::memcpy(&bits, &length2, sizeof(bits));
+    return (bits - 0x00800000u) < 0x7F000000u;
+}
+
+FORCE_INLINE bool isFinite(float value) {
+    std::uint32_t bits;
+    std::memcpy(&bits, &value, sizeof(bits));
+    return (bits & 0x7FFFFFFFu) < 0x7F800000u;
+}
+
+FORCE_INLINE bool isNoNumber(float value) {
+    std::uint32_t bits;
+    std::memcpy(&bits, &value, sizeof(bits));
+    return (bits & 0x7FFFFFFFu) > 0x7F800000u;
 }
 
 // Whether the value and every slope of it are finite numbers. Counted, with no way out at the first that is not: one
 // pass a compiler takes several slopes at a time.
 template<typename T, std::size_t N>
 bool isFinite(const Dual<T, N>& dual) {
-    std::size_t finite = std::isfinite(dual.value) ? 1ul : 0ul;
+    std::size_t finite = isFinite(dual.value) ? 1ul : 0ul;
     for (std::size_t i = 0ul; i < N; ++i) {
-        finite += std::isfinite(dual.tangents[i]) ? 1ul : 0ul;
+        finite += isFinite(dual.tangents[i]) ? 1ul : 0ul;
     }
     return finite == N + 1ul;
 }

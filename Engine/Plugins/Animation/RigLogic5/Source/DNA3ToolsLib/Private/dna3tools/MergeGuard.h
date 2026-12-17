@@ -5,6 +5,7 @@
 
 #include "dna3tools/Activity.h"
 #include "dna3tools/Containers.h"
+#include "dna3tools/DNAConversion.h"
 #include "dna3tools/FormatOrder.h"
 #include "dna3tools/Objects.h"
 #include "dna3tools/OutputStream.h"
@@ -217,6 +218,21 @@ inline MeshTopology storedMeshTopology(const dna3::Fragment& fragment,
     return out;
 }
 
+// The topology a DNA mesh states beside the stored mesh `stored`, `read` the
+// counts read of it: a DNA holding no positions, skin or targets of
+// the mesh (`source` None) states no vertex count of it, nor a UV or
+// blend-shape channel count it reads 0 of, and each count it does not state
+// is the stored one: absent agrees. Faces and the influence cap DNA states.
+inline MeshTopology dnaMeshTopology(MeshTopology read, NumVerticesSource source, const MeshTopology& stored) {
+    if (source != NumVerticesSource::None) {
+        return read;
+    }
+    read.numVertices = stored.numVertices;
+    read.numUVs = read.numUVs != 0u ? read.numUVs : stored.numUVs;
+    read.numBlendShapeChannels = read.numBlendShapeChannels != 0u ? read.numBlendShapeChannels : stored.numBlendShapeChannels;
+    return read;
+}
+
 // A mesh is stored in one unit and present at that LOD alone, so one the
 // per-LOD lists name at two LODs has no stored form: false, reported as
 // `importer`'s refusal of the malformed `format` file, naming the mesh and
@@ -289,15 +305,21 @@ inline pma::Vector<n2io::UnitId> storedMeshListing(const dna3::Fragment& fragmen
 }
 
 // False, reported, unless the second format states the stored mesh's
-// topology and LOD listing.
+// topology and LOD listing. The two influence caps are judged as the import
+// stores them beside the merged skin, whose widest vertex holds
+// `widestInfluenceSpan` influences: a cap the first import raised matches
+// the same rig's other file.
 inline bool pairedMeshAgrees(const char* importer,
                              n2io::Buffer<const char> name,
-                             const MeshTopology& stored,
-                             const MeshTopology& incoming,
+                             MeshTopology stored,
+                             MeshTopology incoming,
+                             std::uint32_t widestInfluenceSpan,
                              const pma::Vector<n2io::UnitId>& storedLods,
                              const pma::Vector<n2io::UnitId>& incomingLods) {
     const int nameLength = static_cast<int>(name.length() < 256u ? name.length() : 256u);
     const char* nameData = name.data() != nullptr ? name.data() : "";
+    stored.maxInfluencesPerVertex = storedInfluenceCap(stored.maxInfluencesPerVertex, widestInfluenceSpan);
+    incoming.maxInfluencesPerVertex = storedInfluenceCap(incoming.maxInfluencesPerVertex, widestInfluenceSpan);
     if (!(stored == incoming)) {
         std::fprintf(stderr,
                      "%s: merge aborted - mesh \"%.*s\" is described differently by the two formats (vertices %u vs %u, UVs "
@@ -493,13 +515,49 @@ inline bool rewrittenSolverGate(const char* importer,
     return true;
 }
 
+// Whether the RBF solver at `slot` of `chunk` is a definition alone -
+// driver rows and poses, no deltas - which no evaluator evaluates and a
+// legacy DNA solver, always evaluated, cannot state: the DNA export leaves
+// it out, and a DNA merged over it need not list it.
+inline bool rbfSolverHoldsNoDeltas(const dna3::Fragment& fragment, n2io::UnitId chunk, n2io::LengthType slot) {
+    const auto solver = fragment.rbfSolvers(chunk);
+    const auto rowJoints = entryAt(solver.jointIds(), slot, n2io::Buffer<const n2io::PersistentId>{});
+    const auto rowAttributes = entryAt(solver.attributes(), slot, n2io::Buffer<const dna3::JointAttribute>{});
+    const auto poses = entryAt(solver.rbfPoseIds(), slot, n2io::Buffer<const n2io::PersistentId>{});
+    const auto deltas = entryAt(solver.deltas(), slot, n2io::Buffer<const float>{});
+    return deltas.length() == 0 && rowJoints.length() != 0 && rowAttributes.length() != 0 && poses.length() != 0;
+}
+
+// The stored objects of `type` a merge of `source` keeps as held where
+// `source` does not list them: of a DNA, the RBF solvers holding no
+// deltas, which a DNA need not list. None for every other format and type,
+// with no walk.
+inline impl::PidIndexMap unlistedObjectsKept(const dna3::Fragment& fragment,
+                                             Format source,
+                                             n2io::ObjectType type,
+                                             const pma::PolyAllocator<char>& alloc) {
+    auto kept = impl::makeHashed<impl::PidIndexMap>(alloc);
+    if (source != Format::DNA || !(type == dna3::objects::RBFSolver)) {
+        return kept;
+    }
+    forEachDefinedObject(fragment, type, [&](n2io::PersistentId id, const dna3algo::ObjectSlot& at) {
+        if (rbfSolverHoldsNoDeltas(fragment, at.unit, at.slot)) {
+            const std::uint32_t present{1u};
+            kept.emplace(id, present);
+        }
+        return true;
+    });
+    return kept;
+}
+
 // One type's pairing of a merge: `paired` receives the stored object of
 // each of `format`'s `numObjects` objects, at the object's index. A name both
 // formats carry pairs its objects in order and names as many in each; the
 // objects of the other names pair in order - the stored objects' order
 // their ordinals, the objects `source`'s list numbers (numberedPids), named
 // over the chunks `chunks` walks. False, reported as `importer`'s
-// refusal, where that leaves a `typeName` of either side unpaired.
+// refusal, where that leaves a `typeName` of either side unpaired, a stored
+// object unlistedObjectsKept keeps apart.
 template<Format source, class ViewFn, class NameFn>
 inline bool pairStoredObjects(const char* importer,
                               const char* typeName,
@@ -590,8 +648,9 @@ inline bool pairStoredObjects(const char* importer,
     }
     // The stored objects to claim are those `source`'s list numbers: one
     // past them is no object of its file, which leaves it as it is.
+    const auto kept = unlistedObjectsKept(fragment, source, type, alloc);
     for (std::size_t s = 0; s < stored.size(); ++s) {
-        if (claimed.count(stored[s]) != 0u) {
+        if (claimed.count(stored[s]) != 0u || kept.count(stored[s]) != 0u) {
             continue;
         }
         std::fprintf(stderr,

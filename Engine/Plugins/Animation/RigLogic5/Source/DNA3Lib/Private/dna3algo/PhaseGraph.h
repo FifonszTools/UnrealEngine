@@ -9,6 +9,8 @@
 #include "dna3algo/PhaseIndex.h"
 #include "dna3algo/SlotLists.h"
 
+#include <dna3algo/Objects.h>
+
 #include <dna3/Fragment.h>
 #include <dna3/Types.h>
 
@@ -371,6 +373,13 @@ inline void PhaseGraph::indexPlacesOf(n2io::LengthType o, pma::Vector<n2io::Leng
 }
 
 N2IO_IGNORE_USELESS_CAST_POP
+
+// psdDefinitions' delivery past its checks. A unit of its own: in the unit
+// of psdLayers, the graph's chain reads it inlines leave keyedSlot out of
+// line in psdLayers' walk, about 1 percent more instructions there.
+Result deliverControlDefinitions(const dna3::Fragment& fragment,
+                                 PSDDefinitionEnumerator* enumerator,
+                                 const pma::PolyAllocator<char>& alloc);
 
 }  // namespace impl
 }  // namespace dna3algo

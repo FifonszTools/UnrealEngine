@@ -33,18 +33,18 @@ namespace rl5 {
 
 namespace {
 
-// One past the last of the span of consecutive LODs from `lod` storing the outputs `lod` stores, below `lodsEnd`.
-std::uint32_t runEnd(const GUIToRawSource& source, std::uint32_t lod, std::uint32_t lodsEnd) {
+// The last of the span of consecutive LODs from `lod` through `lodsLast` storing the outputs `lod` stores.
+std::uint32_t runLast(const GUIToRawSource& source, std::uint32_t lod, std::uint32_t lodsLast) {
     const std::uint32_t first = source.storesAtOffsets[lod];
     const std::uint32_t end = source.storesAtOffsets[lod + 1u];
-    std::uint32_t lodEnd = lod + 1u;
-    while ((lodEnd < lodsEnd) && ((source.storesAtOffsets[lodEnd + 1u] - source.storesAtOffsets[lodEnd]) == (end - first)) &&
+    std::uint32_t last = lod;
+    while ((last < lodsLast) && ((source.storesAtOffsets[last + 2u] - source.storesAtOffsets[last + 1u]) == (end - first)) &&
            std::equal(source.storesAt.data() + first,
                       source.storesAt.data() + end,
-                      source.storesAt.data() + source.storesAtOffsets[lodEnd])) {
-        ++lodEnd;
+                      source.storesAt.data() + source.storesAtOffsets[last + 1u])) {
+        ++last;
     }
-    return lodEnd;
+    return last;
 }
 
 // A chunk per span of consecutive LODs of the span the unit's chunk states storing the same outputs, its ports declared,
@@ -53,16 +53,15 @@ Result declareChunks(CompileContext* context, const GUIToRawSource& source, GUIT
     Ports* ports = context->ports();
     GUIToRawComputeUnit& unit = *target;
     const std::size_t numOutputs = source.outputs.size();
-    const LODRange span = context->lods();
-    const std::uint32_t lodsEnd = span.end;
+    const dna3::LODRange span = context->metadata().lods;
     Vector<PersistentId> writes{unit.memRes};
     std::uint32_t numChunks = 0u;
-    for (std::uint32_t lod = span.first; lod < lodsEnd;) {
+    for (std::uint32_t lod = span.first; lod <= span.last;) {
         const std::uint32_t first = source.storesAtOffsets[lod];
         const std::uint32_t end = source.storesAtOffsets[lod + 1u];
-        const std::uint32_t lodEnd = runEnd(source, lod, lodsEnd);
-        const LODRange lods{lod, lodEnd};
-        lod = lodEnd;
+        const std::uint32_t last = runLast(source, lod, span.last);
+        const dna3::LODRange lods{lod, last};
+        lod = last + 1u;
         if (first == end) {
             continue;
         }
@@ -101,10 +100,10 @@ Result declareChunks(CompileContext* context, const GUIToRawSource& source, GUIT
     std::fill(unit.outputSlots.begin(), unit.outputSlots.end(), kInvalidSlot);
     unit.table.assign(inputIndices, outputIndices, fromValues, toValues, slopeValues, cutValues);
     std::uint32_t chunk = 0u;
-    for (std::uint32_t lod = span.first; lod < lodsEnd;) {
+    for (std::uint32_t lod = span.first; lod <= span.last;) {
         const std::uint32_t first = source.storesAtOffsets[lod];
         const std::uint32_t end = source.storesAtOffsets[lod + 1u];
-        lod = runEnd(source, lod, lodsEnd);
+        lod = runLast(source, lod, span.last) + 1u;
         if (first == end) {
             continue;
         }
@@ -161,20 +160,20 @@ ModuleMetadata GUIToRawComputeModule::metadata() const {
 
 Result GUIToRawComputeModule::compileTables(CompileContext* context, GUIToRawComputeUnit* unit) const {
     const Fragment& fragment = context->fragment();
-    const n2io::UnitId unitId = context->unitId();
-    const ConstArrayView<const ComputeUnit*> published = context->published();
+    const n2io::UnitId unitId = context->metadata().unitId;
+    const ModuleUnits& published = CompileContextAccess::published(*context);
     auto& target = *unit;
     target.unit = unitId;
     target.numLODs = context->metadata().numLODs;
-    const LODRange lods = context->lods();
-    if (lods.first >= lods.end) {
+    const dna3::LODRange lods = context->metadata().lods;
+    if (lods.first > lods.last) {
         return Status::Ok;
     }
     // A chunk listing neither raw controls nor entries compiles nothing and still answers for the set, as the Singleton
     // unit holds it, waiting while that is not published. Elsewhere not compiled until loaded: the rawControlIdTable unit at
     // this chunk where it lists one and the GUI control table at this chunk. Every chunk keeps what it reads of its entries
     // where another chunk whose set its own holds every LOD of lists raw controls or entries.
-    const Result held = holdsMappingSet(fragment, context->singleton());
+    const Result held = holdsMappingSet(fragment, context->published(units::compiledGUIToRawSingleton, 0u));
     if (!held) {
         return held;
     }
@@ -214,7 +213,7 @@ Result GUIToRawComputeModule::compileTables(CompileContext* context, GUIToRawCom
 }
 
 Result GUIToRawComputeModule::compileSingleton(const Fragment& fragment, GUIToRawComputeUnit* unit) const {
-    unit->unit = kSingletonUnitId;
+    unit->unit = 0u;
     const n2io::Unit table = fragment.unit(dna3::units::guiIdTable, 0u);
     if (!table) {
         return Status::Ok;
@@ -229,8 +228,9 @@ Result GUIToRawComputeModule::compileSingleton(const Fragment& fragment, GUIToRa
 
 Result GUIToRawComputeModule::compile(CompileContext* context, ComputeUnit* unit) const {
     auto* target = static_cast<GUIToRawComputeUnit*>(unit);
-    const Result tables =
-        (context->unitId() == kSingletonUnitId) ? compileSingleton(context->fragment(), target) : compileTables(context, target);
+    const Result tables = (context->unitType() == units::compiledGUIToRawSingleton)
+                              ? compileSingleton(context->fragment(), target)
+                              : compileTables(context, target);
     const Result formed = makeView(target);
     return (tables && !formed) ? formed : tables;
 }
@@ -249,21 +249,21 @@ Result dumpSingleton(const GUIToRawComputeUnit& source, Fragment* fragment) {
 
 }  // namespace
 
-Result GUIToRawComputeModule::dump(const ComputeUnit* unit, const Ports& ports, Fragment* fragment, n2io::UnitId unitId) const {
+Result GUIToRawComputeModule::dump(const ComputeUnit* unit, const Ports& ports, Fragment* fragment, n2io::UnitKey key) const {
     if (fragment == nullptr) {
         return Status::NullArgument;
     }
     const auto& source = *static_cast<const GUIToRawComputeUnit*>(unit);
-    if (unitId == kSingletonUnitId) {
+    if (key.type == units::compiledGUIToRawSingleton) {
         return dumpSingleton(source, fragment);
     }
     const Result refused{Status::ModuleRefused, dna3::units::guiToRawMapping};
     Vector<std::uint32_t> firsts{source.memRes};
     Vector<std::uint32_t> lengths{source.memRes};
     for (std::uint32_t chunk = 0u; chunk < ports.chunks(); ++chunk) {
-        const LODRange lods = ports.configuration(chunk).lods;
+        const dna3::LODRange lods = ports.configuration(chunk).lods;
         firsts.push_back(lods.first);
-        lengths.push_back(lods.end - lods.first);
+        lengths.push_back(static_cast<std::uint32_t>(lods.length()));
     }
     const impl::CompiledArrays::Held trailing[] = {
         impl::heldArrayOf(ConstArrayView<std::uint32_t>{firsts.data(), firsts.size()}),
@@ -271,7 +271,7 @@ Result GUIToRawComputeModule::dump(const ComputeUnit* unit, const Ports& ports, 
     format::CompiledGUIToRawUnit* dumped =
         (firsts.size() == source.outputSlots.size() / std::max<std::size_t>(source.table.getNumOutputs(), 1u))
             ? impl::dumpCompiledTables<format::CompiledGUIToRawUnit>(dna3::ext::image(fragment),
-                                                                     unitId,
+                                                                     key.id,
                                                                      source,
                                                                      ports,
                                                                      ConstArrayView<impl::CompiledArrays::Held>{trailing, 2u},
@@ -304,23 +304,23 @@ bool entriesOf(std::uint32_t value, GUIToRawComputeUnit::GUIEntries* entries) {
 // writes nothing, or a declaration is refused.
 Result declareRestoredChunks(Ports* ports,
                              const GUIToRawComputeUnit& target,
-                             LODRange lods,
+                             dna3::LODRange lods,
                              ConstArrayView<std::uint32_t> firsts,
                              ConstArrayView<std::uint32_t> lengths) {
     const Result refused{Status::ModuleRefused, dna3::units::guiToRawMapping};
     const std::size_t numOutputs = target.table.getNumOutputs();
     const ConstArrayView<Slot> inputs{target.inputSlots.data(), target.inputSlots.size()};
-    std::uint64_t lodEnd = lods.first;
+    std::uint64_t next = lods.first;
     for (std::uint32_t chunk = 0u; chunk < firsts.size(); ++chunk) {
-        const std::uint64_t end = std::uint64_t{firsts[chunk]} + lengths[chunk];
-        if ((numOutputs == 0u) || (lengths[chunk] == 0u) || (firsts[chunk] < lodEnd) || (end > lods.end)) {
+        const std::uint64_t last = std::uint64_t{firsts[chunk]} + lengths[chunk] - 1u;
+        if ((numOutputs == 0u) || (lengths[chunk] == 0u) || (firsts[chunk] < next) || (last > lods.last)) {
             return refused;
         }
-        lodEnd = end;
+        next = last + 1u;
         const Result declared =
             impl::declareChunk(ports,
                                chunk,
-                               LODRange{firsts[chunk], static_cast<std::uint32_t>(end)},
+                               dna3::LODRange{firsts[chunk], static_cast<std::uint32_t>(last)},
                                AddressSpace::Control,
                                inputs,
                                ConstArrayView<Slot>{target.outputSlots.data() + std::size_t{chunk} * numOutputs, numOutputs});
@@ -346,7 +346,7 @@ Result GUIToRawComputeModule::restoreSingleton(const Fragment& fragment, GUIToRa
         (mappingSet == GUIToRawComputeUnit::GUIEntries::Uncaptured)) {
         return Result{Status::ModuleRefused, dna3::units::guiIdTable};
     }
-    unit->unit = kSingletonUnitId;
+    unit->unit = 0u;
     unit->mappingSet = mappingSet;
     const Result formed = makeView(unit);
     return formed ? Result{Status::Ok, (mappingSet == GUIToRawComputeUnit::GUIEntries::Held) ? 1ul : 0ul} : formed;
@@ -354,11 +354,11 @@ Result GUIToRawComputeModule::restoreSingleton(const Fragment& fragment, GUIToRa
 
 Result GUIToRawComputeModule::restore(CompileContext* context, ComputeUnit* unit) const {
     auto* target = static_cast<GUIToRawComputeUnit*>(unit);
-    const n2io::UnitId unitId = context->unitId();
-    if (unitId == kSingletonUnitId) {
+    const n2io::UnitId unitId = context->metadata().unitId;
+    if (context->unitType() == units::compiledGUIToRawSingleton) {
         return restoreSingleton(context->fragment(), target);
     }
-    const Result held = holdsMappingSet(context->fragment(), context->singleton());
+    const Result held = holdsMappingSet(context->fragment(), context->published(units::compiledGUIToRawSingleton, 0u));
     if (!held) {
         return held;
     }
@@ -403,7 +403,7 @@ Result GUIToRawComputeModule::restore(CompileContext* context, ComputeUnit* unit
     target->entries = entries;
     const Result declared = declareRestoredChunks(context->ports(),
                                                   *target,
-                                                  context->lods(),
+                                                  context->metadata().lods,
                                                   ConstArrayView<std::uint32_t>{firsts.data(), firsts.size()},
                                                   ConstArrayView<std::uint32_t>{lengths.data(), lengths.size()});
     if (!declared) {

@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "dna3tools/Compose.h"
+#include "dna3tools/ValidatedFirst.h"
 
 #include <dna3algo/Validation.h>
 
@@ -49,7 +50,7 @@ dna3algo::UnitTypeScope compositionsUnitScope(pma::MemoryResource* memRes) {
     return dna3algo::UnitTypeScope{av::ArrayView<const n2io::UnitType>{types, 1u}, memRes};
 }
 
-// What verify judges: the compositions unit and, of its objects, the
+// What verify validates: the compositions unit and, of its objects, the
 // composition asked alone, so no other composition's finding passes the
 // funnel; the null id is admitted, the unit's ownerless findings standing.
 // Keeps no listing.
@@ -81,37 +82,7 @@ private:
     n2io::PersistentId composition;
 };
 
-// Tallies the kept findings by severity and forwards each to the caller's
-// sink; notes whether any Error, kept or not, was handed.
-class TallySink : public dna3algo::IssueSink {
-public:
-    explicit TallySink(dna3algo::IssueSink* forward_) :
-        forward{forward_},
-        errors{0u},
-        warnings{0u},
-        errorHanded{false} {
-    }
-
-    bool report(const dna3algo::Issue& issue) override {
-        errorHanded = errorHanded || issue.severity == dna3algo::Severity::Error;
-        if (!keptByVerify(issue)) {
-            return true;
-        }
-        if (issue.severity == dna3algo::Severity::Error) {
-            ++errors;
-        } else {
-            ++warnings;
-        }
-        return forward == nullptr || forward->report(issue);
-    }
-
-    dna3algo::IssueSink* forward;
-    std::uint32_t errors;
-    std::uint32_t warnings;
-    bool errorHanded;
-};
-
-// Every Writers code is Whole-extent, dropped by the tally: the kind is
+// Every Writers code is Whole-extent, dropped by the tally: the type is
 // off to spare its scans.
 dna3algo::ValidationConfig withoutWriters() {
     dna3algo::ValidationConfig config;
@@ -152,31 +123,23 @@ n2io::PersistentId findComposition(const dna3::DNA& database, av::ConstArrayView
     return found;
 }
 
-ComposeReport resolveComposition(const dna3::DNA& database,
-                                 n2io::PersistentId composition,
-                                 dna3algo::BindingEnumerator* enumerator,
-                                 pma::MemoryResource* memRes) {
-    ComposeReport report;
-    report.composition = composition;
-    report.completeness = dna3algo::compositionComplete(database, composition);
-    NoBindings none;
-    report.bindings = dna3algo::bindingsOf(database, composition, enumerator != nullptr ? enumerator : &none, memRes);
-    return report;
-}
-
 ComposeReport verifyComposition(const dna3::DNA& database,
                                 n2io::PersistentId composition,
                                 dna3algo::IssueSink* sink,
                                 dna3algo::BindingEnumerator* enumerator,
                                 pma::MemoryResource* memRes) {
-    TallySink tally{sink};
     const CompositionScope scope{composition, memRes};
     const dna3algo::ValidationConfig config = withoutWriters();
-    const dna3algo::Result validated = dna3algo::validate(database, &config, &scope, &tally, memRes);
-    ComposeReport report = resolveComposition(database, composition, enumerator, memRes);
-    report.errors = tally.errors;
-    report.warnings = tally.warnings;
-    report.judged = impl::validateJudged(validated, tally.errorHanded);
+    ComposeReport report;
+    static_cast<ValidationVerdict&>(report) = validatedFirst(database, &config, &scope, keptByVerify, sink, memRes);
+    report.composition = composition;
+    if (!report.validated()) {
+        report.bindings = dna3algo::Result{dna3algo::Status::ValidationFailed, 0u};
+        return report;
+    }
+    report.completeness = dna3algo::compositionComplete(database, composition);
+    NoBindings none;
+    report.bindings = dna3algo::bindingsOf(database, composition, enumerator != nullptr ? enumerator : &none, memRes);
     return report;
 }
 

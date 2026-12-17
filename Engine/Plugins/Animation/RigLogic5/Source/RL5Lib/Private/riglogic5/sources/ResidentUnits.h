@@ -43,11 +43,24 @@ bool unitsReadable(const Fragment& fragment, const UnitType (&unitTypes)[N], n2i
     return unitsReadable(fragment, ConstArrayView<UnitType>{unitTypes, N}, unitId);
 }
 
-// The unit at `unitId` of `published` as its module's own type; null past it and where it holds none.
-template<typename Unit>
-const Unit* publishedAt(ConstArrayView<const ComputeUnit*> published, n2io::UnitId unitId) {
-    return (unitId < published.size()) ? static_cast<const Unit*>(published[static_cast<std::size_t>(unitId)]) : nullptr;
-}
+// One module's units of a fragment a compile or a widths reader reads (`CompileContext::published`): `chunks` by chunk
+// id, null where none, and `singleton`, its Singleton unit, with what the compilation that made it stated of it, Source
+// where none is; all empty at create and for a module the rig does not hold.
+struct ModuleUnits {
+    UnitType unitType;
+    UnitType singletonUnitType;
+    ConstArrayView<const ComputeUnit*> chunks;
+    const ComputeUnit* singleton;
+    UnitRepresentation singletonRepresentation;
+
+    // The unit `CompilationId` names (`type`, `unitId`); null where none is, past `chunks` and of a third type included.
+    const ComputeUnit* at(UnitType type, n2io::UnitId unitId) const {
+        if (type == unitType) {
+            return (unitId < chunks.size()) ? chunks[static_cast<std::size_t>(unitId)] : nullptr;
+        }
+        return ((type == singletonUnitType) && (type != UnitType{}) && (unitId == 0u)) ? singleton : nullptr;
+    }
+};
 
 // Chunk `id`'s stated set, dna3::kNoLOD's where it cannot be read and past the stated sets.
 dna3::LODSet setAt(const dna3::LODSets& sets, n2io::UnitId id);
@@ -66,8 +79,14 @@ inline bool holdsALOD(const dna3::LODSet& set) {
     return set.span.first <= set.span.last;
 }
 
-// The span of `set`'s LODs, empty for a set holding none.
-LODRange spanOf(const dna3::LODSet& set);
+// The span of `set`'s LODs, dna3::kNoLOD for a set holding none.
+dna3::LODRange spanOf(const dna3::LODSet& set);
+
+// The LODs 0 through `numLODs` - 1, dna3::kNoLOD for none: the range of a declared LOD count.
+dna3::LODRange lodsBelow(std::uint32_t numLODs);
+
+// LOD 0 through the last of `span`, dna3::kNoLOD for an empty span: the LODs a table indexed by LOD from 0 covers.
+dna3::LODRange lodsThrough(dna3::LODRange span);
 
 // The number of LODs `set` holds, its gaps' none of them.
 std::uint32_t numLODsOf(const dna3::LODSet& set);
@@ -178,9 +197,8 @@ public:
     bool listedFiner(ConstArrayView<UnitType> unitTypes, n2io::UnitId unitId) const;
     // Whether chunk `chunk`'s stated set holds every LOD of another chunk's: a compile of that one reads `chunk`'s units.
     bool holdsAFinerSet(n2io::UnitId chunk) const;
-    // The set the unit at `unitId` stands at: its chunk's stated set (setOf); at kSingletonUnitId every LOD the fragment
-    // declares, none where it declares none.
-    dna3::LODSet setOfUnit(n2io::UnitId unitId) const;
+    // The set a module's Singleton unit stands at: every LOD the fragment declares, none where it declares none.
+    dna3::LODSet declaredSet() const;
     bool setsRefused() const;
 
     template<std::size_t N>
@@ -233,11 +251,11 @@ private:
     Vector<Evaluated> evaluated;    // the Ready units holding a LOD, by type, each in dna3algo::coarser's order
 };
 
-// The enumeration behind a compile's `CompileContext::loaded`, for the built-in Sources, which their tests read
-// without a rig; and the representation the compilation of its `CompileContext::singleton` stated.
+// The enumeration behind a compile's `CompileContext::loaded` and its module's units behind `CompileContext::published`, for
+// the built-in Sources, which their tests read without a rig.
 struct CompileContextAccess {
     static const ResidentUnits& units(const CompileContext& context);
-    static UnitRepresentation singletonRepresentation(const CompileContext& context);
+    static const ModuleUnits& published(const CompileContext& context);
 };
 
 }  // namespace rl5

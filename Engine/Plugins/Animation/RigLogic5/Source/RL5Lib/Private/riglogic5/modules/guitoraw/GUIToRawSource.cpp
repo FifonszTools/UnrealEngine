@@ -57,7 +57,7 @@ GUIToRawSource::GUIToRawSource(MemoryResource* memRes) :
 
 N2IO_IGNORE_USELESS_CAST_PUSH
 Result GUIToRawSource::read(const Fragment& fragment,
-                            ConstArrayView<const ComputeUnit*> published,
+                            const ModuleUnits& published,
                             GUIToRawComputeUnit* captured,
                             PersistentId guiMapping,
                             n2io::UnitId unit) {
@@ -80,7 +80,7 @@ Result GUIToRawSource::read(const Fragment& fragment,
         if ((coarser == unit) || !holdsEvery(setAt(sets, coarser), own)) {
             continue;
         }
-        const GUIToRawComputeUnit* kept = publishedAt<GUIToRawComputeUnit>(published, coarser);
+        const GUIToRawComputeUnit* kept = static_cast<const GUIToRawComputeUnit*>(published.at(published.unitType, coarser));
         const GUIEntries at = (kept != nullptr) ? kept->entries : GUIEntries::Uncaptured;
         if (at != GUIEntries::Uncaptured) {
             mapped = (at == GUIEntries::Held);
@@ -142,14 +142,8 @@ Result GUIToRawSource::read(const Fragment& fragment,
         if (outputsOf.objects.size() > kCeiling) {
             return Status::ModuleRefused;
         }
-        // Authored bands may run high to low.
-        float from = entry[e].fromValue;
-        float to = entry[e].toValue;
-        if (from > to) {
-            std::swap(from, to);
-        }
-        fromValues.push_back(from);
-        toValues.push_back(to);
+        fromValues.push_back(entry[e].fromValue);
+        toValues.push_back(entry[e].toValue);
         slopeValues.push_back(entry[e].slope);
         cutValues.push_back(entry[e].cut);
     }
@@ -158,10 +152,10 @@ Result GUIToRawSource::read(const Fragment& fragment,
     outputs = std::move(outputsOf.objects);
     outputIndices = std::move(outputsOf.positions);
     const auto numOutputs = static_cast<std::uint16_t>(outputs.size());
-    const std::uint32_t lodsEnd = spanOf(own).end;
-    storesAt.reserve(outputs.size() * std::size_t{lodsEnd});
+    const dna3::LODRange owned = lodsThrough(spanOf(own));
+    storesAt.reserve(outputs.size() * static_cast<std::uint32_t>(owned.length()));
     storesAtOffsets.push_back(0u);
-    for (std::uint32_t lod = 0u; lod < lodsEnd; ++lod) {
+    for (std::uint32_t lod = owned.first; lod <= owned.last; ++lod) {
         for (std::uint16_t o = 0u; o < numOutputs; ++o) {
             storesAt.push_back(o);
         }

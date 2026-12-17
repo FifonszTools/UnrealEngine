@@ -589,38 +589,111 @@ static void cmpBlendShapeChannelRows(Report& report, const dna::BehaviorReader& 
     }
 }
 
+// Two conditional tables whose entries both evaluators read alike: one
+// Repair entry for the bands `a` states with from past to and `b` with the
+// two swapped, one Content entry for the inverse.
+static void cmpBandSpellings(Report& report,
+                             const char* fields,
+                             const impl::LegacyGUIToRawList& a,
+                             const impl::LegacyGUIToRawList& b) {
+    const pma::PolyAllocator<char> alloc{ReportAccess::memoryResource(report)};
+    char detail[80];
+    const std::size_t numSwapped = impl::numBandsReversedApart(a, b, alloc);
+    if (numSwapped != 0u) {
+        std::snprintf(detail, sizeof(detail), "%zu band(s) stated with from past to, swapped", numSwapped);
+        addEntry(report, Report::Code::BandsStatedReversed, fields, detail);
+    }
+    const std::size_t numReversed = impl::numBandsReversedApart(b, a, alloc);
+    if (numReversed != 0u) {
+        std::snprintf(detail, sizeof(detail), "%zu band(s) reversed", numReversed);
+        addEntry(report, Report::Code::ArrayMismatch, fields, detail);
+    }
+}
+
+static bool guiToRawColumnsParallel(const dna::BehaviorReader& r) {
+    const std::size_t length = r.getGUIToRawInputIndices().size();
+    return r.getGUIToRawOutputIndices().size() == length && r.getGUIToRawFromValues().size() == length &&
+           r.getGUIToRawToValues().size() == length && r.getGUIToRawSlopeValues().size() == length &&
+           r.getGUIToRawCutValues().size() == length;
+}
+
+// The mapping's entries are stored per LOD unit, with no order across
+// units: lists the evaluators read alike (Same, or Reordered: Order)
+// compare their bands' spellings; anything else is Content per array.
+static void cmpGUIToRaw(Report& report, const dna::BehaviorReader& a, const dna::BehaviorReader& b) {
+    const pma::PolyAllocator<char> alloc{ReportAccess::memoryResource(report)};
+    const auto listA = impl::dnaGUIToRawList(a, alloc);
+    const auto listB = impl::dnaGUIToRawList(b, alloc);
+    const auto verdict = guiToRawColumnsParallel(a) && guiToRawColumnsParallel(b)
+                             ? impl::compareLegacyGUIToRawLists(listA, listB, alloc)
+                             : impl::GUIToRawListVerdict::Different;
+    if (verdict == impl::GUIToRawListVerdict::Reordered) {
+        addEntry(report,
+                 Report::Code::GUIToRawComponentsInterleavedDifferently,
+                 "getGUIToRawInputIndices() / OutputIndices / FromValues / ToValues / SlopeValues / CutValues",
+                 "same entries, each component's in order and in the same runs, the components interleaved differently");
+    }
+    if (verdict == impl::GUIToRawListVerdict::Same || verdict == impl::GUIToRawListVerdict::Reordered) {
+        cmpBandSpellings(report, "getGUIToRawFromValues() / ToValues", listA, listB);
+        return;
+    }
+    checkArr(report, "getGUIToRawInputIndices()", a.getGUIToRawInputIndices(), b.getGUIToRawInputIndices());
+    checkArr(report, "getGUIToRawOutputIndices()", a.getGUIToRawOutputIndices(), b.getGUIToRawOutputIndices());
+    checkArr(report, "getGUIToRawFromValues()", a.getGUIToRawFromValues(), b.getGUIToRawFromValues());
+    checkArr(report, "getGUIToRawToValues()", a.getGUIToRawToValues(), b.getGUIToRawToValues());
+    checkArr(report, "getGUIToRawSlopeValues()", a.getGUIToRawSlopeValues(), b.getGUIToRawSlopeValues());
+    checkArr(report, "getGUIToRawCutValues()", a.getGUIToRawCutValues(), b.getGUIToRawCutValues());
+}
+
+static bool animatedMapColumnsParallel(const dna::BehaviorReader& r) {
+    const std::size_t length = r.getAnimatedMapInputIndices().size();
+    return r.getAnimatedMapOutputIndices().size() == length && r.getAnimatedMapFromValues().size() == length &&
+           r.getAnimatedMapToValues().size() == length && r.getAnimatedMapSlopeValues().size() == length &&
+           r.getAnimatedMapCutValues().size() == length;
+}
+
+// The animated map entries of `r`, whose columns are parallel, in a GUI-to-raw
+// list's columns: the one conditional table both evaluators read.
+static impl::LegacyGUIToRawList animatedMapListOf(const dna::BehaviorReader& r, const pma::PolyAllocator<char>& alloc) {
+    impl::LegacyGUIToRawList list{alloc};
+    const auto ins = r.getAnimatedMapInputIndices();
+    for (std::size_t k = 0; k < ins.size(); ++k) {
+        list.add(ins[k],
+                 r.getAnimatedMapOutputIndices()[k],
+                 r.getAnimatedMapFromValues()[k],
+                 r.getAnimatedMapToValues()[k],
+                 r.getAnimatedMapSlopeValues()[k],
+                 r.getAnimatedMapCutValues()[k]);
+    }
+    return list;
+}
+
+// Entries the evaluators read alike position by position compare their bands'
+// spellings; anything else is Content per array.
+static void cmpAnimatedMapEntries(Report& report, const dna::BehaviorReader& a, const dna::BehaviorReader& b) {
+    if (animatedMapColumnsParallel(a) && animatedMapColumnsParallel(b)) {
+        const pma::PolyAllocator<char> alloc{ReportAccess::memoryResource(report)};
+        const auto listA = animatedMapListOf(a, alloc);
+        const auto listB = animatedMapListOf(b, alloc);
+        if (impl::compareLegacyGUIToRawLists(listA, listB, alloc) == impl::GUIToRawListVerdict::Same) {
+            cmpBandSpellings(report, "getAnimatedMapFromValues() / ToValues", listA, listB);
+            return;
+        }
+    }
+    checkArr(report, "getAnimatedMapInputIndices()", a.getAnimatedMapInputIndices(), b.getAnimatedMapInputIndices());
+    checkArr(report, "getAnimatedMapOutputIndices()", a.getAnimatedMapOutputIndices(), b.getAnimatedMapOutputIndices());
+    checkArr(report, "getAnimatedMapFromValues()", a.getAnimatedMapFromValues(), b.getAnimatedMapFromValues());
+    checkArr(report, "getAnimatedMapToValues()", a.getAnimatedMapToValues(), b.getAnimatedMapToValues());
+    checkArr(report, "getAnimatedMapSlopeValues()", a.getAnimatedMapSlopeValues(), b.getAnimatedMapSlopeValues());
+    checkArr(report, "getAnimatedMapCutValues()", a.getAnimatedMapCutValues(), b.getAnimatedMapCutValues());
+}
+
 void compareBehavior(Report& report,
                      const dna::BehaviorReader& a,
                      const dna::BehaviorReader& b,
                      std::uint16_t numLODs,
                      const dna::Reader& flags) {
-    // The mapping's entries are stored per LOD unit, with no order across
-    // units: a list the evaluators read alike (GUIToRawListVerdict::
-    // Reordered) is Order; anything else is Content per array.
-    {
-        const auto columnsParallel = [](const dna::BehaviorReader& r) {
-            const std::size_t length = r.getGUIToRawInputIndices().size();
-            return r.getGUIToRawOutputIndices().size() == length && r.getGUIToRawFromValues().size() == length &&
-                   r.getGUIToRawToValues().size() == length && r.getGUIToRawSlopeValues().size() == length &&
-                   r.getGUIToRawCutValues().size() == length;
-        };
-        const pma::PolyAllocator<char> alloc{ReportAccess::memoryResource(report)};
-        if (columnsParallel(a) && columnsParallel(b) &&
-            impl::compareLegacyGUIToRawLists(impl::dnaGUIToRawList(a, alloc), impl::dnaGUIToRawList(b, alloc), alloc) ==
-                impl::GUIToRawListVerdict::Reordered) {
-            addEntry(report,
-                     Report::Code::GUIToRawComponentsInterleavedDifferently,
-                     "getGUIToRawInputIndices() / OutputIndices / FromValues / ToValues / SlopeValues / CutValues",
-                     "same entries, each component's in order and in the same runs, the components interleaved differently");
-        } else {
-            checkArr(report, "getGUIToRawInputIndices()", a.getGUIToRawInputIndices(), b.getGUIToRawInputIndices());
-            checkArr(report, "getGUIToRawOutputIndices()", a.getGUIToRawOutputIndices(), b.getGUIToRawOutputIndices());
-            checkArr(report, "getGUIToRawFromValues()", a.getGUIToRawFromValues(), b.getGUIToRawFromValues());
-            checkArr(report, "getGUIToRawToValues()", a.getGUIToRawToValues(), b.getGUIToRawToValues());
-            checkArr(report, "getGUIToRawSlopeValues()", a.getGUIToRawSlopeValues(), b.getGUIToRawSlopeValues());
-            checkArr(report, "getGUIToRawCutValues()", a.getGUIToRawCutValues(), b.getGUIToRawCutValues());
-        }
-    }
+    cmpGUIToRaw(report, a, b);
     if (a.getPSDCount() != b.getPSDCount()) {
         addEntry(report, Report::Code::ScalarMismatch, "getPSDCount()", scalarDetail<int>(a.getPSDCount(), b.getPSDCount()));
     }
@@ -720,12 +793,7 @@ void compareBehavior(Report& report,
     cmpCountsZeroPadded(report, "getBlendShapeChannelLODs()", a.getBlendShapeChannelLODs(), b.getBlendShapeChannelLODs());
     cmpBlendShapeChannelRows(report, a, b);
     cmpCountsZeroPadded(report, "getAnimatedMapLODs()", a.getAnimatedMapLODs(), b.getAnimatedMapLODs());
-    checkArr(report, "getAnimatedMapInputIndices()", a.getAnimatedMapInputIndices(), b.getAnimatedMapInputIndices());
-    checkArr(report, "getAnimatedMapOutputIndices()", a.getAnimatedMapOutputIndices(), b.getAnimatedMapOutputIndices());
-    checkArr(report, "getAnimatedMapFromValues()", a.getAnimatedMapFromValues(), b.getAnimatedMapFromValues());
-    checkArr(report, "getAnimatedMapToValues()", a.getAnimatedMapToValues(), b.getAnimatedMapToValues());
-    checkArr(report, "getAnimatedMapSlopeValues()", a.getAnimatedMapSlopeValues(), b.getAnimatedMapSlopeValues());
-    checkArr(report, "getAnimatedMapCutValues()", a.getAnimatedMapCutValues(), b.getAnimatedMapCutValues());
+    cmpAnimatedMapEntries(report, a, b);
 }
 
 void compareJointBehaviorMetadata(Report& report,
@@ -1071,9 +1139,7 @@ void compareMLBehavior(Report& report,
 // behind an input defaults to 1 when the FIRST entry reading that input
 // names a quaternion w. The same pairs reordered with both readings kept is
 // Order-only; a genuine pair difference, or another reading, is Content.
-void cmpMLJointsMapping(Report& report,
-                        const dna::MachineLearnedBehaviorExtReader& a,
-                        const dna::MachineLearnedBehaviorExtReader& b) {
+void cmpMLJointsMapping(Report& report, const dna::Reader& a, const dna::MachineLearnedBehaviorExtReader& b) {
     static const char* const kWhere = "getMLJointsInputIndices()/getMLJointsOutputIndices()";
     const auto aIn = a.getMLJointsInputIndices();
     const auto aOut = a.getMLJointsOutputIndices();
@@ -1082,18 +1148,29 @@ void cmpMLJointsMapping(Report& report,
     if (memcmpEq(aIn, bIn) && memcmpEq(aOut, bOut)) {
         return;
     }
-    if (aIn.size() != aOut.size() || bIn.size() != bOut.size() || aIn.size() != bIn.size()) {
+    const pma::PolyAllocator<char> alloc{ReportAccess::memoryResource(report)};
+    // Direction-aware: the source's entries the import drops, absent from
+    // the other side, are the import's loss.
+    const auto roles = legacyMLControlRolesOf(a, alloc);
+    const auto& dropped = roles.dropped;
+    const std::size_t numDropped = static_cast<std::size_t>(std::count(dropped.begin(), dropped.end(), std::uint8_t{1}));
+    const bool dropsMatch = numDropped != 0u && dropped.size() == aIn.size() && bIn.size() + numDropped == aIn.size();
+    if (aIn.size() != aOut.size() || bIn.size() != bOut.size() || (aIn.size() != bIn.size() && !dropsMatch)) {
         addEntry(report, Report::Code::MappingMismatch, kWhere, "mapping pair count mismatch");
         return;
     }
-    const pma::PolyAllocator<char> alloc{ReportAccess::memoryResource(report)};
     using Pairs = pma::Vector<std::pair<std::uint16_t, std::uint16_t>>;
-    Pairs ap(aIn.size(), std::pair<std::uint16_t, std::uint16_t>{}, alloc);
+    Pairs ap(bIn.size(), std::pair<std::uint16_t, std::uint16_t>{}, alloc);
     Pairs bp(bIn.size(), std::pair<std::uint16_t, std::uint16_t>{}, alloc);
-    for (std::size_t i = 0; i < aIn.size(); ++i) {
-        ap[i] = std::make_pair(aIn[i], aOut[i]);
+    for (std::size_t i = 0, k = 0; i < aIn.size(); ++i) {
+        if (!dropsMatch || dropped[i] == 0u) {
+            ap[k++] = std::make_pair(aIn[i], aOut[i]);
+        }
+    }
+    for (std::size_t i = 0; i < bIn.size(); ++i) {
         bp[i] = std::make_pair(bIn[i], bOut[i]);
     }
+    const bool sameOrder = ap == bp;
     // What the evaluator reads off the order, by subject: per joint the
     // input of its first rotation entry, per input (Quaternion type) whether
     // its first entry names a quaternion w.
@@ -1134,7 +1211,18 @@ void cmpMLJointsMapping(Report& report,
     std::sort(bp.begin(), bp.end());
     if (ap != bp) {
         addEntry(report, Report::Code::MappingMismatch, kWhere, "mapping pairs differ");
-    } else if (!sameOrderReadings) {
+        return;
+    }
+    if (dropsMatch) {
+        addEntry(report,
+                 Report::Code::MLJointsGroupWrittenBySeveralNetworks,
+                 kWhere,
+                 "the source's pairings of a joint's component group another network writes dropped");
+    }
+    if (sameOrder) {
+        return;
+    }
+    if (!sameOrderReadings) {
         addEntry(report,
                  Report::Code::MappingPairsReadOtherwise,
                  kWhere,
@@ -1209,7 +1297,7 @@ void cmpMLPParameters(Report& report,
 }
 
 void compareMLBehaviorExt(Report& report,
-                          const dna::MachineLearnedBehaviorExtReader& a,
+                          const dna::Reader& a,
                           const dna::MachineLearnedBehaviorExtReader& b,
                           const dna::MachineLearnedBehaviorReader& netA,
                           const dna::MachineLearnedBehaviorReader& netB,
@@ -1541,10 +1629,21 @@ void compareGeometry(Report& report, const dna::GeometryReader& a, const dna::Ge
         }
         if (a.getMaximumInfluencePerVertex(m) != b.getMaximumInfluencePerVertex(m)) {
             std::snprintf(field, sizeof(field), "getMaximumInfluencePerVertex(mesh=%u)", m);
-            addEntry(report,
-                     Report::Code::ScalarMismatch,
-                     field,
-                     scalarDetail<int>(a.getMaximumInfluencePerVertex(m), b.getMaximumInfluencePerVertex(m)));
+            // Direction-aware: the source's cap below its widest vertex, the
+            // round trip's raised to it, is the import's repair.
+            const std::uint32_t raised = storedInfluenceCap(a.getMaximumInfluencePerVertex(m),
+                                                            widestInfluenceSpanOf(a, m, numVerticesOf(a, m).numVertices));
+            if (b.getMaximumInfluencePerVertex(m) == raised) {
+                addEntry(report,
+                         Report::Code::MeshSkinInfluencesPastMaximum,
+                         field,
+                         scalarDetail<int>(a.getMaximumInfluencePerVertex(m), b.getMaximumInfluencePerVertex(m)));
+            } else {
+                addEntry(report,
+                         Report::Code::ScalarMismatch,
+                         field,
+                         scalarDetail<int>(a.getMaximumInfluencePerVertex(m), b.getMaximumInfluencePerVertex(m)));
+            }
         }
         std::snprintf(field, sizeof(field), "getSkinWeightsCount(mesh=%u)", m);
         const std::uint32_t skinN = cmpCount(report, field, a.getSkinWeightsCount(m), b.getSkinWeightsCount(m));
@@ -1663,12 +1762,17 @@ void compareRDFControl(Report& report, const rdf::ControlReader& a, const rdf::C
     }
     // The mapping's entries compare as the legacy DNA's do.
     const pma::PolyAllocator<char> alloc{ReportAccess::memoryResource(report)};
-    if (impl::compareLegacyGUIToRawLists(impl::rdfGUIToRawList(a, alloc), impl::rdfGUIToRawList(b, alloc), alloc) ==
-        impl::GUIToRawListVerdict::Reordered) {
+    const auto listA = impl::rdfGUIToRawList(a, alloc);
+    const auto listB = impl::rdfGUIToRawList(b, alloc);
+    const auto verdict = impl::compareLegacyGUIToRawLists(listA, listB, alloc);
+    if (verdict == impl::GUIToRawListVerdict::Reordered) {
         addEntry(report,
                  Report::Code::GUIToRawComponentsInterleavedDifferently,
                  "getGUIToRawInputIndex / OutputIndex / FromValue / ToValue / SlopeValue / CutValue",
                  "same entries, each component's in order and in the same runs, the components interleaved differently");
+    }
+    if (verdict == impl::GUIToRawListVerdict::Same || verdict == impl::GUIToRawListVerdict::Reordered) {
+        cmpBandSpellings(report, "getGUIToRawFromValue / ToValue", listA, listB);
         return;
     }
     const std::uint16_t g2rN = cmpCount(report, "getGUIToRawCount()", a.getGUIToRawCount(), b.getGUIToRawCount());

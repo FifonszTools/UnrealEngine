@@ -28,7 +28,7 @@ namespace UE::DNA3Module::Private
 	constexpr uint8 CookedMeshDataLayout = 1;
 }
 
-TSharedPtr<const TArray<uint8>> UDNA3AssetUserData::GetCookedMeshData() const
+const TSharedPtr<const TArray<uint8>>& UDNA3AssetUserData::GetCookedMeshData() const
 {
 	return CookedMeshData;
 }

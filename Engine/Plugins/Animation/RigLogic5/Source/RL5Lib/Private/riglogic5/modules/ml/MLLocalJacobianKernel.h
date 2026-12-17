@@ -467,7 +467,7 @@ struct JacobianSweep {
                     bool number = true;
                     for (std::size_t k = 0ul; k < 4ul; ++k) {
                         value[k] = rotation[k].value;
-                        number = number && std::isfinite(value[k]);
+                        number = number && isFinite(value[k]);
                     }
                     if (!number) {
                         std::fill_n(value, 4, 0.0f);

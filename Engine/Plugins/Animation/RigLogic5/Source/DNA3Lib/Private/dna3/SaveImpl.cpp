@@ -208,8 +208,9 @@ void cleanMutableSources(av::ArrayView<n2io::ResidentImage*> sources, MemoryReso
             continue;
         }
         const PolyAllocator<char> alloc{memRes};
+        const n2io::UnitFlagsFilter derived{n2io::flags::Derived, n2io::flags::None};
         if (n2io::impl::clean<format::DNASchema>(source, alloc).numChangedUnits != 0u &&
-            impl::evictDerivedUnits(source, memRes) != 0u) {
+            impl::evictPartitionUnits(source, &derived) != 0u) {
             N2IO_UNUSED(n2io::impl::clean<format::DNASchema>(source, alloc));
         }
     }

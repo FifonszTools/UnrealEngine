@@ -33,19 +33,29 @@ enum class ERL5HolderFilter : uint8
 	Unmapped,
 };
 
-// One fragment's part of an arrival: the ids its reserve and its compile name, one per (chunk, unit type a module of the
+// The rig's live holders a listing takes, in step: each one's mesh, its capture as listed, its FRL5PublishedMapping::Record.
+struct FRL5HolderListing
+{
+	TArray<TObjectKey<const USkeletalMesh>> HolderKeys;
+	TArray<TSharedRef<const FRL5MeshCapture>> Meshes;
+	// Parsed by the pass where unset; the publish hands it back with the mapping.
+	TArray<TOptional<FRL5RecordVerdict>> Records;
+};
+
+// One fragment's part of an update: the ids its reserve and its compile name, one per (chunk, unit type a module of the
 // rig is registered under), and the reservation its first reserve makes, every reserve fills and its compile reads.
 struct FRL5Reserving
 {
-	// The locked image's: valid while the locked image moves with the arrival.
+	// The locked image's: valid while the lock moves with the update.
 	const dna3::Fragment* Fragment = nullptr;
 	TArray<rl5::CompilationId> Ids;
 	pma::ScopedPtr<rl5::Reservation> Reservation;
 };
 
-// What a task does to a rig that stands, from its launch to its publish; it moves with the locked image. The passes and
-// their order are the residency's, stated in RL5Residency.cpp.
-struct FRL5Arrival
+// One update of the residency of a rig that stands - a finer LOD's arrival, an eviction of finer LODs, a mapping of its
+// holders - from its launch to its publish; it moves with the lock. The passes and their order are the residency's,
+// stated in RL5Residency.cpp.
+struct FRL5ResidencyUpdate
 {
 	enum class EPass : uint8
 	{
@@ -55,25 +65,28 @@ struct FRL5Arrival
 		Map,
 	};
 
-	// Pass Gate's, on the task: each fragment's ids at every chunk whose set holds an own LOD a rig LOD of [FirstLOD,
-	// EndLOD) pairs under Composition, the rig's, and none a rig LOD from EndLOD on pairs; EvictUnusedLODs retires the
-	// same ids.
-	void NameUnits(const FDNA3LockedImage& Locked, n2io::PersistentId Composition);
-	// Pass Compile's, on the task: each fragment's ids compiled in one call and amended into a new Plan.
+	// Each fragment's ids at every chunk whose set holds an own LOD a rig LOD of [FirstLOD, EndLOD) pairs under
+	// Composition, the rig's, and none a rig LOD from EndLOD on pairs: pass Gate's, on the task, and EvictUnusedLODs',
+	// on the game thread, which retires them.
+	void ListUnitIds(const FDNA3LockedImage& Locked, n2io::PersistentId Composition);
+	// Pass Compile's, on the task: each fragment's ids compiled in one call and amended into a new Plan. One call: the
+	// one compilation is reused fragment by fragment, each amend emptying it ahead of the next fragment's compile.
 	void Compile(const FDNA3LockedImage& Locked);
 	// Behind Compile, on the task: where bReadsNames, the names read anew where it compiled every id; whether it read
 	// them.
-	bool ReadNames(const FDNA3LockedImage& Locked, n2io::PersistentId Composition);
-	// Pass Link's, and Compile's behind it, on the task: Plan linked and the holders mapped from it; refused, the
-	// arrival's units end here, its rig standing.
+	bool CaptureRigNames(const FDNA3LockedImage& Locked, n2io::PersistentId Composition);
+	// Pass Link's, and Compile's behind it, on the task: Plan linked; refused, the update's units and holders end here,
+	// its rig standing.
 	void Link();
-	// Pass Map's, on the task: the holders mapped whole from FirstLOD from the rig's own plan.
+	// Behind Link, and pass Map's, on the task: the holders mapped whole from FirstLOD, from the plan Link linked, else
+	// (pass Map) from the rig's own plan, what a schedule left in Plan dropped.
 	void Map();
 	// One reserve per fragment, each into its reservation, made from Locked's Rig category where it holds none; false,
 	// Result the refusal, where one is refused. At a frame end.
 	bool Reserve(FRL5RigLogic& RigLogic, const FDNA3LockedImage& Locked);
-	// Retires every id the arrival names: takes back what it reserved and no schedule published. At a frame end.
-	void GiveUp(FRL5RigLogic& RigLogic) const;
+	// Retires every id the update lists: takes back what it reserved and no schedule published. At a frame end, or at
+	// EvictUnusedLODs'.
+	void RetireIds(FRL5RigLogic& RigLogic) const;
 	// Discards each reservation, which closes its opening of the rig, and frees it on the release's worker, ahead of
 	// the rig's end; the ids stay. None is ended twice. The number ended. At a frame end.
 	uint32 EndReservations(FRL5RigLogic& RigLogic);
@@ -104,15 +117,10 @@ struct FRL5Arrival
 	rl5::CompilationStatus CompiledStatus = rl5::CompilationStatus::Ok;
 	// Read by pass Compile, or by pass Map where bReadsNames; unset: the rig's.
 	TOptional<FRL5RigNames> Names;
-	// The meshes whose holders the pass maps, as listed at its launch, each holder's capture, and the mapping the pass
-	// made from it, null for none: the publish swaps it for what the mesh's holder holds where that holder's capture is
-	// still the one listed.
-	TArray<TObjectKey<const USkeletalMesh>> HolderKeys;
-	TArray<TSharedRef<const FRL5MeshCapture>> Meshes;
+	// The holders the pass maps, as listed at its launch, and the mapping the pass made of each, null for none (parallel
+	// to them): the publish swaps it for what the mesh's holder holds where that holder's capture is still the one listed.
+	FRL5HolderListing Holders;
 	TArray<TSharedPtr<const FRL5MeshMapping>> Mappings;
-	// Each listed holder's FRL5PublishedMapping::Record, parsed by the pass where unset; the publish hands it back with
-	// the mapping.
-	TArray<TOptional<FRL5RecordVerdict>> Records;
 	template <typename FWrite>
 	void ForTestRecord([[maybe_unused]] FWrite&& Write)
 	{
@@ -126,6 +134,4 @@ struct FRL5Arrival
 	TSharedPtr<FRL5ReleaseCounts> Counts;
 #endif
 
-private:
-	void MapHolders(const FRL5RigLogic& RigLogic, const rl5::EvaluationPlan& Plan);
 };

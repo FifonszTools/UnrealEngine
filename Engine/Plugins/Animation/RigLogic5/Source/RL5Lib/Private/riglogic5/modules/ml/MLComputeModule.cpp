@@ -867,20 +867,11 @@ bool sameConvention(const Compile* c, std::uint32_t targetA, std::uint32_t targe
            (a.rotationSigns == b.rotationSigns) && (c->conventions[targetA].degrees == c->conventions[targetB].degrees);
 }
 
-// The one-lane path's held rotation groups simulated over the scatters of a LOD's chunks in order, for
-// the flag `MLTransformScatter::flushBefore`: `stamp[joint] == epoch` while a group of the joint has been
-// held since the last flagged scatter, `target` the record whose convention the held groups are under. A
-// span of chunks holds no more than the simulation at any scatter, so the flags serve every span.
+// The convention the one-lane path's held rotation groups are under, tracked over the scatters of a LOD's
+// chunks in order for the flag `MLTransformScatter::flushBefore`: a scatter of another convention flushes first.
+// A span of chunks holds no more than the whole order at any scatter, so the flags serve every span.
 struct HeldRotations {
-    Vector<std::uint32_t> stamp;  // per joint: the epoch it was last held in                           [1 1 0]
-    std::uint32_t epoch;          // advanced by every flagged scatter                                  [1]
-    std::uint32_t target;         // the record of the held convention, kUnresolved when none is held   [2]
-
-    HeldRotations(std::size_t joints, MemoryResource* memRes) :
-        stamp{joints, 0u, memRes},
-        epoch{1u},
-        target{kUnresolved} {
-    }
+    std::uint32_t target;  // the record of the held convention, kUnresolved when none is held   [2]
 };
 
 // The transform scatter's rows and rotation groups onto the chunk's Transform slots.
@@ -900,16 +891,9 @@ void bakeTransformScatter(std::uint32_t index,
     MLTransformScatter scatter = ml::zeroed<MLTransformScatter>();
     scatter.additive = static_cast<std::uint32_t>(tables->additiveRows.size());
     scatter.rotations = static_cast<std::uint32_t>(tables->rotationGroups.size());
-    if (held->target != kUnresolved) {
-        bool flush = !sameConvention(c, held->target, target);
-        for (std::size_t r = 0ul; !flush && (r < record.joints.size()); ++r) {
-            flush = isRotationFamily(record.attributes[r]) && (held->stamp[c->joints.positions[first + r]] == held->epoch);
-        }
-        if (flush) {
-            scatter.flushBefore = true;
-            ++held->epoch;
-            held->target = kUnresolved;
-        }
+    if ((held->target != kUnresolved) && !sameConvention(c, held->target, target)) {
+        scatter.flushBefore = true;
+        held->target = kUnresolved;
     }
     scatter.convert = convention.convert;
     scatter.remap = convention.remap;
@@ -933,7 +917,6 @@ void bakeTransformScatter(std::uint32_t index,
                 tables->rotationGroups.push_back(group);
             }
             tables->rotationGroups[(*groupAt)[joint]].sources[component] = static_cast<std::int32_t>(record.sources[r]);
-            held->stamp[joint] = held->epoch;
             held->target = target;
         } else {
             float factor = 1.0f;
@@ -1264,18 +1247,18 @@ bool filterKept(const MLComputeUnit& source, ConstArrayView<std::uint8_t> marks,
 }
 
 // Whether `ports` configure as many chunks as `source` holds, each at `span`.
-bool dumpsWhole(const MLComputeUnit& source, const Ports& ports, LODRange span) {
+bool dumpsWhole(const MLComputeUnit& source, const Ports& ports, dna3::LODRange span) {
     bool whole = (ports.chunks() == source.chunks.size());
     for (std::uint32_t chunk = 0u; whole && (chunk < ports.chunks()); ++chunk) {
-        const LODRange lods = ports.configuration(chunk).lods;
-        whole = (lods.first == span.first) && (lods.end == span.end);
+        const dna3::LODRange lods = ports.configuration(chunk).lods;
+        whole = (lods.first == span.first) && (lods.last == span.last);
     }
     return whole;
 }
 
 }  // namespace
 
-Result MLComputeModule::dump(const ComputeUnit* unit, const Ports& ports, Fragment* fragment, n2io::UnitId unitId) const {
+Result MLComputeModule::dump(const ComputeUnit* unit, const Ports& ports, Fragment* fragment, n2io::UnitKey key) const {
     if (fragment == nullptr) {
         return Status::NullArgument;
     }
@@ -1285,7 +1268,7 @@ Result MLComputeModule::dump(const ComputeUnit* unit, const Ports& ports, Fragme
         return Result{Status::ModuleRefused, dna3::units::mlOperationIdTable};
     }
     // Read from the fragment the rig compiled from, ahead of any write: `fragment` may be a twin holding no source unit.
-    const Vector<std::uint8_t> marks = source.produced.finerNamedGathers(*compiledFrom, unitId, source.memRes);
+    const Vector<std::uint8_t> marks = source.produced.finerNamedGathers(*compiledFrom, key.id, source.memRes);
     UnitTables<MLCompiledTables> filtered;
     if (!filterKept(source, ConstArrayView<std::uint8_t>{marks}, &filtered)) {
         return Result{Status::ModuleRefused, dna3::units::mlOperationIdTable};
@@ -1293,10 +1276,10 @@ Result MLComputeModule::dump(const ComputeUnit* unit, const Ports& ports, Fragme
     const UnitTables<MLCompiledTables>& written =
         (filtered.block.data() != nullptr) ? filtered : static_cast<const UnitTables<MLCompiledTables>&>(source);
     // Every chunk states the span the unit's chunk states: restore declares it again from that.
-    const LODRange span = spanOf(setAt(lodSetsOf(*fragment), unitId));
-    const bool whole = (source.unit == unitId) && dumpsWhole(source, ports, span);
+    const dna3::LODRange span = spanOf(setAt(lodSetsOf(*fragment), key.id));
+    const bool whole = (source.unit == key.id) && dumpsWhole(source, ports, span);
     format::CompiledMLUnit* dumped = whole ? impl::dumpCompiledTables<format::CompiledMLUnit>(dna3::ext::image(fragment),
-                                                                                              unitId,
+                                                                                              key.id,
                                                                                               written,
                                                                                               ports,
                                                                                               {},
@@ -1675,7 +1658,7 @@ PlacedLines placedLinesOf(const impl::CompiledArrays& arrays, const LayingAgain&
 
 Result MLComputeModule::restore(CompileContext* context, ComputeUnit* computeUnit) const {
     auto* unit = static_cast<MLComputeUnit*>(computeUnit);
-    const n2io::UnitId unitId = context->unitId();
+    const n2io::UnitId unitId = context->metadata().unitId;
     const Result refused{Status::ModuleRefused, dna3::units::mlOperationIdTable};
     using Unit = format::CompiledMLUnit;
     const ConstArrayView<char> bytes = impl::compiledUnitBytes<Unit>(context->fragment(), unitId);
@@ -1759,7 +1742,7 @@ Result MLComputeModule::restore(CompileContext* context, ComputeUnit* computeUni
     }
     Ports* ports = context->ports();
     const auto numChunks = static_cast<std::uint32_t>(unit->chunks.size());
-    ChunkConfig chunkConfig{context->lods()};
+    ChunkConfig chunkConfig{context->metadata().lods};
     chunkConfig.type = ChunkType::Prepare;
     Result declared = (numChunks == 0u) ? Result{Status::Ok} : ports->configure(0u, chunkConfig);
     chunkConfig.type = ChunkType::Compute;
@@ -1805,8 +1788,8 @@ Result MLComputeModule::makeView(MLComputeUnit* unit) const {
 Result MLComputeModule::compileTables(CompileContext* context, MLComputeUnit* unit, Captured<MLOperationUnit>* produced) const {
     const Fragment& fragment = context->fragment();
     Ports* ports = context->ports();
-    const n2io::UnitId unitId = context->unitId();
-    const ConstArrayView<const ComputeUnit*> published = context->published();
+    const n2io::UnitId unitId = context->metadata().unitId;
+    const ModuleUnits& published = CompileContextAccess::published(*context);
     MemoryResource* memRes = unit->memRes;
     MLSource source{memRes};
     MLTableVectors tables{memRes};
@@ -1877,8 +1860,8 @@ Result MLComputeModule::compileTables(CompileContext* context, MLComputeUnit* un
         return layTables(tables, produced->get(), unit);
     }
     const auto firstOperation = static_cast<std::uint32_t>(tables.operations.size());
-    HeldRotations held{c.joints.objects.size(), memRes};
-    ChunkConfig chunkConfig{context->lods()};
+    HeldRotations held{kUnresolved};
+    ChunkConfig chunkConfig{context->metadata().lods};
     chunkConfig.type = ChunkType::Prepare;
     Result declared = ports->configure(0u, chunkConfig);
     if (!declared) {

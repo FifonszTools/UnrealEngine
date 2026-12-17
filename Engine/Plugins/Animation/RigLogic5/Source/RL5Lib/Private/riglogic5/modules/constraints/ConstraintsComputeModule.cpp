@@ -51,7 +51,7 @@ ConstraintsTransform transformOf(const dna3::TransformOffset& offset) {
 struct Hierarchy {
     const ResidentUnits* resident;
     const Ports* ports;
-    ConstArrayView<const ComputeUnit*> published;
+    ModuleUnits published;
     n2io::UnitId unitId;
     TrackedTables tables;
     Vector<ConstraintsJointColumns> columns;
@@ -66,7 +66,7 @@ struct Hierarchy {
     Hierarchy(const Fragment& fragment,
               const ResidentUnits& resident_,
               const Ports* ports_,
-              ConstArrayView<const ComputeUnit*> published_,
+              const ModuleUnits& published_,
               n2io::UnitId unitId_,
               const EulerConvention& convention_,
               float angleScale_,
@@ -129,10 +129,11 @@ struct Hierarchy {
         const Slot slot = ports->slotOf(AddressSpace::Transform, joint);
         const dna3::LODSets sets = resident->sets();
         const dna3::LODSet own = resident->setOf(unitId);
-        for (n2io::UnitId id = 0u; (slot != kInvalidSlot) && (id < published.size()); ++id) {
+        for (n2io::UnitId id = 0u; (slot != kInvalidSlot) && (id < published.chunks.size()); ++id) {
             dna3::LODSet set{};
             const bool holds = (id != unitId) && sets.setOf(id, &set) && holdsEvery(set, own);
-            const ConstraintsComputeUnit* coarser = holds ? publishedAt<ConstraintsComputeUnit>(published, id) : nullptr;
+            const ConstraintsComputeUnit* coarser =
+                holds ? static_cast<const ConstraintsComputeUnit*>(published.at(published.unitType, id)) : nullptr;
             const bool held = (coarser != nullptr) && (coarser->hierarchy.size() != 0ul);
             const Slot slotBase = held ? ports->slotBaseOf(AddressSpace::Transform, dna3::objects::Joint, id) : kInvalidSlot;
             if ((slotBase == kInvalidSlot) || (slot < slotBase)) {
@@ -157,7 +158,8 @@ struct Hierarchy {
             if ((id != unitId) && !(sets.setOf(id, &set) && holdsEvery(set, own))) {
                 continue;
             }
-            const ConstraintsComputeUnit* coarser = (id != unitId) ? publishedAt<ConstraintsComputeUnit>(published, id) : nullptr;
+            const ConstraintsComputeUnit* coarser =
+                (id != unitId) ? static_cast<const ConstraintsComputeUnit*>(published.at(published.unitType, id)) : nullptr;
             if (((coarser == nullptr) || (coarser->hierarchy.size() == 0ul)) && !resident->unitsReadable(kJoints, id)) {
                 return Status::NotResident;
             }
@@ -845,7 +847,7 @@ N2IO_IGNORE_USELESS_CAST_POP
 // The chunks of `unit`, the compile's and the restore's alike: the Prepare chunk over `lods`, then group r's chunk
 // 1 + r, Overwrite, of groupSize(r), its ports declared by `groupPorts->declare(1 + r, r)` ahead of its settings.
 template<typename TGroupPorts>
-Result declareChunks(Ports* ports, const ConstraintsComputeUnit& unit, LODRange lods, TGroupPorts* groupPorts) {
+Result declareChunks(Ports* ports, const ConstraintsComputeUnit& unit, dna3::LODRange lods, TGroupPorts* groupPorts) {
     ChunkConfig chunkConfig{lods};
     chunkConfig.type = ChunkType::Prepare;
     Result declared = ports->configure(0u, chunkConfig);
@@ -1074,8 +1076,8 @@ N2IO_IGNORE_USELESS_CAST_PUSH
 Result ConstraintsComputeModule::compile(CompileContext* context, ComputeUnit* computeUnit) const {
     const Fragment& fragment = context->fragment();
     Ports* ports = context->ports();
-    const n2io::UnitId unitId = context->unitId();
-    const ConstArrayView<const ComputeUnit*> published = context->published();
+    const n2io::UnitId unitId = context->metadata().unitId;
+    const ModuleUnits& published = CompileContextAccess::published(*context);
     auto& unit = *static_cast<ConstraintsComputeUnit*>(computeUnit);
     MemoryResource* memRes = unit.memRes;
     unit.unit = unitId;
@@ -1208,7 +1210,7 @@ Result ConstraintsComputeModule::compile(CompileContext* context, ComputeUnit* c
                             Vector<PersistentId>{memRes},
                             Vector<JointAttribute>{memRes},
                             PortObjects{memRes}};
-    return declareChunks(ports, unit, context->lods(), &objectPorts);
+    return declareChunks(ports, unit, context->metadata().lods, &objectPorts);
 }
 
 N2IO_IGNORE_USELESS_CAST_POP
@@ -1216,21 +1218,21 @@ N2IO_IGNORE_USELESS_CAST_POP
 Result ConstraintsComputeModule::dump(const ComputeUnit* computeUnit,
                                       const Ports& ports,
                                       Fragment* fragment,
-                                      n2io::UnitId unitId) const {
+                                      n2io::UnitKey key) const {
     if (fragment == nullptr) {
         return Status::NullArgument;
     }
     const auto& unit = *static_cast<const ConstraintsComputeUnit*>(computeUnit);
     // The chunks are the ones restore declares again from the unit and the span its chunk states: none without a group.
-    const LODRange lods = spanOf(setAt(lodSetsOf(*fragment), unitId));
+    const dna3::LODRange lods = spanOf(setAt(lodSetsOf(*fragment), key.id));
     const std::uint32_t numChunks = (unit.groups.size() == 0u) ? 0u : unit.numChunks();
     bool dumped = (ports.chunks() == numChunks);
     for (std::uint32_t k = 0u; dumped && (k < numChunks); ++k) {
-        const LODRange declared = ports.configuration(k).lods;
-        dumped = (declared.first == lods.first) && (declared.end == lods.end);
+        const dna3::LODRange declared = ports.configuration(k).lods;
+        dumped = (declared.first == lods.first) && (declared.last == lods.last);
     }
     dumped = dumped && (impl::dumpCompiledTables<format::CompiledConstraintsUnit>(dna3::ext::image(fragment),
-                                                                                  unitId,
+                                                                                  key.id,
                                                                                   unit,
                                                                                   ports,
                                                                                   {},
@@ -1243,7 +1245,7 @@ Result ConstraintsComputeModule::dump(const ComputeUnit* computeUnit,
 // entry stands the convention and the number of LODs.
 Result ConstraintsComputeModule::restore(CompileContext* context, ComputeUnit* computeUnit) const {
     auto& unit = *static_cast<ConstraintsComputeUnit*>(computeUnit);
-    const n2io::UnitId unitId = context->unitId();
+    const n2io::UnitId unitId = context->metadata().unitId;
     const Result refused{Status::ModuleRefused, dna3::units::transformConstraintIdTable};
     using Unit = format::CompiledConstraintsUnit;
     impl::CompiledArrays arrays;
@@ -1294,7 +1296,7 @@ Result ConstraintsComputeModule::restore(CompileContext* context, ComputeUnit* c
     }
     unit.numLODs = context->metadata().numLODs;
     SlotPorts slotPorts{context->ports(), &unit, Vector<Slot>{unit.memRes}, Vector<Slot>{unit.memRes}, Vector<Slot>{unit.memRes}};
-    const Result declared = declareChunks(context->ports(), unit, context->lods(), &slotPorts);
+    const Result declared = declareChunks(context->ports(), unit, context->metadata().lods, &slotPorts);
     return declared ? makeView(&unit) : declared;
 }
 

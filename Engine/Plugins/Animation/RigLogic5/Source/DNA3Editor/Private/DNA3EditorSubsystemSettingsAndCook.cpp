@@ -329,12 +329,12 @@ FDNA3ScriptResult UDNA3EditorSubsystem::SetLODLimit(UDNA3Asset* Asset, FName Pla
 	{
 		return Refused;
 	}
-	const FDNA3LockedImage Locked = Asset->GetImage()->TryLock();
+	const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> Locked = Asset->GetImage()->TryLock();
 	if (!Locked.IsValid())
 	{
 		return Refuse(EDNA3ScriptStatus::ImageLocked, TEXT("a fetch or another holder has the image locked: call again"), true);
 	}
-	const TArray<FDNA3PerPlatformChoice> Choices = UE::DNA3Editor::LODChoicesOf(UE::DNA3Module::NumRigLODsOf(Locked.GetDNA(), Asset->GetComposition()));
+	const TArray<FDNA3PerPlatformChoice> Choices = UE::DNA3Editor::LODChoicesOf(UE::DNA3Module::NumRigLODsOf(Locked->GetDNA(), Asset->GetComposition()));
 	Refused = LODLimitRefusalOf(MinLOD, MaxLOD, Choices);
 	if (Refused.Status != EDNA3ScriptStatus::Ok)
 	{

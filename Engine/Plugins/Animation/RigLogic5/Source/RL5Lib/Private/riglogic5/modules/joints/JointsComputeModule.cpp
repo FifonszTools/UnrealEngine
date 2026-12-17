@@ -83,7 +83,7 @@ JointKernels kernelsOf(const ActiveFeatures& features, RotationType rotationType
 #if defined(_MSC_VER) && !defined(__clang__)
     // MSVC 19.44 emits a separate broadcast per fused AVX-512 multiply-add and runs the contracted
     // tile 30-45 percent slower than the unfused one (kernel-strategies-research), so that pair takes
-    // the Precise tile; the one-lane kernels keep their Fast arm, which is what Stats reports.
+    // the Precise tile; the one-lane kernels keep their Fast arm, which is what `Configuration::active` answers.
     if (features.instructionSet == InstructionSet::AVX512) {
         fastLinear.lanes = nullptr;
     }
@@ -763,7 +763,7 @@ inline bool listedAt(const JointsComputeUnit& unit, std::uint32_t lod, const cha
 }
 
 // The Prepare chunk where the dispatch holds it (`prepares`), then the groups [groupBegin, groupEnd), clamped to the
-// unit's, under the tiling of the own LOD the dispatch names: the one body of every dispatch. The listing's words are
+// unit's, under the tiling of the source LOD the dispatch names: the one body of every dispatch. The listing's words are
 // read only behind a head naming this unit, so they are words its own Prepare chunk started.
 // Inline: gcc-11 left it out of line, 136 instructions a one-lane whole evaluate of rig46113e at LOD 0 (288,523 ->
 // 288,387, callgrind, AVX).
@@ -775,7 +775,7 @@ FORCE_INLINE void evaluateChunkRange(const JointsComputeUnit& unit,
                                      std::uint32_t groupEnd,
                                      bool prepares) {
     RigInstance* instance = pool->instance();
-    const LaneTiling& tiling = unit.tilings[dispatch.ownLod];
+    const LaneTiling& tiling = unit.tilings[dispatch.sourceLOD];
     // Read once for the Prepare step and the groups alike.
     const RigInstance& view = *instance;
     const float* controls = view.values(AddressSpace::Control).data();
@@ -1024,11 +1024,12 @@ LaidStorage layOutStorage(const Fragment& fragment,
     return laidOut;
 }
 
-// One tiling per own LOD below `numLODs`, the end of the span the unit's chunk states, its crowd thresholds the LOD's.
-void packTilings(std::uint32_t numLODs, const JointKernels& kernels, Vector<LaneTiling>* tilings) {
+// One tiling per source LOD of `owned`, LOD 0 through the last of the span the unit's chunk states (lodsThrough), its crowd
+// thresholds the LOD's.
+void packTilings(dna3::LODRange owned, const JointKernels& kernels, Vector<LaneTiling>* tilings) {
     const LaneWidths widths{kernels.linear.vectorWidth, kernels.linear.narrowWidth};
-    tilings->reserve(numLODs);
-    for (std::uint32_t lod = 0u; lod < numLODs; ++lod) {
+    tilings->reserve(static_cast<std::uint32_t>(owned.length()));
+    for (std::uint32_t lod = owned.first; lod <= owned.last; ++lod) {
         LaneTiling tiling{};
         if ((kernels.linear.lanes != nullptr) || (kernels.quaternion.lanes != nullptr)) {
             const LaneThresholds thresholds{linear::laneCrowdThreshold(widths.tile, lod),
@@ -1053,7 +1054,7 @@ Result declareChunks(CompileContext* context,
     // One group's declared writes at a time.
     DeclaredWrites writes{memRes};
     std::size_t sourceFirst = 0ul;
-    ChunkConfig chunkConfig{context->lods()};
+    ChunkConfig chunkConfig{context->metadata().lods};
     chunkConfig.type = ChunkType::Prepare;
     Result declared = ports->configure(0u, chunkConfig);
     chunkConfig.type = ChunkType::Compute;
@@ -1145,109 +1146,92 @@ Vector<Slot> numberOwnSlots(const Ports& ports, FragmentKey fragment, ConstArray
     return own;
 }
 
-// The own numbers of the `ascending` distinct Control slots the Linear groups of `laid` read, `lowest` the lowest, off
-// `ownColumns`: the read lists' slots in the unit's own numbering, a read at its place in every group's list in turn,
-// as a restore reads them in the compiled unit, whose copy it moves into the rig's. They order the slots as numberOwnSlots'
-// numbers do: both number a space's tables, then its objects, each in its sorted order, a slot by its place in its table or
-// object. `ofValue`, a table over at least the span of the slot values from `lowest` whose entries it overwrites, is the
-// index's spent count by slot value: the hand-off allocates no table of its own.
-Vector<Slot> ownNumbersOf(ConstArrayView<format::CompiledJointGroup> laid,
-                          const Vector<SlotList>& columnSlots,
-                          ConstArrayView<Slot> ownColumns,
-                          const Vector<Slot>& ascending,
-                          Slot lowest,
-                          Vector<std::uint32_t> ofValue,
-                          MemoryResource* memRes) {
-    std::size_t read = 0ul;
-    for (std::size_t g = 0ul; g < laid.size(); ++g) {
-        for (std::uint32_t c = 0u; c < laid[g].columns; ++c, ++read) {
-            if (laid[g].type == JointGroupKind::Linear) {
-                ofValue[static_cast<std::size_t>(columnSlots[g][c] - lowest)] = ownColumns[read];
-            }
-        }
+// A unit's input slots on their way to its listing tables. `reads` is the Control slots its Linear groups read, every
+// group's read list in turn, `lowest` and `highest` the least and the greatest of them; `ascending` the distinct ones,
+// each with its first incidence in `firstIncidence`, which closes with the total; `bySlot` every (slot, group, column)
+// incidence by slot, then group, then column, as its column's bit; `spent`, over the slot values from `lowest`, each
+// value's end of incidences once they are placed: a table whose entries ownNumbersOf overwrites.
+struct SlotIncidences {
+    MemoryResource* memRes;
+    DefaultInitVector<Slot, PolyAllocator<Slot>> reads;
+    Slot lowest;
+    Slot highest;
+    Vector<Slot> ascending;
+    Vector<std::uint32_t> firstIncidence;
+    DefaultInitVector<std::uint16_t, PolyAllocator<std::uint16_t>> bySlot;
+    Vector<std::uint32_t> spent;
+};
+
+std::size_t linearColumnsOf(ConstArrayView<format::CompiledJointGroup> laid) {
+    std::size_t columns = 0ul;
+    for (const format::CompiledJointGroup& stored : laid) {
+        columns += (stored.type == JointGroupKind::Linear) ? std::size_t{stored.columns} : 0ul;
     }
-    Vector<Slot> own{ascending.size(), Slot{}, memRes};
-    for (std::size_t i = 0ul; i < ascending.size(); ++i) {
-        own[i] = static_cast<Slot>(ofValue[static_cast<std::size_t>(ascending[i] - lowest)]);
-    }
-    return own;
+    return columns;
 }
 
-// The unit's input slots and their column incidences: a counting sort over the slot values its Linear groups read,
-// the lowest to the highest, gives every (slot, group, column) of them by slot, then group, then column; the slots
-// are then ordered by descending number of columns, slots of an equal number by the unit's own numbers of them (the
-// read lists' a restore hands in `ownColumns`, every group's in turn; collected by numberOwnSlots where it hands none),
-// so that the list is alike in every rig that reserves the unit's tables and objects at their lengths, each with the
-// offset of its incidences, into `listed`, the Prepare chunk's read list. The order selects which slots the Prepare
-// chunk lists densely; the columns active, and so every value, do not depend on it. The groups' read lists are read as
-// declared, so nothing is declared while this runs. A column's bit is 64 times its group's words offset
-// (activeWordsOf) plus its walked column (walkedColumnOf).
-void indexInputSlots(ConstArrayView<format::CompiledJointGroup> laid,
-                     const Ports& ports,
-                     FragmentKey fragment,
-                     ConstArrayView<Slot> ownColumns,
-                     JointsComputeUnit* target,
-                     Vector<Slot>* listed) {
-    Vector<SlotList> columnSlots{laid.size(), SlotList{}, target->memRes};
+SlotIncidences linearReadsOf(ConstArrayView<format::CompiledJointGroup> laid, const Ports& ports, MemoryResource* memRes) {
+    SlotIncidences index{memRes,
+                         DefaultInitVector<Slot, PolyAllocator<Slot>>{memRes},
+                         std::numeric_limits<Slot>::max(),
+                         Slot{0u},
+                         Vector<Slot>{memRes},
+                         Vector<std::uint32_t>{memRes},
+                         DefaultInitVector<std::uint16_t, PolyAllocator<std::uint16_t>>{memRes},
+                         Vector<std::uint32_t>{memRes}};
+    index.reads.resize(linearColumnsOf(laid));
+    Slot* read = index.reads.data();
     for (std::uint32_t g = 0u; g < laid.size(); ++g) {
-        columnSlots[g] = ports.readSlots(1u + g, AddressSpace::Control);
-    }
-    const ActiveWords active = activeWordsOf(laid, target->memRes);
-    const Vector<std::uint32_t>& wordsOffsets = active.offsets;
-    const std::size_t activeWords = active.words;
-    Slot lowest = std::numeric_limits<Slot>::max();
-    Slot highest = 0u;
-    std::size_t linearColumns = 0ul;
-    for (std::size_t g = 0ul; g < laid.size(); ++g) {
-        const format::CompiledJointGroup& stored = laid[g];
-        if (stored.type != JointGroupKind::Linear) {
+        if (laid[g].type != JointGroupKind::Linear) {
             continue;
         }
-        linearColumns += stored.columns;
-        for (std::uint32_t c = 0u; c < stored.columns; ++c) {
-            const Slot slot = columnSlots[g][c];
-            lowest = std::min(lowest, slot);
-            highest = std::max(highest, slot);
+        const SlotList slots = ports.readSlots(1u + g, AddressSpace::Control);
+        const std::uint32_t columns = laid[g].columns;
+        if (slots.table() != nullptr) {
+            std::memcpy(read, slots.table(), columns * sizeof(Slot));
+        } else {
+            for (std::uint32_t c = 0u; c < columns; ++c) {
+                read[c] = slots[c];
+            }
         }
+        read += columns;
     }
-    listed->clear();
-    target->inputFirsts.clear();
-    target->incidences.clear();
-    target->activeWords = 0u;
-    target->activeCeiling = 0u;
-    target->activeDenseSlots = 0u;
-    // A column's bit and an input slot's first incidence index as uint16: a unit past either lists nothing and streams
-    // every block, as one without a Linear column does.
-    if ((linearColumns == 0ul) || (linearColumns > kTableCeiling) || ((64ul * activeWords) > (kTableCeiling + 1ul))) {
-        return;
+    for (const Slot slot : index.reads) {
+        index.lowest = std::min(index.lowest, slot);
+        index.highest = std::max(index.highest, slot);
     }
-    target->activeWords = static_cast<std::uint32_t>(activeWords);
-    const std::size_t slotValues = static_cast<std::size_t>(highest - lowest) + 1ul;
-    Vector<std::uint32_t> perSlotValue{slotValues + 1ul, 0u, target->memRes};
-    for (std::size_t g = 0ul; g < laid.size(); ++g) {
-        const format::CompiledJointGroup& stored = laid[g];
-        if (stored.type != JointGroupKind::Linear) {
-            continue;
-        }
-        for (std::uint32_t c = 0u; c < stored.columns; ++c) {
-            ++perSlotValue[static_cast<std::size_t>(columnSlots[g][c] - lowest) + 1ul];
-        }
+    return index;
+}
+
+// A counting sort's counts of `index`'s reads by slot value: the distinct slots ascending, each with its first incidence,
+// and `spent` holding each value's first incidence, the place its placement starts at.
+void countBySlotValue(SlotIncidences* index) {
+    const std::size_t slotValues = static_cast<std::size_t>(index->highest - index->lowest) + 1ul;
+    index->spent.assign(slotValues + 1ul, 0u);
+    std::uint32_t* const spent = index->spent.data();
+    for (const Slot slot : index->reads) {
+        ++spent[static_cast<std::size_t>(slot - index->lowest) + 1ul];
     }
-    // perSlotValue[v] becomes the first incidence of slot value lowest + v; perSlotValue[slotValues] the total.
-    Vector<Slot> ascending{target->memRes};
-    Vector<std::uint32_t> firstIncidence{target->memRes};
     for (std::size_t v = 0ul; v < slotValues; ++v) {
-        if (perSlotValue[v + 1ul] != 0u) {
-            ascending.push_back(static_cast<Slot>(lowest + v));
-            firstIncidence.push_back(perSlotValue[v]);
+        if (spent[v + 1ul] != 0u) {
+            index->ascending.push_back(static_cast<Slot>(index->lowest + v));
+            index->firstIncidence.push_back(spent[v]);
         }
-        perSlotValue[v + 1ul] += perSlotValue[v];
+        spent[v + 1ul] += spent[v];
     }
-    firstIncidence.push_back(perSlotValue[slotValues]);
-    // Each of the placements below writes every entry of its table once, ahead of any read of it. No vector load reads
-    // these tables: they keep Vector's alignment.
-    DefaultInitVector<std::uint16_t, PolyAllocator<std::uint16_t>> bySlot{target->memRes};
-    bySlot.resize(perSlotValue[slotValues]);
+    index->firstIncidence.push_back(spent[slotValues]);
+}
+
+// Each of `index`'s reads placed by its slot value as its column's bit: 64 times its group's words offset (activeWordsOf)
+// plus its walked column (walkedColumnOf). Writes every entry of `bySlot` once, ahead of any read of it; no vector load
+// reads it: it keeps Vector's alignment.
+void placeBySlot(ConstArrayView<format::CompiledJointGroup> laid,
+                 const Vector<std::uint32_t>& wordsOffsets,
+                 SlotIncidences* index) {
+    index->bySlot.resize(index->reads.size());
+    std::uint16_t* const bySlot = index->bySlot.data();
+    std::uint32_t* const spent = index->spent.data();
+    const Slot* read = index->reads.data();
     for (std::size_t g = 0ul; g < laid.size(); ++g) {
         const format::CompiledJointGroup& stored = laid[g];
         if (stored.type != JointGroupKind::Linear) {
@@ -1255,77 +1239,128 @@ void indexInputSlots(ConstArrayView<format::CompiledJointGroup> laid,
         }
         const std::uint32_t walked = numWalkedColumnsOf(stored);
         const std::uint32_t merged = mergedPairsOf(stored);
-        for (std::uint32_t c = 0u; c < stored.columns; ++c) {
-            const auto fromLowest = static_cast<std::size_t>(columnSlots[g][c] - lowest);
-            bySlot[perSlotValue[fromLowest]++] =
-                static_cast<std::uint16_t>(64u * wordsOffsets[g] + walkedColumnOf(walked, merged, c));
+        const std::uint32_t firstBit = 64u * wordsOffsets[g];
+        for (std::uint32_t c = 0u; c < stored.columns; ++c, ++read) {
+            bySlot[spent[static_cast<std::size_t>(*read - index->lowest)]++] =
+                static_cast<std::uint16_t>(firstBit + walkedColumnOf(walked, merged, c));
         }
     }
-    const std::size_t numSlots = ascending.size();
+}
+
+// The own numbers of `index`'s ascending slots off `ownColumns`: the read lists' slots of every group of `laid` in turn
+// in the unit's own numbering, as a restore reads them in the compiled unit, whose copy it moves into the rig's. They
+// order the slots as numberOwnSlots' numbers do: both number a space's tables, then its objects, each in its sorted
+// order, a slot by its place in its table or object. `index->spent` is the table by slot value it overwrites: the
+// hand-off allocates no table of its own.
+Vector<Slot> ownNumbersOf(ConstArrayView<format::CompiledJointGroup> laid,
+                          ConstArrayView<Slot> ownColumns,
+                          SlotIncidences* index) {
+    std::uint32_t* const ofValue = index->spent.data();
+    const Slot* read = index->reads.data();
+    const Slot* own = ownColumns.data();
+    for (const format::CompiledJointGroup& stored : laid) {
+        if (stored.type == JointGroupKind::Linear) {
+            for (std::uint32_t c = 0u; c < stored.columns; ++c) {
+                ofValue[static_cast<std::size_t>(read[c] - index->lowest)] = own[c];
+            }
+            read += stored.columns;
+        }
+        own += stored.columns;
+    }
+    Vector<Slot> numbers{index->ascending.size(), Slot{}, index->memRes};
+    for (std::size_t i = 0ul; i < index->ascending.size(); ++i) {
+        numbers[i] = static_cast<Slot>(ofValue[static_cast<std::size_t>(index->ascending[i] - index->lowest)]);
+    }
+    return numbers;
+}
+
+// The reads of every group of `laid`, Linear or not: the length of a restore's `ownColumns`.
+std::size_t numReadsOf(ConstArrayView<format::CompiledJointGroup> laid) {
     std::size_t reads = 0ul;
     for (const format::CompiledJointGroup& stored : laid) {
         reads += stored.columns;
     }
-    // Slots by descending columns, an equal number by ascending own number: two stable counting placements, by own
-    // number, then by columns. Each placement's inputs end with it, ahead of the unit's lists the loop below reserves.
-    const auto columnsOf = [&firstIncidence](std::size_t i) { return firstIncidence[i + 1ul] - firstIncidence[i]; };
-    // Each count becomes the place of the first slot it counted.
-    const auto placesOf = [](Vector<std::uint32_t>* counts) {
-        std::uint32_t place = 0u;
-        for (std::uint32_t& count : *counts) {
-            const std::uint32_t these = count;
-            count = place;
-            place += these;
-        }
-    };
-    DefaultInitVector<std::uint32_t, PolyAllocator<std::uint32_t>> largestFirst{target->memRes};
-    largestFirst.resize(numSlots);
-    {
-        DefaultInitVector<std::uint32_t, PolyAllocator<std::uint32_t>> ownFirst{target->memRes};
-        ownFirst.resize(numSlots);
-        {
-            const Vector<Slot> own =
-                ((ownColumns.size() != 0ul) && (ownColumns.size() == reads))
-                    ? ownNumbersOf(laid, columnSlots, ownColumns, ascending, lowest, std::move(perSlotValue), target->memRes)
-                    : numberOwnSlots(ports, fragment, ConstArrayView<Slot>{ascending.data(), ascending.size()}, target->memRes);
-            Slot highestOwn = 0u;
-            for (std::size_t i = 0ul; i < numSlots; ++i) {
-                highestOwn = std::max(highestOwn, own[i]);
-            }
-            Vector<std::uint32_t> byOwn{std::size_t{highestOwn} + 1ul, 0u, target->memRes};
-            for (std::size_t i = 0ul; i < numSlots; ++i) {
-                ++byOwn[own[i]];
-            }
-            placesOf(&byOwn);
-            for (std::size_t i = 0ul; i < numSlots; ++i) {
-                ownFirst[byOwn[own[i]]++] = static_cast<std::uint32_t>(i);
-            }
-        }
-        std::uint32_t maxNumColumns = 0u;
-        for (std::size_t i = 0ul; i < numSlots; ++i) {
-            maxNumColumns = std::max(maxNumColumns, columnsOf(i));
-        }
-        Vector<std::uint32_t> byColumns{std::size_t{maxNumColumns} + 1ul, 0u, target->memRes};
-        for (std::size_t i = 0ul; i < numSlots; ++i) {
-            ++byColumns[maxNumColumns - columnsOf(i)];
-        }
-        placesOf(&byColumns);
-        for (const std::uint32_t i : ownFirst) {
-            largestFirst[byColumns[maxNumColumns - columnsOf(i)]++] = i;
-        }
+    return reads;
+}
+
+// Each count of `counts` becomes the place of the first entry it counted.
+void placesOf(Vector<std::uint32_t>* counts) {
+    std::uint32_t place = 0u;
+    for (std::uint32_t& count : *counts) {
+        const std::uint32_t these = count;
+        count = place;
+        place += these;
     }
-    listed->reserve(numSlots);
-    target->inputFirsts.reserve(numSlots + 1ul);
-    target->incidences.reserve(bySlot.size());
+}
+
+// The slots by ascending `own` number, a stable counting placement.
+DefaultInitVector<std::uint32_t, PolyAllocator<std::uint32_t>> ownFirstOf(const Vector<Slot>& own, MemoryResource* memRes) {
+    Slot highestOwn = 0u;
+    for (const Slot number : own) {
+        highestOwn = std::max(highestOwn, number);
+    }
+    Vector<std::uint32_t> byOwn{std::size_t{highestOwn} + 1ul, 0u, memRes};
+    for (const Slot number : own) {
+        ++byOwn[number];
+    }
+    placesOf(&byOwn);
+    DefaultInitVector<std::uint32_t, PolyAllocator<std::uint32_t>> ownFirst{memRes};
+    ownFirst.resize(own.size());
+    for (std::size_t i = 0ul; i < own.size(); ++i) {
+        ownFirst[byOwn[own[i]]++] = static_cast<std::uint32_t>(i);
+    }
+    return ownFirst;
+}
+
+// `ownFirst`'s slots by descending number of columns, a stable counting placement.
+DefaultInitVector<std::uint32_t, PolyAllocator<std::uint32_t>>
+largestFirstOf(const SlotIncidences& index, const DefaultInitVector<std::uint32_t, PolyAllocator<std::uint32_t>>& ownFirst) {
+    const std::uint32_t* const firsts = index.firstIncidence.data();
+    const auto columnsOf = [firsts](std::size_t i) { return firsts[i + 1ul] - firsts[i]; };
+    std::uint32_t maxNumColumns = 0u;
+    for (std::size_t i = 0ul; i < index.ascending.size(); ++i) {
+        maxNumColumns = std::max(maxNumColumns, columnsOf(i));
+    }
+    Vector<std::uint32_t> byColumns{std::size_t{maxNumColumns} + 1ul, 0u, index.memRes};
+    for (std::size_t i = 0ul; i < index.ascending.size(); ++i) {
+        ++byColumns[maxNumColumns - columnsOf(i)];
+    }
+    placesOf(&byColumns);
+    DefaultInitVector<std::uint32_t, PolyAllocator<std::uint32_t>> largestFirst{index.memRes};
+    largestFirst.resize(ownFirst.size());
+    for (const std::uint32_t i : ownFirst) {
+        largestFirst[byColumns[maxNumColumns - columnsOf(i)]++] = i;
+    }
+    return largestFirst;
+}
+
+// The slots of `index` in `order` into the unit's tables, each table sized once and written by place, each slot with the
+// offset of its incidences; returns them in that order, the Prepare chunk's read list.
+Vector<Slot> writeInputSlots(const SlotIncidences& index,
+                             const DefaultInitVector<std::uint32_t, PolyAllocator<std::uint32_t>>& order,
+                             JointsComputeUnit* target) {
+    const std::size_t numSlots = order.size();
+    Vector<Slot> listed{numSlots, Slot{}, index.memRes};
+    target->inputFirsts.resize(numSlots + 1ul);
+    target->incidences.resize(index.bySlot.size());
+    std::uint16_t* const incidences = target->incidences.data();
+    std::uint32_t at = 0u;
     for (std::size_t i = 0ul; i < numSlots; ++i) {
-        const std::uint32_t slot = largestFirst[i];
-        listed->push_back(ascending[slot]);
-        target->inputFirsts.push_back(static_cast<std::uint16_t>(target->incidences.size()));
-        target->incidences.insert(target->incidences.end(),
-                                  bySlot.begin() + static_cast<std::ptrdiff_t>(firstIncidence[slot]),
-                                  bySlot.begin() + static_cast<std::ptrdiff_t>(firstIncidence[slot + 1ul]));
+        const std::uint32_t slot = order[i];
+        const std::uint32_t first = index.firstIncidence[slot];
+        const std::uint32_t length = index.firstIncidence[slot + 1ul] - first;
+        listed[i] = index.ascending[slot];
+        target->inputFirsts[i] = static_cast<std::uint16_t>(at);
+        std::memcpy(incidences + at, index.bySlot.data() + first, length * sizeof(std::uint16_t));
+        at += length;
     }
-    target->inputFirsts.push_back(static_cast<std::uint16_t>(target->incidences.size()));
+    target->inputFirsts[numSlots] = static_cast<std::uint16_t>(at);
+    return listed;
+}
+
+// The unit's listing ceiling and the slots, largest first, the listing reads one by one: those that reach it.
+void setActiveCeiling(JointsComputeUnit* target) {
+    const std::size_t numSlots = target->inputFirsts.size() - 1ul;
     const std::size_t ceiling =
         std::min(target->incidences.size() * kActiveColumnsCeilingPercent / 100u, std::size_t{kActiveListLength});
     std::size_t denseSlots = 0ul;
@@ -1335,6 +1370,51 @@ void indexInputSlots(ConstArrayView<format::CompiledJointGroup> laid,
     // A slot holds a column at least: neither passes the list length by more than one.
     target->activeCeiling = static_cast<std::uint16_t>(ceiling);
     target->activeDenseSlots = static_cast<std::uint16_t>(denseSlots);
+}
+
+// The unit's input slots and their column incidences: a counting sort over the slot values its Linear groups read,
+// the lowest to the highest, gives every (slot, group, column) of them by slot, then group, then column; the slots
+// are then ordered by descending number of columns, slots of an equal number by the unit's own numbers of them, so
+// that the list is alike in every rig that reserves the unit's tables and objects at their lengths, each with the
+// offset of its incidences, into `listed`, the Prepare chunk's read list. The order selects which slots the Prepare
+// chunk lists densely; the columns active, and so every value, do not depend on it. The groups' read lists are read as
+// declared, so nothing is declared while this runs.
+void indexInputSlots(ConstArrayView<format::CompiledJointGroup> laid,
+                     const Ports& ports,
+                     FragmentKey fragment,
+                     ConstArrayView<Slot> ownColumns,
+                     JointsComputeUnit* target,
+                     Vector<Slot>* listed) {
+    listed->clear();
+    target->inputFirsts.clear();
+    target->incidences.clear();
+    target->activeWords = 0u;
+    target->activeCeiling = 0u;
+    target->activeDenseSlots = 0u;
+    const ActiveWords active = activeWordsOf(laid, target->memRes);
+    const std::size_t linearColumns = linearColumnsOf(laid);
+    // A column's bit and an input slot's first incidence index as uint16: a unit past either lists nothing and streams
+    // every block, as one without a Linear column does.
+    if ((linearColumns == 0ul) || (linearColumns > kTableCeiling) || ((64ul * active.words) > (kTableCeiling + 1ul))) {
+        return;
+    }
+    target->activeWords = static_cast<std::uint32_t>(active.words);
+    SlotIncidences index = linearReadsOf(laid, ports, target->memRes);
+    countBySlotValue(&index);
+    placeBySlot(laid, active.offsets, &index);
+    // Slots by descending columns, an equal number by ascending own number: two stable counting placements, by own
+    // number, then by columns.
+    // The own numbers off the read lists a restore hands in `ownColumns`; collected by numberOwnSlots where it hands none.
+    const Vector<Slot> own = ((ownColumns.size() != 0ul) && (ownColumns.size() == numReadsOf(laid)))
+                                 ? ownNumbersOf(laid, ownColumns, &index)
+                                 : numberOwnSlots(ports,
+                                                  fragment,
+                                                  ConstArrayView<Slot>{index.ascending.data(), index.ascending.size()},
+                                                  target->memRes);
+    const DefaultInitVector<std::uint32_t, PolyAllocator<std::uint32_t>> largestFirst =
+        largestFirstOf(index, ownFirstOf(own, target->memRes));
+    *listed = writeInputSlots(index, largestFirst, target);
+    setActiveCeiling(target);
 }
 
 // A Linear group's added rows: its rows less the converted ones, its elements at `elements` where it lists them.
@@ -1701,15 +1781,15 @@ CompilationStatus JointsComputeModule::validate(const Configuration& stated, con
 
 Result JointsComputeModule::compile(CompileContext* context, ComputeUnit* unit) const {
     const Fragment& fragment = context->fragment();
-    const n2io::UnitId unitId = context->unitId();
+    const n2io::UnitId unitId = context->metadata().unitId;
     auto& target = *static_cast<JointsComputeUnit*>(unit);
-    if (unitId == kSingletonUnitId) {
+    if (context->unitType() == units::compiledJointsSingleton) {
         return compileJointsSingleton(fragment, &target);
     }
     MemoryResource* memRes = target.memRes;
     target.unit = unitId;
-    const LODRange lods = context->lods();
-    if (lods.first >= lods.end) {
+    const dna3::LODRange lods = context->metadata().lods;
+    if (lods.first > lods.last) {
         return Status::Ok;
     }
     // The schema permits a LOD without a deltaBlocks unit of its own.
@@ -1727,7 +1807,8 @@ Result JointsComputeModule::compile(CompileContext* context, ComputeUnit* unit) 
     // The source stands until the last reader of its lists has run: the input index is built beside none of them.
     {
         JointsSource source{memRes};
-        const PublishedSingleton singleton{context->singleton(), CompileContextAccess::singletonRepresentation(*context)};
+        const PublishedSingleton singleton{context->published(units::compiledJointsSingleton, 0u),
+                                           CompileContextAccess::published(*context).singletonRepresentation};
         const Result read = source.read(fragment, singleton, unitId, config);
         if (!read) {
             return read;
@@ -1757,7 +1838,7 @@ Result JointsComputeModule::compile(CompileContext* context, ComputeUnit* unit) 
         }
         laid = std::move(laidOut.laid);
         const Vector<std::uint16_t>& sourceRows = laidOut.sourceRows;
-        packTilings(lods.end, kernels, &target.tilings);
+        packTilings(lodsThrough(lods), kernels, &target.tilings);
         target.numLODs = context->metadata().numLODs;
         const Result declared = declareChunks(context,
                                               ConstArrayView<format::CompiledJointGroup>{laid},
@@ -1815,12 +1896,12 @@ struct LaidGroups {
 
 // Whether the chunks `ports` declares are a unit's of `numGroups` groups over `span`: its Prepare chunk and a chunk per
 // group, each over the span the unit's chunk states, which a restore declares again from it.
-bool chunksOwn(const Ports& ports, std::size_t numGroups, LODRange span) {
+bool chunksOwn(const Ports& ports, std::size_t numGroups, dna3::LODRange span) {
     const std::size_t numChunks = (numGroups == 0ul) ? 0ul : 1ul + numGroups;
     bool own = (ports.chunks() == numChunks);
     for (std::uint32_t c = 0u; own && (c < numChunks); ++c) {
-        const LODRange lods = ports.configuration(c).lods;
-        own = (lods.first == span.first) && (lods.end == span.end);
+        const dna3::LODRange lods = ports.configuration(c).lods;
+        own = (lods.first == span.first) && (lods.last == span.last);
     }
     return own;
 }
@@ -1865,12 +1946,12 @@ std::size_t laidValuesLengthOf(ConstArrayView<format::CompiledJointGroup> laid, 
 
 }  // namespace
 
-Result JointsComputeModule::dump(const ComputeUnit* unit, const Ports& ports, Fragment* fragment, n2io::UnitId unitId) const {
+Result JointsComputeModule::dump(const ComputeUnit* unit, const Ports& ports, Fragment* fragment, n2io::UnitKey key) const {
     if (fragment == nullptr) {
         return Status::NullArgument;
     }
     const auto& source = *static_cast<const JointsComputeUnit*>(unit);
-    if (unitId == kSingletonUnitId) {
+    if (key.type == units::compiledJointsSingleton) {
         return dumpJointsSingleton(source, fragment);
     }
     const JointStorage& storage = source.storage;
@@ -1886,10 +1967,10 @@ Result JointsComputeModule::dump(const ComputeUnit* unit, const Ports& ports, Fr
         impl::heldArrayOf(ConstArrayView<Slot>{groups.columnSlots.data(), groups.columnSlots.size()}),
         impl::heldArrayOf(ConstArrayView<Slot>{groups.writeSlots.data(), groups.writeSlots.size()})};
     const UnitTables<impl::NoCompiledBlock> tables;
-    const bool dumped = chunksOwn(ports, storage.groups.size(), spanOf(setAt(lodSetsOf(*fragment), unitId))) &&
+    const bool dumped = chunksOwn(ports, storage.groups.size(), spanOf(setAt(lodSetsOf(*fragment), key.id))) &&
                         (impl::dumpCompiledTables<format::CompiledJointsUnit>(
                              dna3::ext::image(fragment),
-                             unitId,
+                             key.id,
                              tables,
                              ports,
                              ConstArrayView<impl::CompiledArrays::Held>{trailing, kTrailingArrays},
@@ -1991,7 +2072,7 @@ std::size_t laidWritesOf(const format::CompiledJointGroup& record, const std::ui
 Result declareRestoredChunks(const LaidGroups& groups,
                              const JointsComputeUnit& target,
                              bool quaternionRig,
-                             LODRange lods,
+                             dna3::LODRange lods,
                              Ports* ports) {
     ChunkConfig chunkConfig{lods};
     chunkConfig.type = ChunkType::Prepare;
@@ -2024,11 +2105,11 @@ Result declareRestoredChunks(const LaidGroups& groups,
 }
 
 // What a restored unit's compile forms beside its storage, from its groups: the rig's rotation sequence and conversion,
-// `dense` and its tilings, one per own LOD below the end of `lods`, the LODs the unit's chunk states.
+// `dense` and its tilings, one per source LOD from LOD 0 through the last of `lods`, the LODs the unit's chunk states.
 void formRestoredTables(const Fragment& fragment,
                         const LaidGroups& groups,
                         const CompilationMetadata& metadata,
-                        LODRange lods,
+                        dna3::LODRange lods,
                         JointsComputeUnit* target) {
     const auto descriptor = fragment.descriptor();
     target->rotationSequence = descriptor.rotationSequence();
@@ -2040,7 +2121,7 @@ void formRestoredTables(const Fragment& fragment,
             std::max<std::size_t>(std::size_t{record.rows} + 4ul * record.rotations, std::size_t{numWalkedColumnsOf(record)}));
     }
     numberDense(widest, target);
-    packTilings(lods.end, JointKernels{target->linear, target->quaternion}, &target->tilings);
+    packTilings(lodsThrough(lods), JointKernels{target->linear, target->quaternion}, &target->tilings);
     target->numLODs = metadata.numLODs;
 }
 
@@ -2049,8 +2130,8 @@ void formRestoredTables(const Fragment& fragment,
 Result JointsComputeModule::restore(CompileContext* context, ComputeUnit* unit) const {
     auto* target = static_cast<JointsComputeUnit*>(unit);
     const Fragment& fragment = context->fragment();
-    const n2io::UnitId unitId = context->unitId();
-    if (unitId == kSingletonUnitId) {
+    const n2io::UnitId unitId = context->metadata().unitId;
+    if (context->unitType() == units::compiledJointsSingleton) {
         return restoreJointsSingleton(fragment, target);
     }
     const Result refused{Status::ModuleRefused, dna3::units::deltaBlock};
@@ -2063,7 +2144,7 @@ Result JointsComputeModule::restore(CompileContext* context, ComputeUnit* unit) 
     if (arrays.arrays[kGroupsArray].length == 0u) {
         return refused;
     }
-    const LODRange lods = context->lods();
+    const dna3::LODRange lods = context->metadata().lods;
     // `validate` holds the dump's block layout's pad the kernels'; restoreValues lays a unit at other heights again.
     const JointKernels kernels =
         kernelsOf(features, config.rotationType, fragment.descriptor().rotationSequence(), config.cpu.prefetch);
@@ -2121,7 +2202,7 @@ void JointsComputeModule::evaluate(const ComputeUnit* unit,
                                    ComputeState* state,
                                    const Chunk& chunk) const {
     const auto& joints = *static_cast<const JointsComputeUnit*>(unit);
-    if ((chunk.ownLod >= joints.tilings.size()) || (chunk.end <= chunk.begin)) {
+    if ((chunk.sourceLOD >= joints.tilings.size()) || (chunk.end <= chunk.begin)) {
         return;
     }
     const bool prepares = (chunk.begin == 0u);

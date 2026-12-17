@@ -21,8 +21,7 @@
 // Being under a part is one rule over the `parentIds` chains: a candidate
 // is under the part iff its chain reaches it, a null or unresolvable
 // parent or a parent cycle short of the part ending the walk as not
-// under; a part that is its own ancestor (it sits in a parent cycle) has
-// no descendants, whatever chain reaches it. Traversal::Direct is the
+// under. Traversal::Direct is the
 // part alone for a listing query and its child parts for a parts query,
 // Traversal::Transitive the part and every part under it. A listing query
 // matches Direct against the listings' partIds as stored, with no
@@ -38,6 +37,7 @@
 #include <dna3/Types.h>
 #include <dna3/types/Aliases.h>
 
+#include <n2io/Filter.h>
 #include <n2io/PersistentId.h>
 #include <n2io/TypeDefs.h>
 
@@ -247,13 +247,14 @@ DNA3ALGO_API Result affectedJoints(const dna3::Fragment& fragment,
 // a list of its LODs, and the joint bindings that assemble the
 // character. A resident fragment's unfetched singleton (parts, part
 // members, roles, compositions) reads as empty where a composition is
-// resolved: its residency is the loader's, never Incomplete here.
+// resolved: its residency is the loader's, never Incomplete here but for
+// memberLodOf's compositions table.
 //
 // The closure of a composition is each resident attachment child with its
 // authored subtree over the resident set, a parent resolved in the
-// fragment its id names: a null child, a child no resident fragment holds
-// and a composition none holds contribute nothing; a child that is its
-// own ancestor has no subtree; a part of a fragment not resident hides
+// fragment its id names: a null child, a child of another database
+// (memberLodOf's rule: it names no member), a child no resident fragment
+// holds and a composition none holds contribute nothing; a part of a fragment not resident hides
 // the chain below it until loaded.
 
 // The Fragment form's relation over the composition's closure: owner by
@@ -293,23 +294,54 @@ public:
     virtual bool visit(const Partition& partition) = 0;
 };
 
-// Hands `enumerator` every RESIDENT fragment the composition names, in
-// the DNA's load order, each once: the composition's own, the fragment of
-// a non-null cell of its four id columns, the fragment of a closure part,
-// the fragment of an object a closure part lists, of any kind, and the
-// fragment of a joint or a role bindingsOf reads. A
-// named fragment that is not resident leaves the verdict Incomplete over
-// the resident ones delivered. A fragment nothing resident names is
-// invisible - the forest links child -> parent - so the loader of a
-// character selects by asset instead
-// (dna3::filters::CompositionFilter) and this walk then names exactly the member
-// set. Cost: per resident fragment one closure walk and, for a fragment
-// the closure does not name, one walk of what bindingsOf reads.
+// Hands `enumerator` every RESIDENT fragment of an asset the composition is
+// made of (memberLodOf's member assets), in the DNA's load order, each once.
+// A fragment the composition needs that is not resident - its own, that of
+// a cell of its four id columns naming a member, of a closure part, of an
+// object a closure part lists, of any kind, or of a joint or a role
+// bindingsOf reads - leaves the verdict Incomplete over the resident ones
+// delivered.
+// Cost: one membership read per resident fragment.
 DNA3ALGO_API Result fragmentsOf(const dna3::DNA& dna, n2io::PersistentId composition, FragmentEnumerator* enumerator);
 
+// Keeps every unit of the assets one composition is made of (memberLodOf's
+// member assets), read once at construction from `owner`, the fragment
+// holding the composition (one `owner` does not key keeps nothing). Assets
+// are the unit of selection because a part forest and its listings never
+// leave their asset - validation's ReferenceForeignAsset - so for a
+// validated database the member set is exactly every fragment of those
+// assets. `inner` chains a further filter (the LOD window) over the kept
+// assets and must outlive this one; a kept asset's units of a type
+// dna3::filters::presets::required() lists are never delegated to it. Two
+// steps, since the cells live in the composition's fragment: load that
+// fragment first (dna3::filters::FragmentFilter, or AssetIdListFilter over
+// its asset), construct this filter from it, then load the database
+// through it. `memRes` (nullptr = the pma default) backs the kept assets.
+class DNA3ALGO_API_TYPE CompositionFilter : public n2io::ImageFilter {
+public:
+    DNA3ALGO_API_MEMBER CompositionFilter(const dna3::Fragment& owner,
+                                          n2io::PersistentId composition,
+                                          const n2io::ImageFilter* inner = nullptr,
+                                          dna3::MemoryResource* memRes = nullptr);
+    DNA3ALGO_API_MEMBER CompositionFilter(CompositionFilter&&) noexcept;
+    DNA3ALGO_API_MEMBER CompositionFilter& operator=(CompositionFilter&&) noexcept;
+    CompositionFilter(const CompositionFilter&) = delete;
+    CompositionFilter& operator=(const CompositionFilter&) = delete;
+    DNA3ALGO_API_MEMBER ~CompositionFilter() override;
+    DNA3ALGO_API_MEMBER bool isUnitNeeded(const n2io::UnitQuery& unit, const n2io::FilterContext* context) const override;
+    DNA3ALGO_API_MEMBER bool isUnitRangeNeeded(const n2io::UnitRangeQuery& range,
+                                               const n2io::FilterContext* context) const override;
+
+private:
+    struct Impl;
+    dna3::ScopedPtr<Impl, dna3::PolyAllocatorDestroy<Impl>> pImpl;
+};
+
 // Whether the resident set holds everything the composition names. Every
-// id it names - its own, each cell, each object a closure part lists,
-// each joint and each role bindingsOf reads - is in exactly one of three
+// id it names - its own, each cell naming a member (a cell of another
+// database names none and asks for nothing, whatever is resident), each
+// object a closure part lists, each
+// joint and each role bindingsOf reads - is in exactly one of three
 // states, and the verdict is the worst over them: Broken when a RESIDENT
 // fragment does not hold a part it names (the composition's own id, a
 // cell) or a joint or a role bindingsOf reads (permanently unresolvable,
@@ -323,8 +355,8 @@ DNA3ALGO_API Result fragmentsOf(const dna3::DNA& dna, n2io::PersistentId composi
 // of it, validated or not; any other listed object is checked by
 // its fragment's residency alone (an object its resident fragment does
 // not hold is the references family's DanglingReference). A fragment
-// nothing resident names is invisible, as to fragmentsOf, so the verdict
-// is exact for a set loaded through dna3::filters::CompositionFilter.
+// nothing resident names is invisible, so the verdict is exact for a set
+// loaded through dna3algo::CompositionFilter.
 enum class Completeness : std::uint8_t {
     Complete,
     Partial,
@@ -333,22 +365,32 @@ enum class Completeness : std::uint8_t {
 
 DNA3ALGO_API Completeness compositionComplete(const dna3::DNA& dna, n2io::PersistentId composition);
 
-// The LOD of `memberAsset` the composition uses at its own LOD `lod`: the
-// composition's stored memberLods cell for the asset at `lod` when it has
-// one, else `lod` clamped to the asset's last LOD - the numLODs a
-// resident fragment of the asset in the composition's database declares,
-// read from the first such fragment; with none resident or declaring,
-// `lod` itself. Total: a composition no resident fragment holds, an asset
-// without an entry and an entry too short all answer the default. Runs no
-// validation: a stored cell is returned as stored (one at or past the
-// asset's axis is validation's CompositionLodMapInvalid). bindingsOf
-// pairs a joint's LOD by this rule under the asset its fragment is of, a
-// fragment of another database than the composing fragment's being of no
-// listed asset.
-DNA3ALGO_API std::uint32_t memberLodOf(const dna3::DNA& dna,
-                                       n2io::PersistentId composition,
-                                       n2io::AssetId memberAsset,
-                                       std::uint32_t lod);
+// The LOD of `asset` a rig made under `composition` evaluates at the rig's
+// LOD `lod`. The composition is made of its composing asset (that of its
+// id) and of the asset of every non-null cell of its four part columns,
+// each of the composition's database: a cell of another database names no
+// member, and memberAssetIds names none of its own (an asset it lists that
+// no cell names is validation's CompositionLodMapInvalid). An asset's
+// numLODs is the one its first resident fragment of the composition's
+// database declaring one declares. Ok, `data` the LOD: `lod` on the rig's
+// own axis (a null composition, any asset; or the composing asset, whose
+// own memberLods entry is not read), else the composition's stored cell for
+// the asset at `lod`, else `lod` clamped to the asset's last LOD, `lod`
+// itself where its resident fragments, their descriptors loaded, declare
+// none. InvalidTarget, data 0: an asset the composition is not made of, a
+// composition its resident fragment does not key, or `lod` at or past the
+// composing asset's numLODs (every LOD where it declares none).
+// Incomplete, data 0, where the answer is not known yet: the fragment
+// holding `composition` is not resident (as for the other queries: no
+// resident fact tells it not loaded yet from absent); its compositions
+// table is listed and not resident; the composing asset declares no numLODs while a
+// fragment of it holds its descriptor not loaded; or the composition
+// stores no cell for the member at `lod` while no resident fragment of the
+// member declares a numLODs and either none is resident or one holds its
+// descriptor not loaded. Runs no validation; a stored cell is returned as
+// stored (one at or past the asset's axis is validation's
+// CompositionLodMapInvalid).
+DNA3ALGO_API Result memberLodOf(const dna3::DNA& dna, n2io::PersistentId composition, n2io::AssetId asset, std::uint32_t lod);
 
 // The Fragment form over the fragments fragmentsOf names, in load order,
 // `lods` being the COMPOSITION's: each fragment is checked by the LODs its
@@ -365,8 +407,7 @@ DNA3ALGO_API std::uint32_t memberLodOf(const dna3::DNA& dna,
 // asset of a fragment named. Under a declared composing axis,
 // ValidationFailed, nothing delivered, where the LOD statement of a
 // fragment named cannot be read (lodsOf); Incomplete where its descriptor
-// lands so during the walk. A fragment the composition does
-// not name is not checked. A refusal or a stop ends the walk across the
+// lands so during the walk. A refusal or a stop ends the walk across the
 // remaining fragments.
 DNA3ALGO_API Result inactiveObjects(const dna3::DNA& dna,
                                     n2io::PersistentId composition,
@@ -411,14 +452,16 @@ public:
 };
 
 // Derives the joint bindings of the composition over the RESIDENT members
-// and hands them to `enumerator`. Attachments, edge by edge: for an edge
-// whose parent and child parts resident fragments hold, every joint of
+// and hands them to `enumerator`; an edge or a pair is read where each of
+// its two cells names a member (memberLodOf's rule) a resident fragment
+// holds, so a cell of another database is bound in no load state.
+// Attachments, edge by edge: for an edge so read, every joint of
 // the child's closure subtree (its parts' direct Joint listings in
 // membersOf's order, a joint attached once) whose own `parentIds` cell is
 // itself - a root of its fragment - attaches under the parent part's
 // endpoint: the joint its role entries give a ChainEnd role, or its only
 // non-null listed joint when it lists exactly one. Followings, pair by
-// pair, as the pair's stored correspondenceModes cell says
+// pair so read, as the pair's stored correspondenceModes cell says
 // (dna3::CorrespondenceMode): under Positional over the two parts' direct
 // Joint listings (the entries concatenated in stored order, placeholders
 // counted), a position holding a placeholder binding nothing; under Role
@@ -440,15 +483,14 @@ public:
 // FollowerCycle, FollowerCorrespondence, DoubleTransform, then pair by
 // pair ValidationFailed where the LOD statement of a fragment holding one
 // of its joints cannot be read (lodsOf) and InactiveAtLOD, each joint's
-// activity read from its own fragment as lodsOf answers it;
+// activity read from its own fragment as lodsOf answers it, a pair with a
+// joint of an asset the composition is not made of not checked;
 // then the delivery, Cancelled when the enumerator stops it, else
 // Incomplete while a binding is pending or Ok, `data` the bindings
 // delivered. Runs no
 // validation: call dna3algo::validate with the compositions family first;
 // bindingsOf refuses by name what it cannot resolve safely and reads
-// everything else as it finds it, so an unvalidated composition binds
-// whatever its cells say (a child with an authored parent binds its
-// subtree's roots, a cyclic attachment forest binds its cycle). It
+// everything else as it finds it. It
 // mutates nothing; `memRes` backs its scratch (nullptr = the pma
 // default), and nothing allocated outlives the call.
 DNA3ALGO_API Result bindingsOf(const dna3::DNA& dna,

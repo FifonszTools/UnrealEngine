@@ -240,10 +240,13 @@ bool forEachFrameColumn(TFragment& fragment, const pma::Vector<std::uint32_t>& r
         const auto numSolvers = solvers.ids().length();
         for (n2io::LengthType s = 0; s < numSolvers; ++s) {
             const auto attributes = rowOf(solvers.attributes(), s);
+            const auto numPoses = rowOf(solvers.rbfPoseIds(), s).length();
+            const auto numColumns =
+                withoutDeltas(attributes.length(), numPoses, rowOf(solvers.deltas(), s).length()) ? 0u : numPoses;
             if (attributes.length() != 0u && !visitor.rows(
                                                  RowReading::Drivers,
                                                  attributes,
-                                                 rowOf(solvers.rbfPoseIds(), s).length(),
+                                                 numColumns,
                                                  [&cfrag, chunk, s] { return rowOf(cfrag.rbfSolvers(chunk).jointIds(), s); },
                                                  [&fragment, chunk, s] { return solverRows(fragment.rbfSolvers(chunk), s); })) {
                 return false;

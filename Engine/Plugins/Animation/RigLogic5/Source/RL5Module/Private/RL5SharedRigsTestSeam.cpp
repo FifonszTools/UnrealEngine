@@ -93,19 +93,16 @@ FAnimNode_RL5::FBinding::FEvaluationRecord FRL5SharedRigsTestSeam::GetEvaluation
 	return Node.Binding.IsValid() ? Node.Binding->TestRecord : FAnimNode_RL5::FBinding::FEvaluationRecord();
 }
 
-bool FRL5SharedRigsTestSeam::PlaceAWrittenJointAt(FAnimNode_RL5& Node, rl5::Slot Slot)
+bool FRL5SharedRigsTestSeam::RewriteTheBoundJoints(FAnimNode_RL5& Node, TFunctionRef<void(TArray<FRL5JointMapping>& Joints)> Rewrite)
 {
-	if (!Node.Binding.IsValid() || !Node.Binding->Holder.Mapping.IsValid() || Node.Binding->Outputs.IsEmpty())
+	if (!Node.Binding.IsValid() || !Node.Binding->Holder.Mapping.IsValid() || !Node.Binding->Holder.Mapping->LODs.IsValidIndex(static_cast<int32>(Node.Binding->RigLOD.Value)))
 	{
 		return false;
 	}
 	FAnimNode_RL5::FBinding& Bound = *Node.Binding;
-	const TSharedRef<FRL5MeshMapping> Placed = MakeShareable(new FRL5MeshMapping(*Bound.Holder.Mapping));
-	for (rl5::Slot& Each : Placed->LODs[static_cast<int32>(Bound.RigLOD.Value)].Joints[Bound.Outputs[0].Joint].Slots)
-	{
-		Each = Slot;
-	}
-	Bound.Holder.Mapping = Placed;
+	const TSharedRef<FRL5MeshMapping> Rewritten = MakeShareable(new FRL5MeshMapping(*Bound.Holder.Mapping));
+	Rewrite(Rewritten->LODs[static_cast<int32>(Bound.RigLOD.Value)].Joints);
+	Bound.Holder.Mapping = Rewritten;
 	Bound.bPoseStale = true;
 	return true;
 }
@@ -158,9 +155,14 @@ int32 FRL5SharedRigsTestSeam::GetNumComponents(const FRL5Residency& Residency)
 	return Residency.KeptAlive.Components.Num();
 }
 
-int32 FRL5SharedRigsTestSeam::GetNumClaimedMeshes(const FRL5Residency& Residency)
+TArray<TWeakPtr<const FRL5MeshCapture>> FRL5SharedRigsTestSeam::GetClaimedCaptures(const FRL5Residency& Residency)
 {
-	return Residency.ClaimedMeshes.Num();
+	TArray<TWeakPtr<const FRL5MeshCapture>> Captures;
+	for (const FRL5Residency::FClaimedMesh& Each : Residency.ClaimedMeshes)
+	{
+		Captures.Emplace(Each.Capture);
+	}
+	return Captures;
 }
 
 bool FRL5SharedRigsTestSeam::IsRigTaken(const FRL5Residency& Residency)
@@ -277,7 +279,7 @@ const FDNA3LockedImage& FRL5SharedRigsTestSeam::GetLockedOfTheEndedTask(FRL5Resi
 	return Residency.Task.GetResult().Locked;
 }
 
-const FRL5Arrival* FRL5SharedRigsTestSeam::GetArrivalOfTheEndedTask(FRL5Residency& Residency)
+const FRL5ResidencyUpdate* FRL5SharedRigsTestSeam::GetArrivalOfTheEndedTask(FRL5Residency& Residency)
 {
 	check(Residency.IsTaskComplete());
 	return Residency.Task.GetResult().Arrival.GetPtrOrNull();

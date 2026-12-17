@@ -458,7 +458,7 @@ Result declareSolverPorts(const RBFSource& source,
 
 // The chunk's solvers writer before reader: a solver follows every solver of the chunk whose pose control a
 // multiplier of its reads (`edges`, reader then writer per pair), the ordinal order otherwise. False where a pass
-// places no solver: the multipliers form a ring (RBFSolverDependencyCycle, a solver multiplied by its own pose control
+// places no solver: the multipliers form a ring (EvaluationDependencyCycle, a solver multiplied by its own pose control
 // a ring of one), which no order serves. `ordered` and `placed` are the caller's scratch, `placed` a byte a solver,
 // zero on entry and on return.
 bool orderWritersFirst(ConstArrayView<std::uint32_t> edges,
@@ -573,7 +573,7 @@ bool convertsRotations(const RBFSolver& solver) {
 ChunkConfig chunkConfigOf(ConstArrayView<RBFSolver> solvers,
                           ConstArrayView<std::uint32_t> chunkSolvers,
                           const RBFChunk& chunk,
-                          LODRange lods) {
+                          dna3::LODRange lods) {
     ChunkConfig chunkConfig{lods};
     const bool prepare = (chunk.numSolvers == 0u);
     chunkConfig.type = prepare ? ChunkType::Prepare : ChunkType::Compute;
@@ -588,11 +588,10 @@ void copyList(const Vector<T>& list, ArrayView<T> view) {
 }
 
 // The unit's block of `lists`: allocated whole, each list copied into its table, then every solver's neutral row and
-// tables written into `values` through `kernels`; refused as the block refuses `lengths`.
+// tables written into `values`; refused as the block refuses `lengths`.
 Result fillBlock(const RBFSource& source,
                  const CompiledLists& lists,
                  const RBFCompiledTables::Lengths& lengths,
-                 const RBFKernels& kernels,
                  RBFComputeUnit* unit) {
     const Result allocated = unit->allocate(unit->memRes, lengths);
     if (!allocated) {
@@ -624,14 +623,14 @@ Result fillBlock(const RBFSource& source,
         for (std::uint16_t r = 0u; r < solver.numInputs; ++r) {
             unit->values[solver.neutralOffset + r] = (authored.attributes[r] == JointAttribute::QuaternionW) ? 1.0f : 0.0f;
         }
-        kernels.buildTables(&solver,
-                            *unit,
-                            unit->convention,
-                            ConstArrayView<float>{authored.targets},
-                            ConstArrayView<float>{authored.scales},
-                            authored.automaticRadius,
-                            unit->values.data(),
-                            &tables);
+        rbf::buildTables(&solver,
+                         *unit,
+                         unit->convention,
+                         ConstArrayView<float>{authored.targets},
+                         ConstArrayView<float>{authored.scales},
+                         authored.automaticRadius,
+                         unit->values.data(),
+                         &tables);
     }
     return Status::Ok;
 }
@@ -703,8 +702,8 @@ Result compileTables(CompileContext* context,
                      RBFComputeUnit* target) {
     const Fragment& fragment = context->fragment();
     Ports* ports = context->ports();
-    const n2io::UnitId unitId = context->unitId();
-    const ConstArrayView<const ComputeUnit*> published = context->published();
+    const n2io::UnitId unitId = context->metadata().unitId;
+    const ModuleUnits& published = CompileContextAccess::published(*context);
     RBFComputeUnit& unit = *target;
     MemoryResource* memRes = unit.memRes;
     unit.unit = unitId;
@@ -782,7 +781,7 @@ Result compileTables(CompileContext* context,
         const ChunkConfig chunkConfig = chunkConfigOf(ConstArrayView<RBFSolver>{lists.solvers},
                                                       ConstArrayView<std::uint32_t>{lists.chunkSolvers},
                                                       lists.chunks[k],
-                                                      context->lods());
+                                                      context->metadata().lods);
         const bool prepare = (chunkConfig.type == ChunkType::Prepare);
         Result ported = prepare ? Result{} : declareSolverPorts(source, objects, transformLayout, k, ports, &lists, &declared);
         if (ported) {
@@ -809,7 +808,7 @@ Result compileTables(CompileContext* context,
     if (!held) {
         return Status::ModuleRefused;
     }
-    return fillBlock(source, lists, lengths, kernels, &unit);
+    return fillBlock(source, lists, lengths, &unit);
 }
 
 // Declares the chunks of the bounded tables of `unit` at `lods`, the LODs its chunk states, by slot, each as declareSolverPorts
@@ -817,7 +816,7 @@ Result compileTables(CompileContext* context,
 // each quaternion read (Transform), the pose multipliers once each in first-use order (Control), then each output slot once at
 // its first solver (Control writes); the Prepare chunk its settings alone. ModuleRefused where a span passes the slots a Slot
 // numbers, else what Ports refuses.
-Result declareRestoredChunks(Ports* ports, const RBFComputeUnit& unit, LODRange lods, std::uint32_t rotationSpan) {
+Result declareRestoredChunks(Ports* ports, const RBFComputeUnit& unit, dna3::LODRange lods, std::uint32_t rotationSpan) {
     const Result refused{Status::ModuleRefused, dna3::units::rbfSolverIdTable};
     Vector<Slot> transforms{unit.memRes};
     Vector<Slot> multipliers{unit.memRes};
@@ -899,16 +898,16 @@ Result RBFComputeModule::compile(CompileContext* context, ComputeUnit* computeUn
     return compiled ? formed : compiled;
 }
 
-Result RBFComputeModule::dump(const ComputeUnit* unit, const Ports& ports, Fragment* fragment, n2io::UnitId unitId) const {
+Result RBFComputeModule::dump(const ComputeUnit* unit, const Ports& ports, Fragment* fragment, n2io::UnitKey key) const {
     if (fragment == nullptr) {
         return Status::NullArgument;
     }
     const auto& source = *static_cast<const RBFComputeUnit*>(unit);
-    const LODRange span = spanOf(setAt(lodSetsOf(*fragment), unitId));
+    const dna3::LODRange span = spanOf(setAt(lodSetsOf(*fragment), key.id));
     bool active = (ports.chunks() == source.chunks.size());
     for (std::uint32_t k = 0u; active && (k < ports.chunks()); ++k) {
-        const LODRange lods = ports.configuration(k).lods;
-        active = (lods.first == span.first) && (lods.end == span.end);
+        const dna3::LODRange lods = ports.configuration(k).lods;
+        active = (lods.first == span.first) && (lods.last == span.last);
     }
     const RBFPoseUnit none{};
     const RBFPoseUnit& kept = (source.poses.get() != nullptr) ? *source.poses.get() : none;
@@ -919,7 +918,7 @@ Result RBFComputeModule::dump(const ComputeUnit* unit, const Ports& ports, Fragm
         impl::heldArrayOf(ConstArrayView<float>{kept.weights.data(), kept.weights.size()})};
     const bool dumped =
         active && (impl::dumpCompiledTables<format::CompiledRBFUnit>(dna3::ext::image(fragment),
-                                                                     unitId,
+                                                                     key.id,
                                                                      source,
                                                                      ports,
                                                                      ConstArrayView<impl::CompiledArrays::Held>{trailing, 4u},
@@ -931,7 +930,7 @@ Result RBFComputeModule::dump(const ComputeUnit* unit, const Ports& ports, Fragm
 Result RBFComputeModule::restore(CompileContext* context, ComputeUnit* unit) const {
     auto* target = static_cast<RBFComputeUnit*>(unit);
     const Fragment& fragment = context->fragment();
-    const n2io::UnitId unitId = context->unitId();
+    const n2io::UnitId unitId = context->metadata().unitId;
     const Result refused{Status::ModuleRefused, dna3::units::rbfSolverIdTable};
     using Unit = format::CompiledRBFUnit;
     impl::CompiledArrays arrays;
@@ -1003,7 +1002,8 @@ Result RBFComputeModule::restore(CompileContext* context, ComputeUnit* unit) con
             return refused;
         }
     }
-    const Result declared = declareRestoredChunks(context->ports(), *target, context->lods(), transformLayout.rotationSpan);
+    const Result declared =
+        declareRestoredChunks(context->ports(), *target, context->metadata().lods, transformLayout.rotationSpan);
     return declared ? makeView(target) : declared;
 }
 

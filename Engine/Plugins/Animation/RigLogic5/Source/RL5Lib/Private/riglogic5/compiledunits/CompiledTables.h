@@ -399,10 +399,11 @@ struct UnitSlotLayout {
     // slot in no table of the fragment and no object of another, or a space whose numbers pass kInvalidSlot.
     bool collect(const CompiledArrays& arrays, const CompileFrame& reserved, FragmentKey fragment);
     // Restore: the lists `arrays` read, of the compile's `fragment`, against `reserved`, each entry read once. Ok;
-    // NotResident where an own table is not reserved yet, or an object holds no span and `reserved` awaits its
-    // fragment; else ModuleRefused for a list not strictly rising, padding not zero, an empty entry, a space no slot field
-    // declares, a space past kInvalidSlot numbers, an own table the manifest does not list or the reservation holds at another
-    // length, and an object of another database, of the fragment itself, of no span or of a span of another length.
+    // NotResident where an own table is not reserved yet and `reserved` awaits it, or an object holds no span and `reserved`
+    // awaits its fragment; else ModuleRefused for a list not strictly rising, padding not zero, an empty entry, a space no slot
+    // field declares, a space past kInvalidSlot numbers, an own table the manifest does not list, the reservation holds at
+    // another length or the rig never lays out, and an object of another database, of the fragment itself, of no span or of a
+    // span of another length.
     Result read(const CompiledArrays& arrays, const Fragment& fragment, const CompileFrame& reserved);
     // kInvalidSlot where `rigSlot` lies in no segment of `space`.
     Slot unitSlotOf(AddressSpace space, Slot rigSlot) const;

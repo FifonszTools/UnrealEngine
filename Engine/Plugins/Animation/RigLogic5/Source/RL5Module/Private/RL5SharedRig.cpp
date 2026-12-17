@@ -8,6 +8,7 @@
 #include "DNA3Module.h"
 #include "Engine/SkeletalMesh.h"
 #include "HAL/IConsoleManager.h"
+#include "HAL/LowLevelMemTracker.h"
 #include "HAL/PlatformTime.h"
 #include "Misc/AssertionMacros.h"
 #include "Misc/CoreDelegates.h"
@@ -89,7 +90,7 @@ TValueOrError<TSharedRef<FRL5SharedRig>, rl5::Result> FRL5SharedRig::Create(cons
 	const TSharedRef<FRL5RigLogic> Rig = Made.StealValue();
 	// The library's verdict, within the window, as an arrival takes it: a LOD with no plan evaluates nothing. None of the
 	// window resident: no rig, NotResident. The window ends at the limit's coarsest: no coarser LOD's own units are fetched.
-	const uint32 NumLODs = Rig->GetLibraryRig().lods();
+	const uint32 NumLODs = static_cast<uint32>(Rig->GetLibraryRig().lods().length());
 	const FDNA3LODLimit Limit = (LODLimit != nullptr ? *LODLimit : FDNA3LODLimit()).HeldTo(NumLODs);
 	const uint32 EndLOD = FMath::Min(Limit.Max + 1u, NumLODs);
 	const uint32 WindowFirstLOD = FMath::Min(FirstLOD.Value, Limit.Max);
@@ -151,7 +152,8 @@ const FDNA3LODLimit& FRL5SharedRig::GetLODLimit() const
 FRL5PublishedMapping FRL5SharedRig::GetMapping(const USkeletalMesh& Mesh, ERL5NameCheck NameCheck)
 {
 	check(IsInGameThread());
-	if (const FRL5PublishedMapping* Found = Holders.Find(TObjectKey<const USkeletalMesh>(&Mesh)); Found != nullptr && Found->Mesh->IsCurrent(Mesh, NameCheck))
+	if (const FRL5PublishedMapping* Found = Holders.Find(TObjectKey<const USkeletalMesh>(&Mesh)); Found != nullptr && Found->Mesh->IsCurrent(Mesh, NameCheck)
+		&& Found->Mesh->IsRecordCurrent(FRL5MeshCapture::UserDataOf(Mesh)))
 	{
 		return *Found;
 	}
@@ -311,6 +313,7 @@ TSharedPtr<FRL5Residency> URL5SharedRigs::GetResidency(UDNA3Asset& Asset, const 
 	{
 		return nullptr;
 	}
+	LLM_SCOPE_BYTAG(Animation_RigLogic5);
 	const TOptional<FRL5Configuration> Configuration = FRL5Configuration::OfAsset(Asset, Running);
 	if (!Configuration.IsSet())
 	{
@@ -369,10 +372,10 @@ TArray<FRL5ResidencyStats> URL5SharedRigs::ListResidencies(FOutputDevice* Output
 		FString Resident(TEXT("no rig"));
 		if (Rig.IsValid())
 		{
-			const rl5::Stats Kernels = Rig->GetRigLogic().GetStats(nullptr);
+			const rl5::ActiveFeatures Active = Rig->GetRigLogic().GetLibraryRig().configuration().active();
 			Resident = FString::Printf(TEXT("from LOD %d, instruction set %s, floating point type %s"), Stats.FirstResidentRigLOD,
-				*StaticEnum<ERL5InstructionSet>()->GetNameStringByValue(static_cast<int64>(Kernels.instructionSet)),
-				static_cast<int64>(Kernels.floatingPointType) == static_cast<int64>(ERL5FloatingPointType::Float) ? TEXT("Float") : TEXT("HalfFloat"));
+				*StaticEnum<ERL5InstructionSet>()->GetNameStringByValue(static_cast<int64>(Active.instructionSet)),
+				static_cast<int64>(Active.floatingPointType) == static_cast<int64>(ERL5FloatingPointType::Float) ? TEXT("Float") : TEXT("HalfFloat"));
 		}
 		Output->Logf(TEXT("%s%s: policy %s, eviction %s, representation %s, finest LOD in use %s, resident %s"), *Stats.AssetPath,
 			Stats.bPendingRelease ? TEXT(" (pending release)") : TEXT(""),

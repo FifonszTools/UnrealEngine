@@ -190,7 +190,7 @@ struct MLSource {
     // what a 32-bit length holds. No table of a finer unit is read.
     Result read(const Fragment& fragment,
                 const ResidentUnits& resident,
-                ConstArrayView<const ComputeUnit*> published,
+                const ModuleUnits& published,
                 Captured<MLOperationUnit>* captured,
                 n2io::UnitId unit,
                 MemoryResource* memRes);
@@ -244,7 +244,7 @@ bool finerListsOperations(const ResidentUnits& loaded, n2io::UnitId unitId);
 // and the call is then true whatever another chain waits for: MLSource::read refuses the unit for good.
 bool operationWidths(const Fragment& fragment,
                      const ResidentUnits& loaded,
-                     ConstArrayView<const ComputeUnit*> published,
+                     const ModuleUnits& published,
                      std::uint32_t lod,
                      Vector<std::uint32_t>* widths);
 

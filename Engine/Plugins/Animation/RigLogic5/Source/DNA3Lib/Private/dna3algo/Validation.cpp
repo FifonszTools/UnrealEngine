@@ -226,6 +226,50 @@ LengthType numHeld(const dna3::Fragment& f, const n2io::UnitKey& unit, const cha
     return element.numElements;
 }
 
+// The one walk of a frame's Partitioned units at chunks past `lodSpans`,
+// reporting each admitted populated one as it goes.
+struct UnitChunkScan : n2io::Enumerator {
+    bool visit(n2io::Unit unit) override {
+        if ((unit.flags() & n2io::flags::Unknown) != 0u || std::uint64_t{unit.id()} < reach ||
+            !impl::partitionedIn(*frame->fragment, unit.type())) {
+            return true;
+        }
+        const bool admitted = unitAdmitted(*ctx, *frame, unit.type(), unit.id());
+        if (!admitted && (populated || !setless)) {
+            return true;
+        }
+        const char* label = nullptr;
+        const LengthType held = numHeld(*frame->fragment, n2io::UnitKey{unit.type(), unit.version(), unit.id()}, &label);
+        populated = populated || held != 0u;
+        if (admitted && held != 0u) {
+            Issue issue = makeIssue(IssueCode::LODChunkBeyondDeclared, unit.id(), label);
+            issue.index = held;
+            reporter->report(issue);
+        }
+        return reporter->keepWalking();
+    }
+
+    const Context* ctx = nullptr;
+    const Frame* frame = nullptr;
+    Reporter* reporter = nullptr;
+    std::uint64_t reach = 0u;
+    // Declaring LODs and stating no set: every unit is measured until one is populated.
+    bool setless = false;
+    bool populated = false;
+};
+
+// A fragment declaring LODs, stating no set and holding no populated
+// Partitioned unit, whatever the scope admits, is LODClosure's, once.
+void checkLODSetStated(const Frame& frame, const UnitChunkScan& scan, Reporter& reporter) {
+    if (!scan.setless || scan.populated || !reporter.keepWalking()) {
+        return;
+    }
+    Issue issue = makeIssue(IssueCode::LODSetAbsent, 0u, "lodSpans");
+    issue.unit = "descriptor";
+    issue.index = frame.numLODs;
+    reporter.report(issue);
+}
+
 // A populated Partitioned unit, keyed or keyless, at a chunk past
 // `lodSpans`, where no set places it and an LOD filter keeps none, is
 // LODClosure's, one issue per unit.
@@ -233,33 +277,15 @@ void checkChunksDeclared(const Context& ctx, Reporter& reporter, const Frame& fr
     if (!ctx.config.selects(IssueType::LODClosure)) {
         return;
     }
-    struct Scan : n2io::Enumerator {
-        bool visit(n2io::Unit unit) override {
-            if ((unit.flags() & n2io::flags::Unknown) != 0u || std::uint64_t{unit.id()} < reach ||
-                !impl::partitionedIn(*frame->fragment, unit.type()) || !unitAdmitted(*ctx, *frame, unit.type(), unit.id())) {
-                return true;
-            }
-            const char* label = nullptr;
-            const LengthType held = numHeld(*frame->fragment, n2io::UnitKey{unit.type(), unit.version(), unit.id()}, &label);
-            if (held != 0u) {
-                Issue issue = makeIssue(IssueCode::LODChunkBeyondDeclared, unit.id(), label);
-                issue.index = held;
-                reporter->report(issue);
-            }
-            return reporter->keepWalking();
-        }
-
-        const Context* ctx = nullptr;
-        const Frame* frame = nullptr;
-        Reporter* reporter = nullptr;
-        std::uint64_t reach = 0u;
-    };
-    Scan scan;
+    UnitChunkScan scan;
     scan.ctx = &ctx;
     scan.frame = &frame;
     scan.reporter = &reporter;
     scan.reach = frame.sets.numChunks();
-    N2IO_UNUSED(frame.fragment->enumerate(&scan));
+    scan.setless = scan.reach == 0u && frame.numLODs != 0u;
+    if (frame.fragment->enumerate(&scan)) {
+        checkLODSetStated(frame, scan, reporter);
+    }
 }
 
 // The fragment's stored next-ordinal counters, read through the generic
@@ -409,10 +435,74 @@ struct SlotMapDirectory : n2io::FieldVisitor {
     }
 };
 
-// The reverse map and the ids agree both ways: every mapped ordinal leads
-// to a slot holding the fragment's own id of that ordinal (the keyed
-// lookup's answer), every own-tagged id leads back to its slot, and no
-// slot is without an id. Keyed lookups trust the map without rechecking.
+// A keyed table's ids and the identity space its keys belong to: the
+// fragment's, of the type the table assigns.
+struct KeyTable {
+    const n2io::KeyTableMetadata& metadata;
+    n2io::Buffer<const PersistentId> ids;
+    n2io::IdSpace space;
+};
+
+// Every mapped ordinal leads to a slot holding the fragment's own id of
+// that ordinal: the keyed lookup's answer.
+bool checkMappedCells(Reporter& reporter, const KeyTable& table, const SlotMapDirectory& directory) {
+    const auto length = table.ids.length();
+    for (std::size_t c = 0; c < directory.cells.size(); ++c) {
+        const auto cell = directory.cells[c];
+        if (cell.slot == n2io::kInvalidSlot) {
+            continue;
+        }
+        const PersistentId own = table.space.id(cell.ordinal);
+        const PersistentId found = cell.slot < length ? table.ids[cell.slot] : PersistentId{};
+        if (found == own) {
+            continue;
+        }
+        Issue issue = makeIssue(IssueCode::SlotMapInconsistent,
+                                table.metadata.partitioned ? table.metadata.unitId : 0u,
+                                table.metadata.table);
+        issue.object = own;
+        issue.reference = found;
+        issue.index = cell.slot;
+        issue.subIndex = cell.ordinal;
+        reporter.report(issue);
+        if (!reporter.keepWalking()) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Every own-tagged id leads back to its slot and no slot is without an id;
+// an id of another space is a Warning: no keyed lookup reaches its entry.
+bool checkKeys(Reporter& reporter, const KeyTable& table) {
+    const auto ids = table.ids;
+    const auto space = table.space;
+    const auto length = ids.length();
+    for (n2io::LengthType i = 0; i < length; ++i) {
+        const PersistentId id = ids[i];
+        if (!isNull(id) && id.space() == space && ids.slot(id) == i) {
+            continue;
+        }
+        const bool outside = !isNull(id) && id.space() != space;
+        Issue issue = makeIssue(outside ? IssueCode::KeyOutsideTableSpace : IssueCode::SlotMapInconsistent,
+                                table.metadata.partitioned ? table.metadata.unitId : 0u,
+                                table.metadata.table);
+        if (outside) {
+            issue.severity = Severity::Warning;
+        }
+        issue.object = id;
+        issue.index = i;
+        issue.subIndex = id.ordinal();
+        reporter.report(issue);
+        if (!reporter.keepWalking()) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The reverse map and the ids agree both ways. Keyed lookups trust the map
+// without rechecking.
 void checkSlotMaps(const Context& ctx, Reporter& reporter, const Frame& frame) {
     if (!ctx.config.selects(IssueType::Identity)) {
         return;
@@ -428,49 +518,13 @@ void checkSlotMaps(const Context& ctx, Reporter& reporter, const Frame& frame) {
         if (!unitAdmitted(ctx, frame, metadata.unit, metadata.unitId)) {
             return true;
         }
-        const std::uint32_t unitId = metadata.partitioned ? metadata.unitId : 0u;
         SlotMapDirectory directory{ctx.alloc};
-        const n2io::ExactUnitFilter table{metadata.unit, n2io::UnitId{metadata.unitId}};
-        if (dna3::introspect(f, &directory, &table).status != dna3::Status::Ok) {
+        const n2io::ExactUnitFilter filter{metadata.unit, n2io::UnitId{metadata.unitId}};
+        if (dna3::introspect(f, &directory, &filter).status != dna3::Status::Ok) {
             return reporter.keepWalking();
         }
-        const auto length = ids.length();
-        const auto space = n2io::IdSpace::make(f.databaseId(), f.assetId(), f.fragmentId(), metadata.assigns);
-        for (std::size_t c = 0; c < directory.cells.size(); ++c) {
-            const auto cell = directory.cells[c];
-            if (cell.slot == n2io::kInvalidSlot) {
-                continue;
-            }
-            const PersistentId own = space.id(cell.ordinal);
-            const PersistentId found = cell.slot < length ? ids[cell.slot] : PersistentId{};
-            if (found == own) {
-                continue;
-            }
-            Issue issue = makeIssue(IssueCode::SlotMapInconsistent, unitId, metadata.table);
-            issue.object = own;
-            issue.reference = found;
-            issue.index = cell.slot;
-            issue.subIndex = cell.ordinal;
-            reporter.report(issue);
-            if (!reporter.keepWalking()) {
-                return false;
-            }
-        }
-        for (n2io::LengthType i = 0; i < length; ++i) {
-            const PersistentId id = ids[i];
-            if (!isNull(id) && (id.space() != space || ids.slot(id) == i)) {
-                continue;
-            }
-            Issue issue = makeIssue(IssueCode::SlotMapInconsistent, unitId, metadata.table);
-            issue.object = id;
-            issue.index = i;
-            issue.subIndex = id.ordinal();
-            reporter.report(issue);
-            if (!reporter.keepWalking()) {
-                return false;
-            }
-        }
-        return reporter.keepWalking();
+        const KeyTable table{metadata, ids, n2io::IdSpace::make(f.databaseId(), f.assetId(), f.fragmentId(), metadata.assigns)};
+        return checkMappedCells(reporter, table, directory) && checkKeys(reporter, table) && reporter.keepWalking();
     };
     N2IO_UNUSED(impl::forEachKeyTable(f, visit));
 }
@@ -840,7 +894,7 @@ Result validateSet(Context& ctx, Reporter& reporter) {
     if (config.selects(K::Conventions)) {
         checkDescriptor(ctx, reporter);
     }
-    if (selectsAny(config, {K::Shapes, K::Values, K::Uniqueness})) {
+    if (selectsAny(config, {K::References, K::Shapes, K::Values, K::Uniqueness})) {
         checkDeltaGroups(ctx, reporter);
     }
     if (config.selects(K::Hierarchy)) {
@@ -912,10 +966,13 @@ Result validateSet(Context& ctx, Reporter& reporter) {
     if (selectsAny(config, {K::Shapes, K::Values, K::Uniqueness, K::Graphs, K::Writers})) {
         checkRBFSolvers(ctx, reporter);
     }
-    if (selectsAny(config, {K::Shapes, K::Values, K::Uniqueness, K::Graphs, K::Writers})) {
+    if (config.selects(K::Graphs)) {
+        checkEvaluationDependencyCycles(ctx, reporter);
+    }
+    if (selectsAny(config, {K::Shapes, K::Values, K::Uniqueness, K::Writers})) {
         checkTwistSwing(ctx, reporter);
     }
-    if (selectsAny(config, {K::References, K::Shapes, K::Values, K::Graphs, K::Writers})) {
+    if (selectsAny(config, {K::References, K::Shapes, K::Values, K::Writers})) {
         checkConstraints(ctx, reporter);
     }
     if (config.selects(K::Graphs)) {
@@ -1241,7 +1298,16 @@ Status admitsSomething(Context& ctx) {
 // The checks across assets: a composition's, over every frame.
 void validateCompositions(const Context& ctx, Reporter& reporter) {
     using K = IssueType;
-    if (selectsAny(ctx.config, {K::References, K::Values, K::Uniqueness, K::Hierarchy, K::LODClosure, K::Conventions})) {
+    if (selectsAny(ctx.config,
+                   {K::References,
+                    K::Shapes,
+                    K::Values,
+                    K::Uniqueness,
+                    K::Hierarchy,
+                    K::Graphs,
+                    K::Writers,
+                    K::LODClosure,
+                    K::Conventions})) {
         checkCompositions(ctx, reporter);
     }
 }
@@ -1511,8 +1577,8 @@ const char* issueCodeName(IssueCode code) {
         return "RBFSolverConfigInvalid";
     case IssueCode::RBFSolverOutputDuplicate:
         return "RBFSolverOutputDuplicate";
-    case IssueCode::RBFSolverDependencyCycle:
-        return "RBFSolverDependencyCycle";
+    case IssueCode::EvaluationDependencyCycle:
+        return "EvaluationDependencyCycle";
     case IssueCode::NumRBFSolverPoses:
         return "NumRBFSolverPoses";
     case IssueCode::TwistFormInvalid:
@@ -1533,8 +1599,6 @@ const char* issueCodeName(IssueCode code) {
         return "NumSwingInputs";
     case IssueCode::TwistSwingOutputDuplicate:
         return "TwistSwingOutputDuplicate";
-    case IssueCode::TwistSwingDependencyChain:
-        return "TwistSwingDependencyChain";
     case IssueCode::PSDDefinitionFunctionType:
         return "PSDDefinitionFunctionType";
     case IssueCode::PSDControlOutputType:
@@ -1571,8 +1635,6 @@ const char* issueCodeName(IssueCode code) {
         return "MLOperationDependencyCycle";
     case IssueCode::MLOperationControlCycle:
         return "MLOperationControlCycle";
-    case IssueCode::MLChunkControlCycle:
-        return "MLChunkControlCycle";
     case IssueCode::MLOperationTypeInvalid:
         return "MLOperationTypeInvalid";
     case IssueCode::MLOperationConfigurationMissing:
@@ -1721,8 +1783,8 @@ const char* issueCodeName(IssueCode code) {
         return "CompositionFollowerOutside";
     case IssueCode::CompositionProviderOutside:
         return "CompositionProviderOutside";
-    case IssueCode::CompositionFollowerSelf:
-        return "CompositionFollowerSelf";
+    case IssueCode::CompositionFollowerCycle:
+        return "CompositionFollowerCycle";
     case IssueCode::CompositionFollowerDuplicate:
         return "CompositionFollowerDuplicate";
     case IssueCode::CompositionVocabularyMismatch:
@@ -1811,8 +1873,6 @@ const char* issueCodeName(IssueCode code) {
         return "ConstraintOutputDuplicate";
     case IssueCode::ConstraintOutputRowDuplicate:
         return "ConstraintOutputRowDuplicate";
-    case IssueCode::ConstraintDependencyCycle:
-        return "ConstraintDependencyCycle";
     case IssueCode::ConstraintAimVectorInvalid:
         return "ConstraintAimVectorInvalid";
     case IssueCode::ConstraintUpObjectAbsent:
@@ -1823,6 +1883,34 @@ const char* issueCodeName(IssueCode code) {
         return "ValueBeyondHalfFloat";
     case IssueCode::NumPSDStepsByPosition:
         return "NumPSDStepsByPosition";
+    case IssueCode::KeyOutsideTableSpace:
+        return "KeyOutsideTableSpace";
+    case IssueCode::PSDCorrectiveDuplicate:
+        return "PSDCorrectiveDuplicate";
+    case IssueCode::PSDNestingCycle:
+        return "PSDNestingCycle";
+    case IssueCode::MappingBandReversed:
+        return "MappingBandReversed";
+    case IssueCode::RBFSolverWithoutDeltas:
+        return "RBFSolverWithoutDeltas";
+    case IssueCode::CompositionDoubleTransform:
+        return "CompositionDoubleTransform";
+    case IssueCode::CompositionEndpointUndecided:
+        return "CompositionEndpointUndecided";
+    case IssueCode::CompositionFollowerCorrespondence:
+        return "CompositionFollowerCorrespondence";
+    case IssueCode::AuxiliaryEntryDuplicate:
+        return "AuxiliaryEntryDuplicate";
+    case IssueCode::RBFSolverPoseDuplicate:
+        return "RBFSolverPoseDuplicate";
+    case IssueCode::DeltaBlockOutsideGroupFragment:
+        return "DeltaBlockOutsideGroupFragment";
+    case IssueCode::LODSetAbsent:
+        return "LODSetAbsent";
+    case IssueCode::NumMLChunkClosureReads:
+        return "NumMLChunkClosureReads";
+    case IssueCode::NumMLScatterReach:
+        return "NumMLScatterReach";
     case IssueCode::Count:
         break;
     }
@@ -1876,6 +1964,7 @@ IssueType issueType(IssueCode code) {
     case IssueCode::PartMemberObjectTypeMismatch:
     case IssueCode::PartMembersUnowned:
     case IssueCode::PartEntryOutsidePartFragment:
+    case IssueCode::DeltaBlockOutsideGroupFragment:
     case IssueCode::PartReferenceWithoutJoints:
     case IssueCode::PartMemberRolesUnowned:
     case IssueCode::PartMemberRoleUnlisted:
@@ -1899,6 +1988,7 @@ IssueType issueType(IssueCode code) {
     case IssueCode::DuplicatePartition:
     case IssueCode::OrdinalCounterBehind:
     case IssueCode::SlotMapInconsistent:
+    case IssueCode::KeyOutsideTableSpace:
     case IssueCode::DuplicateName:
     case IssueCode::AnimatedMapChannelDuplicate:
         return IssueType::Identity;
@@ -1928,6 +2018,7 @@ IssueType issueType(IssueCode code) {
     case IssueCode::BlendShapeTargetPoolUnpacked:
     case IssueCode::BlendShapeTargetVertexOrder:
     case IssueCode::MeshCountMismatch:
+    case IssueCode::CompositionFollowerCorrespondence:
         return IssueType::Shapes;
     case IssueCode::UnknownDeltaGroupAttribute:
     case IssueCode::MeshSymmetryPairingRange:
@@ -1941,6 +2032,7 @@ IssueType issueType(IssueCode code) {
     case IssueCode::RBFPoseTargetsAllEqual:
     case IssueCode::RBFRadiusNotPositive:
     case IssueCode::RBFSolverConfigInvalid:
+    case IssueCode::RBFSolverWithoutDeltas:
     case IssueCode::TwistFormInvalid:
     case IssueCode::SwingFormInvalid:
     case IssueCode::TwistAxisInvalid:
@@ -1955,6 +2047,7 @@ IssueType issueType(IssueCode code) {
     case IssueCode::BlendShapeTargetIndexRange:
     case IssueCode::NonFiniteValue:
     case IssueCode::ValueBeyondHalfFloat:
+    case IssueCode::MappingBandReversed:
     case IssueCode::PartMemberObjectTypeInvalid:
     case IssueCode::PartSideInvalid:
     case IssueCode::ExpressionPhaseMeshDeformationTypeInvalid:
@@ -1980,7 +2073,6 @@ IssueType issueType(IssueCode code) {
     case IssueCode::SplitJointPartAmbiguous:
     case IssueCode::PartMemberRoleTypeDuplicate:
     case IssueCode::CompositionChildDuplicate:
-    case IssueCode::CompositionFollowerSelf:
     case IssueCode::CompositionFollowerDuplicate:
     case IssueCode::SkinTransferMappingDuplicate:
     case IssueCode::AnimatedMapActivationDuplicate:
@@ -1993,26 +2085,31 @@ IssueType issueType(IssueCode code) {
     case IssueCode::PartTypeNameDuplicate:
     case IssueCode::PartRoleNameDuplicate:
     case IssueCode::PartRoleTypeDuplicate:
+    case IssueCode::AuxiliaryEntryDuplicate:
+    case IssueCode::RBFSolverPoseDuplicate:
         return IssueType::Uniqueness;
     case IssueCode::NumJointHierarchyRoots:
     case IssueCode::JointHierarchyUnreachable:
     case IssueCode::PartParentCycle:
     case IssueCode::CompositionChildNotRoot:
     case IssueCode::CompositionCycle:
+    case IssueCode::CompositionEndpointUndecided:
         return IssueType::Hierarchy;
     case IssueCode::PSDDefinitionFunctionType:
+    case IssueCode::PSDCorrectiveDuplicate:
     case IssueCode::PSDControlOutputType:
     case IssueCode::ExpressionGraphCycle:
+    case IssueCode::PSDNestingCycle:
     case IssueCode::MLOperationDependencyCycle:
     case IssueCode::MLOperationControlCycle:
-    case IssueCode::MLChunkControlCycle:
-    case IssueCode::RBFSolverDependencyCycle:
+    case IssueCode::EvaluationDependencyCycle:
+    case IssueCode::NumMLChunkClosureReads:
+    case IssueCode::NumMLScatterReach:
     case IssueCode::MLOperationDependencyOutsideGraph:
     case IssueCode::MLOperationDependencyTypeMismatch:
     case IssueCode::PSDControlDefinitionAgreement:
-    case IssueCode::ConstraintDependencyCycle:
-    case IssueCode::TwistSwingDependencyChain:
     case IssueCode::PSDControlDependencyChain:
+    case IssueCode::CompositionFollowerCycle:
         return IssueType::Graphs;
     case IssueCode::RBFSolverOutputDuplicate:
     case IssueCode::TwistSwingOutputDuplicate:
@@ -2022,6 +2119,7 @@ IssueType issueType(IssueCode code) {
     case IssueCode::MLScatterOutputDuplicate:
     case IssueCode::ConstraintOutputDuplicate:
     case IssueCode::ConstraintOutputRowDuplicate:
+    case IssueCode::CompositionDoubleTransform:
         return IssueType::Writers;
     case IssueCode::InactiveReferenceAtLOD:
     case IssueCode::AuxiliaryEntryOutsideOwnerUnit:
@@ -2032,6 +2130,7 @@ IssueType issueType(IssueCode code) {
     case IssueCode::LODSetBeyondDeclared:
     case IssueCode::LODSetInvalid:
     case IssueCode::LODSetDuplicate:
+    case IssueCode::LODSetAbsent:
     case IssueCode::PartEndpointInactiveAtLOD:
     case IssueCode::CompositionLodMapInvalid:
     case IssueCode::CompositionLodMapDefaulted:
@@ -2111,6 +2210,7 @@ ValidationExtent issueExtent(IssueCode code) {
     case IssueCode::RBFPoseTargetsAllEqual:
     case IssueCode::RBFRadiusNotPositive:
     case IssueCode::RBFSolverConfigInvalid:
+    case IssueCode::RBFSolverWithoutDeltas:
     case IssueCode::TwistFormInvalid:
     case IssueCode::SwingFormInvalid:
     case IssueCode::TwistAxisInvalid:
@@ -2120,8 +2220,8 @@ ValidationExtent issueExtent(IssueCode code) {
     case IssueCode::NumTwistInputs:
     case IssueCode::NumSwingInputs:
     case IssueCode::NumRBFSolverPoses:
-    case IssueCode::TwistSwingDependencyChain:
     case IssueCode::PSDDefinitionFunctionType:
+    case IssueCode::PSDCorrectiveDuplicate:
     case IssueCode::PSDControlOutputType:
     case IssueCode::PSDControlDependencyChain:
     case IssueCode::JointHierarchyUnreachable:
@@ -2160,6 +2260,7 @@ ValidationExtent issueExtent(IssueCode code) {
     case IssueCode::MeshCountMismatch:
     case IssueCode::NonFiniteValue:
     case IssueCode::ValueBeyondHalfFloat:
+    case IssueCode::MappingBandReversed:
     case IssueCode::InactiveReferenceAtLOD:
     case IssueCode::AuxiliaryEntryOutsideOwnerUnit:
     case IssueCode::GUIToRawMappingUnitMismatch:
@@ -2212,12 +2313,17 @@ ValidationExtent issueExtent(IssueCode code) {
     case IssueCode::CompositionCycle:
     case IssueCode::CompositionFollowerOutside:
     case IssueCode::CompositionProviderOutside:
-    case IssueCode::CompositionFollowerSelf:
+    case IssueCode::CompositionFollowerCycle:
     case IssueCode::CompositionFollowerDuplicate:
     case IssueCode::CompositionVocabularyMismatch:
     case IssueCode::CompositionCorrespondenceInvalid:
     case IssueCode::CompositionLodMapInvalid:
     case IssueCode::CompositionLodMapDefaulted:
+    case IssueCode::CompositionDoubleTransform:
+    case IssueCode::CompositionEndpointUndecided:
+    case IssueCode::CompositionFollowerCorrespondence:
+    case IssueCode::RBFSolverPoseDuplicate:
+    case IssueCode::DeltaBlockOutsideGroupFragment:
     case IssueCode::SkinTransferMappingDuplicate:
     case IssueCode::AnimatedMapActivationDuplicate:
     case IssueCode::BindingIncomplete:
@@ -2237,6 +2343,7 @@ ValidationExtent issueExtent(IssueCode code) {
     case IssueCode::RequiredColumnAbsent:
     case IssueCode::OrdinalCounterBehind:
     case IssueCode::SlotMapInconsistent:
+    case IssueCode::KeyOutsideTableSpace:
     case IssueCode::LODChunkBeyondDeclared:
         return ValidationExtent::Unit;
     case IssueCode::DeltaGroupComponentRowsSplit:
@@ -2254,21 +2361,23 @@ ValidationExtent issueExtent(IssueCode code) {
     case IssueCode::LODSetBeyondDeclared:
     case IssueCode::LODSetInvalid:
     case IssueCode::LODSetDuplicate:
+    case IssueCode::LODSetAbsent:
     case IssueCode::DuplicateDefinition:
     case IssueCode::DuplicatePartition:
     case IssueCode::DuplicateWriter:
     case IssueCode::JointRotationWritersUnordered:
     case IssueCode::ExpressionGraphCycle:
+    case IssueCode::PSDNestingCycle:
     case IssueCode::MLOperationDependencyCycle:
     case IssueCode::MLOperationControlCycle:
-    case IssueCode::MLChunkControlCycle:
-    case IssueCode::RBFSolverDependencyCycle:
+    case IssueCode::EvaluationDependencyCycle:
     case IssueCode::MLScatterOutputDuplicate:
     case IssueCode::ConstraintOutputDuplicate:
     case IssueCode::ConstraintOutputRowDuplicate:
-    case IssueCode::ConstraintDependencyCycle:
     case IssueCode::NumConstraintPathSteps:
     case IssueCode::NumPSDStepsByPosition:
+    case IssueCode::NumMLChunkClosureReads:
+    case IssueCode::NumMLScatterReach:
     case IssueCode::DuplicateName:
     case IssueCode::AnimatedMapChannelDuplicate:
     case IssueCode::PartObjectUncovered:
@@ -2278,6 +2387,7 @@ ValidationExtent issueExtent(IssueCode code) {
     case IssueCode::StructuralInvalid:
     case IssueCode::UnitVersionUndeclared:
     case IssueCode::DerivedUnitIdUnheld:
+    case IssueCode::AuxiliaryEntryDuplicate:
         return ValidationExtent::Whole;
     case IssueCode::Count:
         break;

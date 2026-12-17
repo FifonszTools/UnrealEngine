@@ -79,11 +79,11 @@ namespace UE::RL5Module::MeshNamesTests
 		bool Build(FAutomationTestBase& Test, const FAuthoredRig& Authored, const USkeletalMesh& Mesh, uint32 NumLODs)
 		{
 			Rig = Authored.Image.IsValid() ? ValueOrNull(FRL5RigLogic::Create(Authored.Image->TryLock(), FRL5Configuration())) : nullptr;
-			if (!Test.TestTrue(TEXT("the authored rig compiles with its LODs"), Rig.IsValid() && Rig->GetLibraryRig().lods() == NumLODs))
+			if (!Test.TestTrue(TEXT("the authored rig compiles with its LODs"), Rig.IsValid() && Rig->GetLibraryRig().lods().length() == NumLODs))
 			{
 				return false;
 			}
-			const FDNA3LockedImage Locked = Authored.Image->TryLock();
+			const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> Locked = Authored.Image->TryLock();
 			const TOptional<uint64> OfRig = UE::RL5Module::Private::RigNamesDigestOf(Locked, n2io::PersistentId(), NumLODs);
 			if (!Test.TestTrue(TEXT("the image's names are keyed"), OfRig.IsSet()))
 			{

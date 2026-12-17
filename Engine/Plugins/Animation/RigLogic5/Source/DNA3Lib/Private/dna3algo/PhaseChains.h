@@ -41,7 +41,10 @@ N2IO_IGNORE_USELESS_CAST_PUSH
 // the phase table. `ends`, when given, holds one entry per phase slot,
 // kUnwalked at first, and memoises the end of each Split slot walked: a
 // slot is marked as ending nowhere when met, so a chain returning to it
-// ends there, and takes the end the walk found behind it.
+// ends there, and takes the end the walk found behind it. Every caller
+// gives `ends`; the null branches stay: dropped, psdLayers and psdLayerOf,
+// which inline this walk into their base collection, measured 0.2 to 0.4
+// percent more instructions under gcc 11.
 inline n2io::LengthType splitChainEnd(const IdColumn& ids,
                                       const FunctionTypeColumn& functionTypes,
                                       const IdListColumn& inputLists,

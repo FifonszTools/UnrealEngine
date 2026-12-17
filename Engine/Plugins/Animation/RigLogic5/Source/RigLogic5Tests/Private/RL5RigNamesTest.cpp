@@ -79,7 +79,7 @@ namespace UE::RL5Module::RigNamesTests
 			Test.AddError(FString::Printf(TEXT("the authored fragments do not load: %hs"), dna3::statusName(Loaded.Result.status)));
 			return nullptr;
 		}
-		const dna3::Result Validated = Loaded.Image->TryLock().Validate(dna3::ValidationTier::All);
+		const dna3::Result Validated = Loaded.Image->TryLock()->GetDNA().validate(dna3::ValidationTier::All);
 		if (!Validated)
 		{
 			Test.AddError(FString::Printf(TEXT("the authored fragments fail the structural gates: %hs"), dna3::statusName(Validated.status)));

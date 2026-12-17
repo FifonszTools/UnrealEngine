@@ -211,7 +211,8 @@ bool FDNA3ScriptPreflightChangesNothingAndNamesWhatTheConversionMakes::RunTest(c
 	UDNA3AsyncResult* Converted = Subsystem()->ConvertLegacyDNA(Fixture.Mesh, ConfigWithoutSourceControl());
 	const UObject* Made = Converted != nullptr && Converted->Value.Assets.Num() > 0 ? Converted->Value.Assets[0].Get() : nullptr;
 	TestTrue(TEXT("the conversion makes that package"), Made != nullptr && Made->GetOutermost()->GetName() == Fixture.PackageName(TEXT("Legacy_DNA3")));
-	TestTrue(TEXT("the preflight's report is the conversion's"), Converted != nullptr && Converted->Value.Report.NumErrors == Preflight.Report.NumErrors && Converted->Value.Report.NumWarnings == Preflight.Report.NumWarnings);
+	TestTrue(TEXT("the preflight's report passed the load and structural gates, with no finding of the semantic validation, which judges the conversion's import"),
+		Preflight.Report.Refusal == EDNA3ImportRefusal::None && Preflight.Report.IssueStats.IsEmpty() && Converted != nullptr && Converted->Value.Report.Refusal == EDNA3ImportRefusal::None);
 	return true;
 }
 

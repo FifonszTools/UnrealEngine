@@ -245,12 +245,12 @@ FDNA3ScriptResult UDNA3EditorSubsystem::ValidateAsset(const UDNA3Asset* Asset, c
 	{
 		return Ready;
 	}
-	const FDNA3LockedImage Locked = Asset->GetImage()->TryLock();
+	const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> Locked = Asset->GetImage()->TryLock();
 	if (!Locked.IsValid())
 	{
 		return Refuse(EDNA3ScriptStatus::ImageLocked, TEXT("a fetch or another holder has the image locked: call again"), false);
 	}
-	return ResultOf(Locked.ValidateForImport(Asked->Tiers, Asked->bSemantic, Asked->MaxNumIssues), Note);
+	return ResultOf(UE::DNA3Module::ValidateForImport(Locked, Asked->Tiers, Asked->bSemantic, Asked->MaxNumIssues), Note);
 }
 
 UDNA3AsyncResult* UDNA3EditorSubsystem::ImportFile(const FString& Filename, const FString& DestinationPath, const FString& AssetName, const UDNA3ImportOptions* Options)
@@ -303,6 +303,7 @@ UDNA3AsyncResult* UDNA3EditorSubsystem::ImportFile(const FString& Filename, cons
 			Package->FullyLoad();
 			return Package;
 		}, FName(*AssetName), RF_Public | RF_Standalone | RF_Transactional, nullptr, &Captured);
+		Result.Report = Imported.Report;
 		if (Imported.Asset != nullptr)
 		{
 			if (Imported.bCreated)
@@ -314,7 +315,7 @@ UDNA3AsyncResult* UDNA3EditorSubsystem::ImportFile(const FString& Filename, cons
 		}
 		else
 		{
-			Result.Status = EDNA3ScriptStatus::ValidationRefused;
+			Result.Status = Imported.Report.Refusal == EDNA3ImportRefusal::CoordinateSystem ? EDNA3ScriptStatus::CoordinateSystemRefused : EDNA3ScriptStatus::ValidationRefused;
 			Result.Message = Captured.Lines;
 			// A package this call made for an asset it did not make is left as no package.
 			UPackage* Made = Existing == nullptr ? FindPackage(nullptr, *PackageName) : nullptr;
@@ -368,7 +369,7 @@ FDNA3AssetMetadata UDNA3EditorSubsystem::GetMetadata(const UDNA3Asset* Asset)
 	Metadata.SchemaFingerprint = Fingerprint.IsSet() ? FString::Printf(TEXT("%016llx"), static_cast<unsigned long long>(*Fingerprint)) : FString();
 	Metadata.bLoadedFromCookedPackage = Asset->IsLoadedFromCookedPackage();
 	const TOptional<FRL5Configuration> Configuration = FRL5Configuration::OfAsset(*Asset, nullptr);
-	const ERL5FloatingPointType FloatingPointType = Configuration.IsSet() ? Configuration->FloatingPointType : FRL5Configuration::OfPlatform(Asset->GetComposition(), nullptr).FloatingPointType;
+	const ERL5FloatingPointType FloatingPointType = Configuration.IsSet() ? Configuration->FloatingPointType : FRL5Configuration(Asset->GetComposition(), nullptr).FloatingPointType;
 	Metadata.FloatingPointType = StaticEnum<ERL5FloatingPointType>()->GetNameStringByValue(static_cast<int64>(FloatingPointType));
 
 	Metadata.Result = ReadinessOf(Asset, false);
@@ -377,15 +378,15 @@ FDNA3AssetMetadata UDNA3EditorSubsystem::GetMetadata(const UDNA3Asset* Asset)
 		return Metadata;
 	}
 	const TSharedPtr<const FDNA3Image> Image = Asset->GetImage();
-	const FDNA3LockedImage Locked = Image->TryLock();
+	const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> Locked = Image->TryLock();
 	if (!Locked.IsValid())
 	{
 		Metadata.Result = Refuse(EDNA3ScriptStatus::ImageLocked, TEXT("a fetch or another holder has the image locked: call again"), false);
 		return Metadata;
 	}
-	Metadata.bStreamed = Locked.IsStreamed();
-	Metadata.NumRigLODs = static_cast<int32>(UE::DNA3Module::NumRigLODsOf(Locked.GetDNA(), Asset->GetComposition()));
-	for (const dna3::Fragment* Fragment : FragmentsOf(Locked.GetDNA()))
+	Metadata.bStreamed = Locked->IsStreamed();
+	Metadata.NumRigLODs = static_cast<int32>(UE::DNA3Module::NumRigLODsOf(Locked->GetDNA(), Asset->GetComposition()));
+	for (const dna3::Fragment* Fragment : FragmentsOf(Locked->GetDNA()))
 	{
 		const UE::DNA3Editor::FUnitCensus Census = UE::DNA3Editor::CountResidentUnits(*Fragment);
 		Metadata.NumResidentUnits += Census.Num;
@@ -427,12 +428,12 @@ FDNA3ScriptResult UDNA3EditorSubsystem::ExportImage(const UDNA3Asset* Asset, con
 		return Refuse(EDNA3ScriptStatus::NotPermitted, FString::Printf(TEXT("%s is read-only"), *Filename), true);
 	}
 	const TSharedPtr<const FDNA3Image> Image = Asset->GetImage();
-	const FDNA3LockedImage Locked = Image->TryLock();
+	const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> Locked = Image->TryLock();
 	if (!Locked.IsValid())
 	{
 		return Refuse(EDNA3ScriptStatus::ImageLocked, TEXT("a fetch or another holder has the image locked: call again"), true);
 	}
-	if (Locked.IsStreamed())
+	if (Locked->IsStreamed())
 	{
 		return Refuse(EDNA3ScriptStatus::ImageStreamed, FString::Printf(TEXT("%s holds a streamed image: an export writes a whole image alone"),*Asset->GetPathName()), true);
 	}

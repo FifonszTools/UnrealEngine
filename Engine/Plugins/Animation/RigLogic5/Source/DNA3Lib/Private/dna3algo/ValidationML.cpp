@@ -5,6 +5,7 @@
 
 #include "dna3algo/Common.h"
 #include "dna3algo/DeltaRows.h"
+#include "dna3algo/Selection.h"
 
 #include <dna3/DNA.h>
 #include <dna3/Fragment.h>
@@ -857,14 +858,21 @@ struct ScatterWriter {
 
 using ScatterChains = impl::WriterChains<ScatterWriter>;
 
-// A joint's attributes written so far: one bit per tag value, and the
-// writers of each one.
-struct AttributeWriters {
-    std::uint32_t slots;
-    ScatterChains::Writers writers[dna3::kNumJointAttributes];
+// A joint's translation, rotation and scale: for each, the attributes the
+// entry that listed it last lists, one bit per tag value (none: not yet
+// written), and its writers.
+struct ComponentWriters {
+    std::uint32_t listed[3];
+    ScatterChains::Writers writers[3];
 };
 
-using PidToAttributeWriters = pma::UnorderedMap<PersistentId, AttributeWriters>;
+// The position of a component among a joint's translation, rotation and
+// scale.
+std::size_t componentPosition(AttributeComponents component) {
+    return component == attributes::kTranslation ? 0u : component == attributes::kRotation ? 1u : 2u;
+}
+
+using PidToComponentWriters = pma::UnorderedMap<PersistentId, ComponentWriters>;
 using PidToScatterWriters = pma::UnorderedMap<PersistentId, ScatterChains::Writers>;
 
 // A writer and its entry's operation.
@@ -918,9 +926,10 @@ Issue pairIssue(const ScatterWalk& walk, const OperationWriter& x, const Operati
     return issue;
 }
 
-// A listing of a location `*written` holds the writers of: a repeat of its
-// entry's own listing reports with the entry as both writers; a first listing
-// reports with each earlier writer it meets, then is chained.
+// A listing of a location `*written` holds the writers of, by the latest
+// writer repeating its own listing or by another entry: a repeat reports
+// with the entry as both writers; another entry's first listing reports with
+// each earlier writer it meets, then is chained.
 void checkListing(Reporter& reporter, ScatterWalk* walk, ScatterChains::Writers* written, const OperationWriter& writer) {
     const Frame& frame = *walk->frame;
     const auto meets = [&frame](const ScatterWriter& a, const ScatterWriter& b) {
@@ -947,7 +956,9 @@ void checkListing(Reporter& reporter, ScatterWalk* walk, ScatterChains::Writers*
     walk->chains->record(written, writer.at, need);
 }
 
-void checkTransformScatterOutputs(Reporter& reporter, ScatterWalk* walk, PidToAttributeWriters* written, std::uint32_t chunk) {
+// The location is a joint's component: a later row of its latest writer
+// listing another attribute of it is the same writer's, not checked.
+void checkTransformScatterOutputs(Reporter& reporter, ScatterWalk* walk, PidToComponentWriters* written, std::uint32_t chunk) {
     const auto transforms = walk->frame->fragment->mlTransformScatters(chunk).transformScatters();
     const auto numTransforms = transforms.length();
     for (LengthType s = 0; s < numTransforms && reporter.keepWalking(); ++s) {
@@ -955,21 +966,38 @@ void checkTransformScatterOutputs(Reporter& reporter, ScatterWalk* walk, PidToAt
         const auto joints = row.outputJointIds();
         const auto attrs = row.outputAttributes();
         const auto numRows = joints.length() < attrs.length() ? joints.length() : attrs.length();
+        // A joint's rows commonly run together: a run looks its writers up
+        // once (the map's elements stay where they are).
+        PersistentId runJoint;
+        ComponentWriters* joint = nullptr;
         for (LengthType r = 0; r < numRows && reporter.keepWalking(); ++r) {
             const auto value = static_cast<std::uint8_t>(attrs[r]);
             if (isNull(joints[r]) || value < static_cast<std::uint8_t>(dna3::JointAttribute::TranslationX) ||
                 value > static_cast<std::uint8_t>(dna3::JointAttribute::ScaleZ)) {
                 continue;
             }
-            AttributeWriters& attributes = (*written)[joints[r]];
+            if (joint == nullptr || !(joints[r] == runJoint)) {
+                runJoint = joints[r];
+                joint = &(*written)[runJoint];
+            }
+            const std::size_t c = componentPosition(attributes::componentOf(attrs[r]));
             const std::uint32_t bit = 1u << value;
             const ScatterWriter at{chunk, s, r};
-            if ((attributes.slots & bit) == 0u) {
-                attributes.slots |= bit;
-                attributes.writers[value] = ScatterChains::start(at);
+            if (joint->listed[c] == 0u) {
+                joint->listed[c] = bit;
+                joint->writers[c] = ScatterChains::start(at);
                 continue;
             }
-            checkListing(reporter, walk, &attributes.writers[value], OperationWriter{row.mlOperationId(), at});
+            const ScatterWriter& latest = walk->chains->latest(joint->writers[c]);
+            const bool sameWriter = latest.chunk == chunk && latest.slot == s;
+            if (sameWriter && (joint->listed[c] & bit) == 0u) {
+                joint->listed[c] |= bit;
+                continue;
+            }
+            checkListing(reporter, walk, &joint->writers[c], OperationWriter{row.mlOperationId(), at});
+            if (!sameWriter) {
+                joint->listed[c] = bit;
+            }
         }
     }
 }
@@ -995,13 +1023,11 @@ void checkControlScatterOutputs(Reporter& reporter, ScatterWalk* walk, PidToScat
     }
 }
 
-// Every resident scatter entry of the fragment, both types: no location is
-// written by two entries checked together - a (joint, attribute) pair for the
-// transform unit, an output control for the control unit - nor twice by
-// one entry. A null id is no reference; a tag outside the storable range is
+// Every resident scatter entry of the fragment, both types. A null id is no
+// reference; a tag outside the storable range is
 // UnknownDeltaGroupAttribute's subject.
 void checkMLScatterOutputsFrame(Reporter& reporter, const Frame& frame, const pma::PolyAllocator<char>& alloc) {
-    auto writtenAttributes = impl::makeHashed<PidToAttributeWriters>(alloc);
+    auto writtenComponents = impl::makeHashed<PidToComponentWriters>(alloc);
     auto writtenControls = impl::makeHashed<PidToScatterWriters>(alloc);
     ScatterChains chains{alloc};
     ScatterWalk transforms{&frame, "mlTransformScatters.outputJointIds", &transformOperationAt, &chains};
@@ -1010,7 +1036,7 @@ void checkMLScatterOutputsFrame(Reporter& reporter, const Frame& frame, const pm
         if (!(reporter.keepWalking())) {
             break;
         }
-        checkTransformScatterOutputs(reporter, &transforms, &writtenAttributes, chunk);
+        checkTransformScatterOutputs(reporter, &transforms, &writtenComponents, chunk);
         checkControlScatterOutputs(reporter, &controls, &writtenControls, chunk);
     }
 }
@@ -1023,6 +1049,85 @@ void checkMLScatterOutputs(const Context& ctx, Reporter& reporter) {
         reporter.setFrame(f);
         checkMLScatterOutputsFrame(reporter, ctx.frames[fx], ctx.alloc);
     }
+}
+
+namespace {
+
+// Per numbered operation, the operations whose lists name it.
+struct NamerEdges {
+    const Context& ctx;
+    const OperationReach& reach;
+
+    template<class TVisit>
+    void operator()(TVisit visit) const {
+        for (std::uint32_t node = 0u; node < reach.graph.numNodes(); ++node) {
+            const ObjectSlot& at = reach.slots[node];
+            forEachNamedOperation(ctx, walkedDependenciesAt(ctx, at), at.frame, [&](PersistentId named, const ObjectSlot&) {
+                visit(reach.graph.operationNodeOf(named), node);
+            });
+        }
+    }
+};
+
+// Each component's members, in numbering order.
+void groupMembers(OperationReach& reach, const pma::PolyAllocator<char>& alloc) {
+    const auto numComponents = static_cast<std::uint32_t>(reach.components.chunkOf.size());
+    reach.memberOffset.assign(numComponents + 1u, 0u);
+    for (const std::uint32_t component : reach.components.component) {
+        ++reach.memberOffset[component + 1u];
+    }
+    for (std::uint32_t c = 0u; c < numComponents; ++c) {
+        reach.memberOffset[c + 1u] += reach.memberOffset[c];
+    }
+    reach.members.assign(reach.components.component.size(), 0u);
+    auto filled = impl::makeVec<std::uint32_t>(alloc);
+    filled.assign(reach.memberOffset.begin(), reach.memberOffset.end());
+    const std::uint32_t numNodes = reach.graph.numNodes();
+    for (std::uint32_t node = 0u; node < numNodes; ++node) {
+        reach.members[filled[reach.components.component[node]]++] = node;
+    }
+}
+
+}  // namespace
+
+// The operation `op` of frame `frame`; null where the asset holds none there.
+const ObjectSlot* operationIn(const MLIndex& index, PersistentId op, std::uint32_t frame) {
+    const auto at = index.operations.find(op);
+    return at == index.operations.end() || at->second.frame != frame ? nullptr : &at->second;
+}
+
+std::uint32_t OperationReach::componentOf(PersistentId op) const {
+    return components.component[graph.operationNodeOf(op)];
+}
+
+void enterReach(const Context& ctx, OperationReach* reach, PersistentId op, const ObjectSlot& at) {
+    OperationReach& entered = *reach;
+    auto pending = impl::makeVec<std::uint32_t>(ctx.alloc);
+    const auto enter = [&](PersistentId named, const ObjectSlot& slot) {
+        if (entered.graph.nodes.count(named) == 0u) {
+            pending.push_back(entered.graph.numNodes());
+            entered.graph.add(named, kNoChunk);
+            entered.slots.push_back(slot);
+        }
+    };
+    enter(op, at);
+    while (!pending.empty()) {
+        const ObjectSlot slot = entered.slots[pending.back()];
+        pending.pop_back();
+        forEachNamedOperation(ctx, walkedDependenciesAt(ctx, slot), slot.frame, enter);
+    }
+}
+
+bool numberReach(const Context& ctx, OperationReach* reach) {
+    ControlGraph& graph = reach->graph;
+    if (!numbered(graph.idOf.size()) || !layOut(graph.numNodes(), NamerEdges{ctx, *reach}, &graph.behindOffset, &graph.behind)) {
+        return false;
+    }
+    auto inside = impl::makeVec<std::uint8_t>(ctx.alloc);
+    inside.assign(reach->graph.numNodes(), 1u);
+    reach->components.number(reach->graph, inside);
+    groupMembers(*reach, ctx.alloc);
+    return true;
 }
 
 }  // namespace validation

@@ -9,7 +9,7 @@
 #include "Templates/SharedPointer.h"
 
 #include "DNA3Image.h"
-#include "RL5Arrival.h"
+#include "RL5ResidencyUpdate.h"
 #include "RL5Configuration.h"
 #include "RL5KeptAlive.h"
 #include "RL5ResidencyStats.h"
@@ -224,7 +224,7 @@ private:
 	const FDNA3LODLimit& HoldLODLimit(const FDNA3LockedImage& Locked);
 	bool LaunchFirstUse();
 	void LaunchWholeImagesTask();
-	void LaunchTask(FDNA3FetchLock&& Locked, EFetch Fetched, TOptional<FFirstUse>&& FirstUse, TOptional<FRL5Arrival>&& Arrival);
+	void LaunchTask(FDNA3ImageLock<UE::DNA3Module::FMutableResidency>&& Locked, EFetch Fetched, TOptional<FFirstUse>&& FirstUse, TOptional<FRL5ResidencyUpdate>&& Arrival);
 	bool LaunchArrival(FRL5RigLOD WindowFirstLOD);
 	void LaunchArrivalAt(FRL5MeshLOD MeshLOD);
 	// Whether the standing rig has an arrival due at FinestLOD: finer than its first LOD, the image streamed, no arrival refused.
@@ -233,11 +233,11 @@ private:
 	bool EvictUnusedLODs(const FRL5FrameEnd& FrameEnd);
 	// The rig itself dropped behind the eviction delay; whether it was. Its callers find no LOD in use.
 	bool EvictUnusedRig();
-	// Pass Map of Listed's holders, whole from FirstLOD. Behind a fetch of the names' units of the rig's window, which
+	// Pass Map of Holders, whole from FirstLOD. Behind a fetch of the names' units of the rig's window, which
 	// the pass gates and reads the names from, where the rig has read none and a listed holder's record is refused (an
 	// image that holds them, no arrival refused); that one not while bRetryWaits holds a miss off or no LOD is in use.
 	// Locked is left as it was where nothing is launched.
-	bool LaunchMapPass(FDNA3FetchLock&& Locked, FRL5RigLOD FirstLOD, FRL5Arrival&& Listed, bool bRetryWaits);
+	bool LaunchMapPass(FDNA3ImageLock<UE::DNA3Module::FMutableResidency>&& Locked, FRL5RigLOD FirstLOD, FRL5HolderListing&& Holders, bool bRetryWaits);
 	// Pass Map's end: Publish, but behind a names fetch that failed or a names gate that refused.
 	void OnMapPassCompleted(double NowSeconds, FTaskResult& Result);
 	void RecordTake(double NowSeconds, FTaskResult& Result);
@@ -249,8 +249,8 @@ private:
 	void ReserveAndCompile(double NowSeconds, const FRL5FrameEnd& FrameEnd, FTaskResult& Result);
 	void OnLinkedPassCompleted(double NowSeconds, const FRL5FrameEnd& FrameEnd, FTaskResult& Result);
 	void GiveUpArrival(double NowSeconds, const FRL5FrameEnd& FrameEnd, FTaskResult& Result, const TCHAR* NotResidentWhy);
-	void LaunchNextPass(FRL5Arrival::EPass Pass, FTaskResult& Result);
-	void EndReservations(const FRL5FrameEnd& FrameEnd, FRL5Arrival& Arrival);
+	void LaunchNextPass(FRL5ResidencyUpdate::EPass Pass, FTaskResult& Result);
+	void EndReservations(const FRL5FrameEnd& FrameEnd, FRL5ResidencyUpdate& Arrival);
 	void RefuseArrival(const FDNA3LockedImage& Locked, const FString& Why);
 	void Publish(double NowSeconds, FTaskResult& Result);
 	// Sets the holder's SkeletonFrame from its mapping where that mapping is the whole rig's and none is set; a refusal is
@@ -264,9 +264,9 @@ private:
 	void TakeRecord(TObjectKey<const USkeletalMesh> MeshKey, FRL5PublishedMapping& Holder, const TOptional<FRL5RecordVerdict>& Record);
 	// The rig's non-const face; null unless Idle with a rig standing.
 	FRL5RigLogic* GetRigLogic(const FRL5FrameEnd& FrameEnd);
-	// The meshes of the rig's holders, each with its capture.
-	FRL5Arrival ListLiveHolders(ERL5HolderFilter Filter);
-	static void CountTheDestroyed(FRL5Arrival& Released);
+	// The rig's holders Filter takes.
+	FRL5HolderListing ListLiveHolders(ERL5HolderFilter Filter);
+	static void CountTheDestroyed(FRL5ResidencyUpdate& Released);
 	static void CountTheDestroyed(FNodeRelease& Released);
 	template <typename FReleased>
 	static void CountTheDestroyed(FReleased&)

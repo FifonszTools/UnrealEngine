@@ -144,12 +144,19 @@ n2io::Buffer<const T> rowOf(n2io::Buffer<n2io::Buffer<const T>> column, n2io::Le
     return index < column.length() ? column[index] : n2io::Buffer<const T>{};
 }
 
+// A solver holding rows and poses beside absent deltas states no driver
+// values: a definition of the solver, valid, which no evaluator reads and
+// whose matrix no walk visits.
+inline bool withoutDeltas(n2io::LengthType numRows, n2io::LengthType numPoses, n2io::LengthType numCells) {
+    return numCells == 0u && numRows != 0u && numPoses != 0u;
+}
+
 // Every per-solver column of one chunk's table is parallel to the solver
 // ids - a diverged table (a row past the ids is one no walk by ids reaches)
 // fails the UnitLayout gate, which no conversion runs - and every solver's
 // rows are one jointIds entry per attributes entry and rows * numPoses
-// delta cells: a conversion that skipped a malformed solver would publish
-// the new convention over unconverted rows.
+// delta cells or none (withoutDeltas): a conversion that skipped a
+// malformed solver would publish the new convention over unconverted rows.
 inline bool parallelToIds(n2io::LengthType columnLength, n2io::LengthType numIds) {
     return columnLength == numIds;
 }
@@ -163,7 +170,9 @@ inline bool driverRowShapesValid(const dna3::RBFSolvers<dna3::ReadOnly>& solvers
     for (n2io::LengthType s = 0; s < numSolvers; ++s) {
         const auto numRows = rowOf(solvers.attributes(), s).length();
         const auto numPoses = rowOf(solvers.rbfPoseIds(), s).length();
-        if (rowOf(solvers.jointIds(), s).length() != numRows || rowOf(solvers.deltas(), s).length() != numRows * numPoses) {
+        const auto numCells = rowOf(solvers.deltas(), s).length();
+        if (rowOf(solvers.jointIds(), s).length() != numRows ||
+            (numCells != numRows * numPoses && !withoutDeltas(numRows, numPoses, numCells))) {
             return false;
         }
     }

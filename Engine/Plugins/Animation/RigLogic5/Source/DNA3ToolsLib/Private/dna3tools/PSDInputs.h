@@ -13,6 +13,7 @@
 
 #include <dna3/Fragment.h>
 #include <dna3/views/PSDControls.h>
+#include <dna3algo/Objects.h>
 
 #include <n2io/Buffer.h>
 #include <n2io/Macros.h>
@@ -77,6 +78,33 @@ inline PSDInputs copyPSDInputs(const TView& view, n2io::LengthType slot, const p
     out.multipliers.assign(multipliers.begin(), multipliers.end());
     return out;
 }
+
+N2IO_IGNORE_WEAK_VTABLES_PUSH
+
+// The PSD definition each control derives, as dna3algo::psdDefinitions
+// delivers it.
+class DerivedPSDDefinitions final : public dna3algo::PSDDefinitionEnumerator {
+public:
+    explicit DerivedPSDDefinitions(const pma::PolyAllocator<char>& alloc) :
+        byControl{impl::makeHashed<pma::UnorderedMap<n2io::PersistentId, n2io::PersistentId>>(alloc)} {
+    }
+
+    bool visit(n2io::PersistentId control, n2io::PersistentId definition) override {
+        byControl.emplace(control, definition);
+        return true;
+    }
+
+    // Null where the control derives none.
+    n2io::PersistentId of(n2io::PersistentId control) const {
+        const auto at = byControl.find(control);
+        return at == byControl.end() ? n2io::PersistentId{} : at->second;
+    }
+
+private:
+    pma::UnorderedMap<n2io::PersistentId, n2io::PersistentId> byControl;
+};
+
+N2IO_IGNORE_WEAK_VTABLES_POP
 
 // True when a PSD control of any chunk carries inputs: a first importer
 // stated nets.

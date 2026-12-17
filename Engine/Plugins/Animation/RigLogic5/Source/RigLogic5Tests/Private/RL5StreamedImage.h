@@ -113,8 +113,7 @@ namespace UE::RL5Module::Tests
 			{
 				const FRL5JointMapping& JointOfA = OfA.Joints[Joint];
 				const FRL5JointMapping& JointOfB = OfB.Joints[Joint];
-				if (JointOfA.Bone != JointOfB.Bone || JointOfA.Written != JointOfB.Written || JointOfA.Read != JointOfB.Read
-					|| FMemory::Memcmp(JointOfA.Slots, JointOfB.Slots, sizeof(JointOfA.Slots)) != 0)
+				if (JointOfA.Bone != JointOfB.Bone || JointOfA.Written != JointOfB.Written || JointOfA.Read != JointOfB.Read || JointOfA.Base != JointOfB.Base)
 				{
 					return false;
 				}
@@ -143,8 +142,8 @@ namespace UE::RL5Module::Tests
 	inline bool IsMappedAsResolveMapsTheWholeImage(FRL5SharedRig& Shared, const FDNA3Image& Whole, n2io::PersistentId Composition, const USkeletalMesh& Mesh)
 	{
 		const FRL5PublishedMapping Holder = Shared.GetMapping(Mesh, ERL5NameCheck::Skip);
-		const FDNA3LockedImage Locked = Whole.TryLock();
-		const FRL5RigNames Names = FRL5RigNames::Read(Locked, UE::DNA3Module::NumRigLODsOf(Locked.GetDNA(), Composition), Composition);
+		const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> Locked = Whole.TryLock();
+		const FRL5RigNames Names = FRL5RigNames::Read(Locked, UE::DNA3Module::NumRigLODsOf(Locked->GetDNA(), Composition), Composition);
 		const FRL5RigLogic& RigLogic = Shared.GetRigLogic();
 		return Holder.Mapping.IsValid()
 			&& SameTables(*Holder.Mapping, *FRL5MeshMapping::Create(RigLogic, *RigLogic.GetLibraryRig().plan(), FRL5MeshNames::Resolve(Names, *Holder.Mesh), *Holder.Mesh, Shared.GetFirstLOD()));
@@ -227,7 +226,7 @@ namespace UE::RL5Module::Tests
 		const TSharedPtr<FDNA3Image> Image = ImageLoaded.Image;
 		if (Image.IsValid())
 		{
-			Result = Image->TryLock().Validate(dna3::ValidationTier::All);
+			Result = Image->TryLock()->GetDNA().validate(dna3::ValidationTier::All);
 		}
 		if (!Result)
 		{
@@ -378,7 +377,7 @@ namespace UE::RL5Module::Tests
 		{
 			return nullptr;
 		}
-		const FDNA3LockedImage Locked = Image->TryLock();
+		const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> Locked = Image->TryLock();
 		FRL5Configuration Configuration;
 		Configuration.Composition = Asset.GetComposition();
 		const TSharedPtr<FRL5RigLogic> Rig = ValueOrNull(FRL5RigLogic::Create(Locked, Configuration));
@@ -386,7 +385,7 @@ namespace UE::RL5Module::Tests
 		{
 			return nullptr;
 		}
-		const uint32 NumLODs = Rig->GetLibraryRig().lods();
+		const uint32 NumLODs = static_cast<uint32>(Rig->GetLibraryRig().lods().length());
 		const TOptional<uint64> RigDigest = UE::RL5Module::Private::RigNamesDigestOf(Locked, Configuration.Composition, NumLODs);
 		const TSharedRef<const FRL5MeshCapture> Capture = FRL5MeshCapture::Read(Mesh);
 		if (!RigDigest.IsSet())
@@ -602,9 +601,9 @@ namespace UE::RL5Module::Tests
 			{
 				UPackage* Saved = CreatePackage(*PackageName);
 				bool bHeld = true;
-				const auto Hold = [Saved, &bHeld](const FString& AssetName, TConstArrayView<uint8> Bytes, n2io::PersistentId Under)
+				const auto Hold = [Saved, &bHeld, &InTest](const FString& AssetName, TConstArrayView<uint8> Bytes, n2io::PersistentId Under)
 				{
-					const TSharedPtr<FDNA3Image> Image = FDNA3ImageTestSeam::Load(TArray<uint8>(Bytes)).Image;
+					const TSharedPtr<FDNA3Image> Image = ImportImage(InTest, TArray<uint8>(Bytes));
 					UDNA3Asset* Held = NewObject<UDNA3Asset>(Saved, *AssetName, RF_Public | RF_Standalone);
 					bHeld &= Image.IsValid() && Held->Import(Image.ToSharedRef(), Under);
 					return Held;
@@ -716,17 +715,31 @@ namespace UE::RL5Module::Tests
 		TArray<FUnitState> Units;
 	};
 
+	// The locked image Locked reads, a lock's or a locked image itself; null for an empty lock.
+	inline const FDNA3LockedImage* LockedImageOf(const FDNA3LockedImage& LockedImage)
+	{
+		return &LockedImage;
+	}
+
+	template <typename TResidency>
+	const FDNA3LockedImage* LockedImageOf(const FDNA3ImageLock<TResidency>& Lock)
+	{
+		return Lock.IsValid() ? &*Lock : nullptr;
+	}
+
 	// Every unit of every fragment of Image, in the fragments' and the index's order. This and the helpers below answer
-	// an empty locked image - a task holds the image's, or another locked image of the statement does - with what no image does: no
+	// an empty lock - a task holds the image's, or another lock of the statement does - with what no image does: no
 	// unit, a size past any, "holds" false.
-	inline TArray<FUnitState> UnitsOf(const FDNA3LockedImage& LockedImage)
+	template <typename TLocked>
+	TArray<FUnitState> UnitsOf(const TLocked& Locked)
 	{
 		FUnitStates States;
-		if (!LockedImage.IsValid())
+		const FDNA3LockedImage* LockedImage = LockedImageOf(Locked);
+		if (LockedImage == nullptr)
 		{
 			return MoveTemp(States.Units);
 		}
-		for (const dna3::Fragment* Fragment : LockedImage.GetDNA().fragments())
+		for (const dna3::Fragment* Fragment : LockedImage->GetDNA().fragments())
 		{
 			States.AssetId = Fragment->assetId();
 			States.FragmentId = Fragment->fragmentId();
@@ -745,14 +758,16 @@ namespace UE::RL5Module::Tests
 		return Num;
 	}
 
-	inline uint64 ResidentSizeOf(const FDNA3LockedImage& LockedImage)
+	template <typename TLocked>
+	uint64 ResidentSizeOf(const TLocked& Locked)
 	{
-		if (!LockedImage.IsValid())
+		const FDNA3LockedImage* LockedImage = LockedImageOf(Locked);
+		if (LockedImage == nullptr)
 		{
 			return MAX_uint64;
 		}
 		uint64 Size = 0;
-		for (const dna3::Fragment* Fragment : LockedImage.GetDNA().fragments())
+		for (const dna3::Fragment* Fragment : LockedImage->GetDNA().fragments())
 		{
 			Size += Fragment->residentSize();
 		}
@@ -760,10 +775,11 @@ namespace UE::RL5Module::Tests
 	}
 
 	// Whether the locked image holds the units of its inline data and no other.
-	inline bool HoldsTheInlineUnitsAlone(const FDNA3LockedImage& LockedImage)
+	template <typename TLocked>
+	bool HoldsTheInlineUnitsAlone(const TLocked& Locked)
 	{
-		bool bTheInlineUnitsAlone = LockedImage.IsValid();
-		for (const FUnitState& Unit : UnitsOf(LockedImage))
+		bool bTheInlineUnitsAlone = LockedImageOf(Locked) != nullptr;
+		for (const FUnitState& Unit : UnitsOf(Locked))
 		{
 			bTheInlineUnitsAlone &= Unit.Status == (FDNA3ImageTestSeam::IsInlineUnit(Unit.Type) ? n2io::UnitStatus::Ready : n2io::UnitStatus::Unfetched);
 		}
@@ -827,10 +843,11 @@ namespace UE::RL5Module::Tests
 	}
 
 	// How many units LockedImage's index lists of one of Types, whatever their status.
-	inline uint32 NumUnitsOf(const FDNA3LockedImage& LockedImage, TConstArrayView<n2io::UnitType> Types)
+	template <typename TLocked>
+	uint32 NumUnitsOf(const TLocked& Locked, TConstArrayView<n2io::UnitType> Types)
 	{
 		uint32 Num = 0;
-		for (const FUnitState& Unit : UnitsOf(LockedImage))
+		for (const FUnitState& Unit : UnitsOf(Locked))
 		{
 			Num += Types.Contains(Unit.Type) ? 1u : 0u;
 		}
@@ -850,10 +867,11 @@ namespace UE::RL5Module::Tests
 	}
 
 	// Whether the locked image holds the units of its inline data and of the rig's set, and no other.
-	inline bool HoldsTheRigsUnitsAlone(const FDNA3LockedImage& LockedImage)
+	template <typename TLocked>
+	bool HoldsTheRigsUnitsAlone(const TLocked& Locked)
 	{
-		bool bTheRigsUnitsAlone = LockedImage.IsValid();
-		for (const FUnitState& Unit : UnitsOf(LockedImage))
+		bool bTheRigsUnitsAlone = LockedImageOf(Locked) != nullptr;
+		for (const FUnitState& Unit : UnitsOf(Locked))
 		{
 			const bool bHeld = FDNA3ImageTestSeam::IsInlineUnit(Unit.Type) || IsOfTheRigsSet(Unit);
 			bTheRigsUnitsAlone &= Unit.Status == (bHeld ? n2io::UnitStatus::Ready : n2io::UnitStatus::Unfetched);
@@ -1066,7 +1084,7 @@ namespace UE::RL5Module::Tests
 	// Fetches the inline units of the image Locked is of, as its asset's load does - a fetch through a LOD filter over a
 	// descriptor not resident is refused -, Held (null: a source that lands its reads inside the fetch), the image's
 	// source, releasing the reads Done. Whether they landed.
-	inline bool FetchTheInlineUnits(FDNA3FetchLock& Locked, FHeldByteSource* Held = nullptr)
+	inline bool FetchTheInlineUnits(FDNA3ImageLock<UE::DNA3Module::FMutableResidency>& Locked, FHeldByteSource* Held = nullptr)
 	{
 		if (!Locked.IsValid())
 		{
@@ -1089,9 +1107,9 @@ namespace UE::RL5Module::Tests
 		FHeldByteSource* Held = new FHeldByteSource(Served);
 		const TSharedPtr<FDNA3Image> Streamed = FDNA3ImageTestSeam::Load(Served.Left(ManifestLength(Served)), TUniquePtr<FDNA3ByteSource>(Held)).Image;
 		UDNA3Asset* Asset = NewObject<UDNA3Asset>(Package != nullptr ? Package : GetTransientPackage(), Name, RF_Transient);
-		FDNA3FetchLock Locked = Streamed.IsValid() ? Streamed->TryLockToFetch() : FDNA3FetchLock();
+		FDNA3ImageLock<UE::DNA3Module::FMutableResidency> Locked = Streamed.IsValid() ? Streamed->TryLockToFetch() : FDNA3ImageLock<UE::DNA3Module::FMutableResidency>();
 		const bool bTheInlineUnits = FetchTheInlineUnits(Locked, Held);
-		Locked = FDNA3FetchLock();
+		Locked = FDNA3ImageLock<UE::DNA3Module::FMutableResidency>();
 		if (!bTheInlineUnits || !Asset->Import(Whole, Composition))
 		{
 			return nullptr;
@@ -1234,9 +1252,9 @@ namespace UE::RL5Module::Tests
 		{
 			return false;
 		}
-		Test.TestEqual(*FString::Printf(TEXT("%s: under the composition it stores, the rig has the composing asset's LODs"), What), Shared->GetRigLogic().GetLibraryRig().lods(), FComposedRig::NumLODs);
-		bool bSame = Shared->GetRigLogic().GetLibraryRig().lods() == Expected.GetLibraryRig().lods();
-		for (uint32 LOD = 0; bSame && LOD < Expected.GetLibraryRig().lods(); ++LOD)
+		Test.TestEqual(*FString::Printf(TEXT("%s: under the composition it stores, the rig has the composing asset's LODs"), What), static_cast<uint32>(Shared->GetRigLogic().GetLibraryRig().lods().length()), FComposedRig::NumLODs);
+		bool bSame = Shared->GetRigLogic().GetLibraryRig().lods().length() == Expected.GetLibraryRig().lods().length();
+		for (uint32 LOD = 0; bSame && LOD <= Expected.GetLibraryRig().lods().last; ++LOD)
 		{
 			bSame = AreTheSameOutputsByIdAt(Shared->GetRigLogic(), Expected, Evaluated, LOD);
 		}

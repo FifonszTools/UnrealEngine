@@ -163,39 +163,6 @@ private:
     const n2io::ImageFilter* inner;
 };
 
-// Keeps every unit of the member assets of one composition: the asset of
-// every non-null cell of its four id columns and the composition's own,
-// read once at construction from `owner`, the fragment holding the
-// composition (one `owner` does not hold keeps nothing). Assets are the
-// unit of selection because a part forest and its listings never leave
-// their asset - validation's ReferenceForeignAsset - so for a validated
-// database the member set is exactly every fragment of those assets; an
-// unvalidated one may list objects of other assets, which this filter does
-// not load. `inner` chains a further filter (the LOD window) over the kept
-// assets and must outlive this one; a kept asset's Required units are
-// never delegated to it. Two steps, since the cells live in the
-// composition's fragment: load that fragment first (FragmentFilter, or
-// AssetIdListFilter over its asset), construct this filter from it, then
-// load the database through it.
-class DNA3API_TYPE CompositionFilter : public n2io::ImageFilter {
-public:
-    DNA3API_MEMBER CompositionFilter(const Fragment& owner,
-                                     n2io::PersistentId composition,
-                                     const n2io::ImageFilter* inner = nullptr,
-                                     MemoryResource* memRes = nullptr);
-    DNA3API_MEMBER CompositionFilter(CompositionFilter&&) noexcept;
-    DNA3API_MEMBER CompositionFilter& operator=(CompositionFilter&&) noexcept;
-    CompositionFilter(const CompositionFilter&) = delete;
-    CompositionFilter& operator=(const CompositionFilter&) = delete;
-    DNA3API_MEMBER ~CompositionFilter() override;
-    DNA3API_MEMBER bool isUnitNeeded(const n2io::UnitQuery& unit, const n2io::FilterContext* context) const override;
-    DNA3API_MEMBER bool isUnitRangeNeeded(const n2io::UnitRangeQuery& range, const n2io::FilterContext* context) const override;
-
-private:
-    struct Impl;
-    ScopedPtr<Impl, PolyAllocatorDestroy<Impl>> pImpl;
-};
-
 namespace presets {
 
 DNA3API LODFilter lod(std::uint32_t n);

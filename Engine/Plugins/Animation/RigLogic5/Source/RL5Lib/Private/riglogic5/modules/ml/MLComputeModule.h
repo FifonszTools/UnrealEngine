@@ -35,7 +35,7 @@ public:
     CompilationStatus validate(const Configuration& stated, const CompiledModuleMetadata& listed) const override;
     Result compile(CompileContext* context, ComputeUnit* unit) const override;
     // Refused where a chunk states other LODs than the span the unit's chunk states.
-    Result dump(const ComputeUnit* unit, const Ports& ports, Fragment* fragment, n2io::UnitId unitId) const override;
+    Result dump(const ComputeUnit* unit, const Ports& ports, Fragment* fragment, n2io::UnitKey key) const override;
     // Bounds every array of the compiled unit, the kept block and its ids included, before a read of it; the keep flag
     // is taken as cooked: a finer compile refuses where a Gather one of its operations names is not kept, and the
     // Content check of CompiledUnits::validate reports a flag other than the cook's.

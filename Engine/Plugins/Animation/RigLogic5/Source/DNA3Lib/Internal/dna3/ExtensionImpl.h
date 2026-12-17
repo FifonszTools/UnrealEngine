@@ -141,19 +141,18 @@ Result validate(const Fragment& fragment, ValidationTier tiers, const n2io::Imag
 // TBaseSchema the parent the delta is computed against (DNASchema, or
 // another extension's schema when nested).
 //
-// Constructing the wrapper attaches it: the constructor installs the
-// self-dispatcher on the fragment's image (materialising a never-backed
-// shell's), the destructor uninstalls it, so a wrapper dies before its
-// fragment and a fragment destroyed under one is a defect. The
-// dispatcher's edit hooks and per-extension operations all run through
-// `n2io::DeltaSchema<TSchema, TBaseSchema>`: the parent's units are the
-// parent's dispatcher's (the storage schema's own answers a base unit
-// ahead of the chain; a nested extension's parent wrapper answers its
-// own), so an edit of a unit the delta does not declare falls through
-// this dispatcher and the wrapper's instantiation cost follows the units
-// its schema adds. Non-copy / non-move so the self-dispatcher address is
-// stable for life. The wrapper never caches the fragment's image: a load
-// may replace the backing under it.
+// Constructing the wrapper attaches it (`Backing::attach`, materialising a
+// never-backed shell's image): it stands on the dispatcher of its delta
+// the fragment carries, or installs one, and its destructor detaches it,
+// so a wrapper dies before its fragment and a fragment destroyed under one
+// is a defect. The dispatcher's edit hooks and per-extension operations
+// all run through `n2io::DeltaSchema<TSchema, TBaseSchema>`: the parent's
+// units are the parent's dispatcher's (the storage schema's own answers a
+// base unit ahead of the chain; a nested extension's parent wrapper
+// answers its own), so an edit of a unit the delta does not declare falls
+// through this dispatcher and the wrapper's instantiation cost follows the
+// units its schema adds. The wrapper never caches the fragment's image: a
+// load may replace the backing under it.
 template<class TSchema, class TInterface, class TBaseSchema>
 class FragmentExtensionImpl : public TInterface {
     static_assert(std::has_virtual_destructor<TInterface>::value, "TInterface must be an interface with a virtual destructor");
@@ -179,13 +178,11 @@ public:
     FragmentExtensionImpl(Fragment* base, MemoryResource* memRes) :
         base_{base},
         memRes_{memRes},
-        selfDispatch_{base, memRes} {
-        assert(base_ != nullptr && "a wrapper wraps a fragment");
-        ext::image(base_)->installSchemaDispatch(&selfDispatch_);
+        dispatch_{attach(base)} {
     }
 
     ~FragmentExtensionImpl() override {
-        ext::image(base_)->uninstallSchemaDispatch(&selfDispatch_);
+        Backing::detach(base_, dispatch_);
     }
 
     FragmentExtensionImpl(const FragmentExtensionImpl&) = delete;
@@ -209,8 +206,8 @@ protected:
     }
 
 private:
-    // The self-dispatcher: the engine's edit hooks and the per-extension
-    // operations over the delta, acting on `base_`.
+    // The dispatcher of the delta: the engine's edit hooks and the
+    // per-extension operations, acting on `base_`.
     class Dispatch final : public n2io::SchemaDispatchFor<TDelta, ExtensionDispatch> {
     public:
         Dispatch(Fragment* base, MemoryResource* memRes) :
@@ -325,9 +322,20 @@ private:
         MemoryResource* memRes_;
     };
 
+    // The prototype hands the fragment its dispatcher through `over`, on
+    // the fragment's resource: the dispatcher may outlive this wrapper
+    // under a later one.
+    static const ExtensionDispatch* attach(Fragment* subject) {
+        assert(subject != nullptr && "a wrapper wraps a fragment");
+        const Dispatch prototype{subject, nullptr};
+        const ExtensionDispatch* standing = Backing::attach(subject, &prototype);
+        assert(standing != nullptr && "the delta's dispatcher hands one over every subject");
+        return standing;
+    }
+
     Fragment* base_;
     MemoryResource* memRes_;
-    Dispatch selfDispatch_;
+    const ExtensionDispatch* dispatch_;
 };
 
 // Schema-aware mirrors of the public dna3 filters, sharing their engine so

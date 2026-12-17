@@ -44,18 +44,18 @@ LaneTiling tilingOf(const psd::Kernels& kernels) {
     return LaneTiling{widths, thresholds};
 }
 
-// One past the last of the span of consecutive LODs from `lod` holding the nets `lod` holds, below `lodsEnd`.
-std::uint32_t runEnd(const PSDSource& source, std::uint32_t lod, std::uint32_t lodsEnd) {
+// The last of the span of consecutive LODs from `lod` through `lodsLast` holding the nets `lod` holds.
+std::uint32_t runLast(const PSDSource& source, std::uint32_t lod, std::uint32_t lodsLast) {
     const std::uint32_t first = source.netsAtOffsets[lod];
     const std::uint32_t end = source.netsAtOffsets[lod + 1u];
-    std::uint32_t lodEnd = lod + 1u;
-    while ((lodEnd < lodsEnd) && ((source.netsAtOffsets[lodEnd + 1u] - source.netsAtOffsets[lodEnd]) == (end - first)) &&
+    std::uint32_t last = lod;
+    while ((last < lodsLast) && ((source.netsAtOffsets[last + 2u] - source.netsAtOffsets[last + 1u]) == (end - first)) &&
            std::equal(source.netsAt.data() + first,
                       source.netsAt.data() + end,
-                      source.netsAt.data() + source.netsAtOffsets[lodEnd])) {
-        ++lodEnd;
+                      source.netsAt.data() + source.netsAtOffsets[last + 1u])) {
+        ++last;
     }
-    return lodEnd;
+    return last;
 }
 
 // A chunk per span of consecutive LODs of the span the unit's chunk states holding the same nets, over the unit's table;
@@ -63,10 +63,9 @@ std::uint32_t runEnd(const PSDSource& source, std::uint32_t lod, std::uint32_t l
 Result declareChunks(CompileContext* context, const PSDSource& source, PSDComputeUnit* target) {
     Ports* ports = context->ports();
     PSDComputeUnit& unit = *target;
-    const LODRange span = context->lods();
-    const std::uint32_t lodsEnd = span.end;
+    const dna3::LODRange span = context->metadata().lods;
     std::uint32_t numChunks = 0u;
-    for (std::uint32_t lod = span.first; lod < lodsEnd; lod = runEnd(source, lod, lodsEnd)) {
+    for (std::uint32_t lod = span.first; lod <= span.last; lod = runLast(source, lod, span.last) + 1u) {
         ++numChunks;
     }
     PSDCompiledTables::Lengths lengths{0u, numChunks, 0u, 0u};
@@ -85,12 +84,12 @@ Result declareChunks(CompileContext* context, const PSDSource& source, PSDComput
     std::fill(unit.outputSlots.begin(), unit.outputSlots.end(), kInvalidSlot);
     Vector<PersistentId> writes{unit.memRes};
     std::uint32_t chunk = 0u;
-    for (std::uint32_t lod = span.first; lod < lodsEnd; ++chunk) {
+    for (std::uint32_t lod = span.first; lod <= span.last; ++chunk) {
         const std::uint32_t first = source.netsAtOffsets[lod];
         const std::uint32_t end = source.netsAtOffsets[lod + 1u];
-        const std::uint32_t lodEnd = runEnd(source, lod, lodsEnd);
-        const LODRange lods{lod, lodEnd};
-        lod = lodEnd;
+        const std::uint32_t last = runLast(source, lod, span.last);
+        const dna3::LODRange lods{lod, last};
+        lod = last + 1u;
         const PSDChunk record{0u, end - first, numInputs};
         writes.clear();
         for (std::uint32_t i = first; i < end; ++i) {
@@ -121,11 +120,11 @@ Result declareChunks(CompileContext* context, const PSDSource& source, PSDComput
 // Everything of the unit the fragment and the reservation decide.
 Result compileTables(CompileContext* context, PSDComputeUnit* target) {
     const Fragment& fragment = context->fragment();
-    const n2io::UnitId unitId = context->unitId();
+    const n2io::UnitId unitId = context->metadata().unitId;
     target->unit = unitId;
     target->numLODs = context->metadata().numLODs;
-    const LODRange lods = context->lods();
-    if (lods.first >= lods.end) {
+    const dna3::LODRange lods = context->metadata().lods;
+    if (lods.first > lods.last) {
         return Status::Ok;
     }
     // The schema permits a LOD without a psdControlIdTable unit of its own.
@@ -151,10 +150,11 @@ Result compileTables(CompileContext* context, PSDComputeUnit* target) {
 // Every index the kernels follow from a chunk of a restored unit's `tables` lies in its table, as a compile lays them:
 // a net's inputs in inputIndices, starting where the net before it ends (no overlap, no gap: the walk stays linear in
 // the table), each a position below the chunk's numInputs, which inputSlots holds; the chunk's nets in nets and
-// outputSlots; the ends `lodEnds` rising from `lods.first` to `lods.end`, the span the unit's chunk states; inputSlots no
+// outputSlots; the stored ends `lodEnds` rising from `lods.first` to one past `lods.last`, the span the unit's chunk
+// states; inputSlots no
 // longer than the widest chunk reads, since the unit's `poolBufferSize` is stated from it. The slots themselves are the
 // ports' to bound.
-bool compiledTablesBounded(const PSDCompiledTables& tables, ConstArrayView<std::uint32_t> lodEnds, LODRange lods) {
+bool compiledTablesBounded(const PSDCompiledTables& tables, ConstArrayView<std::uint32_t> lodEnds, dna3::LODRange lods) {
     if ((tables.chunks.size() == 0u) || (lodEnds.size() != tables.chunks.size())) {
         return false;
     }
@@ -183,7 +183,7 @@ bool compiledTablesBounded(const PSDCompiledTables& tables, ConstArrayView<std::
             }
         }
     }
-    return (lodEnd == lods.end) && (tables.inputSlots.size() <= widest);
+    return (std::uint64_t{lodEnd} == std::uint64_t{lods.last} + 1u) && (tables.inputSlots.size() <= widest);
 }
 
 }  // namespace
@@ -247,27 +247,27 @@ ModuleMetadata PSDComputeModule::metadata() const {
                           UnitType{}};
 }
 
-Result PSDComputeModule::dump(const ComputeUnit* unit, const Ports& ports, Fragment* fragment, n2io::UnitId unitId) const {
+Result PSDComputeModule::dump(const ComputeUnit* unit, const Ports& ports, Fragment* fragment, n2io::UnitKey key) const {
     if (fragment == nullptr) {
         return Status::NullArgument;
     }
     using Unit = format::CompiledPSDUnit;
     const auto& source = *static_cast<const PSDComputeUnit*>(unit);
-    // A chunk's LODs start where the one before ends, the first chunk's where the span its unit's chunk states does: its
-    // end alone is dumped.
+    // A chunk's LODs start past the last of the one before, the first chunk's where the span its unit's chunk states does:
+    // its end alone is dumped.
     Vector<std::uint32_t> lodEnds{source.memRes};
     for (std::uint32_t chunk = 0u; chunk < ports.chunks(); ++chunk) {
-        const LODRange lods = ports.configuration(chunk).lods;
+        const dna3::LODRange lods = ports.configuration(chunk).lods;
         if (!lodEnds.empty() && (lods.first != lodEnds.back())) {
             return Result{Status::ModuleRefused, dna3::units::psdControlIdTable};
         }
-        lodEnds.push_back(lods.end);
+        lodEnds.push_back(lods.last + 1u);
     }
     const impl::CompiledArrays::Held trailing[] = {
         impl::heldArrayOf(ConstArrayView<std::uint32_t>{lodEnds.data(), lodEnds.size()})};
     const bool assigned = (lodEnds.size() == source.chunks.size()) &&
                           (impl::dumpCompiledTables<Unit>(dna3::ext::image(fragment),
-                                                          unitId,
+                                                          key.id,
                                                           source,
                                                           ports,
                                                           ConstArrayView<impl::CompiledArrays::Held>{trailing, 1u},
@@ -285,7 +285,7 @@ Result PSDComputeModule::compile(CompileContext* context, ComputeUnit* unit) con
 
 Result PSDComputeModule::restore(CompileContext* context, ComputeUnit* unit) const {
     auto* target = static_cast<PSDComputeUnit*>(unit);
-    const n2io::UnitId unitId = context->unitId();
+    const n2io::UnitId unitId = context->metadata().unitId;
     const Result refused{Status::ModuleRefused, dna3::units::psdControlIdTable};
     using Unit = format::CompiledPSDUnit;
     const ConstArrayView<char> bytes = impl::compiledUnitBytes<Unit>(context->fragment(), unitId);
@@ -307,7 +307,7 @@ Result PSDComputeModule::restore(CompileContext* context, ComputeUnit* unit) con
     target->unit = unitId;
     target->numLODs = context->metadata().numLODs;
     const Vector<std::uint32_t> lodEnds{heldLODEnds.begin(), heldLODEnds.end(), target->memRes};
-    const LODRange span = context->lods();
+    const dna3::LODRange span = context->metadata().lods;
     if (!compiledTablesBounded(*target, ConstArrayView<std::uint32_t>{lodEnds.data(), lodEnds.size()}, span)) {
         return refused;
     }
@@ -318,7 +318,7 @@ Result PSDComputeModule::restore(CompileContext* context, ComputeUnit* unit) con
         const Result declared =
             impl::declareChunk(ports,
                                chunk,
-                               LODRange{lodFirst, lodEnds[chunk]},
+                               dna3::LODRange{lodFirst, lodEnds[chunk] - 1u},
                                AddressSpace::Control,
                                ConstArrayView<Slot>{target->inputSlots.data(), record.numInputs},
                                ConstArrayView<Slot>{target->outputSlots.data() + record.netsOffset, record.numNets});

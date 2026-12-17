@@ -14,6 +14,7 @@
 #include "dna3tools/FormatSchema.h"
 #include "dna3tools/OutputStream.h"
 #include "dna3tools/ReportAccess.h"
+#include "dna3tools/ValidatedFirst.h"
 
 #include <dna3tools/FormatExtension.h>
 #include <dna3tools/Report.h>
@@ -60,45 +61,55 @@ N2IO_IGNORE_STDLIB_WARNINGS_POP
 
 namespace dna3tools {
 
+bool impl::TallySink::report(const dna3algo::Issue& issue) {
+    errorHanded = errorHanded || issue.severity == dna3algo::Severity::Error;
+    if (kept != nullptr && !kept(issue)) {
+        return true;
+    }
+    if (issue.severity == dna3algo::Severity::Error) {
+        firstError = errors == 0u ? dna3algo::issueCodeName(issue.code) : firstError;
+        ++errors;
+    } else {
+        ++warnings;
+    }
+    return forward == nullptr || forward->report(issue);
+}
+
+bool impl::ErrorEntrySink::report(const dna3algo::Issue& issue) {
+    if (issue.severity == dna3algo::Severity::Error) {
+        out->add(Report::Code::ValidationError, FormattedIssue{issue}.view());
+    }
+    return true;
+}
+
 namespace {
 
 using AlignedImage = pma::Vector<char, dna3::format::ImageAllocator>;
 
-// The fragment of a single-partition DNA3 blob for the export that reads
-// it, over `dna3Bytes` where they stand, the version of a blob above
-// FileVersion::latest noted under `function`: the loader leaves that answer
-// of a fragment it hands out alone. Null on any refusal. The extension ends
-// with the gate: an export only reads.
-dna3::ScopedPtr<dna3::Fragment> gatedDNA3Fragment(const char* function,
-                                                  av::ConstArrayView<char> dna3Bytes,
-                                                  pma::MemoryResource* memRes) {
-    LoadVerdict verdict;
-    ConversionFragment held = loadDNA3FragmentInPlace(dna3Bytes, &verdict, memRes);
-    noteNewerFileVersion(function, "the DNA3 image", verdict.result, NewerImage::Read);
-    held.extension.reset();
-    return std::move(held.fragment);
-}
-
 // The payload `exported` writes of the fragment reading `image` in place;
-// null on any refusal.
-Payload payloadOf(const char* function,
-                  const FragmentExport& exported,
+// null on any refusal. The conversion extension stays attached through the
+// gate: validationVerdictOf judges what its declarations require, as
+// dna3-validate does.
+Payload payloadOf(const FragmentExport& exported,
                   av::ConstArrayView<char> image,
                   Report* report,
                   const ExportConfig* config,
                   pma::MemoryResource* memRes) {
-    const auto fragment = gatedDNA3Fragment(function, image, memRes);
-    if (!fragment) {
+    LoadVerdict verdict;
+    const ConversionFragment held = loadDNA3FragmentInPlace(image, &verdict, memRes);
+    if (!held.fragment) {
         return Payload{};
     }
-    return gatedPayload(exported, *fragment, report, config, memRes);
+    return gatedPayload(exported, *held.fragment, report, config, memRes);
 }
 
 using Importer = bool (*)(av::ConstArrayView<char>, dna3::Fragment*, Report*, const ImportConfig*, pma::MemoryResource*);
 
-// An empty fragment, `importer` over `legacyBytes` and the save into
-// `output`: the save of a fragment this call authored is one write, behind
-// every refusal it has. A save that refuses withdraws the import's entries.
+// An empty fragment, `importer` over `legacyBytes`, the save into `output`
+// and, for a non-null `report`, validationVerdictOf of what was saved, its
+// Errors entries behind the import's: the save of a fragment this call authored is one write, behind
+// every refusal it has, and an Error refuses nothing. A save that refuses
+// withdraws the import's entries.
 bool convertToDNA3Stream(Importer importer,
                          av::ConstArrayView<char> legacyBytes,
                          dna3::BoundedIOStream* output,
@@ -119,6 +130,9 @@ bool convertToDNA3Stream(Importer importer,
         }
         return false;
     }
+    if (report != nullptr) {
+        static_cast<void>(validationVerdictOf(*held.fragment, report, memRes));
+    }
     return true;
 }
 
@@ -138,14 +152,14 @@ bool convertFromDNA3Stream(const char* function,
                          exported.function,
                          output,
                          report,
-                         [function, &exported, dna3Bytes, report, config, memRes]() {
+                         [&exported, dna3Bytes, report, config, memRes]() {
                              if (reinterpret_cast<std::uintptr_t>(dna3Bytes.data()) % alignof(n2io::ImageHeader) == 0u) {
-                                 return payloadOf(function, exported, dna3Bytes, report, config, memRes);
+                                 return payloadOf(exported, dna3Bytes, report, config, memRes);
                              }
                              // Held past the fragment payloadOf opens over it.
                              const AlignedImage copy{dna3Bytes.begin(), dna3Bytes.end(), dna3::format::ImageAllocator{memRes}};
                              const av::ConstArrayView<char> image{copy.data(), copy.size()};
-                             return payloadOf(function, exported, image, report, config, memRes);
+                             return payloadOf(exported, image, report, config, memRes);
                          });
 }
 
@@ -815,16 +829,42 @@ bool statesImportedLODSets(const dna3::Fragment& fragment, pma::MemoryResource* 
            sameColumn(stated.lodGapLengths(), imported.lodGapLengths()) && sameColumn(stated.lodGaps(), imported.lodGaps());
 }
 
+ValidationVerdict validationVerdictOf(const dna3::Fragment& fragment, Report* report, pma::MemoryResource* memRes) {
+    impl::ErrorEntrySink entries{report};
+    return validatedFirst(fragment, nullptr, nullptr, nullptr, report != nullptr ? &entries : nullptr, memRes);
+}
+
 Payload gatedPayload(const FragmentExport& exported,
                      const dna3::Fragment& fragment,
                      Report* report,
                      const ExportConfig* config,
                      pma::MemoryResource* memRes) {
+    if (fragment.fileVersion() > dna3::FileVersion::latest) {
+        noteNewerFileVersion(exported.function,
+                             "the fragment",
+                             static_cast<n2io::VersionType>(fragment.fileVersion()),
+                             NewerImage::Refused);
+        return Payload{};
+    }
     if (!conversionGated(fragment, exported.function, "export")) {
         return Payload{};
     }
+    const ValidationVerdict verdict = validationVerdictOf(fragment, report, memRes);
+    if (!verdict.validated()) {
+        std::fprintf(stderr,
+                     "%s: dna3algo::validate reports %u Error(s) of the fragment, the first %s; the export refuses\n",
+                     exported.function,
+                     verdict.errors,
+                     verdict.firstError != nullptr ? verdict.firstError : "none (no verdict)");
+        return Payload{};
+    }
+    const std::size_t recorded = report != nullptr ? report->length() : 0u;
     recordUnitsUnheld(fragment, exported, config, report);
-    return exported.write(fragment, report, config, memRes);
+    Payload payload = exported.write(fragment, report, config, memRes);
+    if (!payload && report != nullptr) {
+        ReportAccess::withdrawFrom(*report, recorded);
+    }
+    return payload;
 }
 
 bool convertDNAToDNA3Stream(av::ConstArrayView<char> dnaBytes,

@@ -30,6 +30,7 @@ using n2io::DatabaseId;
 using n2io::FragmentId;
 using n2io::ObjectType;
 using n2io::PersistentId;
+using n2io::UnitId;
 using n2io::UnitType;
 
 using dna3::DNA;

@@ -214,47 +214,47 @@ void collectClosure(const Context& ctx,
     }
 }
 
-// True when walking up from `from` - authored parents, and from a root
-// the edge attaching it - reaches `target`; a part no frame holds, a root
-// no edge attaches, or the step bound (every part and edge once) ends the
-// walk as not reached.
-bool composedChainReaches(const PidToPart& partOf,
-                          n2io::Buffer<const PersistentId> parents,
-                          n2io::Buffer<const PersistentId> children,
-                          PersistentId from,
-                          PersistentId target) {
-    const auto numEdges = parents.length();
-    const std::size_t bound = partOf.size() + static_cast<std::size_t>(numEdges) + 1u;
-    PersistentId current = from;
-    for (std::size_t step = 0; step < bound; ++step) {
-        if (current == target) {
+// The composed chains from the parent of each edge naming a parent and a
+// child: from a part its authored parent, from a root the parent of the
+// first edge attaching it; a part no frame holds or a root no edge
+// attaches ends one. `attachedBy` is scratch.
+void collectComposedChains(const Context& ctx, const CompositionCells& cells, ChainIndex& chains, PidToLength& attachedBy) {
+    clearChains(chains);
+    attachedBy.clear();
+    const PidToPart& partOf = ctx.parts();
+    const auto numEdges = cells.parents.length();
+    for (LengthType e = 0; e < numEdges; ++e) {
+        if (!isNull(cells.parents[e])) {
+            attachedBy.emplace(cells.children[e], e);
+        }
+    }
+    const auto parentOf = [&](PersistentId part, PersistentId* parent) {
+        const auto found = partOf.find(part);
+        if (found == partOf.end()) {
+            return false;
+        }
+        if (!isNull(found->second.parent)) {
+            *parent = found->second.parent;
             return true;
         }
-        const auto part = partOf.find(current);
-        if (part == partOf.end()) {
+        const auto edge = attachedBy.find(part);
+        if (edge == attachedBy.end()) {
             return false;
         }
-        if (!isNull(part->second.parent)) {
-            current = part->second.parent;
-            continue;
+        *parent = cells.parents[edge->second];
+        return true;
+    };
+    for (LengthType e = 0; e < numEdges; ++e) {
+        if (!isNull(cells.parents[e]) && !isNull(cells.children[e])) {
+            addChain(chains, cells.parents[e], parentOf);
         }
-        LengthType edge = numEdges;
-        for (LengthType j = 0; j < numEdges && edge == numEdges; ++j) {
-            if (children[j] == current && !isNull(parents[j])) {
-                edge = j;
-            }
-        }
-        if (edge == numEdges) {
-            return false;
-        }
-        current = parents[edge];
     }
-    return false;
+    indexChains(chains, ctx.alloc);
 }
 
 void checkCompositionEdges(const Context& ctx,
                            Reporter& reporter,
-                           const PidToPart& partOf,
+                           const ChainIndex& composedChains,
                            PersistentId composition,
                            LengthType slot,
                            n2io::Buffer<const PersistentId> parents,
@@ -264,6 +264,7 @@ void checkCompositionEdges(const Context& ctx,
     const bool uniqueness = ctx.config.selects(IssueType::Uniqueness);
     const bool hierarchy = ctx.config.selects(IssueType::Hierarchy);
     const bool conventions = ctx.config.selects(IssueType::Conventions);
+    const PidToPart& partOf = ctx.parts();
     const auto length = parents.length();
     ListIdentity followed{n2io::Buffer<const char>{}, n2io::Buffer<const char>{}, false};
     for (LengthType k = 0; k < length && reporter.keepWalking(); ++k) {
@@ -316,7 +317,7 @@ void checkCompositionEdges(const Context& ctx,
             issue.reference = parent;
             reporter.report(issue);
         }
-        if (hierarchy && !isNull(child) && composedChainReaches(partOf, parents, children, parent, child)) {
+        if (hierarchy && !isNull(child) && chainHolds(composedChains, parent, child)) {
             Issue issue = compositionIssue(IssueCode::CompositionCycle, "attachmentParentPartIds", composition, slot, k);
             issue.reference = child;
             reporter.report(issue);
@@ -354,11 +355,6 @@ void checkCompositionPairs(const Context& ctx,
                     break;
                 }
             }
-            if (uniqueness && follower == provider) {
-                Issue issue = compositionIssue(IssueCode::CompositionFollowerSelf, "providerPartIds", composition, slot, k);
-                issue.reference = follower;
-                reporter.report(issue);
-            }
             if (references && partOf.find(follower) != partOf.end() && closure.count(follower) == 0u) {
                 Issue issue = compositionIssue(IssueCode::CompositionFollowerOutside, "followerPartIds", composition, slot, k);
                 issue.reference = follower;
@@ -372,14 +368,6 @@ void checkCompositionPairs(const Context& ctx,
         }
     }
 }
-
-// The composition's four id columns.
-struct CompositionCells {
-    n2io::Buffer<const PersistentId> parents;
-    n2io::Buffer<const PersistentId> children;
-    n2io::Buffer<const PersistentId> followers;
-    n2io::Buffer<const PersistentId> providers;
-};
 
 void collectNamedAssets(const CompositionCells& cells, pma::Vector<AssetKey>& named) {
     named.clear();
@@ -425,12 +413,16 @@ void checkCompositions(const Context& ctx, Reporter& reporter) {
     const bool references = ctx.config.selects(IssueType::References);
     const bool lodClosure = ctx.config.selects(IssueType::LODClosure);
     const bool conventions = ctx.config.selects(IssueType::Conventions);
+    const bool hierarchy = ctx.config.selects(IssueType::Hierarchy);
     // Built only while a code reading it is selected.
     auto closure = impl::makeHashed<PidSet>(ctx.alloc);
     auto rootOf = impl::makeHashed<PidToPid>(ctx.alloc);
     auto walk = impl::makeVec<PidToPid::value_type*>(ctx.alloc);
     auto named = impl::makeVec<AssetKey>(ctx.alloc);
     LodMapScratch lodMap{impl::makeVec<ListedAsset>(ctx.alloc), impl::makeVec<const Frame*>(ctx.alloc)};
+    BindingScratch bindings = makeBindingScratch(ctx.alloc);
+    ChainIndex composedChains = makeChainIndex(ctx.alloc);
+    auto attachedBy = impl::makeHashed<PidToLength>(ctx.alloc);
     for (std::size_t fx = 0; fx < ctx.frames.size() && reporter.keepWalking(); ++fx) {
         const dna3::Fragment& f = *ctx.frames[fx].fragment;
         reporter.setFrame(f);
@@ -464,10 +456,16 @@ void checkCompositions(const Context& ctx, Reporter& reporter) {
             if (references) {
                 collectClosure(ctx, partOf, children, closure, rootOf, walk, named);
             }
-            checkCompositionEdges(ctx, reporter, partOf, ids[i], i, parents, children, closure);
+            const CompositionCells cells{parents, children, followers, providers, modes};
+            if (hierarchy) {
+                collectComposedChains(ctx, cells, composedChains, attachedBy);
+            }
+            checkCompositionEdges(ctx, reporter, composedChains, ids[i], i, parents, children, closure);
             checkCompositionPairs(ctx, reporter, partOf, ids[i], i, followers, providers, modes, closure);
+            BindingCheck check{ctx, reporter, ids[i], i, cells, bindings};
+            checkCompositionBindings(check);
             if (conventions || lodClosure) {
-                collectNamedAssets(CompositionCells{parents, children, followers, providers}, named);
+                collectNamedAssets(cells, named);
             }
             if (conventions) {
                 checkCompositionConventions(ctx, reporter, ids[i], i, named);

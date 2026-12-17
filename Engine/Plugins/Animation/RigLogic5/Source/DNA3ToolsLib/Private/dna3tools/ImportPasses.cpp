@@ -12,6 +12,7 @@
 #include <dna3/Fragment.h>
 #include <dna3/LODSets.h>
 
+#include <dna3algo/LODs.h>
 #include <dna3algo/Pipeline.h>
 
 #include <n2io/Macros.h>
@@ -19,6 +20,7 @@
 #include <pma/MemoryResource.h>
 
 N2IO_IGNORE_STDLIB_WARNINGS_PUSH
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -50,14 +52,15 @@ bool importTargetGate(const char* importer, const dna3::Fragment& fragment) {
         return true;
     }
     const std::uint32_t numLODs = fragment.descriptor().numLODs();
-    bool standard = numChunks == std::size_t{2u} * numLODs;
-    for (n2io::UnitId chunk = 0u; standard && chunk < numChunks; ++chunk) {
+    // The standard layout states a LOD below chunk 2N alone; a chunk stated
+    // past it must state none, as setOf reads every chunk past lodSpans.
+    const std::size_t reach = std::max(numChunks, std::size_t{2u} * numLODs);
+    bool standard = true;
+    for (std::size_t chunk = 0u; standard && chunk < reach; ++chunk) {
         dna3::LODSet set{};
-        const dna3::LODRange expected = chunk < numLODs    ? dna3::LODRange{0u, chunk}
-                                        : chunk == numLODs ? dna3::kNoLOD
-                                                           : dna3::LODRange{chunk - numLODs, chunk - numLODs};
-        standard = sets.setOf(chunk, &set) && set.gaps.size() == 0u && set.span.first == expected.first &&
-                   set.span.last == expected.last;
+        const dna3::LODRange expected = dna3algo::standardSpanOf(numLODs, static_cast<n2io::UnitId>(chunk));
+        standard = sets.setOf(static_cast<n2io::UnitId>(chunk), &set) && set.gaps.size() == 0u &&
+                   set.span.first == expected.first && set.span.last == expected.last;
     }
     return standard || passRefused(importer,
                                    "writing each LOD's entries at the chunks of a fragment stating other LOD sets than "

@@ -216,12 +216,12 @@ namespace UE::DNA3Editor::CoordinateSystemTests
 	static bool Declares(const UDNA3Asset* Asset, const tdm::coord_sys& Axes, const tdm::rot_sign& Signs, tdm::rot_seq Sequence, dna3::FaceWinding Winding)
 	{
 		const TSharedPtr<const FDNA3Image> Image = Asset != nullptr ? Asset->GetImage() : nullptr;
-		const FDNA3LockedImage LockedImage = Image.IsValid() ? Image->TryLock() : FDNA3LockedImage();
-		if (!Image.IsValid() || LockedImage.GetDNA().fragments().size() == 0)
+		const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedImage = Image.IsValid() ? Image->TryLock() : FDNA3ImageLock<UE::DNA3Module::FFixedResidency>();
+		if (!Image.IsValid() || LockedImage->GetDNA().fragments().size() == 0)
 		{
 			return false;
 		}
-		for (const dna3::Fragment* Fragment : LockedImage.GetDNA().fragments())
+		for (const dna3::Fragment* Fragment : LockedImage->GetDNA().fragments())
 		{
 			const dna3::Descriptor<dna3::ReadOnly> Descriptor = Fragment->descriptor();
 			if (!(Descriptor.coordinateSystem() == Axes) || !(Descriptor.rotationSigns() == Signs) || Descriptor.rotationSequence() != Sequence || Descriptor.faceWindingOrder() != Winding)
@@ -240,8 +240,8 @@ namespace UE::DNA3Editor::CoordinateSystemTests
 		{
 			return false;
 		}
-		const FDNA3LockedImage LockedImage = Image->TryLock();
-		for (const dna3::Fragment* Fragment : LockedImage.GetDNA().fragments())
+		const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedImage = Image->TryLock();
+		for (const dna3::Fragment* Fragment : LockedImage->GetDNA().fragments())
 		{
 			const auto Joints = Fragment->joints(0u);
 			for (n2io::LengthType Slot = 0; Slot < Joints.ids().length(); ++Slot)
@@ -697,18 +697,18 @@ bool FDNA3ConvertRewritesAHalfRotationUnderTheDefaultOptions::RunTest(const FStr
 	{
 		return false;
 	}
-	const FDNA3LockedImage LockedUnrewritten = Unrewritten->TryLock();
-	TestEqual(TEXT("without the rewrite: the solver stays an RBF solver"), UE::DNA3Editor::CountDefinedObjects(LockedUnrewritten.GetDNA(), dna3::objects::RBFSolver), 1);
-	TestEqual(TEXT("without the rewrite: no twist"), UE::DNA3Editor::CountDefinedObjects(LockedUnrewritten.GetDNA(), dna3::objects::Twist), 0);
+	const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedUnrewritten = Unrewritten->TryLock();
+	TestEqual(TEXT("without the rewrite: the solver stays an RBF solver"), UE::DNA3Editor::CountDefinedObjects(LockedUnrewritten->GetDNA(), dna3::objects::RBFSolver), 1);
+	TestEqual(TEXT("without the rewrite: no twist"), UE::DNA3Editor::CountDefinedObjects(LockedUnrewritten->GetDNA(), dna3::objects::Twist), 0);
 
 	const FDNA3ImportSource Source = FDNA3LegacyDNAConverter().ConvertSource(TEXT("authored"), Legacy);
 	if (!TestTrue(TEXT("under the default options the authored legacy DNA converts and passes"), Source.Image.IsValid()))
 	{
 		return false;
 	}
-	const FDNA3LockedImage LockedSource = Source.Image->TryLock();
-	TestEqual(TEXT("under the default options: the solver is gone"), UE::DNA3Editor::CountDefinedObjects(LockedSource.GetDNA(), dna3::objects::RBFSolver), 0);
-	TestEqual(TEXT("under the default options: one twist stands for it"), UE::DNA3Editor::CountDefinedObjects(LockedSource.GetDNA(), dna3::objects::Twist), 1);
+	const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedSource = Source.Image->TryLock();
+	TestEqual(TEXT("under the default options: the solver is gone"), UE::DNA3Editor::CountDefinedObjects(LockedSource->GetDNA(), dna3::objects::RBFSolver), 0);
+	TestEqual(TEXT("under the default options: one twist stands for it"), UE::DNA3Editor::CountDefinedObjects(LockedSource->GetDNA(), dna3::objects::Twist), 1);
 	TestTrue(TEXT("and the conversion's report holds the pass's entry"), Source.Conversion.Contains(TEXT("REWRITE")));
 	return true;
 }

@@ -41,8 +41,9 @@ N2IO_IGNORE_STDLIB_WARNINGS_POP
 //                                   intra-Unit disjointness, plus the
 //                                   stored-value checks keyed access
 //                                   relies on and the local group lengths
-//   4. isValidPadding<TSchema>    - every byte of a unit no field occupies
-//                                   is zero and none trails its last slot
+//   4. isValidPadding<TSchema>    - every byte of a unit or of the manifest
+//                                   head no field occupies is zero and none
+//                                   trails a unit's last slot
 //   5. isValidHash                - manifestHash + per-Index hash, or the
 //                                   per-Index hashes alone (HashPolicy)
 //                                   (integrity only: forgery can recompute)
@@ -1027,7 +1028,8 @@ bool isValidUnitLayout(const Image* image) {
 // by equality, not bounded: a slot at its cursor is a structural invariant,
 // the one the layout gate establishes.
 struct PaddingValidator : reflect::Unframed {
-    // The unit's bytes, as its Index entry records them.
+    // The unit's bytes, as its Index entry records them; or the manifest's
+    // header and IndexTable, whose slot `manifest` checks.
     const char* start;
     std::uint64_t size;
     // Where the slots visited end, from `start`.
@@ -1119,6 +1121,19 @@ struct PaddingValidator : reflect::Unframed {
             instance(root);
         }
         ok = ok && end == size;
+    }
+
+    // Over the manifest's header and IndexTable: their slot's tail is the
+    // head's padding, and the entries lie at its end - checked before a byte
+    // is read: in front of it, the tail would be theirs and the image may end
+    // at them.
+    void manifest(const IndexTable& table) {
+        const std::uint64_t padded = (size + N2IO_DEFAULT_ALIGNMENT - 1u) / N2IO_DEFAULT_ALIGNMENT * N2IO_DEFAULT_ALIGNMENT;
+        if (positionOf(&table.indices, table.indices.relOffset) != padded) {
+            ok = false;
+            return;
+        }
+        slot(0u, size, padded);
     }
 
 private:
@@ -1249,11 +1264,12 @@ struct PaddingDispatch {
     }
 };
 
-// Every admitted unit is its fields, zeros and nothing else: the stored
-// form compact leaves. A live image may hold other bytes there until its
-// next compact - a by-value write copies the caller's padding, a cleared
-// Pointer no dispatcher claimed leaves its target behind the last slot - so
-// a refusal there says nothing against its content.
+// Every admitted unit is its fields, zeros and nothing else, and so is the
+// manifest head, whatever the scope: the stored form compact leaves. A live
+// image may hold other bytes in a unit until its next compact - a by-value
+// write copies the caller's padding, a cleared Pointer no dispatcher claimed
+// leaves its target behind the last slot - and a load carries the stream's
+// manifest head, so a refusal there says nothing against its content.
 //
 // PRECONDITION: isValidIndexTable has passed - each entry's offset and size
 // are taken as recorded.
@@ -1262,6 +1278,12 @@ bool isValidPadding(const Image* image, EntryScope scope) {
     const auto* indexTable = viewAs<IndexTable>(image->get(sizeof(ImageHeader)));
     if (indexTable == nullptr) {
         return true;
+    }
+    PaddingValidator head{reinterpret_cast<const char*>(indexTable) - sizeof(ImageHeader),
+                          sizeof(ImageHeader) + sizeof(IndexTable)};
+    head.manifest(*indexTable);
+    if (!head.ok) {
+        return false;
     }
     const EntrySpan span = spanOf(*indexTable, scope);
     const auto* const backing = static_cast<const ImageImpl*>(image);

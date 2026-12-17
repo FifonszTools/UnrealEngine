@@ -100,6 +100,7 @@ inline int runExport(const ExportTool& tool, const ExportOptions& options) {
                          &loss,
                          &options.config,
                          nullptr)) {
+        print(loss, tool.name, stderr);
         std::fprintf(stderr, "%s: conversion failed\n", tool.name);
         return 1;
     }

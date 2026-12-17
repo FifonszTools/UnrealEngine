@@ -67,7 +67,7 @@ namespace UE::RL5Module::StreamedImageTests
 	}
 
 	// A fetch through Locked of what Filter admits (null: every unit); its OnFetched.
-	static UE::Tasks::FTaskEvent IssueFetch(FDNA3FetchLock& Locked, const n2io::ImageFilter* Filter)
+	static UE::Tasks::FTaskEvent IssueFetch(FDNA3ImageLock<UE::DNA3Module::FMutableResidency>& Locked, const n2io::ImageFilter* Filter)
 	{
 		UE::Tasks::FTaskEvent OnFetched(UE_SOURCE_LOCATION);
 		Locked.ExpectFetch(OnFetched).Fetch(Filter, OnFetched);
@@ -81,7 +81,7 @@ namespace UE::RL5Module::StreamedImageTests
 	}
 
 	// Whether a fetch through Locked of what Filter admits lands and commits Done.
-	static bool FetchesDone(FDNA3FetchLock& Locked, const n2io::ImageFilter* Filter)
+	static bool FetchesDone(FDNA3ImageLock<UE::DNA3Module::FMutableResidency>& Locked, const n2io::ImageFilter* Filter)
 	{
 		return WaitForFetch(IssueFetch(Locked, Filter)) && Locked.Commit() == n2io::ReadResult::Status::Done;
 	}
@@ -96,7 +96,7 @@ namespace UE::RL5Module::StreamedImageTests
 	static bool IsWholeAndValid(const FDNA3LockedImage& LockedImage)
 	{
 		const TArray<FUnitState> Units = UnitsOf(LockedImage);
-		return NumWithStatus(Units, n2io::UnitStatus::Ready) == Units.Num() && static_cast<bool>(LockedImage.Validate(dna3::ValidationTier::All));
+		return NumWithStatus(Units, n2io::UnitStatus::Ready) == Units.Num() && static_cast<bool>(LockedImage.GetDNA().validate(dna3::ValidationTier::All));
 	}
 }
 
@@ -143,7 +143,7 @@ bool FDNA3ByteSourceServesAStoredPackageByRange::RunTest(const FString& Paramete
 		bool bFetched = false;
 		if (Streamed.IsValid())
 		{
-			FDNA3FetchLock Locked = Streamed->TryLockToFetch();
+			FDNA3ImageLock<UE::DNA3Module::FMutableResidency> Locked = Streamed->TryLockToFetch();
 			bFetched = FetchesDone(Locked, nullptr);
 		}
 		const FDNA3ReadCount Count = bFetched ? FDNA3ImageTestSeam::GetReadCount(*Streamed) : FDNA3ReadCount();
@@ -300,7 +300,7 @@ bool FDNA3ImageBulkDataReleasesItsInlineData::RunTest(const FString& Parameters)
 		bool bFetched = false;
 		if (Streamed.IsValid())
 		{
-			FDNA3FetchLock Locked = Streamed->TryLockToFetch();
+			FDNA3ImageLock<UE::DNA3Module::FMutableResidency> Locked = Streamed->TryLockToFetch();
 			const UE::Tasks::FTaskEvent Fetched(UE_SOURCE_LOCATION);
 			Locked.ExpectFetch(Fetched).Fetch(&InlineUnits, Fetched);
 			bFetched = Fetched.IsCompleted() && Locked.Commit() == EStatus::Done;
@@ -344,10 +344,10 @@ bool FDNA3ImageBulkDataReleasesItsInlineData::RunTest(const FString& Parameters)
 
 	const auto FetchEveryUnit = [](FDNA3Image& Image, uint64& OutResidentSize)
 	{
-		FDNA3FetchLock Locked = Image.TryLockToFetch();
+		FDNA3ImageLock<UE::DNA3Module::FMutableResidency> Locked = Image.TryLockToFetch();
 		const UE::Tasks::FTaskEvent Fetched(UE_SOURCE_LOCATION);
 		Locked.ExpectFetch(Fetched).Fetch(nullptr, Fetched);
-		const bool bDone = Fetched.IsCompleted() && Locked.Commit() == EStatus::Done && static_cast<bool>(Locked.Validate(dna3::ValidationTier::UnitLayout));
+		const bool bDone = Fetched.IsCompleted() && Locked.Commit() == EStatus::Done && static_cast<bool>(Locked->GetDNA().validate(dna3::ValidationTier::UnitLayout));
 		OutResidentSize = ResidentSizeOf(Locked);
 		return bDone;
 	};
@@ -388,8 +388,8 @@ bool FDNA3ImageAManifestAloneAnswersTheIndex::RunTest(const FString& Parameters)
 	TestTrue(TEXT("the image is streamed and holds no bytes of its own; the whole one is not and does"),
 		Streamed->IsStreamed() && Streamed->GetBytes().Num() == 0 && !Whole->IsStreamed() && Whole->GetBytes().Num() == Bytes.Num());
 
-	FDNA3FetchLock LockedWhole = Whole->TryLockToFetch();
-	const FDNA3LockedImage LockedStreamed = Streamed->TryLock();
+	FDNA3ImageLock<UE::DNA3Module::FMutableResidency> LockedWhole = Whole->TryLockToFetch();
+	const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedStreamed = Streamed->TryLock();
 	const TArray<FUnitState> WholeUnits = UnitsOf(LockedWhole);
 	const TArray<FUnitState> Units = UnitsOf(LockedStreamed);
 	TestTrue(TEXT("the whole image holds every unit"), WholeUnits.Num() > 3 && NumWithStatus(WholeUnits, n2io::UnitStatus::Ready) == WholeUnits.Num());
@@ -400,7 +400,7 @@ bool FDNA3ImageAManifestAloneAnswersTheIndex::RunTest(const FString& Parameters)
 	}
 	TestTrue(TEXT("the manifest names every unit of the image: its type, id, version and size"), bSameIndex);
 	TestTrue(TEXT("and holds none"), NumWithStatus(Units, n2io::UnitStatus::Unfetched) == Units.Num() && ResidentSizeOf(LockedStreamed) == 0);
-	TestTrue(TEXT("the unit layout gate answers UnitNotResident"), LockedStreamed.Validate(dna3::ValidationTier::UnitLayout).status == dna3::Status::UnitNotResident);
+	TestTrue(TEXT("the unit layout gate answers UnitNotResident"), LockedStreamed->GetDNA().validate(dna3::ValidationTier::UnitLayout).status == dna3::Status::UnitNotResident);
 	TestFalse(TEXT("no fetch is in flight"), Streamed->HasFetchInFlight());
 
 	const UE::Tasks::FTaskEvent OfTheWhole = IssueFetch(LockedWhole, nullptr);
@@ -460,7 +460,7 @@ bool FDNA3ImageOneLODsUnitsAreFetched::RunTest(const FString& Parameters)
 	{
 		return false;
 	}
-	FDNA3FetchLock LockedStreamed = Streamed->TryLockToFetch();
+	FDNA3ImageLock<UE::DNA3Module::FMutableResidency> LockedStreamed = Streamed->TryLockToFetch();
 	// The inline units first, as the asset's load lands them: a LOD filter is asked with the descriptors.
 	const bool bTheInlineUnits = FetchTheInlineUnits(LockedStreamed);
 	const dna3::filters::LODFilter Coarsest(2u, nullptr, FDNA3ImageTestSeam::GetMemoryResources()->Get(EDNA3MemoryCategory::Scratch));
@@ -472,15 +472,15 @@ bool FDNA3ImageOneLODsUnitsAreFetched::RunTest(const FString& Parameters)
 	bool bAsAdmitted = true;
 	for (const FUnitState& Unit : Units)
 	{
-		const bool bAdmitted = dna3::filters::evaluate(&Coarsest, LockedStreamed.GetDNA().find(Unit.AssetId, Unit.FragmentId), n2io::UnitRangeQuery(Unit.Type, Unit.Version, Unit.Id, Unit.Id, Unit.AssetId, Unit.FragmentId)) == dna3::filters::Outcome::Kept;
+		const bool bAdmitted = dna3::filters::evaluate(&Coarsest, LockedStreamed->GetDNA().find(Unit.AssetId, Unit.FragmentId), n2io::UnitRangeQuery(Unit.Type, Unit.Version, Unit.Id, Unit.Id, Unit.AssetId, Unit.FragmentId)) == dna3::filters::Outcome::Kept;
 		NumAdmitted += bAdmitted ? 1 : 0;
 		bAsAdmitted &= Unit.Status == (bAdmitted ? n2io::UnitStatus::Ready : n2io::UnitStatus::Unfetched);
 	}
 	TestTrue(TEXT("the units the LOD's filter admits are there and the others are absent"), bAsAdmitted && NumAdmitted > 0 && NumAdmitted < Units.Num());
 	TestTrue(TEXT("under the filter they were fetched with they pass the unit layout and hash gates"),
-		static_cast<bool>(LockedStreamed.Validate(dna3::ValidationTier::UnitLayout, &Coarsest)) && static_cast<bool>(LockedStreamed.Validate(dna3::ValidationTier::Hash, &Coarsest)));
-	TestTrue(TEXT("the image whole is still UnitNotResident"), LockedStreamed.Validate(dna3::ValidationTier::UnitLayout).status == dna3::Status::UnitNotResident);
-	TestTrue(TEXT("a typed read of a fetched unit answers"), LockedStreamed.GetDNA().fragments()[0]->descriptor().numLODs() == 3u);
+		static_cast<bool>(LockedStreamed->GetDNA().validate(dna3::ValidationTier::UnitLayout, &Coarsest)) && static_cast<bool>(LockedStreamed->GetDNA().validate(dna3::ValidationTier::Hash, &Coarsest)));
+	TestTrue(TEXT("the image whole is still UnitNotResident"), LockedStreamed->GetDNA().validate(dna3::ValidationTier::UnitLayout).status == dna3::Status::UnitNotResident);
+	TestTrue(TEXT("a typed read of a fetched unit answers"), LockedStreamed->GetDNA().fragments()[0]->descriptor().numLODs() == 3u);
 	const uint64 ResidentAfterTheFetch = ResidentSizeOf(LockedStreamed);
 
 	const uint32 NumUnloaded = LockedStreamed.Unload(&Coarsest);
@@ -503,7 +503,7 @@ bool FDNA3ImageOneLODsUnitsAreFetched::RunTest(const FString& Parameters)
 
 	const bool bSecond = FetchesDone(LockedStreamed, &Coarsest);
 	TestTrue(TEXT("a fetch brings the unloaded units back as they were"),
-		bSecond && UnitsOf(LockedStreamed) == Units && ResidentSizeOf(LockedStreamed) == ResidentAfterTheFetch && static_cast<bool>(LockedStreamed.Validate(dna3::ValidationTier::Hash, &Coarsest)));
+		bSecond && UnitsOf(LockedStreamed) == Units && ResidentSizeOf(LockedStreamed) == ResidentAfterTheFetch && static_cast<bool>(LockedStreamed->GetDNA().validate(dna3::ValidationTier::Hash, &Coarsest)));
 
 	const bool bRest = FetchesDone(LockedStreamed, nullptr);
 	TestTrue(TEXT("a fetch of the rest leaves the image whole and valid"), bRest && IsWholeAndValid(LockedStreamed));
@@ -536,7 +536,7 @@ bool FDNA3ImageAFailedReadIsReported::RunTest(const FString& Parameters)
 	{
 		return false;
 	}
-	FDNA3FetchLock LockedStreamed = Streamed->TryLockToFetch();
+	FDNA3ImageLock<UE::DNA3Module::FMutableResidency> LockedStreamed = Streamed->TryLockToFetch();
 	const TArray<FUnitState> Before = UnitsOf(LockedStreamed);
 
 	const UE::Tasks::FTaskEvent Failing = IssueFetch(LockedStreamed, nullptr);
@@ -563,7 +563,7 @@ bool FDNA3ImageAFailedReadIsReported::RunTest(const FString& Parameters)
 	// Its locked image ends with the read held: the image answers none until it lands, then answers it as it hands one out.
 	IssueFetch(LockedStreamed, nullptr);
 	TestTrue(TEXT("the next fetch asks for the absent unit alone"), Held->NumHeld() == 1);
-	LockedStreamed = FDNA3FetchLock();
+	LockedStreamed = FDNA3ImageLock<UE::DNA3Module::FMutableResidency>();
 	const bool bNoneWhileInFlight = !Streamed->TryLock().IsValid() && Streamed->IsLocked();
 	Held->Release([](int32) { return EStatus::Done; });
 	LockedStreamed = Streamed->TryLockToFetch();
@@ -590,8 +590,16 @@ namespace UE::RL5Module::StreamedImageTests
 
 	// What a const image hands out changes no unit of it.
 	static_assert(!bLocksToFetch<const FDNA3Image> && bLocksToFetch<FDNA3Image>, "a const image hands out no fetch lock");
-	static_assert(!bFetches<FDNA3LockedImage> && !bFetches<const FDNA3LockedImage> && !bFetches<const FDNA3FetchLock> && bFetches<FDNA3FetchLock>,
-		"only a changeable fetch lock fetches, commits and unloads");
+	static_assert(!bFetches<FDNA3ImageLock<UE::DNA3Module::FFixedResidency>> && !bFetches<const FDNA3ImageLock<UE::DNA3Module::FFixedResidency>> && !bFetches<const FDNA3ImageLock<UE::DNA3Module::FMutableResidency>> && bFetches<FDNA3ImageLock<UE::DNA3Module::FMutableResidency>>,
+		"only a changeable FMutableResidency lock fetches, commits and unloads");
+	static_assert(!bFetches<FDNA3LockedImage> && !bFetches<const FDNA3LockedImage>, "the locked image a lock reads changes no residency");
+	static_assert(std::is_constructible_v<FDNA3ImageLock<UE::DNA3Module::FFixedResidency>, FDNA3ImageLock<UE::DNA3Module::FMutableResidency>&&>
+		&& !std::is_constructible_v<FDNA3ImageLock<UE::DNA3Module::FMutableResidency>, FDNA3ImageLock<UE::DNA3Module::FFixedResidency>&&>,
+		"a FMutableResidency lock converts to a FFixedResidency one, never the reverse");
+	static_assert(std::is_convertible_v<const FDNA3ImageLock<UE::DNA3Module::FFixedResidency>&, const FDNA3LockedImage&> && std::is_convertible_v<const FDNA3ImageLock<UE::DNA3Module::FMutableResidency>&, const FDNA3LockedImage&>,
+		"either lock reads as its locked image");
+	static_assert(!std::is_default_constructible_v<FDNA3LockedImage> && !std::is_copy_constructible_v<FDNA3LockedImage> && !std::is_move_constructible_v<FDNA3LockedImage>,
+		"a locked image is had through a lock alone");
 }
 
 // A read lock answers no landed read: behind a fetch whose fetch lock ended first, a read lock finds the units as the
@@ -616,17 +624,17 @@ bool FDNA3ImageAReadLockLeavesTheLandedReads::RunTest(const FString& Parameters)
 	{
 		return false;
 	}
-	FDNA3FetchLock LockedStreamed = Streamed->TryLockToFetch();
+	FDNA3ImageLock<UE::DNA3Module::FMutableResidency> LockedStreamed = Streamed->TryLockToFetch();
 	const int32 NumReadyBefore = NumWithStatus(UnitsOf(LockedStreamed), n2io::UnitStatus::Ready);
 	const UE::Tasks::FTaskEvent Fetched = IssueFetch(LockedStreamed, nullptr);
-	LockedStreamed = FDNA3FetchLock();
+	LockedStreamed = FDNA3ImageLock<UE::DNA3Module::FMutableResidency>();
 	Held->Release([](int32) { return EStatus::Done; });
 	if (!TestTrue(TEXT("the fetch lands behind the end of its fetch lock"), Fetched.IsCompleted() && !Streamed->HasFetchInFlight()))
 	{
 		return false;
 	}
 	{
-		const FDNA3LockedImage Read = Streamed->TryLock();
+		const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> Read = Streamed->TryLock();
 		TestTrue(TEXT("a read lock of the image finds no unit the fetch brought resident"),
 			Read.IsValid() && NumWithStatus(UnitsOf(Read), n2io::UnitStatus::Ready) == NumReadyBefore);
 	}
@@ -659,7 +667,7 @@ bool FDNA3ImageACancelledFetch::RunTest(const FString& Parameters)
 	{
 		return false;
 	}
-	FDNA3FetchLock LockedStreamed = Streamed->TryLockToFetch();
+	FDNA3ImageLock<UE::DNA3Module::FMutableResidency> LockedStreamed = Streamed->TryLockToFetch();
 	const TArray<FUnitState> Before = UnitsOf(LockedStreamed);
 
 	const UE::Tasks::FTaskEvent Cancelled = IssueFetch(LockedStreamed, nullptr);
@@ -676,7 +684,7 @@ bool FDNA3ImageACancelledFetch::RunTest(const FString& Parameters)
 	const uint64 UnloadedSize = ResidentSizeOf(LockedStreamed);
 	const UE::Tasks::FTaskEvent Outstanding = IssueFetch(LockedStreamed, nullptr);
 	TestTrue(TEXT("a fetch of the unloaded units has not landed"), !Outstanding.IsCompleted() && Held->NumHeld() > 0);
-	LockedStreamed = FDNA3FetchLock();
+	LockedStreamed = FDNA3ImageLock<UE::DNA3Module::FMutableResidency>();
 	Streamed->CancelFetch();
 	const bool bLanded = Held->NumCancels == 1 && Held->NumHeld() == 0 && Outstanding.IsCompleted() && !Streamed->HasFetchInFlight();
 	LockedStreamed = Streamed->TryLockToFetch();
@@ -684,7 +692,7 @@ bool FDNA3ImageACancelledFetch::RunTest(const FString& Parameters)
 	TestTrue(TEXT("the next fetch lock finds it answered: no fetch left to commit, the image as the unload left it"),
 		LockedStreamed.IsValid() && LockedStreamed.Commit() == EStatus::Done && UnitsOf(LockedStreamed) == Unloaded && ResidentSizeOf(LockedStreamed) == UnloadedSize);
 	const TSharedRef<FHeldByteSource::FEnd> SourceEnd = Held->End;
-	LockedStreamed = FDNA3FetchLock();
+	LockedStreamed = FDNA3ImageLock<UE::DNA3Module::FMutableResidency>();
 	Streamed.Reset();
 	TestTrue(TEXT("with no fetch in flight the image ends at once, every read answered before its source ends"), SourceEnd->Num == 1 && SourceEnd->NumUnanswered == 0);
 	return true;
@@ -711,7 +719,7 @@ bool FDNA3ImageEndedWithAFetchInFlight::RunTest(const FString& Parameters)
 	{
 		return false;
 	}
-	FDNA3FetchLock LockedStreamed = Streamed->TryLockToFetch();
+	FDNA3ImageLock<UE::DNA3Module::FMutableResidency> LockedStreamed = Streamed->TryLockToFetch();
 	const UE::Tasks::FTaskEvent Outstanding = IssueFetch(LockedStreamed, nullptr);
 	if (!TestTrue(TEXT("the fetch is in flight, its reads held"), !Outstanding.IsCompleted() && Held->NumHeld() > 0))
 	{
@@ -719,7 +727,7 @@ bool FDNA3ImageEndedWithAFetchInFlight::RunTest(const FString& Parameters)
 	}
 	const TSharedRef<FHeldByteSource::FEnd> SourceEnd = Held->End;
 	AddExpectedErrorPlain(TEXT("a streamed DNA3 image ends with a fetch in flight"), EAutomationExpectedErrorFlags::Contains, 1);
-	LockedStreamed = FDNA3FetchLock();
+	LockedStreamed = FDNA3ImageLock<UE::DNA3Module::FMutableResidency>();
 	Streamed.Reset();
 	TestTrue(TEXT("ended with its fetch in flight, the image cancels the reads - they land, though the test released none - and answers them before its source ends"),
 		SourceEnd->Num == 1 && SourceEnd->NumUnanswered == 0 && Outstanding.IsCompleted());
@@ -756,7 +764,7 @@ bool FDNA3ImageStreamsFromAStoredPackage::RunTest(const FString& Parameters)
 		return false;
 	}
 
-	FDNA3FetchLock LockedStreamed = Streamed->TryLockToFetch();
+	FDNA3ImageLock<UE::DNA3Module::FMutableResidency> LockedStreamed = Streamed->TryLockToFetch();
 	if (!TestTrue(TEXT("a fetch of every unit lands"), WaitForFetch(IssueFetch(LockedStreamed, nullptr))))
 	{
 		return false;
@@ -777,11 +785,11 @@ bool FDNA3ImageStreamsFromAStoredPackage::RunTest(const FString& Parameters)
 	for (int32 Index = 0; bAsAdmitted && Index < Units.Num(); ++Index)
 	{
 		const FUnitState& Unit = Units[Index];
-		const bool bAdmitted = dna3::filters::evaluate(&Finest, LockedStreamed.GetDNA().find(Unit.AssetId, Unit.FragmentId), n2io::UnitRangeQuery(Unit.Type, Unit.Version, Unit.Id, Unit.Id, Unit.AssetId, Unit.FragmentId)) == dna3::filters::Outcome::Kept;
+		const bool bAdmitted = dna3::filters::evaluate(&Finest, LockedStreamed->GetDNA().find(Unit.AssetId, Unit.FragmentId), n2io::UnitRangeQuery(Unit.Type, Unit.Version, Unit.Id, Unit.Id, Unit.AssetId, Unit.FragmentId)) == dna3::filters::Outcome::Kept;
 		bAsAdmitted = Unit.Status == (bAdmitted || Unloaded[Index].Status == n2io::UnitStatus::Ready ? n2io::UnitStatus::Ready : n2io::UnitStatus::Unfetched);
 	}
 	TestTrue(TEXT("Done: the units that filter admits are back, valid under it, and no other"),
-		OneLOD == EStatus::Done && bAsAdmitted && static_cast<bool>(LockedStreamed.Validate(dna3::ValidationTier::UnitLayout, &Finest)) && static_cast<bool>(LockedStreamed.Validate(dna3::ValidationTier::Hash, &Finest)));
+		OneLOD == EStatus::Done && bAsAdmitted && static_cast<bool>(LockedStreamed->GetDNA().validate(dna3::ValidationTier::UnitLayout, &Finest)) && static_cast<bool>(LockedStreamed->GetDNA().validate(dna3::ValidationTier::Hash, &Finest)));
 
 	LockedStreamed.Unload(nullptr);
 	if (!TestTrue(TEXT("the next fetch of every unit lands"), WaitForFetch(IssueFetch(LockedStreamed, nullptr))))
@@ -818,7 +826,7 @@ bool FDNA3ImageAFetchAnswersTheLandedOneAhead::RunTest(const FString& Parameters
 	{
 		return false;
 	}
-	FDNA3FetchLock LockedStreamed = Streamed->TryLockToFetch();
+	FDNA3ImageLock<UE::DNA3Module::FMutableResidency> LockedStreamed = Streamed->TryLockToFetch();
 	// The inline units first, as the asset's load lands them: a LOD filter is asked with the descriptors.
 	if (!TestTrue(TEXT("the inline units land"), FetchTheInlineUnits(LockedStreamed, Held)))
 	{
@@ -869,12 +877,12 @@ bool FDNA3ImageAFetchOfReadyFragmentsCompletesInsideIt::RunTest(const FString& P
 	{
 		return false;
 	}
-	FDNA3FetchLock LockedStreamed = Streamed->TryLockToFetch();
-	if (!TestTrue(TEXT("its inline units land"), LockedStreamed.GetDNA().fragments().size() == 2u && FetchTheInlineUnits(LockedStreamed, Held)))
+	FDNA3ImageLock<UE::DNA3Module::FMutableResidency> LockedStreamed = Streamed->TryLockToFetch();
+	if (!TestTrue(TEXT("its inline units land"), LockedStreamed->GetDNA().fragments().size() == 2u && FetchTheInlineUnits(LockedStreamed, Held)))
 	{
 		return false;
 	}
-	const dna3::Fragment& First = *LockedStreamed.GetDNA().fragments()[0];
+	const dna3::Fragment& First = *LockedStreamed->GetDNA().fragments()[0];
 	const dna3::filters::FragmentFilter OfTheFirst(First.assetId(), First.fragmentId());
 	const UE::Tasks::FTaskEvent OfTheFirstFragment = IssueFetch(LockedStreamed, &OfTheFirst);
 	Held->Release([](int32) { return EStatus::Done; });
@@ -926,8 +934,8 @@ bool FDNA3ImageOfSeveralFragments::RunTest(const FString& Parameters)
 	// The image's from here on.
 	FHeldByteSource* Held = new FHeldByteSource(Bytes);
 	const TSharedPtr<FDNA3Image> Streamed = LoadStreamed(Bytes, TUniquePtr<FDNA3ByteSource>(Held)).Image;
-	FDNA3FetchLock LockedStreamed = Streamed.IsValid() ? Streamed->TryLockToFetch() : FDNA3FetchLock();
-	if (!TestTrue(TEXT("the manifest loads as two fragments"), Streamed.IsValid() && LockedStreamed.GetDNA().fragments().size() == 2u))
+	FDNA3ImageLock<UE::DNA3Module::FMutableResidency> LockedStreamed = Streamed.IsValid() ? Streamed->TryLockToFetch() : FDNA3ImageLock<UE::DNA3Module::FMutableResidency>();
+	if (!TestTrue(TEXT("the manifest loads as two fragments"), Streamed.IsValid() && LockedStreamed->GetDNA().fragments().size() == 2u))
 	{
 		return false;
 	}
@@ -974,10 +982,10 @@ bool FDNA3ImageOfSeveralFragments::RunTest(const FString& Parameters)
 	TestTrue(TEXT("into one payload a LOD of the fragment with the most, which put together with the inline data are the image"),
 		StoredLayout->GetNumPayloads() == static_cast<int32>(NumLODs + 1) && (PutTogether = FDNA3AssetTestSeam::ReadWhole(StoredLayout.ToSharedRef())).IsSet() && *PutTogether == Bytes);
 	const TSharedPtr<FDNA3Image> FromTheStoredLayout = FDNA3ImageTestSeam::Load(StoredLayout->GetFirstInlineRange(), MakeUnique<FDNA3BulkByteSource>(StoredLayout.ToSharedRef())).Image;
-	FDNA3FetchLock Fetching = FromTheStoredLayout.IsValid() ? FromTheStoredLayout->TryLockToFetch() : FDNA3FetchLock();
+	FDNA3ImageLock<UE::DNA3Module::FMutableResidency> Fetching = FromTheStoredLayout.IsValid() ? FromTheStoredLayout->TryLockToFetch() : FDNA3ImageLock<UE::DNA3Module::FMutableResidency>();
 	const bool bFetched = Fetching.IsValid() && FetchesDone(Fetching, nullptr);
-	Fetching = FDNA3FetchLock();
-	const FDNA3LockedImage LockedFromTheStoredLayout = bFetched ? FromTheStoredLayout->TryLock() : FDNA3LockedImage();
+	Fetching = FDNA3ImageLock<UE::DNA3Module::FMutableResidency>();
+	const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedFromTheStoredLayout = bFetched ? FromTheStoredLayout->TryLock() : FDNA3ImageLock<UE::DNA3Module::FFixedResidency>();
 	TestTrue(TEXT("streamed from the stored layout, one fetch leaves both fragments whole and valid"),
 		bFetched && UnitsOf(LockedFromTheStoredLayout).Num() == Before.Num() && IsWholeAndValid(LockedFromTheStoredLayout));
 	return true;
@@ -1012,7 +1020,7 @@ bool FDNA3ImageAFetchHandsBackTheReadsItAsked::RunTest(const FString& Parameters
 	{
 		return false;
 	}
-	FDNA3FetchLock Locked = Streamed->TryLockToFetch();
+	FDNA3ImageLock<UE::DNA3Module::FMutableResidency> Locked = Streamed->TryLockToFetch();
 	const int32 ReadyAhead = NumWithStatus(UnitsOf(Locked), n2io::UnitStatus::Ready);
 	UE::Tasks::FTaskEvent OnFetched(UE_SOURCE_LOCATION);
 	const FDNA3IssuedReads Issued = Locked.ExpectFetch(OnFetched).Fetch(nullptr, OnFetched);
@@ -1026,9 +1034,9 @@ bool FDNA3ImageAFetchHandsBackTheReadsItAsked::RunTest(const FString& Parameters
 	const FDNA3IssuedReads Reissued = Locked.ExpectFetch(OnRefetched).Fetch(nullptr, OnRefetched);
 	TestTrue(TEXT("a fetch with every unit resident asks the source for no read"),
 		WaitForFetch(OnRefetched) && Locked.Commit() == n2io::ReadResult::Status::Done && Reissued.NumUnits == 0u && Reissued.NumBytes == 0u);
-	Locked = FDNA3FetchLock();
+	Locked = FDNA3ImageLock<UE::DNA3Module::FMutableResidency>();
 	const TSharedPtr<FDNA3Image> Whole = FDNA3ImageTestSeam::Load(TArray<uint8>(Bytes)).Image;
-	FDNA3FetchLock LockedWhole = Whole.IsValid() ? Whole->TryLockToFetch() : FDNA3FetchLock();
+	FDNA3ImageLock<UE::DNA3Module::FMutableResidency> LockedWhole = Whole.IsValid() ? Whole->TryLockToFetch() : FDNA3ImageLock<UE::DNA3Module::FMutableResidency>();
 	UE::Tasks::FTaskEvent OnWholeFetched(UE_SOURCE_LOCATION);
 	const FDNA3IssuedReads OfTheWhole = LockedWhole.IsValid() ? LockedWhole.ExpectFetch(OnWholeFetched).Fetch(nullptr, OnWholeFetched) : FDNA3IssuedReads{1u, 1u};
 	TestTrue(TEXT("a whole image's fetch asks for no read"), OfTheWhole.NumUnits == 0u && OfTheWhole.NumBytes == 0u);

@@ -61,6 +61,7 @@
 #include <dna3algo/Objects.h>
 #include <dna3algo/Validation.h>
 #include <dna3tools/Convert.h>
+#include <dna3tools/Report.h>
 #include <pma/ScopedPtr.h>
 #include <tdm/Types.h>
 #include <trio/streams/MemoryStream.h>
@@ -374,7 +375,7 @@ namespace UE::DNA3Editor::LegacyNodeTests
 	{
 		TArray<uint8> TwinBytes;
 		const TSharedPtr<FDNA3Image> Twin = FFileHelper::LoadFileToArray(TwinBytes, *TwinPath) ? FDNA3ImageTestSeam::Load(MoveTemp(TwinBytes)).Image : nullptr;
-		return Twin.IsValid() && dna3algo::validate(Twin->TryLock().GetDNA());
+		return Twin.IsValid() && dna3algo::validate(Twin->TryLock()->GetDNA());
 	}
 
 	// The legacy plugin rewrites some files as it loads them (a rig authored Z-up under a Y-up declaration): its
@@ -389,11 +390,41 @@ namespace UE::DNA3Editor::LegacyNodeTests
 		{
 			return false;
 		}
-		const tdm::coord_sys Written = Twin->TryLock().GetDNA().fragments()[0]->descriptor().coordinateSystem();
+		const tdm::coord_sys Written = Twin->TryLock()->GetDNA().fragments()[0]->descriptor().coordinateSystem();
 		const FCoordinateSystem Read = Reader->GetCoordinateSystem();
 		return static_cast<int32>(Written.x) != static_cast<int32>(Read.XAxis) ||
 			static_cast<int32>(Written.y) != static_cast<int32>(Read.YAxis) ||
 			static_cast<int32>(Written.z) != static_cast<int32>(Read.ZAxis);
+	}
+
+	// The system the file declares, as its twin states it as written, configured for the legacy plugin under the
+	// transform policy with the file's rotation sequence: the legacy reader converts nothing there, so the legacy
+	// node is an oracle of the whole rig, its ML outputs included. Unset where the twin does not load.
+	static TOptional<FSystemCase> FilesOwnSystemOf(const FString& TwinPath)
+	{
+		TArray<uint8> TwinBytes;
+		const TSharedPtr<FDNA3Image> Twin = FFileHelper::LoadFileToArray(TwinBytes, *TwinPath) ? FDNA3ImageTestSeam::Load(MoveTemp(TwinBytes)).Image : nullptr;
+		if (!Twin.IsValid())
+		{
+			return {};
+		}
+		const auto Locked = Twin->TryLock();
+		if (Locked->GetDNA().fragments().size() == 0u)
+		{
+			return {};
+		}
+		const dna3::Fragment& Fragment = *Locked->GetDNA().fragments()[0];
+		const FDNA3CoordinateSystem System = UE::DNA3Editor::Private::SystemOf(Fragment);
+		const auto Direction = [](EDNA3AxisDirection Axis) { return static_cast<EDirection>(Axis); };
+		const auto Sign = [](EDNA3RotationDirection Rotation) { return Rotation == EDNA3RotationDirection::Negative ? ERotationDirection::Negative : ERotationDirection::Positive; };
+		FSystemCase Own{TEXT("the file's own system"), DefaultLegacyConfig()};
+		Own.LegacyConfig.CoordinateSystem.XAxis = Direction(System.XAxis);
+		Own.LegacyConfig.CoordinateSystem.YAxis = Direction(System.YAxis);
+		Own.LegacyConfig.CoordinateSystem.ZAxis = Direction(System.ZAxis);
+		Own.LegacyConfig.RotationSign = FRotationSign(Sign(System.XRotation), Sign(System.YRotation), Sign(System.ZRotation));
+		Own.LegacyConfig.FaceWindingOrder = System.FaceWinding == EDNA3FaceWinding::Clockwise ? EFaceWindingOrder::CW : EFaceWindingOrder::CCW;
+		Own.LegacyConfig.RotationSequence = static_cast<decltype(Own.LegacyConfig.RotationSequence)>(Fragment.descriptor().rotationSequence());
+		return Own;
 	}
 
 	// A legacy RBF solver every raw control of which is a rotation element of a bone the legacy node reads:
@@ -610,6 +641,24 @@ namespace UE::DNA3Editor::LegacyNodeTests
 		int32 NumDroppedRows = 0;
 	};
 
+	// The bone of RefSkeleton named as the joint Id of Joints, Fragment's; INDEX_NONE for none.
+	static int32 BoneOf(const dna3::Fragment& Fragment, const FDefinedObjects& Joints, n2io::PersistentId Id, const FReferenceSkeleton& RefSkeleton)
+	{
+		const int32 Joint = Joints.Ids.IndexOfByKey(Id);
+		if (Joint == INDEX_NONE)
+		{
+			return INDEX_NONE;
+		}
+		const auto JointNames = Fragment.joints(static_cast<uint32>(Joints.Slots[Joint].unit)).names();
+		if (Joints.Slots[Joint].slot >= JointNames.length())
+		{
+			return INDEX_NONE;
+		}
+		const auto Text = JointNames[Joints.Slots[Joint].slot];
+		const FUTF8ToTCHAR Converted(Text.data(), static_cast<int32>(Text.length()));
+		return RefSkeleton.FindBoneIndex(FName(*FString::ConstructFromPtrSize(Converted.Get(), Converted.Length())));
+	}
+
 	static FRewrite ReadRewrite(const FDNA3LockedImage& LockedWith, const FDNA3LockedImage& LockedWithout, const FRL5LODMapping& MappingWith, const FRL5LODMapping& MappingWithout, const FReferenceSkeleton& RefSkeleton, const FLegacyDrivers& Drivers)
 	{
 		const auto NameOf = [](const auto& Text)
@@ -661,14 +710,7 @@ namespace UE::DNA3Editor::LegacyNodeTests
 				const auto Driven = Outputs[At.slot];
 				for (n2io::LengthType Output = 0; Output < Driven.length(); ++Output)
 				{
-					const n2io::PersistentId Id = Driven[Output];
-					const int32 Joint = Joints.Ids.IndexOfByKey(Id);
-					if (Joint == INDEX_NONE)
-					{
-						continue;
-					}
-					const auto JointNames = Fragment->joints(static_cast<uint32>(Joints.Slots[Joint].unit)).names();
-					const int32 Bone = Joints.Slots[Joint].slot < JointNames.length() ? RefSkeleton.FindBoneIndex(FName(*NameOf(JointNames[Joints.Slots[Joint].slot]))) : INDEX_NONE;
+					const int32 Bone = BoneOf(*Fragment, Joints, Driven[Output], RefSkeleton);
 					if (Bone != INDEX_NONE)
 					{
 						Rewrite.Joints.Add({Bone, Solver});
@@ -701,7 +743,7 @@ namespace UE::DNA3Editor::LegacyNodeTests
 
 		bool bEvaluated = false;
 		// The largest differences between the two nodes over the frames of each kind, on what is comparable.
-		// Not compared: a row the rewrite dropped; the rotation of a joint a rewritten solver drives where the
+		// Not compared: a row the rewrite dropped; an attribute the nodes are no oracle of each other for (FNoOracle); the rotation of a joint a rewritten solver drives where the
 		// incoming pose holds the solver at none of its poses; at a frame that holds a solver at a pose, every
 		// translation, scale and curve, the solver's distance to that pose being an arc cosine at 1, which the
 		// last bit of a float puts at 0 or some 5e-4 radians off it in the legacy node, the weights of every pose
@@ -736,7 +778,7 @@ namespace UE::DNA3Editor::LegacyNodeTests
 	// for the joints the frame turns, and comes from neither: an attribute the RigLogic 5 node leaves to the
 	// pose is then compared with the legacy node's neutral plus its delta, so a row the conversion dropped
 	// shows as a difference.
-	static FCompared CompareNodes(FAutomationTestBase& Test, const FString& What, USkeletalMesh* Mesh, TConstArrayView<FInputFrame> Frames, const TArray<FTransform>& SourcePose, const FLegacyDrivers& Drivers, const FRewrite& Rewrite)
+	static FCompared CompareNodes(FAutomationTestBase& Test, const FString& What, USkeletalMesh* Mesh, TConstArrayView<FInputFrame> Frames, const TArray<FTransform>& SourcePose, const FLegacyDrivers& Drivers, const FRewrite& Rewrite, TConstArrayView<uint16> NoOracle)
 	{
 		FCompared Compared;
 		const TStrongObjectPtr<USkeletalMeshComponent> Component(NewObject<USkeletalMeshComponent>(GetTransientPackage(), NAME_None, RF_Transient));
@@ -828,6 +870,10 @@ namespace UE::DNA3Editor::LegacyNodeTests
 			for (int32 Bone = 0; Bone < NumBones && Bone < Rewrite.DroppedRows.Num(); ++Bone)
 			{
 				Comparable[Bone] = static_cast<uint16>(Comparable[Bone] & ~Rewrite.DroppedRows[Bone]);
+			}
+			for (int32 Bone = 0; Bone < NumBones && Bone < NoOracle.Num(); ++Bone)
+			{
+				Comparable[Bone] = static_cast<uint16>(Comparable[Bone] & ~NoOracle[Bone]);
 			}
 			for (int32 Joint = 0; Joint < Rewrite.Joints.Num(); ++Joint)
 			{
@@ -948,8 +994,9 @@ namespace UE::DNA3Editor::LegacyNodeTests
 	}
 
 	// A legacy file converted without the half-rotation rewrite and imported from the image as a file, so that
-	// the factory converts its coordinate system and validates it as it does any image.
-	static bool ImportWithoutTheRewrite(const FString& LegacyPath, const UDNA3ImportOptions& Options, UDNA3Asset* Asset)
+	// the factory converts its coordinate system and validates it as it does any image. Report takes the
+	// conversion's entries.
+	static bool ImportWithoutTheRewrite(const FString& LegacyPath, const UDNA3ImportOptions& Options, UDNA3Asset* Asset, dna3tools::Report* Report)
 	{
 		TArray<uint8> Legacy;
 		if (!FFileHelper::LoadFileToArray(Legacy, *LegacyPath))
@@ -961,7 +1008,7 @@ namespace UE::DNA3Editor::LegacyNodeTests
 		Config.rewriteHalfRotationsAsTwists = false;
 		const av::ConstArrayView<char> LegacyBytes{reinterpret_cast<const char*>(Legacy.GetData()), static_cast<std::size_t>(Legacy.Num())};
 		const pma::ScopedPtr<trio::MemoryStream> Stream = pma::makeScoped<trio::MemoryStream>(FDNA3ImageTestSeam::GetMemoryResources()->Get(EDNA3MemoryCategory::Scratch));
-		if (!dna3tools::convertDNAToDNA3Stream(LegacyBytes, Stream.get(), nullptr, &Config, FDNA3ImageTestSeam::GetMemoryResources()->Get(EDNA3MemoryCategory::Scratch)))
+		if (!dna3tools::convertDNAToDNA3Stream(LegacyBytes, Stream.get(), Report, &Config, FDNA3ImageTestSeam::GetMemoryResources()->Get(EDNA3MemoryCategory::Scratch)))
 		{
 			return false;
 		}
@@ -970,6 +1017,140 @@ namespace UE::DNA3Editor::LegacyNodeTests
 		const bool bImported = FFileHelper::SaveArrayToFile(Image, *ImagePath) && UDNA3AssetFactory::ImportFile(ImagePath, Options, Asset);
 		IFileManager::Get().Delete(*ImagePath);
 		return bImported;
+	}
+
+	// Per bone of RefSkeleton, the attributes the two nodes are no oracle of each other for, of the classes the rig
+	// file and its conversion state, each group (translation, rotation or scale) whole:
+	// - each joint group several ML networks of the legacy rig write at a LOD they share, as the conversion's
+	//   MLJointsGroupWrittenBySeveralNetworks entries name them ("joint J G: ..." by Reader's joint index): the rig
+	//   keeps the first network's pairings of the group alone, where the legacy evaluator adds every translation and
+	//   scale writer and reads its first rotation writer - the class RigLogic 5's parity tool declares as
+	//   duplicate-ml-writers;
+	// - each group the ML writes of a joint the legacy rig lists at no LOD, as the conversion's
+	//   MLScatterJointListedAtNoLOD entries name them ("joint J (name): ..."): the legacy evaluator forwards no ML
+	//   output to such a joint, where the rig keeps the rows and evaluates them - the parity tool's
+	//   trimmed-ml-outputs;
+	// - where the conversion reports the ML joint module's convention keys absent (MLJointsConventionKeysAbsent) and
+	//   the rig is compared in another system than the file's own, every group the ML writes, as the TransformScatter
+	//   operations of Image, the rig as imported, name them: the legacy evaluator reads such a module in the file's
+	//   convention, and the legacy plugin converts every other part of the rig into the configured system, so the
+	//   legacy node adds the networks' outputs in the file's frame to joints in the configured one.
+	// Each count holds the attributes its class adds to those of the classes above it.
+	struct FNoOracle
+	{
+		TArray<uint16> Attributes;
+		int32 NumOfSeveralWriters = 0;
+		int32 NumOfTheJointsListedAtNoLOD = 0;
+		int32 NumOfTheUnconvertedML = 0;
+	};
+
+	static FNoOracle ReadNoOracle(const dna3tools::Report& Report, const TSharedPtr<IDNAReader>& Reader, const FDNA3LockedImage& Image, bool bInTheFilesSystem, const FReferenceSkeleton& RefSkeleton)
+	{
+		const auto GroupOf = [](dna3::JointAttribute Attribute)
+		{
+			const uint8 Tag = static_cast<uint8>(Attribute);
+			return static_cast<uint16>(Tag >= static_cast<uint8>(dna3::JointAttribute::TranslationX) && Tag <= static_cast<uint8>(dna3::JointAttribute::TranslationZ) ? FRL5JointMapping::Translation
+				: Tag >= static_cast<uint8>(dna3::JointAttribute::EulerX) && Tag <= static_cast<uint8>(dna3::JointAttribute::QuaternionW) ? FRL5JointMapping::Rotation
+				: Tag >= static_cast<uint8>(dna3::JointAttribute::ScaleX) && Tag <= static_cast<uint8>(dna3::JointAttribute::ScaleZ) ? FRL5JointMapping::Scale : 0);
+		};
+		const auto CountOf = [](TConstArrayView<uint16> Attributes)
+		{
+			int32 Num = 0;
+			for (const uint16 Each : Attributes)
+			{
+				Num += static_cast<int32>(FMath::CountBits(Each));
+			}
+			return Num;
+		};
+
+		FNoOracle NoOracle;
+		NoOracle.Attributes.Init(0, RefSkeleton.GetNum());
+		TArray<bool> ListedAtNoLOD;
+		ListedAtNoLOD.Init(false, RefSkeleton.GetNum());
+		bool bAnyListedAtNoLOD = false;
+		bool bConventionKeysAbsent = false;
+		const FString Key(TEXT("joint "));
+		for (std::size_t Index = 0; Reader.IsValid() && Index < Report.length(); ++Index)
+		{
+			const dna3tools::Report::Code Code = Report.code(Index);
+			bConventionKeysAbsent |= Code == dna3tools::Report::Code::MLJointsConventionKeysAbsent;
+			if (Code != dna3tools::Report::Code::MLJointsGroupWrittenBySeveralNetworks && Code != dna3tools::Report::Code::MLScatterJointListedAtNoLOD)
+			{
+				continue;
+			}
+			const FString Note(UTF8_TO_TCHAR(Report.where(Index).data()));
+			for (int32 At = Note.Find(Key, ESearchCase::CaseSensitive); At != INDEX_NONE; At = Note.Find(Key, ESearchCase::CaseSensitive, ESearchDir::FromStart, At + Key.Len()))
+			{
+				const int32 Digits = At + Key.Len();
+				int32 End = Digits;
+				while (End < Note.Len() && FChar::IsDigit(Note[End]))
+				{
+					++End;
+				}
+				const FString Group = Note.Mid(End);
+				const bool bListedAtNoLOD = Code == dna3tools::Report::Code::MLScatterJointListedAtNoLOD && Group.StartsWith(TEXT(" ("), ESearchCase::CaseSensitive);
+				const uint16 Attributes = static_cast<uint16>(Code != dna3tools::Report::Code::MLJointsGroupWrittenBySeveralNetworks ? 0
+					: Group.StartsWith(TEXT(" translation:"), ESearchCase::CaseSensitive) ? FRL5JointMapping::Translation
+					: Group.StartsWith(TEXT(" rotation:"), ESearchCase::CaseSensitive) ? FRL5JointMapping::Rotation
+					: Group.StartsWith(TEXT(" scale:"), ESearchCase::CaseSensitive) ? FRL5JointMapping::Scale : 0);
+				const int32 Joint = End > Digits ? FCString::Atoi(*Note.Mid(Digits, End - Digits)) : INDEX_NONE;
+				const int32 Bone = ((Attributes != 0 || bListedAtNoLOD) && Joint >= 0 && Joint < static_cast<int32>(Reader->GetJointCount())) ? RefSkeleton.FindBoneIndex(FName(*Reader->GetJointName(static_cast<uint16>(Joint)))) : INDEX_NONE;
+				if (NoOracle.Attributes.IsValidIndex(Bone))
+				{
+					NoOracle.Attributes[Bone] = static_cast<uint16>(NoOracle.Attributes[Bone] | Attributes);
+					ListedAtNoLOD[Bone] = ListedAtNoLOD[Bone] || bListedAtNoLOD;
+					bAnyListedAtNoLOD = bAnyListedAtNoLOD || bListedAtNoLOD;
+				}
+			}
+		}
+		NoOracle.NumOfSeveralWriters = CountOf(NoOracle.Attributes);
+		const bool bTheMLUnconverted = bConventionKeysAbsent && !bInTheFilesSystem;
+		if (!bAnyListedAtNoLOD && !bTheMLUnconverted)
+		{
+			return NoOracle;
+		}
+		// Per bone, the groups the ML writes.
+		TArray<uint16> MLWritten;
+		MLWritten.Init(0, RefSkeleton.GetNum());
+		for (const dna3::Fragment* Fragment : Image.GetDNA().fragments())
+		{
+			const FDefinedObjects Joints(*Fragment, dna3::objects::Joint);
+			for (uint32 Chunk = 0; Chunk < Fragment->unitIdSpan(); ++Chunk)
+			{
+				if (!Fragment->unit(dna3::units::mlTransformScatter, Chunk))
+				{
+					continue;
+				}
+				const auto Scatters = Fragment->mlTransformScatters(Chunk).transformScatters();
+				for (n2io::LengthType Entry = 0; Entry < Scatters.length(); ++Entry)
+				{
+					const auto Outputs = Scatters[Entry].outputJointIds();
+					const auto Written = Scatters[Entry].outputAttributes();
+					for (n2io::LengthType Output = 0; Output < Outputs.length() && Output < Written.length(); ++Output)
+					{
+						const int32 Bone = BoneOf(*Fragment, Joints, Outputs[Output], RefSkeleton);
+						if (MLWritten.IsValidIndex(Bone))
+						{
+							MLWritten[Bone] = static_cast<uint16>(MLWritten[Bone] | GroupOf(Written[Output]));
+						}
+					}
+				}
+			}
+		}
+		for (int32 Bone = 0; Bone < MLWritten.Num(); ++Bone)
+		{
+			NoOracle.Attributes[Bone] = static_cast<uint16>(NoOracle.Attributes[Bone] | (ListedAtNoLOD[Bone] ? MLWritten[Bone] : 0));
+		}
+		NoOracle.NumOfTheJointsListedAtNoLOD = CountOf(NoOracle.Attributes) - NoOracle.NumOfSeveralWriters;
+		if (bTheMLUnconverted)
+		{
+			for (int32 Bone = 0; Bone < MLWritten.Num(); ++Bone)
+			{
+				NoOracle.Attributes[Bone] = static_cast<uint16>(NoOracle.Attributes[Bone] | MLWritten[Bone]);
+			}
+		}
+		NoOracle.NumOfTheUnconvertedML = CountOf(NoOracle.Attributes) - NoOracle.NumOfSeveralWriters - NoOracle.NumOfTheJointsListedAtNoLOD;
+		return NoOracle;
 	}
 
 	// What both nodes gave for one rig file on one mesh in one system.
@@ -981,6 +1162,8 @@ namespace UE::DNA3Editor::LegacyNodeTests
 		// oracle: it does not read as itself across systems there.
 		bool bLegacyJointsAreTheRigs = false;
 		FRewrite Rewrite;
+		// Not compared in either import.
+		FNoOracle NoOracle;
 		// The rig as the DNA3 asset made of its file, and a legacy rig the rewrite changed without the rewrite.
 		FCompared Imported;
 		FCompared WithoutTheRewrite;
@@ -989,10 +1172,11 @@ namespace UE::DNA3Editor::LegacyNodeTests
 		FDifference AcrossTheRewrite;
 	};
 
-	// The rig's file through both nodes on Mesh, which carries LegacyAsset, in System. The frames are
+	// The rig's file through both nodes on Mesh, which carries LegacyAsset, in System; FileSystem is the one the
+	// file declares. The frames are
 	// ControlFrames, the first of which sets no control, at the mesh's reference pose, then the frames that
 	// turn the joints either node reads under the first one's curves. False when the rig could not be set up.
-	static bool CompareOnMesh(FAutomationTestBase& Test, const FString& What, USkeletalMesh* Mesh, UDNA* LegacyAsset, const FString& SourcePath, const FDNA3CoordinateSystem& System, TConstArrayView<FFrameCurves> ControlFrames, FRigCompared& OutCompared)
+	static bool CompareOnMesh(FAutomationTestBase& Test, const FString& What, USkeletalMesh* Mesh, UDNA* LegacyAsset, const FString& SourcePath, const FDNA3CoordinateSystem& System, const FDNA3CoordinateSystem& FileSystem, TConstArrayView<FFrameCurves> ControlFrames, FRigCompared& OutCompared)
 	{
 		const TStrongObjectPtr<UDNA3ImportOptions> Options(NewObject<UDNA3ImportOptions>(GetTransientPackage(), NAME_None, RF_Transient));
 		Options->CoordinateSystem = System;
@@ -1003,7 +1187,7 @@ namespace UE::DNA3Editor::LegacyNodeTests
 		}
 		const TSharedPtr<const FDNA3Image> Image = Asset->GetImage();
 		OutCompared.bLegacyJointsAreTheRigs = Image.IsValid() &&
-			static_cast<int32>(Image->TryLock().GetDNA().fragments()[0]->descriptor().rotationSequence()) == static_cast<int32>(LegacyAsset->DNAConfig.RotationSequence);
+			static_cast<int32>(Image->TryLock()->GetDNA().fragments()[0]->descriptor().rotationSequence()) == static_cast<int32>(LegacyAsset->DNAConfig.RotationSequence);
 
 		const TArray<FTransform>& SourcePose = Mesh->GetRefSkeleton().GetRefBonePose();
 		const FLegacyDrivers Drivers = ReadLegacyDrivers(LegacyAsset, *Mesh);
@@ -1043,9 +1227,23 @@ namespace UE::DNA3Editor::LegacyNodeTests
 		const TStrongObjectPtr<UDNA3Asset> WithoutTheRewrite(NewObject<UDNA3Asset>(GetTransientPackage(), NAME_None, RF_Transient));
 		if (FPaths::GetExtension(SourcePath).ToLower() == TEXT("dna"))
 		{
-			if (!Test.TestTrue(*FString::Printf(TEXT("%s imports without the half-rotation rewrite"), *What), ImportWithoutTheRewrite(SourcePath, *Options, WithoutTheRewrite.Get())))
+			dna3tools::Report Report{FDNA3ImageTestSeam::GetMemoryResources()->Get(EDNA3MemoryCategory::Scratch)};
+			if (!Test.TestTrue(*FString::Printf(TEXT("%s imports without the half-rotation rewrite"), *What), ImportWithoutTheRewrite(SourcePath, *Options, WithoutTheRewrite.Get(), &Report)))
 			{
 				return false;
+			}
+			const bool bInTheFilesSystem = FileSystem.XAxis == System.XAxis && FileSystem.YAxis == System.YAxis && FileSystem.ZAxis == System.ZAxis
+				&& FileSystem.XRotation == System.XRotation && FileSystem.YRotation == System.YRotation && FileSystem.ZRotation == System.ZRotation;
+			if (Image.IsValid())
+			{
+				OutCompared.NoOracle = ReadNoOracle(Report, LegacyAsset->GetDNAReader(), Image->TryLock(), bInTheFilesSystem, Mesh->GetRefSkeleton());
+			}
+			const FNoOracle& NoOracle = OutCompared.NoOracle;
+			const int32 NumNotCompared = NoOracle.NumOfSeveralWriters + NoOracle.NumOfTheJointsListedAtNoLOD + NoOracle.NumOfTheUnconvertedML;
+			if (NumNotCompared > 0)
+			{
+				Test.AddInfo(FString::Printf(TEXT("%s: %d attributes not compared, the legacy node no oracle for them: %d of joint groups several ML networks write at a LOD they share, of which the conversion keeps the first; %d more the ML writes of joints the legacy rig lists at no LOD, to which the legacy evaluator forwards no ML output; %d more the ML writes, its convention keys absent, in another system than the file's own, where the legacy plugin leaves the ML outputs in the file's frame"),
+					*What, NumNotCompared, NoOracle.NumOfSeveralWriters, NoOracle.NumOfTheJointsListedAtNoLOD, NoOracle.NumOfTheUnconvertedML));
 			}
 			const TSharedPtr<const FDNA3Image> ImageWithout = WithoutTheRewrite->GetImage();
 			const TSharedPtr<const FRL5MeshMapping> MappingWithout = MappingOf(Test, *WithoutTheRewrite, *Mesh);
@@ -1060,7 +1258,7 @@ namespace UE::DNA3Editor::LegacyNodeTests
 			UDNA3AssetUserData* UserData = NewObject<UDNA3AssetUserData>(Mesh, NAME_None, RF_Transient);
 			UserData->DNA3Asset = Compared;
 			Mesh->AddAssetUserData(UserData);
-			FCompared Result = CompareNodes(Test, Which, Mesh, Frames, SourcePose, Drivers, Rewrite);
+			FCompared Result = CompareNodes(Test, Which, Mesh, Frames, SourcePose, Drivers, Rewrite, OutCompared.NoOracle.Attributes);
 			Mesh->RemoveUserDataOfClass(UDNA3AssetUserData::StaticClass());
 			return Result;
 		};
@@ -1179,8 +1377,8 @@ namespace UE::DNA3Editor::LegacyNodeTests
 
 	// One legacy rig file through both nodes on one mesh in one system: the legacy node over the file as the legacy
 	// plugin reads it under the system's configuration, the RigLogic 5 node over the same file imported into that
-	// system. False when the rig differs or could not be set up.
-	static bool CompareOnRig(FAutomationTestBase& Test, int32 RigIndex, const FString& LegacyPath, const FSystemCase& System, FRigCompared& OutCompared)
+	// system. FileSystem: the one the file declares. False when the rig differs or could not be set up.
+	static bool CompareOnRig(FAutomationTestBase& Test, int32 RigIndex, const FString& LegacyPath, const FSystemCase& System, const FDNA3CoordinateSystem& FileSystem, FRigCompared& OutCompared)
 	{
 		const FString What = FString::Printf(TEXT("legacy rig %d in %s"), RigIndex, System.Label);
 
@@ -1262,7 +1460,7 @@ namespace UE::DNA3Editor::LegacyNodeTests
 				}
 			}
 		}
-		if (!CompareOnMesh(Test, What, Mesh.Get(), LegacyAsset.Get(), LegacyPath, SystemOf(Test, System.LegacyConfig), Frames, OutCompared))
+		if (!CompareOnMesh(Test, What, Mesh.Get(), LegacyAsset.Get(), LegacyPath, SystemOf(Test, System.LegacyConfig), FileSystem, Frames, OutCompared))
 		{
 			return false;
 		}
@@ -1280,8 +1478,8 @@ namespace UE::DNA3Editor::LegacyNodeTests
 // Every legacy rig of the suite whose twin passes the semantic validation and that the legacy plugin loads as
 // written, through the legacy node and through the RigLogic 5 node on one mesh, over the same controls and the
 // same incoming pose, at the reference pose and with the joints the rig reads turned, in the default import
-// options' coordinate system and in another: bones and curves within their tolerances, and the RigLogic 5
-// node's pose in the default system is its pose in the other, read in the default system. The rigs are local;
+// options' coordinate system, in another and in the file's own: bones and curves within their tolerances, and the
+// RigLogic 5 node's pose in the default system is its pose in each other one, read in the default system. The rigs are local;
 // a machine without the suite reports the test skipped.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5NodeEvaluatesAsTheLegacyNode,
 	"RigLogic5.RL5.AnimNode.EvaluatesAsTheLegacyNodeOnTheSuitesLegacyRigs",
@@ -1324,23 +1522,41 @@ bool FRL5NodeEvaluatesAsTheLegacyNode::RunTest(const FString& Parameters)
 			AddWarning(FString::Printf(TEXT("skipped: the legacy plugin rewrites legacy rig %d as it loads it, into another coordinate system than the file declares"), Index));
 			continue;
 		}
-		FRigCompared Compared[UE_ARRAY_COUNT(Systems)];
-		for (int32 System = 0; System < UE_ARRAY_COUNT(Systems); ++System)
+		const TOptional<FSystemCase> Own = FilesOwnSystemOf(TwinPath);
+		if (!TestTrue(*FString::Printf(TEXT("legacy rig %d's twin states the file's own system"), Index), Own.IsSet()))
 		{
-			CompareOnRig(*this, Index, FPaths::Combine(Suite, Names[Index]), Systems[System], Compared[System]);
+			continue;
+		}
+		// The file's own system, where it is neither of the others: the one where the legacy node is an oracle of every
+		// attribute of the rig.
+		const FDNA3CoordinateSystem FileSystem = SystemOf(*this, Own->LegacyConfig);
+		TArray<FSystemCase, TInlineAllocator<3>> RigSystems(Systems, UE_ARRAY_COUNT(Systems));
+		if (!RigSystems.ContainsByPredicate([this, &FileSystem](const FSystemCase& Each) { return SystemOf(*this, Each.LegacyConfig) == FileSystem; }))
+		{
+			RigSystems.Add(Own.GetValue());
+		}
+		TArray<FRigCompared, TInlineAllocator<3>> Compared;
+		Compared.SetNum(RigSystems.Num());
+		for (int32 System = 0; System < RigSystems.Num(); ++System)
+		{
+			CompareOnRig(*this, Index, FPaths::Combine(Suite, Names[Index]), RigSystems[System], FileSystem, Compared[System]);
 		}
 		++ComparedCount;
 
-		// One rig in two systems is one pose: a node's evaluation in the default system is its evaluation in the
+		// One rig in several systems is one pose: a node's evaluation in the default system is its evaluation in each
 		// other one, read in the default system. At the source pose that is the same sums; with joints turned
 		// between the poses a solver reads its drivers relabelled, a float apart ahead of its kernel; nothing
 		// bounds a frame that holds a solver at a pose.
-		const FDNA3CoordinateSystem Default = SystemOf(*this, Systems[0].LegacyConfig);
-		const FDNA3CoordinateSystem Other = SystemOf(*this, Systems[1].LegacyConfig);
+		const FDNA3CoordinateSystem Default = SystemOf(*this, RigSystems[0].LegacyConfig);
 		const FCompared& InTheDefault = Compared[0].Imported;
-		const FCompared& InTheOther = Compared[1].Imported;
-		if (InTheDefault.Node.Num() > 0 && InTheOther.Node.Num() == InTheDefault.Node.Num())
+		for (int32 System = 1; System < RigSystems.Num(); ++System)
 		{
+			const FDNA3CoordinateSystem Other = SystemOf(*this, RigSystems[System].LegacyConfig);
+			const FCompared& InTheOther = Compared[System].Imported;
+			if (InTheDefault.Node.Num() == 0 || InTheOther.Node.Num() != InTheDefault.Node.Num())
+			{
+				continue;
+			}
 			FDifference OfTheNode[static_cast<int32>(EFrameType::Num)];
 			FDifference OfTheLegacyNode[static_cast<int32>(EFrameType::Num)];
 			int32 NumFrames[static_cast<int32>(EFrameType::Num)] = {};
@@ -1357,18 +1573,18 @@ bool FRL5NodeEvaluatesAsTheLegacyNode::RunTest(const FString& Parameters)
 			{
 				if (NumFrames[FrameType] > 0)
 				{
-					AddInfo(FString::Printf(TEXT("legacy rig %d, the default system against the other read in it, %s (%d frames): the node differs by translation %.3g, rotation %.3g, scale %.3g, curve %.3g; the legacy node by translation %.3g, rotation %.3g, scale %.3g, curve %.3g"),
-						Index, FrameTypeNames[FrameType], NumFrames[FrameType], OfTheNode[FrameType].Translation, OfTheNode[FrameType].Rotation, OfTheNode[FrameType].Scale, OfTheNode[FrameType].Curve,
+					AddInfo(FString::Printf(TEXT("legacy rig %d, the default system against %s read in it, %s (%d frames): the node differs by translation %.3g, rotation %.3g, scale %.3g, curve %.3g; the legacy node by translation %.3g, rotation %.3g, scale %.3g, curve %.3g"),
+						Index, RigSystems[System].Label, FrameTypeNames[FrameType], NumFrames[FrameType], OfTheNode[FrameType].Translation, OfTheNode[FrameType].Rotation, OfTheNode[FrameType].Scale, OfTheNode[FrameType].Curve,
 						OfTheLegacyNode[FrameType].Translation, OfTheLegacyNode[FrameType].Rotation, OfTheLegacyNode[FrameType].Scale, OfTheLegacyNode[FrameType].Curve));
 				}
 			}
 			const FDifference& AtRest = OfTheNode[static_cast<int32>(EFrameType::Rest)];
 			const FDifference& UnderControls = OfTheNode[static_cast<int32>(EFrameType::Controls)];
 			const FDifference& BetweenPoses = OfTheNode[static_cast<int32>(EFrameType::BetweenPoses)];
-			TestTrue(*FString::Printf(TEXT("legacy rig %d: the node's pose in the default system is its pose in the other system"), Index),
+			TestTrue(*FString::Printf(TEXT("legacy rig %d: the node's pose in the default system is its pose in %s"), Index, RigSystems[System].Label),
 				FMath::Max(AtRest.Translation, UnderControls.Translation) <= SystemTolerance && FMath::Max(AtRest.Rotation, UnderControls.Rotation) <= SystemTolerance &&
 				FMath::Max(AtRest.Scale, UnderControls.Scale) <= SystemTolerance && FMath::Max(AtRest.Curve, UnderControls.Curve) <= CurveTolerance);
-			TestTrue(*FString::Printf(TEXT("legacy rig %d: with joints turned between the solvers' poses, the node's pose in the default system is its pose in the other system: translations and scales within %.3g, rotations and curves within the nodes' tolerances"), Index, SystemToleranceBetweenPoses),
+			TestTrue(*FString::Printf(TEXT("legacy rig %d: with joints turned between the solvers' poses, the node's pose in the default system is its pose in %s: translations and scales within %.3g, rotations and curves within the nodes' tolerances"), Index, RigSystems[System].Label, SystemToleranceBetweenPoses),
 				BetweenPoses.Translation <= SystemToleranceBetweenPoses && BetweenPoses.Rotation <= RotationTolerance && BetweenPoses.Scale <= SystemToleranceBetweenPoses && BetweenPoses.Curve <= CurveTolerance);
 		}
 	}
@@ -1467,7 +1683,7 @@ bool FRL5NodeEvaluatesAsTheLegacyNodeOnALocalMesh::RunTest(const FString& Parame
 		const auto Census = [this, Mesh](UDNA3Asset* Asset, int32& OutPairs, int32& OutMapped)
 		{
 			const TSharedPtr<const FDNA3Image> Image = Asset->GetImage();
-			OutPairs = Image.IsValid() ? static_cast<int32>(Image->TryLock().GetDNA().fragments()[0]->meshBlendShapeChannelMappings(0u).mappings().length()) : 0;
+			OutPairs = Image.IsValid() ? static_cast<int32>(Image->TryLock()->GetDNA().fragments()[0]->meshBlendShapeChannelMappings(0u).mappings().length()) : 0;
 			const TSharedPtr<const FRL5MeshMapping> Mapping = MappingOf(*this, *Asset, *Mesh);
 			OutMapped = Mapping.IsValid() ? Mapping->GetLOD(Mapping->GetRigLOD(FRL5MeshLOD())).Joints.Num() : 0;
 		};
@@ -1497,9 +1713,22 @@ bool FRL5NodeEvaluatesAsTheLegacyNodeOnALocalMesh::RunTest(const FString& Parame
 		Mesh->GetRefSkeleton().GetNum(), static_cast<int32>(Reader->GetJointCount()), static_cast<int32>(Reader->GetRawControlCount()), Masks.Num(), NumAnimatedCurves,
 		MeshSystem == DefaultSystem ? TEXT("the default one") : TEXT("another than the default one")));
 
+	// The system the rig's file declares, as its conversion states it: CompareOnMesh reads it for a legacy file alone.
+	FDNA3CoordinateSystem FileSystem;
+	if (FPaths::GetExtension(SourcePath).ToLower() == TEXT("dna"))
+	{
+		TArray<uint8> Legacy;
+		const FDNA3ImportSource Converted = FFileHelper::LoadFileToArray(Legacy, *SourcePath) ? FDNA3LegacyDNAConverter().ConvertSource(SourcePath, Legacy) : FDNA3ImportSource();
+		if (!TestTrue(TEXT("the rig's file converts and its image holds a fragment"), Converted.Image.IsValid() && Converted.Image->TryLock()->GetDNA().fragments().size() > 0u))
+		{
+			return false;
+		}
+		FileSystem = UE::DNA3Editor::Private::SystemOf(*Converted.Image->TryLock()->GetDNA().fragments()[0]);
+	}
+
 	const auto Compare = [&](const TCHAR* What, const FDNA3CoordinateSystem& System, FRigCompared& OutCompared)
 	{
-		if (!CompareOnMesh(*this, What, Mesh, LegacyAsset, SourcePath, System, Frames, OutCompared))
+		if (!CompareOnMesh(*this, What, Mesh, LegacyAsset, SourcePath, System, FileSystem, Frames, OutCompared))
 		{
 			return false;
 		}

@@ -28,6 +28,7 @@ N2IO_IGNORE_STDLIB_WARNINGS_PUSH
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -178,21 +179,350 @@ tdm::rot_dir rotationSignFromLegacy(std::uint16_t value) {
     return value == 1u ? tdm::rot_dir::positive : tdm::rot_dir::negative;
 }
 
-// Which legacy ML controls a scatter writes, an ML joints entry pairs with a
-// joint in range, and a consumer outside the ML layer names (the runtime
-// buffer is [raw | psd | ml | rbf]; `scatterWrittenRt` spans all of it,
-// the other three index the ml range).
-struct LegacyMLControlRoles {
-    pma::Vector<std::uint8_t> scatterWrittenRt;
-    pma::Vector<std::uint8_t> paired;
-    pma::Vector<std::uint8_t> referenced;
+// The component groups of a joint; a joint component's key is joint x
+// kComponentGroups + group.
+constexpr std::uint32_t kComponentGroups = 3u;
 
-    explicit LegacyMLControlRoles(const pma::PolyAllocator<char>& alloc) :
-        scatterWrittenRt{alloc},
-        paired{alloc},
-        referenced{alloc} {
+constexpr std::size_t kNoBound = std::numeric_limits<std::size_t>::max();
+
+// How many of a scatter's `outputs`, from position `offset` of its MLP's
+// output vector, the network produces: an output past them names one the
+// network lacks, at every LOD, so it writes nothing and the import drops
+// its rows.
+std::size_t scatterProducedOutputs(const LegacyMLScatter& scatter, std::uint32_t offset, std::size_t outputs) {
+    return scatter.producedEnd > offset ? std::min(scatter.producedEnd - offset, outputs) : std::size_t{0};
+}
+
+// Into ext Scatter op `scatter`, its producer's network, offset and
+// producedEnd; left as they are where no MLP produces it.
+void readProducerOf(const dna::Reader& reader, LegacyMLScatter* scatter) {
+    std::uint16_t mlpSet = 0;
+    std::uint16_t mlpOp = 0;
+    if (!firstMLPDependencyOf(reader, scatter->T, scatter->S, scatter->O, mlpSet, mlpOp)) {
+        return;
+    }
+    const auto mlp = reader.getMLOperationParameters(scatter->T, mlpSet, mlpOp);
+    scatter->network = mlp.size() != 0u ? mlp[0] : scatter->network;
+    numMLPOutputsOf(reader, scatter->T, mlpSet, mlpOp, scatter->producedEnd);
+    scatter->offset = scatterConcatenationOffset(reader, scatter->T, scatter->S, scatter->O);
+}
+
+// A joint's component group: translation 0, rotation 1, scale 2.
+std::uint16_t componentGroupOf(std::uint16_t slot, std::uint16_t numAttrs) {
+    return static_cast<std::uint16_t>(slot < 3u ? 0u : (slot + 3u < numAttrs ? 1u : 2u));
+}
+
+const char* componentGroupName(std::uint16_t group) {
+    return group == 0u ? "translation" : (group == 1u ? "rotation" : "scale");
+}
+
+// The name of a scatter's writer: its network, else the import's name of
+// its scatter group.
+void writerNameOf(const LegacyMLScatter& scatter, std::uint16_t numNets, char (&name)[32]) {
+    if (scatter.network < numNets) {
+        std::snprintf(name, sizeof(name), "network %u", static_cast<unsigned>(scatter.network));
+    } else if (scatter.net) {
+        std::snprintf(name, sizeof(name), "scatter_%u", static_cast<unsigned>(scatter.O));
+    } else {
+        std::snprintf(name, sizeof(name), "scatter_%u_%u", static_cast<unsigned>(scatter.S), static_cast<unsigned>(scatter.O));
+    }
+}
+
+// Per joint, ascending, the LODs it is resident at: where the legacy lists
+// it or a descendant (the driver pass lists a parent at every LOD its
+// children are); `listed` marks the joints the legacy lists itself.
+struct JointResidency {
+    pma::Vector<pma::Vector<n2io::UnitId>> lods;
+    pma::Vector<std::uint8_t> listed;
+};
+
+JointResidency jointResidencyOf(const dna::DefinitionReader& def, std::uint16_t numLODs, const pma::PolyAllocator<char>& alloc) {
+    JointResidency residency{impl::makeVec<pma::Vector<n2io::UnitId>>(alloc),
+                             pma::Vector<std::uint8_t>(def.getJointCount(), std::uint8_t{0}, alloc)};
+    residency.lods.resize(def.getJointCount());
+    for (std::uint16_t L = 0; L < numLODs; ++L) {
+        const auto idx = def.getJointIndicesForLOD(L);
+        for (std::size_t i = 0; i < idx.size(); ++i) {
+            std::uint16_t joint = idx[i];
+            if (joint < residency.listed.size()) {
+                residency.listed[joint] = 1u;
+            }
+            while (joint < residency.lods.size()) {
+                auto& lods = residency.lods[joint];
+                if (!lods.empty() && lods.back() == L) {
+                    break;
+                }
+                lods.push_back(L);
+                const std::uint16_t parent = def.getJointParentIndex(joint);
+                if (parent == joint) {
+                    break;
+                }
+                joint = parent;
+            }
+        }
+    }
+    return residency;
+}
+
+// Into `computed`, ascending: the LODs of a scatter's `listed` ones
+// (ascending) at which it computes `position` (`computedAt(L)`: one past the
+// last position it computes at L) and `lands` holds (null: everywhere). An
+// ML row is active there and nowhere else: ChunkLODs::chunkOf names its
+// chunk from that set.
+template<typename ComputedAt>
+void computedLODsOf(const pma::Vector<n2io::UnitId>& listed,
+                    ComputedAt computedAt,
+                    std::size_t position,
+                    const pma::Vector<n2io::UnitId>* lands,
+                    pma::Vector<n2io::UnitId>* computed) {
+    computed->clear();
+    for (const auto L : listed) {
+        if (position < computedAt(L) && (lands == nullptr || std::binary_search(lands->begin(), lands->end(), L))) {
+            computed->push_back(L);
+        }
+    }
+}
+
+// Whether the row of ML joints entry `i` (its input written) lands in a
+// chunk: its writer computes it at a LOD its joint is resident at. Under the
+// legacy mode a network computes every output at its LODs; an ext Scatter op
+// the outputs its MLP's rows reach; a network the ext mode builds no group
+// of lands nowhere. `computedAt` holds, per scatter and LOD, one past the
+// last position the scatter computes there (0 where it is not listed),
+// `kUnread` until the scatter's first entry is judged: the entries of one
+// scatter share it. `computed` is caller scratch, hoisted so the per-entry
+// loop allocates nothing; its contents on return are no part of the verdict.
+bool mlJointsEntryLands(const dna::Reader& reader,
+                        const LegacyMLControlRoles& roles,
+                        const JointResidency& residency,
+                        const pma::Vector<n2io::UnitId>& lods,
+                        pma::Vector<std::size_t>& computedAt,
+                        std::uint16_t input,
+                        std::uint16_t joint,
+                        bool isLegacyMode,
+                        pma::Vector<n2io::UnitId>* computed) {
+    computed->clear();
+    const std::size_t kUnread = std::numeric_limits<std::size_t>::max();
+    const std::uint16_t numLODs = static_cast<std::uint16_t>(lods.size());
+    const LegacyMLScatter& scatter = roles.writerOf(input);
+    if (scatter.net != isLegacyMode) {
+        return false;
+    }
+    const std::size_t first = static_cast<std::size_t>(roles.writerOfRt[input].scatter - 1u) * numLODs;
+    if (numLODs != 0u && computedAt[first] == kUnread) {
+        const std::size_t numOutputs = scatter.net ? reader.getNeuralNetworkOutputIndices(scatter.O).size()
+                                                   : reader.getMLOperationParameters(scatter.T, scatter.S, scatter.O).size();
+        for (std::uint16_t L = 0; L < numLODs; ++L) {
+            const auto at = scatter.net ? reader.getNeuralNetworkIndicesForLOD(L)
+                                        : reader.getMLOperationIndicesForLOD(scatter.T, scatter.S, L);
+            std::size_t reach = 0u;
+            if (std::find(at.begin(), at.end(), scatter.O) != at.end()) {
+                reach =
+                    scatter.net
+                        ? numOutputs
+                        : std::min(scatterOutputsAtLod(reader, scatter.T, scatter.S, scatter.O, scatter.offset, L, numOutputs),
+                                   numOutputs);
+            }
+            computedAt[first + L] = reach;
+        }
+    }
+    const auto reachAt = [&](n2io::UnitId L) -> std::size_t { return computedAt[first + L]; };
+    computedLODsOf(lods, reachAt, roles.writerOfRt[input].position, &residency.lods[joint], computed);
+    return !computed->empty();
+}
+
+// The ML joints entries of a legacy file: its input and output index lists,
+// paired up to the shorter, and the module's attributes a joint.
+struct MLJointsEntries {
+    av::ConstArrayView<std::uint16_t> inputs;
+    av::ConstArrayView<std::uint16_t> outputs;
+    std::uint16_t numAttrs;
+    std::uint16_t numJoints;
+
+    std::size_t length() const {
+        return std::min(inputs.size(), outputs.size());
+    }
+
+    std::uint16_t jointOf(std::size_t i) const {
+        return static_cast<std::uint16_t>(outputs[i] / numAttrs);
+    }
+
+    // The joint component entry `i` writes: joint x kComponentGroups + group.
+    std::size_t groupOf(std::size_t i) const {
+        return static_cast<std::size_t>(jointOf(i)) * kComponentGroups +
+               componentGroupOf(static_cast<std::uint16_t>(outputs[i] % numAttrs), numAttrs);
+    }
+
+    // Whether the import stores entry `i`: its output a joint in range, its
+    // input one a scatter writes.
+    bool stored(std::size_t i, const LegacyMLControlRoles& roles) const {
+        return jointOf(i) < numJoints && roles.writes(inputs[i]);
+    }
+
+    // Whether entry `kept`'s writer contests entry `i`'s group: another
+    // scatter of another network.
+    bool writtenByAnother(std::size_t kept, std::size_t i, const LegacyMLControlRoles& roles) const {
+        return roles.writerOfRt[inputs[kept]].scatter != roles.writerOfRt[inputs[i]].scatter &&
+               roles.writerOf(inputs[kept]).network != roles.writerOf(inputs[i]).network;
     }
 };
+
+constexpr std::uint32_t kNoMLJointsEntry = 0xFFFFFFFFu;
+
+// Per joint component, whether an entry contests it where every row is
+// taken to be active beside every other: the components the judgement of
+// where the rows land is asked of. Empty where none is contested.
+pma::Vector<std::uint8_t> contestedGroupsOf(const MLJointsEntries& entries,
+                                            const LegacyMLControlRoles& roles,
+                                            const pma::PolyAllocator<char>& alloc) {
+    pma::Vector<std::uint32_t> keptOfGroup(static_cast<std::size_t>(entries.numJoints) * kComponentGroups,
+                                           kNoMLJointsEntry,
+                                           alloc);
+    pma::Vector<std::uint32_t> keptOfOutput(static_cast<std::size_t>(entries.numJoints) * entries.numAttrs,
+                                            kNoMLJointsEntry,
+                                            alloc);
+    pma::Vector<std::uint8_t> contested(keptOfGroup.size(), std::uint8_t{0}, alloc);
+    bool anyContested = false;
+    for (std::size_t i = 0; i < entries.length(); ++i) {
+        if (!entries.stored(i, roles)) {
+            continue;
+        }
+        std::uint32_t& kept = keptOfGroup[entries.groupOf(i)];
+        if (kept == kNoMLJointsEntry) {
+            kept = static_cast<std::uint32_t>(i);
+        } else if (entries.writtenByAnother(kept, i, roles) || keptOfOutput[entries.outputs[i]] != kNoMLJointsEntry) {
+            contested[entries.groupOf(i)] = 1u;
+            anyContested = true;
+            continue;
+        }
+        keptOfOutput[entries.outputs[i]] = static_cast<std::uint32_t>(i);
+    }
+    if (!anyContested) {
+        contested.clear();
+    }
+    return contested;
+}
+
+// The entries of the contested components judged one at a time, in entry
+// order, against the kept entries of their component. A row that lands
+// (mlJointsEntryLands) is judged by the chunk ChunkLODs::chunkOf names for
+// every LOD its scatter computes a row at and its joint is resident at: the
+// import grows a row prefix over a component's rows (buildScatterGroup), so
+// a row may be placed wherever its scatter computes any, and the chunk
+// holds every LOD the placement can give it. The entries of one scatter
+// share its reach, read once.
+class CoActiveWriters {
+public:
+    CoActiveWriters(const dna::Reader& reader,
+                    const MLJointsEntries& entries,
+                    LegacyMLControlRoles* roles,
+                    const pma::PolyAllocator<char>& alloc) :
+        reader_{&reader},
+        entries_{&entries},
+        roles_{roles},
+        isLegacyMode_{reader.getMLTypeCount() == 0u || isLegacyMirror(reader, reader, reader.getLODCount())},
+        residency_{jointResidencyOf(reader, reader.getLODCount(), alloc)},
+        lods_{impl::makeVec<n2io::UnitId>(alloc)},
+        computedAt_(roles->scatters.size() * reader.getLODCount(), std::numeric_limits<std::size_t>::max(), alloc),
+        computed_{impl::makeVec<n2io::UnitId>(alloc)},
+        chunks_{reader.getLODCount(), alloc},
+        chunkOfEntry_(entries.length(), n2io::UnitId{ChunkLODs::kNoChunk}, alloc),
+        firstKept_(static_cast<std::size_t>(entries.numJoints) * kComponentGroups, kNoMLJointsEntry, alloc),
+        lastKept_(firstKept_.size(), kNoMLJointsEntry, alloc),
+        nextKept_(entries.length(), kNoMLJointsEntry, alloc) {
+        if (isLegacyMode_) {
+            // The mirror's Scatter op n carries network n's outputs.
+            for (auto& scatter : roles->scatters) {
+                scatter.net = true;
+            }
+        }
+        for (std::uint16_t L = 0; L < reader.getLODCount(); ++L) {
+            lods_.push_back(L);
+        }
+    }
+
+    // Stored entry `i`: dropped, `keptBy` its contestant, or kept.
+    void judge(std::size_t i) {
+        if (!mlJointsEntryLands(*reader_,
+                                *roles_,
+                                residency_,
+                                lods_,
+                                computedAt_,
+                                entries_->inputs[i],
+                                entries_->jointOf(i),
+                                isLegacyMode_,
+                                &computed_)) {
+            return;
+        }
+        const std::size_t first = static_cast<std::size_t>(roles_->writerOfRt[entries_->inputs[i]].scatter - 1u) * lods_.size();
+        computedLODsOf(
+            lods_,
+            [&](n2io::UnitId L) { return computedAt_[first + L]; },
+            0u,
+            &residency_.lods[entries_->jointOf(i)],
+            &computed_);
+        chunkOfEntry_[i] = chunks_.chunkOf(computed_, nullptr);
+        const std::uint32_t by = contestantOf(i);
+        if (by != kNoMLJointsEntry) {
+            roles_->dropped[i] = 1u;
+            roles_->keptBy[i] = by;
+            return;
+        }
+        const std::size_t group = entries_->groupOf(i);
+        const auto entry = static_cast<std::uint32_t>(i);
+        (firstKept_[group] == kNoMLJointsEntry ? firstKept_[group] : nextKept_[lastKept_[group]]) = entry;
+        lastKept_[group] = entry;
+    }
+
+private:
+    // The first kept entry of `i`'s component contesting it, kNoMLJointsEntry
+    // where none does.
+    std::uint32_t contestantOf(std::size_t i) const {
+        for (std::uint32_t k = firstKept_[entries_->groupOf(i)]; k != kNoMLJointsEntry; k = nextKept_[k]) {
+            const bool contests = entries_->writtenByAnother(k, i, *roles_) || entries_->outputs[k] == entries_->outputs[i];
+            if (contests && chunks_.coActive(chunkOfEntry_[k], chunkOfEntry_[i])) {
+                return k;
+            }
+        }
+        return kNoMLJointsEntry;
+    }
+
+    const dna::Reader* reader_;
+    const MLJointsEntries* entries_;
+    LegacyMLControlRoles* roles_;
+    bool isLegacyMode_;
+    JointResidency residency_;
+    pma::Vector<n2io::UnitId> lods_;
+    pma::Vector<std::size_t> computedAt_;
+    pma::Vector<n2io::UnitId> computed_;
+    ChunkLODs chunks_;
+    // Per landing entry its row's chunk; per component its kept entries,
+    // first to last: `firstKept_`, then `nextKept_`, `lastKept_` the tail.
+    pma::Vector<n2io::UnitId> chunkOfEntry_;
+    pma::Vector<std::uint32_t> firstKept_;
+    pma::Vector<std::uint32_t> lastKept_;
+    pma::Vector<std::uint32_t> nextKept_;
+};
+
+// Into `roles`, the entries the import drops of the components an entry
+// contests.
+void dropCoActiveContestants(const dna::Reader& reader,
+                             const MLJointsEntries& entries,
+                             LegacyMLControlRoles* roles,
+                             const pma::PolyAllocator<char>& alloc) {
+    const auto contested = contestedGroupsOf(entries, *roles, alloc);
+    if (contested.empty()) {
+        return;
+    }
+    CoActiveWriters writers{reader, entries, roles, alloc};
+    for (std::size_t i = 0; i < entries.length(); ++i) {
+        if (entries.stored(i, *roles) && contested[entries.groupOf(i)] != 0u) {
+            writers.judge(i);
+        }
+    }
+}
+
+}  // namespace
 
 LegacyMLControlRoles legacyMLControlRolesOf(const dna::Reader& reader, const pma::PolyAllocator<char>& alloc) {
     const std::uint16_t numRaws = reader.getRawControlCount();
@@ -202,8 +532,9 @@ LegacyMLControlRoles legacyMLControlRolesOf(const dna::Reader& reader, const pma
     const std::uint16_t mlBase = static_cast<std::uint16_t>(numRaws + numPSDs);
     const std::uint16_t mlEnd = static_cast<std::uint16_t>(mlBase + numMLs);
     const std::uint16_t total = static_cast<std::uint16_t>(mlEnd + numRBFs);
+    const std::uint16_t numNets = reader.getNeuralNetworkCount();
     LegacyMLControlRoles roles{alloc};
-    roles.scatterWrittenRt.assign(total, std::uint8_t{0});
+    roles.writerOfRt.assign(total, LegacyMLScatterOutput{0u, 0u});
     roles.paired.assign(numMLs, std::uint8_t{0});
     roles.referenced.assign(numMLs, std::uint8_t{0});
     auto markMl = [&](pma::Vector<std::uint8_t>& flags, std::uint16_t rt) {
@@ -211,27 +542,25 @@ LegacyMLControlRoles legacyMLControlRolesOf(const dna::Reader& reader, const pma
             flags[static_cast<std::size_t>(rt - mlBase)] = 1u;
         }
     };
-    auto markWritten = [&](std::uint32_t rt) {
-        if (rt < total) {
-            roles.scatterWrittenRt[rt] = 1u;
+    auto markWritten = [&](std::uint32_t rt, std::size_t position) {
+        if (rt < total && roles.writerOfRt[rt].scatter == 0u) {
+            roles.writerOfRt[rt] =
+                LegacyMLScatterOutput{static_cast<std::uint32_t>(roles.scatters.size()), static_cast<std::uint32_t>(position)};
         }
     };
-    const std::uint16_t numNets = reader.getNeuralNetworkCount();
-    for (std::uint16_t n = 0; n < numNets; ++n) {
-        for (const auto rt : reader.getNeuralNetworkOutputIndices(n)) {
-            markWritten(rt);
-        }
-        for (const auto rt : reader.getNeuralNetworkInputIndices(n)) {
-            markMl(roles.referenced, rt);
-        }
-    }
     for (std::uint16_t T = 0; T < reader.getMLTypeCount(); ++T) {
         for (std::uint16_t S = 0; S < reader.getMLOperationSetCount(T); ++S) {
             for (std::uint16_t O = 0; O < reader.getMLOperationCount(T, S); ++O) {
                 const auto type = reader.getMLOperationType(T, S, O);
                 if (type == dna::MachineLearnedBehaviorOperationType::Scatter) {
-                    for (const auto rt : reader.getMLOperationParameters(T, S, O)) {
-                        markWritten(rt);
+                    LegacyMLScatter
+                        scatter{T, S, O, false, numNets + static_cast<std::uint32_t>(roles.scatters.size()), 0u, kNoBound};
+                    readProducerOf(reader, &scatter);
+                    roles.scatters.push_back(scatter);
+                    const auto params = reader.getMLOperationParameters(T, S, O);
+                    const std::size_t produced = scatterProducedOutputs(scatter, scatter.offset, params.size());
+                    for (std::size_t k = 0; k < produced; ++k) {
+                        markWritten(params[k], k);
                     }
                 } else if (type == dna::MachineLearnedBehaviorOperationType::Gather) {
                     for (const auto rt : reader.getMLOperationParameters(T, S, O)) {
@@ -243,15 +572,30 @@ LegacyMLControlRoles legacyMLControlRolesOf(const dna::Reader& reader, const pma
             }
         }
     }
+    for (std::uint16_t n = 0; n < numNets; ++n) {
+        roles.scatters.push_back(LegacyMLScatter{0u, 0u, n, true, n, 0u, kNoBound});
+        const auto netOutputs = reader.getNeuralNetworkOutputIndices(n);
+        for (std::size_t k = 0; k < netOutputs.size(); ++k) {
+            markWritten(netOutputs[k], k);
+        }
+        for (const auto rt : reader.getNeuralNetworkInputIndices(n)) {
+            markMl(roles.referenced, rt);
+        }
+    }
     {
-        const std::uint16_t numAttrs = numAttrsFromRotationType(mlJointsRotationTypeOf(reader));
-        const auto inputs = reader.getMLJointsInputIndices();
-        const auto outputs = reader.getMLJointsOutputIndices();
-        const std::size_t numPairs = inputs.size() < outputs.size() ? inputs.size() : outputs.size();
-        const std::uint16_t numJoints = reader.getJointCount();
-        for (std::size_t i = 0; i < numPairs; ++i) {
-            if (static_cast<std::uint16_t>(outputs[i] / numAttrs) < numJoints) {
-                markMl(roles.paired, inputs[i]);
+        const MLJointsEntries entries{reader.getMLJointsInputIndices(),
+                                      reader.getMLJointsOutputIndices(),
+                                      numAttrsFromRotationType(mlJointsRotationTypeOf(reader)),
+                                      reader.getJointCount()};
+        roles.keptBy.resize(entries.length());
+        for (std::size_t i = 0; i < entries.length(); ++i) {
+            roles.keptBy[i] = static_cast<std::uint32_t>(i);
+        }
+        roles.dropped.assign(entries.length(), std::uint8_t{0});
+        dropCoActiveContestants(reader, entries, &roles, alloc);
+        for (std::size_t i = 0; i < entries.length(); ++i) {
+            if (entries.jointOf(i) < entries.numJoints && roles.dropped[i] == 0u) {
+                markMl(roles.paired, entries.inputs[i]);
             }
         }
     }
@@ -281,6 +625,38 @@ LegacyMLControlRoles legacyMLControlRolesOf(const dna::Reader& reader, const pma
         }
     }
     return roles;
+}
+
+namespace {
+
+// The one MLJointsGroupWrittenBySeveralNetworks entry, `dropped` its list
+// "joint J G: K kept, D dropped, its pairing(s) P (input I), ...", one item a
+// run of a dropped network's pairings of one group in pairing order; none
+// dropped records nothing.
+void reportGroupPairingsDropped(Report& report, const impl::String& dropped, const pma::PolyAllocator<char>& alloc) {
+    if (dropped.empty()) {
+        return;
+    }
+    auto note = impl::makeString("", 0u, alloc);
+    note.append("mlJoints: malformed DNA - ML networks writing a joint's translation, rotation or scale an earlier "
+                "network writes at a LOD they share; the first kept, the others' pairings of it dropped (the legacy "
+                "evaluator reads the first rotation writer alone and adds translation and scale writers; the "
+                "imported rig evaluates the first alone): ");
+    note.append(dropped);
+    addNote(report, Report::Code::MLJointsGroupWrittenBySeveralNetworks, note);
+}
+
+// The roles' entry of ext Scatter op (T, S, O): the ext ops lead `scatters`
+// in (T, S, O) order, the `numNets` networks follow.
+const LegacyMLScatter&
+extScatterOf(const LegacyMLControlRoles& roles, std::uint16_t numNets, std::uint16_t T, std::uint16_t S, std::uint16_t O) {
+    const auto before = [](const LegacyMLScatter& scatter, const LegacyMLScatter& key) {
+        return scatter.T != key.T ? scatter.T < key.T : (scatter.S != key.S ? scatter.S < key.S : scatter.O < key.O);
+    };
+    return *std::lower_bound(roles.scatters.begin(),
+                             roles.scatters.end() - numNets,
+                             LegacyMLScatter{T, S, O, false, 0u, 0u, kNoBound},
+                             before);
 }
 
 }  // namespace
@@ -343,16 +719,16 @@ ActivityByPid controlActivityOver(const dna3::Fragment& fragment, std::uint16_t 
 }
 
 pma::Vector<std::uint8_t> fusedMLControlsOf(const dna::Reader& reader,
+                                            const LegacyMLControlRoles& roles,
                                             const dna3::Fragment& fragment,
                                             const pma::PolyAllocator<char>& alloc) {
-    const auto roles = legacyMLControlRolesOf(reader, alloc);
     const std::uint16_t mlBase = static_cast<std::uint16_t>(reader.getRawControlCount() + reader.getPSDCount());
     const auto carried =
         gatherNameToPidAcrossLods([&](std::uint32_t L) { return fragment.mlControls(L); }, chunkSpanOf(fragment), alloc);
     pma::Vector<std::uint8_t> fused(roles.paired.size(), std::uint8_t{0}, alloc);
     for (std::size_t i = 0; i < fused.size(); ++i) {
         const std::size_t rt = mlBase + i;
-        const bool written = rt < roles.scatterWrittenRt.size() && roles.scatterWrittenRt[rt] != 0u;
+        const bool written = roles.writes(rt);
         const auto name = reader.getMLControlName(static_cast<std::uint16_t>(i));
         const bool carriedByName = carried.count(impl::makeString(name.data(), name.size(), alloc)) != 0u;
         fused[i] = (written && roles.paired[i] != 0u && roles.referenced[i] == 0u && !carriedByName) ? 1u : 0u;
@@ -397,13 +773,14 @@ bool mlOperationIndexWidthGate(const dna::Reader& reader) {
     return true;
 }
 
-bool mlJointsRotationTypeGate(const dna::Reader& reader, const pma::PolyAllocator<char>& alloc) {
+bool mlJointsRotationTypeGate(const dna::Reader& reader, const LegacyMLControlRoles& roles) {
     if (mlJointsRotationTypeOf(reader) != static_cast<std::uint16_t>(dna::RotationRepresentation::Quaternion)) {
         return true;
     }
     // The entries the import stores: the first min(inputs, outputs) pairs
-    // whose output names a joint in range and whose input a scatter writes.
-    const auto roles = legacyMLControlRolesOf(reader, alloc);
+    // whose output names a joint in range and whose input a scatter writes,
+    // less those it drops - each of a group whose kept network it stores, so
+    // the verdict reads them all alike.
     const std::uint16_t numAttrs = numAttrsFromRotationType(static_cast<std::uint16_t>(dna::RotationRepresentation::Quaternion));
     const auto inputs = reader.getMLJointsInputIndices();
     const auto outputs = reader.getMLJointsOutputIndices();
@@ -411,7 +788,7 @@ bool mlJointsRotationTypeGate(const dna::Reader& reader, const pma::PolyAllocato
     for (std::size_t i = 0; i < paired; ++i) {
         const std::uint16_t slot = static_cast<std::uint16_t>(outputs[i] % numAttrs);
         const std::uint16_t joint = static_cast<std::uint16_t>(outputs[i] / numAttrs);
-        const bool written = inputs[i] < roles.scatterWrittenRt.size() && roles.scatterWrittenRt[inputs[i]] != 0u;
+        const bool written = roles.writes(inputs[i]);
         if (written && slot >= 3u && slot < 7u && joint < reader.getJointCount()) {
             return true;
         }
@@ -422,139 +799,125 @@ bool mlJointsRotationTypeGate(const dna::Reader& reader, const pma::PolyAllocato
     return false;
 }
 
-bool mlScatterQuaternionQuadGate(const dna::Reader& reader, const pma::PolyAllocator<char>& alloc) {
-    if (mlJointsRotationTypeOf(reader) != static_cast<std::uint16_t>(dna::RotationRepresentation::Quaternion)) {
-        return true;
-    }
-    const std::uint16_t numAttrs = numAttrsFromRotationType(static_cast<std::uint16_t>(dna::RotationRepresentation::Quaternion));
+bool mlScattersSharingAComponentGate(const dna::Reader& reader,
+                                     const LegacyMLControlRoles& roles,
+                                     const pma::PolyAllocator<char>& alloc) {
+    const std::uint16_t numNets = reader.getNeuralNetworkCount();
+    const std::uint16_t numAttrs = numAttrsFromRotationType(mlJointsRotationTypeOf(reader));
     const std::uint16_t numJoints = reader.getJointCount();
     const std::size_t bufferLength = static_cast<std::size_t>(reader.getRawControlCount()) + reader.getPSDCount() +
                                      reader.getMLControlCount() + reader.getRBFPoseControlCount();
     const auto inputs = reader.getMLJointsInputIndices();
     const auto outputs = reader.getMLJointsOutputIndices();
     const std::size_t paired = std::min(inputs.size(), outputs.size());
-    // Per runtime-buffer index, the entries pairing it to a quaternion
-    // attribute of a joint in range: `firstEntryOf[rt]`, then `nextEntry`.
+    // Per runtime-buffer index, the entries pairing it to a joint in range:
+    // `firstEntryOf[rt]`, then `nextEntry`.
     const std::uint32_t kNone = 0xFFFFFFFFu;
     pma::Vector<std::uint32_t> firstEntryOf(bufferLength, kNone, alloc);
     pma::Vector<std::uint32_t> nextEntry(paired, kNone, alloc);
     for (std::size_t i = 0; i < paired; ++i) {
-        const std::uint16_t slot = static_cast<std::uint16_t>(outputs[i] % numAttrs);
-        if (slot < 3u || slot >= 7u || outputs[i] / numAttrs >= numJoints || inputs[i] >= bufferLength) {
+        if (outputs[i] / numAttrs >= numJoints || inputs[i] >= bufferLength) {
             continue;
         }
         nextEntry[i] = firstEntryOf[inputs[i]];
         firstEntryOf[inputs[i]] = static_cast<std::uint32_t>(i);
     }
-    // The outputs the MLP at hand writes, in the legacy evaluator's order.
-    struct Written {
-        std::uint16_t set;
-        std::uint16_t op;
-        std::uint32_t control;
+    // Per joint component (joint x kComponentGroups + group), the scatters
+    // (set << 16 | op) of the MLP at hand writing it - a parameter the
+    // network produces (scatterProducedOutputs) - each once, latest
+    // first: `lastWriterOf[key]`, then `writers[w].earlier`. Every new
+    // writer is judged against each earlier one: two later writers sharing
+    // a LOD the first shares with neither are two writers all the same.
+    // `written` lists the keys set.
+    struct Writer {
+        std::uint32_t scatter;
+        std::uint32_t earlier;
     };
-    auto written = impl::makeVec<Written>(alloc);
-    // Per joint, the first and last position of those outputs onto its
-    // quad; `quadJoints` lists the joints they reach.
-    pma::Vector<std::uint32_t> firstRowOf(numJoints, kNone, alloc);
-    pma::Vector<std::uint32_t> lastRowOf(numJoints, kNone, alloc);
-    auto quadJoints = impl::makeVec<std::uint16_t>(alloc);
+    pma::Vector<std::uint32_t> lastWriterOf(static_cast<std::size_t>(numJoints) * kComponentGroups, kNone, alloc);
+    auto writers = impl::makeVec<Writer>(alloc);
+    auto written = impl::makeVec<std::uint32_t>(alloc);
     const std::uint16_t numLODs = reader.getLODCount();
-    auto listedAt = [&](std::uint16_t T, std::uint16_t set, std::uint16_t op, std::uint16_t L) {
-        const auto listed = reader.getMLOperationIndicesForLOD(T, set, L);
-        return std::find(listed.begin(), listed.end(), op) != listed.end();
+    const auto listedAt = [&](std::uint16_t T, std::uint32_t scatter, std::uint16_t L) {
+        const auto listed = reader.getMLOperationIndicesForLOD(T, static_cast<std::uint16_t>(scatter >> 16u), L);
+        return std::find(listed.begin(), listed.end(), static_cast<std::uint16_t>(scatter & 0xFFFFu)) != listed.end();
+    };
+    const auto sharedLOD = [&](std::uint16_t T, std::uint32_t a, std::uint32_t b) -> std::uint16_t {
+        for (std::uint16_t L = 0; L < numLODs; ++L) {
+            if (listedAt(T, a, L) && listedAt(T, b, L)) {
+                return L;
+            }
+        }
+        return numLODs;
+    };
+    struct Shared {
+        std::uint32_t first;
+        std::uint32_t second;
+        std::uint32_t key;
+        std::uint16_t lod;
     };
     for (std::uint16_t T = 0; T < reader.getMLTypeCount(); ++T) {
-        const std::uint16_t numSets = reader.getMLOperationSetCount(T);
-        for (std::uint16_t S = 0; S < numSets; ++S) {
+        for (std::uint16_t S = 0; S < reader.getMLOperationSetCount(T); ++S) {
             for (std::uint16_t O = 0; O < reader.getMLOperationCount(T, S); ++O) {
                 if (reader.getMLOperationType(T, S, O) != dna::MachineLearnedBehaviorOperationType::MLP) {
                     continue;
                 }
+                for (const auto key : written) {
+                    lastWriterOf[key] = kNone;
+                }
                 written.clear();
-                visitConcatenatedScatters(reader, T, S, O, [&](std::uint16_t set, std::uint16_t op, std::uint32_t) {
-                    for (const auto control : reader.getMLOperationParameters(T, set, op)) {
-                        if (written.size() >= kMLOutputPositionSpan) {
-                            return;
+                writers.clear();
+                Shared shared{kNone, kNone, 0u, numLODs};
+                const auto judge = [&](std::uint32_t scatter, std::uint32_t entry) {
+                    const std::uint32_t key = static_cast<std::uint32_t>(outputs[entry] / numAttrs) * kComponentGroups +
+                                              componentGroupOf(static_cast<std::uint16_t>(outputs[entry] % numAttrs), numAttrs);
+                    if (lastWriterOf[key] != kNone && writers[lastWriterOf[key]].scatter == scatter) {
+                        return;
+                    }
+                    for (std::uint32_t w = lastWriterOf[key]; w != kNone && shared.first == kNone; w = writers[w].earlier) {
+                        const std::uint16_t lod = sharedLOD(T, writers[w].scatter, scatter);
+                        shared = lod != numLODs ? Shared{writers[w].scatter, scatter, key, lod} : shared;
+                    }
+                    if (lastWriterOf[key] == kNone) {
+                        written.push_back(key);
+                    }
+                    writers.push_back(Writer{scatter, lastWriterOf[key]});
+                    lastWriterOf[key] = static_cast<std::uint32_t>(writers.size() - 1u);
+                };
+                visitConcatenatedScatters(reader, T, S, O, [&](std::uint16_t set, std::uint16_t op, std::uint32_t offset) {
+                    const std::uint32_t scatter = (static_cast<std::uint32_t>(set) << 16u) | op;
+                    const auto controls = reader.getMLOperationParameters(T, set, op);
+                    const std::size_t produced =
+                        scatterProducedOutputs(extScatterOf(roles, numNets, T, set, op), offset, controls.size());
+                    for (std::size_t k = 0; k < produced; ++k) {
+                        const std::uint32_t control = controls[k];
+                        for (std::uint32_t i = control < bufferLength ? firstEntryOf[control] : kNone; i != kNone;
+                             i = nextEntry[i]) {
+                            judge(scatter, i);
                         }
-                        written.push_back(Written{set, op, control});
                     }
                 });
-                for (const auto joint : quadJoints) {
-                    firstRowOf[joint] = kNone;
-                    lastRowOf[joint] = kNone;
-                }
-                quadJoints.clear();
-                for (std::size_t k = 0; k < written.size(); ++k) {
-                    if (written[k].control >= bufferLength) {
-                        continue;
-                    }
-                    for (std::uint32_t i = firstEntryOf[written[k].control]; i != kNone; i = nextEntry[i]) {
-                        const std::uint16_t joint = static_cast<std::uint16_t>(outputs[i] / numAttrs);
-                        if (firstRowOf[joint] == kNone) {
-                            firstRowOf[joint] = static_cast<std::uint32_t>(k);
-                            quadJoints.push_back(joint);
-                        }
-                        lastRowOf[joint] = static_cast<std::uint32_t>(k);
-                    }
-                }
-                if (quadJoints.empty()) {
+                if (shared.first == kNone) {
                     continue;
                 }
-                auto computedAt = [&](std::uint16_t L) {
-                    if (listedAt(T, S, O, L)) {
-                        return true;
-                    }
-                    for (std::size_t k = 0; k < written.size(); ++k) {
-                        if (k != 0u && written[k].set == written[k - 1u].set && written[k].op == written[k - 1u].op) {
-                            continue;
-                        }
-                        if (listedAt(T, written[k].set, written[k].op, L)) {
-                            return true;
-                        }
-                    }
-                    return false;
-                };
-                for (std::uint16_t L = 0; L < numLODs; ++L) {
-                    if (!computedAt(L)) {
-                        continue;
-                    }
-                    const std::size_t rows = mlpOutputRowsAtLod(reader, T, S, O, L, written.size());
-                    for (const auto joint : quadJoints) {
-                        if (firstRowOf[joint] >= rows || lastRowOf[joint] < rows) {
-                            continue;
-                        }
-                        std::size_t quadRows = 0;
-                        std::size_t computed = 0;
-                        for (std::size_t k = 0; k < written.size(); ++k) {
-                            if (written[k].control >= bufferLength) {
-                                continue;
-                            }
-                            for (std::uint32_t i = firstEntryOf[written[k].control]; i != kNone; i = nextEntry[i]) {
-                                if (outputs[i] / numAttrs != joint) {
-                                    continue;
-                                }
-                                ++quadRows;
-                                computed += k < rows ? 1u : 0u;
-                            }
-                        }
-                        const auto jointName = reader.getJointName(joint);
-                        std::fprintf(stderr,
-                                     "importDNABytes: the row prefix of ML operation %u of set %u (ML type %u), "
-                                     "an MLP, at LOD %u computes %zu of the %zu quaternion rows its scatters write for joint "
-                                     "%u (%.*s); a rotation's elements are computed together or not at all; the import "
-                                     "refuses\n",
-                                     static_cast<unsigned>(O),
-                                     static_cast<unsigned>(S),
-                                     static_cast<unsigned>(T),
-                                     static_cast<unsigned>(L),
-                                     computed,
-                                     quadRows,
-                                     static_cast<unsigned>(joint),
-                                     static_cast<int>(jointName.size()),
-                                     jointName.data());
-                        return false;
-                    }
-                }
+                const auto joint = static_cast<std::uint16_t>(shared.key / kComponentGroups);
+                const auto jointName = reader.getJointName(joint);
+                std::fprintf(stderr,
+                             "importDNABytes: ML scatters (set %u, op %u) and (set %u, op %u) of ML type %u, both reading the "
+                             "MLP operation (set %u, op %u), write the %s of joint %u (%.*s) and are both listed at LOD %u; a "
+                             "joint component has one writer; the import refuses\n",
+                             shared.first >> 16u,
+                             shared.first & 0xFFFFu,
+                             shared.second >> 16u,
+                             shared.second & 0xFFFFu,
+                             static_cast<unsigned>(T),
+                             static_cast<unsigned>(S),
+                             static_cast<unsigned>(O),
+                             componentGroupName(static_cast<std::uint16_t>(shared.key % kComponentGroups)),
+                             static_cast<unsigned>(joint),
+                             static_cast<int>(jointName.size()),
+                             jointName.data(),
+                             static_cast<unsigned>(shared.lod));
+                return false;
             }
         }
     }
@@ -562,6 +925,7 @@ bool mlScatterQuaternionQuadGate(const dna::Reader& reader, const pma::PolyAlloc
 }
 
 bool mlJointsPairingGate(const dna::Reader& reader,
+                         const LegacyMLControlRoles& roles,
                          const dna3::Fragment& fragment,
                          std::uint16_t numLODs,
                          const pma::PolyAllocator<char>& alloc) {
@@ -569,7 +933,6 @@ bool mlJointsPairingGate(const dna::Reader& reader,
     const dna::MachineLearnedBehaviorExtReader& ext = reader;
     const dna::DefinitionReader& def = reader;
     const std::uint16_t numAttrs = numAttrsFromRotationType(mlJointsRotationTypeOf(ext));
-    const auto roles = legacyMLControlRolesOf(reader, alloc);
     const auto resolvedJoints = resolveExistingPids(
         fragment,
         Format::DNA,
@@ -587,7 +950,7 @@ bool mlJointsPairingGate(const dna::Reader& reader,
         const std::uint16_t ctrlIdx = inputs[i];
         const std::uint16_t jointGlobalIdx = static_cast<std::uint16_t>(outputs[i] / numAttrs);
         if (jointGlobalIdx >= resolvedJoints.size() || !(resolvedJoints[jointGlobalIdx] == n2io::PersistentId{}) ||
-            ctrlIdx >= roles.scatterWrittenRt.size() || roles.scatterWrittenRt[ctrlIdx] == 0u) {
+            !roles.writes(ctrlIdx)) {
             continue;
         }
         // The scatter writing the input and the output's position in it.
@@ -639,6 +1002,7 @@ bool mlJointsPairingGate(const dna::Reader& reader,
 }
 
 bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
+                         const LegacyMLControlRoles& roles,
                          std::uint16_t numLODs,
                          std::uint16_t numMeshes,
                          dna3::Fragment& fragment,
@@ -662,7 +1026,7 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
     if (numMLControls == 0u && numNets == 0u && ext.getMLTypeCount() == 0u && ext.getMLJointsInputIndices().size() == 0u) {
         return true;
     }
-    if (!mlJointsPairingGate(reader, cfrag, numLODs, alloc)) {
+    if (!mlJointsPairingGate(reader, roles, cfrag, numLODs, alloc)) {
         return false;
     }
     // Legacy ML uint16 I/O indices address the concatenated runtime control
@@ -678,7 +1042,6 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
     const auto mlGather = mlControlOrderOf(cfrag, Format::DNA, alloc);
     const auto rbfGather = rbfControlOrderOf(cfrag, Format::DNA, alloc);
     const std::uint16_t rbfRangeEnd = static_cast<std::uint16_t>(mlRangeEnd + rbfGather.size());
-    const auto roles = legacyMLControlRolesOf(reader, alloc);
 
     const std::uint16_t numMLTypes = ext.getMLTypeCount();
     const bool isLegacyMode = (numMLTypes == 0u) || isLegacyMirror(legacy, ext, numLODs);
@@ -743,10 +1106,14 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
     const dna3::TranslationMeasure conventionTranslationMeasure = translationMeasureToDNA3(reader.getTranslationUnit());
     const dna3::RotationMeasure conventionRotationMeasure = rotationMeasureToDNA3(reader.getRotationUnit());
 
-    // The mirror's op lives at its owner LOD (the coarsest LOD where it is
-    // active; active nowhere = the chunk that states no LOD).
     const std::uint16_t noLODChunk = numLODs;
+    // An ML op is stored in the chunk opChunks.chunkOf names from the LODs
+    // where it runs; one active nowhere in the chunk that states no LOD.
     const ChunkLODs opChunks{cfrag, dna3::units::mlOperationIdTable, alloc};
+    if (!opChunks.everyLODHasOwnerChunk()) {
+        return passRefused("dnaMLBehaviorToDNA3", "finding the owner chunk of each LOD for an operation");
+    }
+    const n2io::UnitId noLODUnit = opChunks.ownerChunkOf(numLODs);
     // A net's LODs, ascending: the mirror's from the per-LOD net list, an
     // ext net's from the listings of the MLP ops naming it (every ext op row
     // reads its own activity).
@@ -811,9 +1178,6 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
             }
         }
     }
-    auto ownerOf = [&](const pma::Vector<n2io::UnitId>& activeLods) -> std::uint16_t {
-        return activeLods.empty() ? noLODChunk : static_cast<std::uint16_t>(activeLods.back());
-    };
 
     // What one Network op stores of a legacy network: its `numLayers` layers
     // from `firstLayer`, the network's last layer among them cut to its
@@ -821,18 +1185,19 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
     // every layer and row unless it is cut: its last layer is then stored
     // as pieces, one per span of rows stored in one unit, behind the body
     // where layers precede it, which sits in the first piece's chunk. A
-    // row is stored in the coarsest listed chunk it or a row behind it is
-    // read from - no row index is stored, so a piece is a span of the legacy
-    // row order - and the rotation rows one scatter op pairs with one joint
-    // in the coarsest of theirs - a transform scatter composes a joint's
-    // rotation from the rows of one producer: either rule lifts a row into
-    // a coarser chunk than its first reader's. So the pieces run coarsest
-    // chunk first in the legacy row order, a row read from two units is
-    // stored once, in the coarser reader's piece, which the finer reader
-    // names, a row no scatter reads stays between its neighbours, and the
-    // rows behind the last one read join its piece.
+    // row is stored in the chunk of the union of the sets of the chunks it
+    // or a row behind it is read from (ChunkLODs::unionOf) - no row index is
+    // stored, so a piece is a span of the legacy row order - and the
+    // rotation rows one scatter op pairs with one joint in the union of
+    // theirs - a transform scatter composes a joint's rotation from the rows
+    // of one producer: either rule lifts a row into a chunk holding its
+    // first reader's set. So each piece's chunk holds the set of the next in
+    // the legacy row order, a row read from two units is stored once, in the
+    // piece whose chunk holds both readers' sets, which each of them names,
+    // a row no scatter reads stays between its neighbours, and the rows
+    // behind the last one read join its piece.
     struct NetworkSpan {
-        std::uint16_t chunk;
+        n2io::UnitId chunk;
         std::uint16_t firstLayer;
         std::uint16_t numLayers;
         std::uint32_t firstRow;
@@ -1100,45 +1465,16 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
     // joint's legacy activity). A pairing whose output names no joint in
     // range is skipped; one whose input no scatter writes has no
     // TransformScatter output to become and is dropped under one Loss entry
-    // over every such pairing. A joint attribute more than one of the others
-    // write drops none of them: one Contradiction entry counts the pairings
-    // past each attribute's first and names the first of them - the legacy
-    // evaluator adds the writers of a translation or a scale and reads a
-    // joint's rotation from the joint's first rotation pairing alone - and
-    // validation reports their rows as MLScatterOutputDuplicate.
+    // over every such pairing; one roles.dropped marks is dropped under one
+    // Loss entry naming each.
     struct Pairing {
         std::uint16_t jointGlobal;
         n2io::PersistentId joint;
         dna3::JointAttribute attribute;
+        std::uint16_t group;
         const pma::Vector<n2io::UnitId>* jointActive;
     };
-    // A joint is resident where the legacy lists it or lists a descendant:
-    // the driver pass lists a parent at every LOD its children are.
-    // `jointListed` marks the joints the legacy lists itself.
-    auto jointActiveByGlobal = impl::makeVec<pma::Vector<n2io::UnitId>>(alloc);
-    jointActiveByGlobal.resize(def.getJointCount());
-    pma::Vector<std::uint8_t> jointListed(def.getJointCount(), std::uint8_t{0}, alloc);
-    for (std::uint16_t L = 0; L < numLODs; ++L) {
-        const auto idx = def.getJointIndicesForLOD(L);
-        for (std::size_t i = 0; i < idx.size(); ++i) {
-            std::uint16_t joint = idx[i];
-            if (joint < jointListed.size()) {
-                jointListed[joint] = 1u;
-            }
-            while (joint < jointActiveByGlobal.size()) {
-                auto& lods = jointActiveByGlobal[joint];
-                if (!lods.empty() && lods.back() == L) {
-                    break;
-                }
-                lods.push_back(L);
-                const std::uint16_t parent = def.getJointParentIndex(joint);
-                if (parent == joint) {
-                    break;
-                }
-                joint = parent;
-            }
-        }
-    }
+    const auto residency = jointResidencyOf(def, numLODs, alloc);
     // Pairings in pairing order; `pairingListOf` names, per runtime-buffer
     // index, its list of pairing indices.
     auto pairings = impl::makeVec<Pairing>(alloc);
@@ -1148,10 +1484,11 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
         impl::DroppedIndices unwrittenPairings;
         // The gate passes an output past the rig's joints: it has no row.
         impl::DroppedIndices pastJointPairings;
-        auto writerOf = impl::makeHashed<impl::KeyIndexMap>(alloc);  // output -> first input
-        std::size_t rewritten = 0;
-        std::uint16_t firstRewrittenOut = 0;
-        std::uint16_t firstWriters[2] = {0u, 0u};
+        auto groupsDropped = impl::makeString("", 0u, alloc);
+        // The group and network of the last dropped pairing: a dropped
+        // network's pairings of one group run on in its item.
+        std::size_t lastDroppedGroup = 0;
+        std::uint32_t lastDroppedNetwork = 0;
         const std::size_t numEntries = std::min(mljInputIndices.size(), mljOutputIndices.size());
         for (std::size_t i = 0; i < numEntries; ++i) {
             const std::uint16_t ctrlIdx = mljInputIndices[i];
@@ -1162,18 +1499,37 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
                 pastJointPairings.add(i);
                 continue;
             }
-            if (ctrlIdx >= roles.scatterWrittenRt.size() || roles.scatterWrittenRt[ctrlIdx] == 0u) {
+            if (!roles.writes(ctrlIdx)) {
                 unwrittenPairings.add(i);
                 continue;
             }
-            const auto writer = writerOf.emplace(outIdx, ctrlIdx);
-            if (!writer.second) {
-                if (rewritten == 0u) {
-                    firstRewrittenOut = outIdx;
-                    firstWriters[0] = static_cast<std::uint16_t>(writer.first->second);
-                    firstWriters[1] = ctrlIdx;
+            if (roles.dropped[i] != 0u) {
+                const std::uint16_t group = componentGroupOf(attrSlot, numAttrs);
+                const std::size_t groupKey = static_cast<std::size_t>(jointGlobalIdx) * kComponentGroups + group;
+                const std::uint32_t network = roles.writerOf(ctrlIdx).network;
+                char item[192];
+                if (!groupsDropped.empty() && groupKey == lastDroppedGroup && network == lastDroppedNetwork) {
+                    std::snprintf(item, sizeof(item), ", %zu (input %u)", i, static_cast<unsigned>(ctrlIdx));
+                } else {
+                    char keptName[32];
+                    char droppedName[32];
+                    writerNameOf(roles.writerOf(mljInputIndices[roles.keptBy[i]]), numNets, keptName);
+                    writerNameOf(roles.writerOf(ctrlIdx), numNets, droppedName);
+                    std::snprintf(item,
+                                  sizeof(item),
+                                  "%sjoint %u %s: %s kept, %s dropped, its pairing(s) %zu (input %u)",
+                                  groupsDropped.empty() ? "" : "; ",
+                                  static_cast<unsigned>(jointGlobalIdx),
+                                  componentGroupName(group),
+                                  keptName,
+                                  droppedName,
+                                  i,
+                                  static_cast<unsigned>(ctrlIdx));
                 }
-                ++rewritten;
+                groupsDropped.append(item);
+                lastDroppedGroup = groupKey;
+                lastDroppedNetwork = network;
+                continue;
             }
             auto it = pairingListOf.find(ctrlIdx);
             if (it == pairingListOf.end()) {
@@ -1185,7 +1541,8 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
             pairings.push_back(Pairing{jointGlobalIdx,
                                        resolvedJoints[jointGlobalIdx],
                                        jointAttributeFromModular(attrSlot, mljRotType),
-                                       &jointActiveByGlobal[jointGlobalIdx]});
+                                       componentGroupOf(attrSlot, numAttrs),
+                                       &residency.lods[jointGlobalIdx]});
         }
         if (pastJointPairings.numIndices != 0u) {
             char note[224];
@@ -1209,21 +1566,7 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
                           unwrittenPairings.last);
             addNote(report, Report::Code::MLJointsPairingsNameUnwrittenInput, note);
         }
-        if (rewritten != 0u) {
-            char note[256];
-            std::snprintf(note,
-                          sizeof(note),
-                          "mlJoints: malformed DNA - %zu ML joints pairing(s) write a joint attribute an earlier pairing "
-                          "writes: joint %u %s is written from runtime inputs %u and %u; none dropped for it - "
-                          "dna3algo::validate's MLScatterOutputDuplicate",
-                          rewritten,
-                          static_cast<unsigned>(firstRewrittenOut / numAttrs),
-                          legacyAttributeTag(
-                              jointAttributeFromModular(static_cast<std::uint16_t>(firstRewrittenOut % numAttrs), mljRotType)),
-                          static_cast<unsigned>(firstWriters[0]),
-                          static_cast<unsigned>(firstWriters[1]));
-            addNote(report, Report::Code::MLJointsPairingsWriteOneAttribute, note);
-        }
+        reportGroupPairingsDropped(report, groupsDropped, alloc);
         // A type key the module omits is read as the evaluator reads an absent
         // one, and the export writes that reading as the key: with entries
         // laid out by it, the reading is the import's choice, named here.
@@ -1289,11 +1632,11 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
     }
 
     // One legacy scatter becomes ops over its work buffer, one per chunk
-    // and piece of its network: a row lives in the unit of the coarsest LOD
+    // and piece of its network: a row lives in the chunk stating the LODs
     // where the legacy op runs, computes its position and the output can
     // land - a paired output's joint is resident there, a control is active
-    // there - the chunk that states no LOD when there is none, and its op is active at
-    // the LODs the legacy op runs at up to that chunk. A row names its
+    // there - the chunk that states no LOD when there is none, and its op is
+    // active at the listed LODs that chunk's set holds. A row names its
     // output position in `sourceIndices`; a paired output's row is a
     // TransformScatter row, an
     // output whose control still exists a ControlScatter (twin) row; an
@@ -1312,7 +1655,7 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
         pma::Vector<n2io::PersistentId> outputs;
         pma::Vector<dna3::JointAttribute> attributes;
         pma::Vector<std::uint32_t> sources;
-        std::uint16_t chunk;
+        n2io::UnitId chunk;
         std::uint32_t producerOp;
     };
     struct ScatterGroup {
@@ -1342,9 +1685,10 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
         std::size_t outputs;
 
         std::size_t operator()(std::uint16_t L) const {
-            return offset + (extReader != nullptr ? scatterOutputsAtLod(*extReader, T, S, O, L, outputs) : outputs);
+            return offset + (extReader != nullptr ? scatterOutputsAtLod(*extReader, T, S, O, offset, L, outputs) : outputs);
         }
     };
+    const std::uint32_t kNoRow = 0xFFFFFFFFu;
     // The export gives fused outputs their recorded slots back in scatter
     // and output order, so the legacy slots must come in that order; the
     // first fused output out of sequence is one Loss entry (the outputs
@@ -1355,56 +1699,68 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
         bool reported;
     };
     FusedSlotOrder fusedSlotOrder{0u, false, false};
+    // Per joint component (joint x kComponentGroups + group), the first and
+    // last of the scatter group's rows, kNoRow outside them; per row, the
+    // next row of its component (kNoRow: none).
+    pma::Vector<std::uint32_t> componentFirstRow(static_cast<std::size_t>(def.getJointCount()) * kComponentGroups, kNoRow, alloc);
+    pma::Vector<std::uint32_t> componentLastRow(static_cast<std::size_t>(def.getJointCount()) * kComponentGroups, kNoRow, alloc);
+    auto nextMember = impl::makeVec<std::uint32_t>(alloc);
+    auto computedScratch = impl::makeVec<n2io::UnitId>(alloc);
     auto buildScatterGroup = [&](av::ConstArrayView<std::uint16_t> outputs,
                                  const pma::Vector<n2io::UnitId>& opActive,
                                  const LegacyRows& legacyRows,
                                  const char* nameBase,
                                  ScatterGroup& group) {
         const std::uint32_t offset = legacyRows.offset;
-        // One past the last position of the op's span the legacy computes
-        // per LOD; nothing where it is not listed.
+        // One past the last position of the op's span the legacy states, per
+        // LOD, and the import computes (grown below); nothing where it is not
+        // listed.
         const std::size_t spanEnd = static_cast<std::size_t>(offset) + outputs.size();
-        pma::Vector<std::size_t> rowsAt(numLODs, std::size_t{0}, alloc);
+        pma::Vector<std::size_t> statedAt(numLODs, std::size_t{0}, alloc);
         for (const auto L : opActive) {
-            rowsAt[L] = std::min(legacyRows(static_cast<std::uint16_t>(L)), spanEnd);
+            statedAt[L] = std::min(legacyRows(static_cast<std::uint16_t>(L)), spanEnd);
         }
-        // The listed LODs at or below `chunk`, ascending; none for the chunk that states no LOD.
-        auto activeUpTo = [&](std::uint16_t chunk) -> pma::Vector<n2io::UnitId> {
+        pma::Vector<std::size_t> rowsAt(statedAt);
+        // The listed LODs `chunk`'s set holds, ascending.
+        auto activeIn = [&](n2io::UnitId chunk) -> pma::Vector<n2io::UnitId> {
             auto active = impl::makeVec<n2io::UnitId>(alloc);
             for (const auto A : opActive) {
-                if (chunk != noLODChunk && A <= chunk) {
+                if (opChunks.holds(chunk, A)) {
                     active.push_back(A);
                 }
             }
             return active;
         };
-        // The coarsest LOD the op computes position `position` at where
-        // `lands` holds (null: everywhere), the chunk that states no LOD when none.
-        auto chunkOf = [&](std::uint32_t position, const pma::Vector<n2io::UnitId>* lands) -> std::uint16_t {
-            std::uint16_t chunk = noLODChunk;
-            for (const auto L : opActive) {
-                if (position < rowsAt[L] && (lands == nullptr || std::binary_search(lands->begin(), lands->end(), L))) {
-                    chunk = static_cast<std::uint16_t>(L);
-                }
-            }
-            return chunk;
+        // The chunk of the row at `position`: where it is computed. A set no
+        // chunk states places it where the export derives more rows than
+        // the legacy states: the rows check below reports that Loss.
+        auto chunkOf = [&](std::uint32_t position, const pma::Vector<n2io::UnitId>* lands) -> n2io::UnitId {
+            computedLODsOf(opActive, [&](n2io::UnitId L) { return rowsAt[L]; }, position, lands, &computedScratch);
+            return opChunks.chunkOf(computedScratch, nullptr);
         };
+        // A pairing's row: its joint, attribute and component (joint x
+        // kComponentGroups + group) copied from the pairing for the op split's inner loops
+        // (measured: the indirection costs rig5bf663's import 0.06 percent).
         struct Row {
             std::uint32_t position;
+            std::uint32_t pairing;
             n2io::PersistentId joint;
             dna3::JointAttribute attribute;
-            std::uint16_t chunk;
+            std::uint32_t component;
+            n2io::UnitId chunk;
         };
         auto rows = impl::makeVec<Row>(alloc);
         struct TwinRow {
             std::uint32_t position;
             n2io::PersistentId control;
-            std::uint16_t chunk;
+            n2io::UnitId chunk;
         };
         auto twinRows = impl::makeVec<TwinRow>(alloc);
-        // A position outside the runtime buffer names no control: the twin
-        // lists no row for it.
+        // A position outside the runtime buffer names no control, and a raw,
+        // PSD or RBF control is none a scatter writes: the twin lists no row
+        // for either.
         impl::DroppedIndices unresolvedOutputs;
+        impl::DroppedIndices notMLOutputs;
         // The subject of the group's Loss entries, formatted once one is due.
         const auto scatterSubject = [nameBase](char (&subject)[96]) {
             std::snprintf(subject, sizeof(subject), "ML scatter %s", nameBase);
@@ -1417,8 +1773,10 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
                 const auto control = resolveControlPid(rt);
                 if (control == n2io::PersistentId{}) {
                     unresolvedOutputs.add(k);
+                } else if (control.objectType() != dna3::objects::MLControl) {
+                    notMLOutputs.add(k);
                 } else {
-                    twinRows.push_back(TwinRow{position, control, chunkOf(position, controlActivityOf.find(control))});
+                    twinRows.push_back(TwinRow{position, control, noLODUnit});
                 }
             }
             const auto pit = pairingListOf.find(rt);
@@ -1453,26 +1811,71 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
             }
             for (const auto p : pairingLists[pit->second]) {
                 const auto& pairing = pairings[p];
-                const std::uint16_t chunk = chunkOf(position, pairing.jointActive);
-                if (chunk != noLODChunk && jointListed[pairing.jointGlobal] == 0u) {
-                    ++unlistedRows[pairing.jointGlobal];
-                }
-                rows.push_back(Row{position, pairing.joint, pairing.attribute, chunk});
+                rows.push_back(Row{position,
+                                   p,
+                                   pairing.joint,
+                                   pairing.attribute,
+                                   static_cast<std::uint32_t>(pairing.jointGlobal) * kComponentGroups + pairing.group,
+                                   noLODUnit});
             }
         }
-        // Authoring order of the group's ops: the coarsest chunk first, the
-        // chunk that states no LOD last.
-        auto coarsestFirst = [&](std::uint16_t ca, std::uint16_t cb) -> bool {
-            if ((ca == noLODChunk) != (cb == noLODChunk)) {
-                return cb == noLODChunk;
+        // A row prefix stopping inside a joint component's rows grows to its
+        // last row: a scatter entry writes a component whole, so the import
+        // computes it wherever one of its rows is. Its rows are this
+        // scatter's alone where the MLP computes them -
+        // mlScattersSharingAComponentGate refuses two scatters listed together
+        // writing one component - so the growth is the MLP's prefix's too.
+        nextMember.assign(rows.size(), kNoRow);
+        for (std::size_t r = 0; r < rows.size(); ++r) {
+            const std::uint32_t key = rows[r].component;
+            if (componentFirstRow[key] == kNoRow) {
+                componentFirstRow[key] = static_cast<std::uint32_t>(r);
+            } else {
+                nextMember[componentLastRow[key]] = static_cast<std::uint32_t>(r);
             }
-            return ca > cb;
-        };
-        // A row goes to the first op of its chunk that does not yet read its
-        // position or name its (joint, attribute); rows are created in
-        // position order, so an op's rows are too.
+            componentLastRow[key] = static_cast<std::uint32_t>(r);
+        }
+        // The first row of a component.
+        const auto leads = [&](std::size_t r) { return componentFirstRow[rows[r].component] == r; };
+        bool cut = false;
+        for (const auto L : opActive) {
+            cut = cut || (statedAt[L] > offset && statedAt[L] < spanEnd);
+        }
+        // In the order of their first rows one pass grows a prefix over the
+        // components, one starting at or past it ending the growth.
+        for (std::size_t i = 0; cut && i < opActive.size(); ++i) {
+            const auto L = opActive[i];
+            for (std::size_t r = 0; r < rows.size(); ++r) {
+                if (rows[r].position >= rowsAt[L]) {
+                    break;
+                }
+                if (!leads(r)) {
+                    continue;
+                }
+                const std::uint32_t last = componentLastRow[rows[r].component];
+                rowsAt[L] = std::max(rowsAt[L], static_cast<std::size_t>(rows[last].position) + 1u);
+            }
+        }
+        for (auto& row : twinRows) {
+            row.chunk = chunkOf(row.position, controlActivityOf.find(row.control));
+        }
+        for (auto& row : rows) {
+            const auto& pairing = pairings[row.pairing];
+            row.chunk = chunkOf(row.position, pairing.jointActive);
+            if (row.chunk != noLODUnit && residency.listed[pairing.jointGlobal] == 0u) {
+                ++unlistedRows[pairing.jointGlobal];
+            }
+        }
+        // Authoring order of the group's ops: their chunks' (visitChunks).
+        auto coarsestFirst = [&](n2io::UnitId ca, n2io::UnitId cb) -> bool { return opChunks.coarser(ca, cb); };
+        // A joint component's rows go together to the first op of their chunk
+        // that reads none of their positions and names none of their (joint,
+        // attribute)s - an op is the one writer of what it writes of a
+        // component - and an op's rows stay in position order, the order rows
+        // are created in. The produced rows of one component share their
+        // chunk: the import computes a component whole.
         struct TransformOp {
-            std::uint16_t chunk;
+            n2io::UnitId chunk;
             pma::Vector<std::uint32_t> rowIndices;
             pma::Vector<std::uint8_t> taken;  // by position
         };
@@ -1484,33 +1887,44 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
             }
             return false;
         };
+        auto admits = [&](const TransformOp& op, std::uint32_t head) -> bool {
+            for (std::uint32_t k = head; k != kNoRow; k = nextMember[k]) {
+                const Row& row = rows[k];
+                if ((row.position < op.taken.size() && op.taken[row.position] != 0u) || namesSameOutput(op, row)) {
+                    return false;
+                }
+            }
+            return true;
+        };
         auto transformOps = impl::makeVec<TransformOp>(alloc);
         for (std::size_t r = 0; r < rows.size(); ++r) {
+            if (!leads(r)) {
+                continue;
+            }
+            const auto head = static_cast<std::uint32_t>(r);
             std::size_t target = transformOps.size();
-            for (std::size_t o = 0; o < transformOps.size(); ++o) {
-                const auto& candidate = transformOps[o];
-                if (candidate.chunk != rows[r].chunk) {
-                    continue;
+            for (std::size_t o = 0; o < transformOps.size() && target == transformOps.size(); ++o) {
+                if (transformOps[o].chunk == rows[r].chunk && admits(transformOps[o], head)) {
+                    target = o;
                 }
-                if (rows[r].position < candidate.taken.size() && candidate.taken[rows[r].position] != 0u) {
-                    continue;
-                }
-                if (namesSameOutput(candidate, rows[r])) {
-                    continue;
-                }
-                target = o;
-                break;
             }
             if (target == transformOps.size()) {
                 TransformOp op{rows[r].chunk, pma::Vector<std::uint32_t>{alloc}, pma::Vector<std::uint8_t>{alloc}};
                 transformOps.push_back(std::move(op));
             }
             auto& op = transformOps[target];
-            if (op.taken.size() <= rows[r].position) {
-                op.taken.resize(static_cast<std::size_t>(rows[r].position) + 1u, std::uint8_t{0});
+            for (std::uint32_t k = head; k != kNoRow; k = nextMember[k]) {
+                if (op.taken.size() <= rows[k].position) {
+                    op.taken.resize(static_cast<std::size_t>(rows[k].position) + 1u, std::uint8_t{0});
+                }
+                op.taken[rows[k].position] = 1u;
+                op.rowIndices.push_back(k);
             }
-            op.taken[rows[r].position] = 1u;
-            op.rowIndices.push_back(static_cast<std::uint32_t>(r));
+        }
+        for (auto& op : transformOps) {
+            if (!std::is_sorted(op.rowIndices.begin(), op.rowIndices.end())) {
+                std::sort(op.rowIndices.begin(), op.rowIndices.end());
+            }
         }
         auto opOrder = impl::makeVec<std::uint32_t>(alloc);
         for (std::size_t o = 0; o < transformOps.size(); ++o) {
@@ -1522,7 +1936,7 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
         for (std::size_t rank = 0; rank < opOrder.size(); ++rank) {
             const auto& op = transformOps[opOrder[rank]];
             GroupOp authored{dna3::MLOperationType::TransformScatter,
-                             activeUpTo(op.chunk),
+                             activeIn(op.chunk),
                              pma::Vector<n2io::PersistentId>{alloc},
                              pma::Vector<dna3::JointAttribute>{alloc},
                              pma::Vector<std::uint32_t>{alloc},
@@ -1535,21 +1949,11 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
             }
             group.ops.push_back(std::move(authored));
         }
-        // One twin per chunk a twin row names, its rows in position order. A
-        // scatter pairing no output keeps one twin, active wherever the
-        // legacy op is listed: the export folds a group only through a
-        // paired output, so its row prefix is its controls' activity alone.
+        // One twin per chunk a twin row names, its rows in position order.
         // A row no listed LOD computes stays on the chunk that states no LOD:
         // its control's one consumer is then a row of that chunk, so the
         // control's owner stays there too and the export derives no row.
-        if (rows.empty()) {
-            for (auto& row : twinRows) {
-                if (row.chunk != noLODChunk) {
-                    row.chunk = opActive.empty() ? noLODChunk : static_cast<std::uint16_t>(opActive.back());
-                }
-            }
-        }
-        auto twinChunks = impl::makeVec<std::uint16_t>(alloc);
+        auto twinChunks = impl::makeVec<n2io::UnitId>(alloc);
         for (const auto& row : twinRows) {
             if (std::find(twinChunks.begin(), twinChunks.end(), row.chunk) == twinChunks.end()) {
                 twinChunks.push_back(row.chunk);
@@ -1558,7 +1962,7 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
         std::sort(twinChunks.begin(), twinChunks.end(), coarsestFirst);
         for (const auto chunk : twinChunks) {
             GroupOp twin{dna3::MLOperationType::ControlScatter,
-                         activeUpTo(chunk),
+                         activeIn(chunk),
                          pma::Vector<n2io::PersistentId>{alloc},
                          pma::Vector<dna3::JointAttribute>{alloc},
                          pma::Vector<std::uint32_t>{alloc},
@@ -1595,7 +1999,7 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
                                             pma::Vector<n2io::PersistentId>{alloc},
                                             pma::Vector<dna3::JointAttribute>{alloc},
                                             pma::Vector<std::uint32_t>{alloc},
-                                            ownerOf(opActive),
+                                            opChunks.chunkOf(opActive, nullptr),
                                             0u});
             }
         } else {
@@ -1628,7 +2032,7 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
                                             pma::Vector<n2io::PersistentId>{alloc},
                                             pma::Vector<dna3::JointAttribute>{alloc},
                                             pma::Vector<std::uint32_t>{alloc},
-                                            noLODChunk,
+                                            noLODUnit,
                                             0u});
             }
         }
@@ -1649,33 +2053,78 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
             bool disagree = false;
             for (std::uint16_t L = 0; L < numLODs; ++L) {
                 const bool listed = reached[L] != 0u && std::find(opActive.begin(), opActive.end(), L) != opActive.end();
+                // Rows and twin rows run in position order: the last one
+                // active at L is the furthest.
                 std::size_t derivedAt = 0;
-                for (const auto& row : rows) {
-                    if (listed && row.chunk != noLODChunk && L <= row.chunk) {
-                        derivedAt = std::max(derivedAt, static_cast<std::size_t>(row.position) + 1u - offset);
+                for (std::size_t r = rows.size(); listed && r-- > 0u;) {
+                    if (opChunks.holds(rows[r].chunk, L)) {
+                        derivedAt = static_cast<std::size_t>(rows[r].position) + 1u - offset;
+                        break;
                     }
                 }
-                for (const auto& row : twinRows) {
-                    if (!listed || row.chunk == noLODChunk || L > row.chunk) {
+                for (std::size_t r = twinRows.size(); listed && r-- > 0u;) {
+                    const auto& row = twinRows[r];
+                    if (static_cast<std::size_t>(row.position) + 1u - offset <= derivedAt) {
+                        break;
+                    }
+                    if (!opChunks.holds(row.chunk, L)) {
                         continue;
                     }
                     const auto* controlLods = controlActivityOf.find(row.control);
                     if (controlLods != nullptr && std::binary_search(controlLods->begin(), controlLods->end(), L)) {
-                        derivedAt = std::max(derivedAt, static_cast<std::size_t>(row.position) + 1u - offset);
+                        derivedAt = static_cast<std::size_t>(row.position) + 1u - offset;
+                        break;
                     }
                 }
-                const std::size_t legacyAt = listed && rowsAt[L] > offset ? rowsAt[L] - offset : 0u;
+                const std::size_t legacyAt = listed && statedAt[L] > offset ? statedAt[L] - offset : 0u;
                 disagree = disagree || legacyAt != derivedAt;
                 appendCell(legacyList, legacyAt);
                 appendCell(derivedList, derivedAt);
             }
             if (disagree) {
+                // Each joint component the import computes at a listed LOD where
+                // the legacy prefix stops short of one of its rows, with those LODs.
+                auto grownList = impl::makeVec<char>(alloc);
+                for (std::size_t r = 0; r < rows.size(); ++r) {
+                    const Row& head = rows[r];
+                    if (componentFirstRow[head.component] != r) {
+                        continue;
+                    }
+                    pma::Vector<n2io::UnitId> grownAt{alloc};
+                    for (std::uint32_t k = static_cast<std::uint32_t>(r); k != kNoRow; k = nextMember[k]) {
+                        for (const auto L : activeIn(rows[k].chunk)) {
+                            if (rows[k].position >= statedAt[L] &&
+                                std::find(grownAt.begin(), grownAt.end(), L) == grownAt.end()) {
+                                grownAt.push_back(L);
+                            }
+                        }
+                    }
+                    if (grownAt.empty()) {
+                        continue;
+                    }
+                    std::sort(grownAt.begin(), grownAt.end());
+                    char lods[64];
+                    impl::listingText(grownAt, lods);
+                    const auto& pairing = pairings[head.pairing];
+                    const auto jointName = def.getJointName(pairing.jointGlobal);
+                    char item[224];
+                    const auto n =
+                        static_cast<std::size_t>(std::snprintf(item,
+                                                               sizeof(item),
+                                                               "; joint %u (%.*s) %s computed whole at LODs [%s] too",
+                                                               static_cast<unsigned>(pairing.jointGlobal),
+                                                               static_cast<int>(std::min<std::size_t>(jointName.size(), 128u)),
+                                                               jointName.data(),
+                                                               componentGroupName(pairing.group),
+                                                               lods));
+                    grownList.insert(grownList.end(), item, item + std::min(n, sizeof(item) - 1u));
+                }
                 char subject[96];
                 scatterSubject(subject);
                 const char* const format =
                     "%s: legacy and derived rows per LOD differ (an output whose joint is resident nowhere the op computes "
-                    "it, one naming no control, a control referenced past the prefix, or a prefix growing with the LOD): "
-                    "legacy [%.*s], derived [%.*s]; the stated rows dropped, the export derives them from the placement";
+                    "it, one naming no ML control, a control referenced past the prefix, or a prefix growing with the LOD): "
+                    "legacy [%.*s], derived [%.*s]%.*s; the stated rows dropped, the export derives them from the placement";
                 const int length = std::snprintf(nullptr,
                                                  0,
                                                  format,
@@ -1683,7 +2132,9 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
                                                  static_cast<int>(legacyList.size()),
                                                  legacyList.data(),
                                                  static_cast<int>(derivedList.size()),
-                                                 derivedList.data());
+                                                 derivedList.data(),
+                                                 static_cast<int>(grownList.size()),
+                                                 grownList.data());
                 auto note = impl::makeVec<char>(alloc);
                 note.resize(static_cast<std::size_t>(length < 0 ? 0 : length) + 1u, '\0');
                 std::snprintf(note.data(),
@@ -1693,24 +2144,35 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
                               static_cast<int>(legacyList.size()),
                               legacyList.data(),
                               static_cast<int>(derivedList.size()),
-                              derivedList.data());
+                              derivedList.data(),
+                              static_cast<int>(grownList.size()),
+                              grownList.data());
                 addNote(report, Report::Code::MLScatterRowsPerLODStatedOtherwise, note.data());
             }
         }
-        if (unresolvedOutputs.numIndices != 0u) {
+        if (unresolvedOutputs.numIndices != 0u || notMLOutputs.numIndices != 0u) {
             char subject[96];
             scatterSubject(subject);
             impl::reportUnresolvedMembers(report, subject, "outputs", unresolvedOutputs, "");
+            impl::reportUnresolvedMembers(report,
+                                          subject,
+                                          "outputs",
+                                          notMLOutputs,
+                                          "",
+                                          Report::Code::MLScatterOutputsNameNoMLControl);
+        }
+        for (const auto& row : rows) {
+            componentFirstRow[row.component] = kNoRow;
         }
     };
 
-    // The regions each net is listed under, in (mesh, region) order.
-    struct NetRegion {
-        std::uint32_t index;
-        std::uint16_t mesh;
-        std::uint16_t region;
-    };
-    auto regionsByGlobalNet = impl::makeVec<pma::Vector<NetRegion>>(alloc);
+    // The regions (indices into regionPids) each net is listed under, in
+    // (mesh, region) order. A network a region names is listed at its
+    // region's mesh's LOD alone - its operations naming the region are
+    // stored in the chunk of that LOD alone, so one listed at another LOD as
+    // well would be absent there - or at no LOD, where it never runs; the
+    // import refuses any other listing.
+    auto regionsByGlobalNet = impl::makeVec<pma::Vector<std::uint32_t>>(alloc);
     regionsByGlobalNet.resize(numNets);
     for (std::uint16_t m = 0; m < numMeshes; ++m) {
         const std::uint16_t numRegions = legacy.getMeshRegionCount(m);
@@ -1721,10 +2183,39 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
             if (regionIt == regionIndexByMeshRegion.end()) {
                 continue;
             }
+            const std::uint16_t meshUnit = regionMeshUnits[regionIt->second];
             for (std::size_t i = 0; i < nets.size(); ++i) {
-                if (nets[i] < numNets) {
-                    regionsByGlobalNet[nets[i]].push_back(NetRegion{regionIt->second, m, r});
+                if (nets[i] >= numNets) {
+                    continue;
                 }
+                const auto& lods = netActiveLods[nets[i]];
+                if (!lods.empty() && (lods.size() != 1u || lods[0] != meshUnit)) {
+                    char meshLod[24];
+                    if (meshUnit == noLODChunk) {
+                        std::snprintf(meshLod, sizeof(meshLod), "no LOD");
+                    } else {
+                        std::snprintf(meshLod, sizeof(meshLod), "LOD %u", static_cast<unsigned>(meshUnit));
+                    }
+                    char networkLods[64];
+                    impl::listingText(lods, networkLods);
+                    const auto meshName = reader.getMeshName(m);
+                    const auto regionName = legacy.getMeshRegionName(m, r);
+                    std::fprintf(stderr,
+                                 "importDNABytes: malformed DNA - mesh %u (%.*s), listed at %s, has mesh region %u (%.*s), "
+                                 "which names network %u, listed at LODs [%s]; a network a mesh region names is listed at "
+                                 "its mesh's LOD alone; refusing to convert\n",
+                                 static_cast<unsigned>(m),
+                                 static_cast<int>(meshName.size() < 256u ? meshName.size() : 256u),
+                                 meshName.data() != nullptr ? meshName.data() : "",
+                                 meshLod,
+                                 static_cast<unsigned>(r),
+                                 static_cast<int>(regionName.size() < 256u ? regionName.size() : 256u),
+                                 regionName.data() != nullptr ? regionName.data() : "",
+                                 static_cast<unsigned>(nets[i]),
+                                 networkLods);
+                    return false;
+                }
+                regionsByGlobalNet[nets[i]].push_back(regionIt->second);
             }
         }
     }
@@ -1762,12 +2253,11 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
         }
         groups.reserve(numScatterOps);
         // Graph and sorted dependency edges -> the first scatter op of the
-        // current span over them, one past the latest one's last position
-        // and whether any of the span pairs an output.
+        // current span over them and one past the latest one's last
+        // position.
         struct SharedScatter {
             impl::String name;
             std::uint32_t end;
-            bool paired;
         };
         auto sharedScatters = impl::makeVec<SharedScatter>(alloc);
         auto sharedScatterOf = impl::makeHashed<impl::StringIndexMap>(alloc);
@@ -1780,25 +2270,28 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
                 for (std::uint16_t O = 0; O < numOps; ++O) {
                     if (ext.getMLOperationType(T, S, O) == dna::MachineLearnedBehaviorOperationType::Scatter) {
                         const auto p = ext.getMLOperationParameters(T, S, O);
+                        std::uint16_t mlpSet = 0;
+                        std::uint16_t mlpOp = 0;
+                        const bool produced = firstMLPDependencyOf(reader, T, S, O, mlpSet, mlpOp);
+                        const LegacyMLScatter& scatter = extScatterOf(roles, numNets, T, S, O);
+                        const std::uint32_t offset = scatter.offset;
+                        const std::size_t numKept = scatterProducedOutputs(scatter, offset, p.size());
+                        const bool pastWidth = numKept < p.size();
                         auto outputs = impl::makeVec<std::uint16_t>(alloc);
-                        outputs.reserve(p.size());
-                        for (std::size_t k = 0; k < p.size(); ++k) {
+                        outputs.reserve(numKept);
+                        for (std::size_t k = 0; k < numKept; ++k) {
                             outputs.push_back(static_cast<std::uint16_t>(p[k]));
                         }
                         char nameBuf[32];
                         std::snprintf(nameBuf, sizeof(nameBuf), "scatter_%u_%u", S, O);
                         groupByExtOp[T][S][O] = static_cast<std::uint32_t>(groups.size());
                         groups.push_back(ScatterGroup{pma::Vector<GroupOp>{alloc}});
-                        const std::uint32_t offset = scatterConcatenationOffset(reader, T, S, O);
                         buildScatterGroup(av::ConstArrayView<std::uint16_t>{outputs.data(), outputs.size()},
                                           extOpActive[T][S][O],
-                                          LegacyRows{&reader, T, S, O, offset, p.size()},
+                                          LegacyRows{&reader, T, S, O, offset, numKept},
                                           nameBuf,
                                           groups.back());
                         {
-                            std::uint16_t mlpSet = 0;
-                            std::uint16_t mlpOp = 0;
-                            const bool produced = firstMLPDependencyOf(reader, T, S, O, mlpSet, mlpOp);
                             // The distinct producers, entries naming one
                             // repeatedly counted once, and the entries naming
                             // an MLP op that is no producer: how many, and
@@ -1866,25 +2359,20 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
                                               static_cast<unsigned>(mlpOp));
                                 addNote(report, Report::Code::MLScatterNamesSeveralNetworks, note);
                             }
-                            // The evaluator writes an MLP's outputs up to its
-                            // network's width; a scatter reaching past it has rows
-                            // no LOD computes.
-                            std::size_t networkOutputs = 0;
-                            if (produced && numMLPOutputsOf(reader, T, mlpSet, mlpOp, networkOutputs) &&
-                                static_cast<std::size_t>(offset) + p.size() > networkOutputs) {
+                            if (pastWidth) {
                                 char note[320];
                                 std::snprintf(note,
                                               sizeof(note),
                                               "ML scatter %s: writes %u outputs from position %u of MLP operation (set %u, op "
-                                              "%u), whose network produces %u; the evaluator never writes positions %u..%u, so "
-                                              "their rows have no LOD that computes them",
+                                              "%u), whose network produces %u; positions %u..%u name outputs the network "
+                                              "lacks, so their rows are dropped",
                                               nameBuf,
                                               static_cast<unsigned>(p.size()),
                                               static_cast<unsigned>(offset),
                                               static_cast<unsigned>(mlpSet),
                                               static_cast<unsigned>(mlpOp),
-                                              static_cast<unsigned>(networkOutputs),
-                                              static_cast<unsigned>(std::max<std::size_t>(offset, networkOutputs)),
+                                              static_cast<unsigned>(scatter.producedEnd),
+                                              static_cast<unsigned>(offset + numKept),
                                               static_cast<unsigned>(offset + p.size() - 1u));
                                 addNote(report, Report::Code::MLScatterOutputsPastNetworkWidth, note);
                             }
@@ -1909,7 +2397,7 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
                                 const auto& mlpLods = extOpActive[T][mlpSet][mlpOp];
                                 const bool scatterListed = std::binary_search(scatterLods.begin(), scatterLods.end(), L);
                                 listingsDisagree = scatterListed != std::binary_search(mlpLods.begin(), mlpLods.end(), L) &&
-                                                   scatterOutputsAtLod(reader, T, S, O, L, p.size()) != 0u &&
+                                                   scatterOutputsAtLod(reader, T, S, O, offset, L, p.size()) != 0u &&
                                                    (!scatterListed || landsAt(L));
                             }
                             if (listingsDisagree) {
@@ -1976,12 +2464,11 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
                         }
                         // Scatters of one graph over one dependency list, each
                         // starting where the one before ends in their network's
-                        // output vector, are one scatter per network to the export
-                        // once any pairs an output: the paired rows and the
-                        // controls fold over the concatenated positions. A gap
-                        // starts a span anew. The list is the one the export
-                        // groups by: the stored entries naming an operation, a
-                        // null id none.
+                        // output vector, are one scatter per network to the export,
+                        // whatever their outputs: their ops fold over the
+                        // concatenated positions. A gap starts a span anew. The
+                        // list is the one the export groups by: the stored
+                        // entries naming an operation, a null id none.
                         {
                             std::size_t numDeps = 0;
                             auto edges = impl::makeVec<std::uint32_t>(alloc);
@@ -2000,36 +2487,27 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
                                 std::snprintf(edgeBuf, sizeof(edgeBuf), "%u,", edge);
                                 key += edgeBuf;
                             }
-                            bool paired = false;
-                            for (const auto& op : groups.back().ops) {
-                                paired = paired || op.type == dna3::MLOperationType::TransformScatter;
-                            }
                             const std::uint32_t end = offset + static_cast<std::uint32_t>(p.size());
                             const auto sharedIt = sharedScatterOf.find(key);
                             if (sharedIt == sharedScatterOf.end()) {
                                 const std::uint32_t index = static_cast<std::uint32_t>(sharedScatters.size());
                                 sharedScatterOf.emplace(key, index);
                                 sharedScatters.push_back(
-                                    SharedScatter{impl::makeString(nameBuf, std::strlen(nameBuf), alloc), end, paired});
+                                    SharedScatter{impl::makeString(nameBuf, std::strlen(nameBuf), alloc), end});
                             } else {
                                 SharedScatter& shared = sharedScatters[sharedIt->second];
                                 if (numDeps == 0u || offset != shared.end) {
                                     shared.name = impl::makeString(nameBuf, std::strlen(nameBuf), alloc);
-                                    shared.paired = paired;
                                 } else {
-                                    if (paired || shared.paired) {
-                                        char note[384];
-                                        std::snprintf(note,
-                                                      sizeof(note),
-                                                      "ML scatters %s and %s consume the same "
-                                                      "operations; DNA3 holds one scatter per network, so the export emits "
-                                                      "their paired outputs and controls as one scatter over the concatenated "
-                                                      "positions",
-                                                      shared.name.c_str(),
-                                                      nameBuf);
-                                        addNote(report, Report::Code::MLScattersConsumeSameOperations, note);
-                                    }
-                                    shared.paired = shared.paired || paired;
+                                    char note[384];
+                                    std::snprintf(note,
+                                                  sizeof(note),
+                                                  "ML scatters %s and %s consume the same "
+                                                  "operations; DNA3 holds one scatter per network, so the export emits "
+                                                  "their outputs as one scatter over the concatenated positions",
+                                                  shared.name.c_str(),
+                                                  nameBuf);
+                                    addNote(report, Report::Code::MLScattersConsumeSameOperations, note);
                                 }
                                 shared.end = end;
                             }
@@ -2073,30 +2551,26 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
     // listed chunk reads one and the rows are stored in more than one unit.
     auto spansByExtOp = impl::makeVec<pma::Vector<pma::Vector<pma::Vector<NetworkSpan>>>>(alloc);
     const auto unlisted = impl::makeVec<n2io::UnitId>(alloc);
-    // Whether chunk `a` is coarser than `b`, the chunk that states no LOD being the finest.
-    const auto coarserThan = [&](std::uint16_t a, std::uint16_t b) { return a != noLODChunk && (b == noLODChunk || b < a); };
     // The chunk of every row of a network the scatter groups `readerGroups`
     // read, `chunkOfRow` sized to its rows: false when a scatter reads a row
     // the network lacks or no listed chunk reads one.
-    const auto placeRows = [&](const pma::Vector<std::uint32_t>& readerGroups, pma::Vector<std::uint16_t>& chunkOfRow) -> bool {
+    const auto placeRows = [&](const pma::Vector<std::uint32_t>& readerGroups, pma::Vector<n2io::UnitId>& chunkOfRow) -> bool {
         const std::size_t numRows = chunkOfRow.size();
-        std::fill(chunkOfRow.begin(), chunkOfRow.end(), noLODChunk);
+        std::fill(chunkOfRow.begin(), chunkOfRow.end(), noLODUnit);
         for (const auto groupIndex : readerGroups) {
             for (const auto& op : groups[groupIndex].ops) {
                 for (const auto source : op.sources) {
                     if (source >= numRows) {
                         return false;
                     }
-                    if (coarserThan(op.chunk, chunkOfRow[source])) {
-                        chunkOfRow[source] = op.chunk;
-                    }
+                    chunkOfRow[source] = opChunks.unionOf(op.chunk, chunkOfRow[source]);
                 }
             }
         }
         // Under the two row rules row r sits no finer than any row from the
         // lowest row they lead to from it - through the rows behind it and
-        // the rotations any of them is part of - and takes the coarsest
-        // chunk read from there on, the least coarsening satisfying both.
+        // the rotations any of them is part of - and takes the chunk of the
+        // union of the sets read from there on, the least lift satisfying both.
         // `reachOfRow[r]` is the lowest row one such step leads to.
         pma::Vector<std::uint32_t> reachOfRow(numRows, std::uint32_t{0}, alloc);
         for (std::size_t r = 0; r < numRows; ++r) {
@@ -2130,20 +2604,18 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
         }
         for (std::size_t r = numRows - 1u; r-- > 0u;) {
             reachOfRow[r] = std::min(reachOfRow[r], reachOfRow[r + 1u]);
-            if (coarserThan(chunkOfRow[r + 1u], chunkOfRow[r])) {
-                chunkOfRow[r] = chunkOfRow[r + 1u];
-            }
+            chunkOfRow[r] = opChunks.unionOf(chunkOfRow[r], chunkOfRow[r + 1u]);
         }
         // Lowest row first: the row a step leads to holds its final chunk,
         // the further steps from it taken.
         for (std::size_t r = 1u; r < numRows; ++r) {
             chunkOfRow[r] = chunkOfRow[reachOfRow[r]];
         }
-        if (chunkOfRow[0u] == noLODChunk) {
+        if (chunkOfRow[0u] == noLODUnit) {
             return false;
         }
         for (std::size_t r = 1u; r < numRows; ++r) {
-            if (chunkOfRow[r] == noLODChunk) {
+            if (chunkOfRow[r] == noLODUnit) {
                 chunkOfRow[r] = chunkOfRow[r - 1u];
             }
         }
@@ -2188,7 +2660,7 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
             }
         }
         auto readerGroups = impl::makeVec<std::uint32_t>(alloc);
-        auto chunkOfRow = impl::makeVec<std::uint16_t>(alloc);
+        auto chunkOfRow = impl::makeVec<n2io::UnitId>(alloc);
         auto pieceOfRow = impl::makeVec<std::uint32_t>(alloc);
         for (std::uint16_t T = 0; T < tc; ++T) {
             const std::uint16_t numSets = ext.getMLOperationSetCount(T);
@@ -2204,7 +2676,7 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
                     const std::uint16_t g = static_cast<std::uint16_t>(p[0]);
                     const std::uint16_t numLayers = legacy.getNeuralNetworkLayerCount(g);
                     auto& spans = spansByExtOp[T][S][O];
-                    spans.push_back(NetworkSpan{ownerOf(extOpActive[T][S][O]), 0u, numLayers, 0u, 0xFFFFFFFFu});
+                    spans.push_back(NetworkSpan{opChunks.chunkOf(extOpActive[T][S][O], nullptr), 0u, numLayers, 0u, 0xFFFFFFFFu});
                     if (extOpActive[T][S][O].empty() || numLayers == 0u || !regionsByGlobalNet[g].empty()) {
                         continue;
                     }
@@ -2234,7 +2706,7 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
                     if (!cut || !placeRows(readerGroups, chunkOfRow)) {
                         continue;
                     }
-                    if (std::adjacent_find(chunkOfRow.begin(), chunkOfRow.end(), std::not_equal_to<std::uint16_t>{}) ==
+                    if (std::adjacent_find(chunkOfRow.begin(), chunkOfRow.end(), std::not_equal_to<n2io::UnitId>{}) ==
                         chunkOfRow.end()) {
                         continue;
                     }
@@ -2295,8 +2767,9 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
     }
 
     // Ext: (T, S, O) -> the chunk of an op that is no scatter. An op read
-    // by others sits in the coarsest chunk among them - a scatter's rows, a
-    // network's first piece - and is listed where one of them is: a listing
+    // by others sits in the chunk stating the union of their chunks' sets
+    // (ChunkLODs::unionOf) - a scatter's rows, a network's first piece - and
+    // is listed where one of them is: a listing
     // naming a LOD none of them is listed at is malformed and repaired
     // under one Repair entry per op, an op left with no LOD going to the
     // chunk that states no LOD - but a listing none of whose LODs a reader is listed at
@@ -2309,7 +2782,7 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
     // an MLP whose network carries a mask stay in the chunk of their
     // listing, as does an op of a dependency cycle or feeding one, a Gather
     // among them still taking its MLPs' LODs.
-    auto chunkByExtOp = impl::makeVec<pma::Vector<pma::Vector<std::uint16_t>>>(alloc);
+    auto chunkByExtOp = impl::makeVec<pma::Vector<pma::Vector<n2io::UnitId>>>(alloc);
     if (!isLegacyMode) {
         const std::uint16_t tc = ext.getMLTypeCount();
         auto placed = impl::makeVec<pma::Vector<pma::Vector<std::uint8_t>>>(alloc);
@@ -2324,7 +2797,7 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
                 chunkByExtOp[T][S].resize(numOps);
                 placed[T][S].resize(numOps);
                 for (std::uint16_t O = 0; O < numOps; ++O) {
-                    chunkByExtOp[T][S][O] = ownerOf(extOpActive[T][S][O]);
+                    chunkByExtOp[T][S][O] = opChunks.chunkOf(extOpActive[T][S][O], nullptr);
                     placed[T][S][O] = groupByExtOp[T][S][O] != kNoGroup ? 1u : 0u;
                 }
             }
@@ -2345,7 +2818,7 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
             const auto opType = ext.getMLOperationType(T, S, O);
             const bool gather = opType == dna::MachineLearnedBehaviorOperationType::Gather;
             const auto& readers = readersOfExtOp[T][S][O];
-            std::uint16_t chunk = noLODChunk;
+            n2io::UnitId chunk = noLODUnit;
             used.clear();
             mlpLods.clear();
             char mlpText[192];
@@ -2359,16 +2832,14 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
                 }
                 if (groupByExtOp[T][RS][RO] != kNoGroup) {
                     for (const auto& op : groups[groupByExtOp[T][RS][RO]].ops) {
-                        if (!op.sources.empty() && coarserThan(op.chunk, chunk)) {
-                            chunk = op.chunk;
+                        if (!op.sources.empty()) {
+                            chunk = opChunks.unionOf(op.chunk, chunk);
                         }
                         insertLods(used, op.active);
                     }
                     continue;
                 }
-                if (coarserThan(chunkByExtOp[T][RS][RO], chunk)) {
-                    chunk = chunkByExtOp[T][RS][RO];
-                }
+                chunk = opChunks.unionOf(chunkByExtOp[T][RS][RO], chunk);
                 insertLods(used, extOpActive[T][RS][RO]);
                 if (gather && ext.getMLOperationType(T, RS, RO) == dna::MachineLearnedBehaviorOperationType::MLP) {
                     insertLods(mlpLods, extOpActive[T][RS][RO]);
@@ -2400,7 +2871,7 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
             // The listing kept whole states other LODs than its readers',
             // not unused ones beside used ones, and a network listed at no
             // LOD in a listed chunk would be a piece.
-            const bool drops = !stays && !unused.empty() && (!repaired.empty() || chunk == noLODChunk);
+            const bool drops = !stays && !unused.empty() && (!repaired.empty() || chunk == noLODUnit);
             if (!drops && !gained) {
                 if (!stays) {
                     chunkByExtOp[T][S][O] = chunk;
@@ -2468,7 +2939,7 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
                                   after);
                     addNote(report, Report::Code::MLGatherListedShortOfNetwork, note);
                 }
-                chunkByExtOp[T][S][O] = stays ? ownerOf(listed) : chunk;
+                chunkByExtOp[T][S][O] = stays ? opChunks.chunkOf(listed, nullptr) : chunk;
             }
             if (network && spansByExtOp[T][S][O].size() == 1u) {
                 spansByExtOp[T][S][O][0u].chunk = chunkByExtOp[T][S][O];
@@ -2523,19 +2994,17 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
         id = fragment.mlGraphs().ids()[slot];
         return true;
     };
-    // An op naming a mesh region runs at its region's mesh's LOD alone, so
-    // the op whose owner LOD is `L` below the axis is stored in the
-    // chunk whose set is L alone; every other op in the owner chunk of L.
-    if (!opChunks.everyLODHasOwnerChunk()) {
-        return passRefused("dnaMLBehaviorToDNA3", "finding the owner chunk of each LOD for an operation");
-    }
+    // An op naming a mesh region (regionsByGlobalNet) runs where its
+    // region's mesh is: the chunk whose set is the last LOD of `chunk`'s
+    // alone.
     for (const auto& regions : regionsByGlobalNet) {
         if (!regions.empty() && !opChunks.everyLODHasOwnChunk()) {
             return passRefused("dnaMLBehaviorToDNA3", "finding the chunk of one LOD alone for an operation naming a mesh region");
         }
     }
-    auto placedChunk = [&](std::uint32_t L, const pma::Vector<NetRegion>& regions) -> std::uint32_t {
-        return !regions.empty() && L < numLODs ? opChunks.ownChunkOf(L) : opChunks.ownerChunkOf(L);
+    auto meshRegionChunkOf = [&](n2io::UnitId chunk, const pma::Vector<std::uint32_t>& regions) -> n2io::UnitId {
+        const std::uint16_t L = opChunks.ownerOf(chunk);
+        return regions.empty() || L >= numLODs ? chunk : opChunks.ownChunkOf(L);
     };
     // Per chunk, DNA's listing of every op this import appends (after the
     // `opBase` entries the fragment held); a listing that is not the
@@ -2587,13 +3056,11 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
         return fragment.mlOperations(L).ids()[slot];
     };
     // The (chunk, slot) of every op row a group authors, representative
-    // first, which of the ops its producer is stored as the row reads, and
-    // its owner LOD.
+    // first, and which of the ops its producer is stored as the row reads.
     struct AuthoredRow {
         std::uint32_t chunk;
         std::uint32_t slot;
         std::uint32_t producerOp;
-        std::uint32_t lod;
     };
     auto authoredRows = impl::makeVec<AuthoredRow>(alloc);
     // The configuration row of scatter op `mlOperationId`, which `op`
@@ -2607,15 +3074,15 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
     // order.
     auto scatterRowsByChunk = impl::makeVec<pma::Vector<ScatterRow>>(alloc);
     scatterRowsByChunk.resize(opChunks.length());
-    // `regions`: the mesh regions the group's network names (placedChunk).
+    // `regions`: the mesh regions the group's network names (meshRegionChunkOf).
     auto authorGroupRows = [&](const ScatterGroup& group,
                                n2io::PersistentId graphPid,
-                               const pma::Vector<NetRegion>& regions,
+                               const pma::Vector<std::uint32_t>& regions,
                                pma::Vector<std::uint32_t>& authored) -> n2io::PersistentId {
         n2io::PersistentId representative{};
         for (std::size_t i = 0; i < group.ops.size(); ++i) {
             const auto& op = group.ops[i];
-            const std::uint32_t chunk = placedChunk(op.chunk, regions);
+            const std::uint32_t chunk = meshRegionChunkOf(op.chunk, regions);
             std::uint32_t slot = 0;
             const auto pid = authorOp(chunk, graphPid, op.type, &op.active, &slot);
             if (pid == n2io::PersistentId{}) {
@@ -2623,53 +3090,20 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
             }
             scatterRowsByChunk[chunk].push_back(ScatterRow{pid, &op, chunk});
             authored.push_back(static_cast<std::uint32_t>(authoredRows.size()));
-            authoredRows.push_back(AuthoredRow{chunk, slot, op.producerOp, op.chunk});
+            authoredRows.push_back(AuthoredRow{chunk, slot, op.producerOp});
             if (i == 0u) {
                 representative = pid;
             }
         }
         return representative;
     };
-    // The regions net g is listed under, onto op row (chunk, slot), whose
-    // owner LOD is `L`. The mask is the MLP's, so an ext graph's
-    // MLP op alone carries them; the mirror's chain is one net's, so all
-    // three of its rows do. An operation naming a region runs at the LOD the
-    // region's mesh is listed at - the formats' listing of the mesh,
-    // whichever chunk an import stored it in, so the mesh's side of the
-    // verdict does not follow the import order: one placed at another LOD
-    // has no stored form and the import refuses. An operation whose owner is
-    // no LOD never runs and is let through.
-    auto writeRegionRow = [&](std::uint32_t chunk, std::uint32_t slot, std::uint16_t g, std::uint32_t L) -> bool {
+    // The regions net g is listed under, onto op row (chunk, slot). The mask
+    // is the MLP's, so an ext graph's MLP op alone carries them; the
+    // mirror's chain is one net's, so all three of its rows do.
+    auto writeRegionRow = [&](std::uint32_t chunk, std::uint32_t slot, std::uint16_t g) -> bool {
         const auto& list = regionsByGlobalNet[g];
         if (list.empty()) {
             return true;
-        }
-        const dna3::MLOperationType type = cfrag.mlOperations(chunk).types()[slot];
-        for (const NetRegion& listed : list) {
-            const std::uint16_t meshUnit = regionMeshUnits[listed.index];
-            if (L == noLODChunk || L == meshUnit) {
-                continue;
-            }
-            char meshLod[24];
-            if (meshUnit == noLODChunk) {
-                std::snprintf(meshLod, sizeof(meshLod), "no LOD");
-            } else {
-                std::snprintf(meshLod, sizeof(meshLod), "LOD %u", static_cast<unsigned>(meshUnit));
-            }
-            const auto regionName = legacy.getMeshRegionName(listed.mesh, listed.region);
-            std::fprintf(stderr,
-                         "importDNABytes: malformed DNA - mesh region %u (%.*s) of mesh %u lists network %u, "
-                         "whose %s operation runs down to LOD %u while the mesh is listed at %s; an operation naming a "
-                         "region runs down to the LOD of the region's mesh; refusing to convert\n",
-                         static_cast<unsigned>(listed.region),
-                         static_cast<int>(regionName.size() < 256u ? regionName.size() : 256u),
-                         regionName.data() != nullptr ? regionName.data() : "",
-                         static_cast<unsigned>(listed.mesh),
-                         static_cast<unsigned>(g),
-                         mlOperationTypeName(type),
-                         static_cast<unsigned>(L),
-                         meshLod);
-            return false;
         }
         auto rows = fragment.mlOperations(chunk).meshRegionIds();
         auto row = rows[slot];
@@ -2677,7 +3111,7 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
             return passRefused("dnaMLBehaviorToDNA3", "shaping an ML operation's mesh regions");
         }
         for (std::size_t k = 0; k < list.size(); ++k)
-            row[static_cast<std::uint32_t>(k)] = regionPids[list[k].index];
+            row[static_cast<std::uint32_t>(k)] = regionPids[list[k]];
         return true;
     };
 
@@ -2696,7 +3130,7 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
             opPids[st].resize(numNets);
         }
         auto writeRegionsAndDeps = [&](const AuthoredRow& at, std::uint16_t g, std::uint32_t st) -> bool {
-            if (!writeRegionRow(at.chunk, at.slot, g, at.lod)) {
+            if (!writeRegionRow(at.chunk, at.slot, g)) {
                 return false;
             }
             if (st > 0u) {
@@ -2726,8 +3160,7 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
                     }
                     continue;
                 }
-                const std::uint32_t lod = ownerOf(netActiveLods[g]);
-                const std::uint32_t L = placedChunk(lod, regionsByGlobalNet[g]);
+                const std::uint32_t L = meshRegionChunkOf(opChunks.chunkOf(netActiveLods[g], nullptr), regionsByGlobalNet[g]);
                 const auto type = st == 0u ? dna3::MLOperationType::Gather : dna3::MLOperationType::Network;
                 std::uint32_t slot = 0;
                 opPids[st][g] = authorOp(L, graphPid, type, &netActiveLods[g], &slot);
@@ -2750,7 +3183,7 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
                         g,
                         NetworkSpan{static_cast<std::uint16_t>(L), 0u, legacy.getNeuralNetworkLayerCount(g), 0u, 0xFFFFFFFFu}});
                 }
-                if (!writeRegionsAndDeps(AuthoredRow{L, slot, 0u, lod}, g, st)) {
+                if (!writeRegionsAndDeps(AuthoredRow{L, slot, 0u}, g, st)) {
                     return false;
                 }
             }
@@ -2832,7 +3265,7 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
             return false;
         };
         // An extension op is grouped only under a network naming no region.
-        const auto noRegions = impl::makeVec<NetRegion>(alloc);
+        const auto noRegions = impl::makeVec<std::uint32_t>(alloc);
         for (std::uint16_t T = 0; T < numMLTypesExt; ++T) {
             opPidsExt[T].resize(ext.getMLOperationSetCount(T));
             rowsExt[T].resize(ext.getMLOperationSetCount(T));
@@ -2857,9 +3290,8 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
                     const auto& spans = spansByExtOp[T][S][O];
                     for (std::size_t producerOp = 0; producerOp < spans.size(); ++producerOp) {
                         NetworkSpan span = spans[producerOp];
-                        const std::uint32_t spanLOD = span.chunk;
-                        const std::uint32_t spanChunk = placedChunk(spanLOD, regionsByGlobalNet[p[0]]);
-                        span.chunk = static_cast<std::uint16_t>(spanChunk);
+                        const std::uint32_t spanChunk = meshRegionChunkOf(span.chunk, regionsByGlobalNet[p[0]]);
+                        span.chunk = spanChunk;
                         std::uint32_t spanSlot = 0;
                         const auto spanPid = authorOp(spanChunk,
                                                       graphPids[T],
@@ -2872,12 +3304,12 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
                         opPidsExt[T][S][O].push_back(spanPid);
                         networkRowsByChunk[spanChunk].push_back(NetworkRow{spanPid, static_cast<std::uint16_t>(p[0]), span});
                         netNamed[p[0]] = 1u;
-                        if (!writeRegionRow(spanChunk, spanSlot, static_cast<std::uint16_t>(p[0]), spanLOD)) {
+                        if (!writeRegionRow(spanChunk, spanSlot, static_cast<std::uint16_t>(p[0]))) {
                             return false;
                         }
                         if (span.firstLayer == 0u) {
                             rowsExt[T][S][O].push_back(static_cast<std::uint32_t>(authoredRows.size()));
-                            authoredRows.push_back(AuthoredRow{spanChunk, spanSlot, 0u, spanLOD});
+                            authoredRows.push_back(AuthoredRow{spanChunk, spanSlot, 0u});
                             continue;
                         }
                         auto bodyRow = fragment.mlOperations(spanChunk).dependencyOperationIds()[spanSlot];
@@ -2897,7 +3329,7 @@ bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
                     }
                     opPidsExt[T][S][O].push_back(pid);
                     rowsExt[T][S][O].push_back(static_cast<std::uint32_t>(authoredRows.size()));
-                    authoredRows.push_back(AuthoredRow{L, slot, 0u, L});
+                    authoredRows.push_back(AuthoredRow{L, slot, 0u});
                     if (opType == dna::MachineLearnedBehaviorOperationType::Gather) {
                         auto controls = impl::makeVec<n2io::PersistentId>(alloc);
                         controls.reserve(p.size());

@@ -303,7 +303,8 @@ bool FDNA3AssetCookFailsOnAnInvalidAsset::RunTest(const FString& Parameters)
 }
 
 // An image the unit layout gate takes and the semantic validation refuses - a fragment of the asset declaring no
-// LOD count -, handed to an asset as it is: the import's gates refuse its bytes, a cook's save of the asset fails
+// LOD count -: the import's gates refuse its bytes and UDNA3Asset::Import the image; handed out by an asset as a
+// package saved before the gate would hand it out, a cook's save of the asset fails
 // with the asset's one line each time, on the game thread and on another, and an editor's own save sets no error.
 // The authored image, which passes every gate, is cooked as before.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDNA3AssetACookRefusesAnImageTheImportsGatesRefuse,
@@ -338,10 +339,9 @@ bool FDNA3AssetACookRefusesAnImageTheImportsGatesRefuse::RunTest(const FString& 
 		!Imported.Image.IsValid() && Imported.Report.Refusal == EDNA3ImportRefusal::Semantic);
 
 	UDNA3Asset* Holder = NewObject<UDNA3Asset>(GetTransientPackage(), NAME_None, RF_Transient);
-	if (!TestTrue(TEXT("an asset takes the defective image, which the unit layout gate passes"), Holder->Import(Defective.ToSharedRef())))
-	{
-		return false;
-	}
+	TestFalse(TEXT("an asset refuses the defective image, which the unit layout gate passes and no import made"), Holder->Import(Defective.ToSharedRef()));
+	TestTrue(TEXT("and holds no image"), !Holder->GetImage().IsValid() && FDNA3AssetTestSeam::GetBulkData(*Holder)->GetImageSize() == 0);
+	FDNA3AssetTestSeam::HandOut(*Holder, Defective.ToSharedRef());
 	const ITargetPlatform* const Running = GetRunningTargetPlatform();
 	PreSaveForCook(*Holder, Running);
 	AddExpectedErrorPlain(Holder->GetPathName() + TEXT(": the image is not cooked: it fails the semantic validation"), EAutomationExpectedErrorFlags::Contains, 3);

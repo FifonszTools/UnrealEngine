@@ -405,6 +405,27 @@ struct DNAControlBuffer {
     }
 };
 
+// The one Loss of the solver at `slot` of `chunk`, holding no deltas and so
+// left out of the DNA. Its poses and their controls stay, as poses no solver
+// lists, whose controls a legacy reader leaves at 0.
+static void reportSolverLeftOutWithoutDeltas(Report& report,
+                                             const dna3::Fragment& fragment,
+                                             n2io::UnitId chunk,
+                                             std::uint32_t slot) {
+    const auto solver = fragment.rbfSolvers(chunk);
+    const auto poses = entryAt(solver.rbfPoseIds(), slot, n2io::Buffer<const n2io::PersistentId>{});
+    const auto nm = entryAt(solver.names(), slot, n2io::Buffer<const char>{});
+    char note[320];
+    std::snprintf(note,
+                  sizeof(note),
+                  "rbfSolver \"%.*s\": holds no deltas, a definition a legacy solver cannot state; left out, its %u "
+                  "pose(s) kept",
+                  static_cast<int>(nm.length()),
+                  nm.length() != 0 ? nm.data() : "",
+                  static_cast<unsigned>(poses.length()));
+    addNote(report, Report::Code::RBFSolverWithoutDeltasLeftOut, note);
+}
+
 static DNAControlBuffer dnaControlBufferOf(const dna3::Fragment& fragment,
                                            std::uint16_t numPSDControls,
                                            const pma::PolyAllocator<char>& alloc) {
@@ -421,18 +442,14 @@ static DNAControlBuffer dnaControlBufferOf(const dna3::Fragment& fragment,
     return buffer;
 }
 
-// What DNA pose `pose` states: an input and an output each the control of
-// the runtime buffer it indexes, an output's weight appended to `weights`.
-// One naming a control the buffer does not carry is dropped under `report`,
-// an output with its weight; an emptied output's edge (`deadPoseOutputs`)
-// leaves with its weight.
-static void dnaRBFPoseFacts(const dna::RBFBehaviorReader& reader,
-                            std::uint16_t pose,
-                            const DNAControlBuffer& controls,
-                            const pma::Vector<std::uint8_t>& deadPoseOutputs,
-                            Report& report,
-                            RBFPoseFacts& facts,
-                            pma::Vector<float>& weights) {
+// The inputs of DNA pose `pose` into `facts`, each the control of the
+// runtime buffer it indexes; one naming a control the buffer does not carry
+// is dropped under `report`.
+static void dnaRBFPoseInputFacts(const dna::RBFBehaviorReader& reader,
+                                 std::uint16_t pose,
+                                 const DNAControlBuffer& controls,
+                                 Report& report,
+                                 RBFPoseFacts& facts) {
     const auto in = reader.getRBFPoseInputControlIndices(pose);
     impl::DroppedIndices droppedInputs;
     for (std::size_t k = 0; k < in.size(); ++k) {
@@ -444,9 +461,24 @@ static void dnaRBFPoseFacts(const dna::RBFBehaviorReader& reader,
         }
     }
     impl::reportUnresolvedMembers(report, "rbfPose", pose, "inputs", droppedInputs, "");
+}
+
+// What DNA pose `pose` states: its inputs and each output the control of the runtime buffer it indexes, its weight appended
+// to `weights`. An output naming a control the buffer does not carry, or
+// one that is no RBF control, is dropped with its weight under `report`;
+// an emptied output's edge (`deadPoseOutputs`) leaves with its weight.
+static void dnaRBFPoseFacts(const dna::RBFBehaviorReader& reader,
+                            std::uint16_t pose,
+                            const DNAControlBuffer& controls,
+                            const pma::Vector<std::uint8_t>& deadPoseOutputs,
+                            Report& report,
+                            RBFPoseFacts& facts,
+                            pma::Vector<float>& weights) {
+    dnaRBFPoseInputFacts(reader, pose, controls, report, facts);
     const auto out = reader.getRBFPoseOutputControlIndices(pose);
     const auto w = reader.getRBFPoseOutputControlWeights(pose);
     impl::DroppedIndices droppedOutputs;
+    impl::DroppedIndices notRBFOutputs;
     for (std::size_t k = 0; k < out.size(); ++k) {
         if (out[k] >= controls.rbfBase) {
             const std::size_t emptied = static_cast<std::size_t>(out[k] - controls.rbfBase);
@@ -459,10 +491,21 @@ static void dnaRBFPoseFacts(const dna::RBFBehaviorReader& reader,
             droppedOutputs.add(k);
             continue;
         }
+        if (control.objectType() != dna3::objects::RBFControl) {
+            notRBFOutputs.add(k);
+            continue;
+        }
         facts.outputs.push_back(control);
         weights.push_back(k < w.size() ? w[k] : 0.0f);
     }
     impl::reportUnresolvedMembers(report, "rbfPose", pose, "outputs", droppedOutputs, " with their weights");
+    impl::reportUnresolvedMembers(report,
+                                  "rbfPose",
+                                  pose,
+                                  "outputs",
+                                  notRBFOutputs,
+                                  " with their weights",
+                                  Report::Code::RBFPoseOutputsNameNoRBFControl);
 }
 
 // What DNA solver `solver` states: its enums, its pose list (`poses`, the
@@ -495,13 +538,21 @@ static void dnaRBFSolverFacts(const dna::RBFBehaviorReader& reader,
 // contract (RBFPoseIdTableUnit stores a pose once, at the coarsest
 // REFERENCING solver's LOD, active over that prefix); a pose referenced by no
 // listed solver parks in the chunk that states no LOD so it still
-// round-trips.
+// round-trips. `held` names each pose a stored solver DNA does not list
+// lists, with that solver's chunk: such a solver, a definition a merge keeps
+// as held, places the pose as a listed solver of its chunk would. A solver
+// of the chunk that states no LOD, held or listed nowhere, places no pose.
 //
 // ACCEPTED dead-reference: a solver's driver rows may name driver joints
 // owned at finer LODs (the joint genuinely leaves the skeleton at coarser
 // LODs while the solver stays listed). Placement cannot fix that without
 // corrupting joint LOD membership; consumers must treat an unresolvable
 // driver PID as "solver inactive here".
+struct HeldPoseListing {
+    std::uint16_t pose;
+    std::int32_t chunk;
+};
+
 struct RBFOwnerLods {
     pma::Vector<std::int32_t> solver;
     pma::Vector<pma::Vector<n2io::UnitId>> solverActive;
@@ -510,6 +561,7 @@ struct RBFOwnerLods {
 
 static RBFOwnerLods computeRBFOwnerLods(const dna::RBFBehaviorReader& reader,
                                         std::uint16_t numLODs,
+                                        const pma::Vector<HeldPoseListing>& held,
                                         const pma::PolyAllocator<char>& alloc) {
     const std::uint16_t numPoses = reader.getRBFPoseCount();
     const std::uint16_t numSolvers = reader.getRBFSolverCount();
@@ -517,6 +569,14 @@ static RBFOwnerLods computeRBFOwnerLods(const dna::RBFBehaviorReader& reader,
     RBFOwnerLods owners{pma::Vector<std::int32_t>(numSolvers, -1, alloc),
                         impl::makeVec<pma::Vector<n2io::UnitId>>(alloc),
                         pma::Vector<std::int32_t>(numPoses, -1, alloc)};
+    const auto place = [&](std::size_t p, std::int32_t chunk) {
+        if (chunk < static_cast<std::int32_t>(kUnlistedLod) && chunk > owners.pose[p]) {
+            owners.pose[p] = chunk;
+        }
+    };
+    for (const auto& listing : held) {
+        place(listing.pose, listing.chunk);
+    }
     owners.solverActive.resize(numSolvers);
     for (std::uint16_t L = 0; L < numLODs; ++L) {
         const auto idx = reader.getRBFSolverIndicesForLOD(L);
@@ -540,14 +600,10 @@ static RBFOwnerLods computeRBFOwnerLods(const dna::RBFBehaviorReader& reader,
         }
     }
     for (std::uint16_t g = 0; g < numSolvers; ++g) {
-        if (owners.solver[g] >= static_cast<std::int32_t>(kUnlistedLod)) {
-            continue;  // a solver no LOD lists pins its poses to no LOD
-        }
         const auto poses = reader.getRBFSolverPoseIndices(g);
         for (std::size_t k = 0; k < poses.size(); ++k) {
-            const std::uint16_t p = poses[k];
-            if (p < numPoses && owners.solver[g] > owners.pose[p]) {
-                owners.pose[p] = owners.solver[g];
+            if (poses[k] < numPoses) {
+                place(poses[k], owners.solver[g]);
             }
         }
     }
@@ -557,6 +613,38 @@ static RBFOwnerLods computeRBFOwnerLods(const dna::RBFBehaviorReader& reader,
         }
     }
     return owners;
+}
+
+// computeRBFOwnerLods's `held` of a merge: the stored solvers `paired`
+// leaves unpaired are those the pairing gate keeps as held.
+static pma::Vector<HeldPoseListing> heldSolverPoseListings(const dna3::Fragment& fragment,
+                                                           const StoredRBFObjects& paired,
+                                                           const pma::PolyAllocator<char>& alloc) {
+    auto listings = impl::makeVec<HeldPoseListing>(alloc);
+    auto poseIndexOf = impl::makeHashed<impl::PidIndexMap>(alloc);
+    for (std::size_t p = 0; p < paired.poses.size(); ++p) {
+        const auto index = static_cast<std::uint32_t>(p);
+        poseIndexOf.emplace(paired.poses[p], index);
+    }
+    auto pairedSolvers = impl::makeHashed<impl::PidIndexMap>(alloc);
+    const std::uint32_t present{1u};
+    for (const auto& solver : paired.solvers) {
+        pairedSolvers.emplace(solver, present);
+    }
+    forEachDefinedObject(fragment, dna3::objects::RBFSolver, [&](n2io::PersistentId id, const dna3algo::ObjectSlot& at) {
+        if (pairedSolvers.count(id) != 0u) {
+            return true;
+        }
+        const auto poses = entryAt(fragment.rbfSolvers(at.unit).rbfPoseIds(), at.slot, n2io::Buffer<const n2io::PersistentId>{});
+        for (n2io::LengthType k = 0; k < poses.length(); ++k) {
+            const auto p = poseIndexOf.find(poses[k]);
+            if (p != poseIndexOf.end()) {
+                listings.push_back(HeldPoseListing{static_cast<std::uint16_t>(p->second), static_cast<std::int32_t>(at.unit)});
+            }
+        }
+        return true;
+    });
+    return listings;
 }
 
 bool dnaRBFBehaviorToDNA3(const dna::RBFBehaviorReader& reader,
@@ -586,7 +674,7 @@ bool dnaRBFBehaviorToDNA3(const dna::RBFBehaviorReader& reader,
 
     // RBFControl identity is authored by dnaControlIdentitiesToDNA3.
 
-    const auto owners = computeRBFOwnerLods(reader, numLODs, alloc);
+    const auto owners = computeRBFOwnerLods(reader, numLODs, impl::makeVec<HeldPoseListing>(alloc), alloc);
     const auto& solverOwner = owners.solver;
     const auto& solverActive = owners.solverActive;
     const auto& poseOwner = owners.pose;
@@ -903,7 +991,7 @@ bool dnaRBFEnrichToDNA3(const dna::RBFBehaviorReader& reader,
     }
 
     {
-        const auto owners = computeRBFOwnerLods(reader, numLODs, alloc);
+        const auto owners = computeRBFOwnerLods(reader, numLODs, heldSolverPoseListings(cfrag, paired, alloc), alloc);
         for (std::uint16_t g = 0; g < numSolvers; ++g) {
             const auto owner = static_cast<std::uint16_t>(owners.solver[g]);
             const bool placed = placeAtOwnerLod(
@@ -1269,6 +1357,17 @@ bool dna3RBFBehaviorToDNA(const dna3::Fragment& fragment,
             const std::uint32_t rb = (ib != solverFmtIdx.end()) ? ib->second : 0xFFFFu;
             return ra < rb;
         });
+    }
+    {
+        std::size_t numKept = 0;
+        for (std::size_t g = 0; g < entries.size(); ++g) {
+            if (rbfSolverHoldsNoDeltas(fragment, entries[g].chunk, entries[g].slot)) {
+                reportSolverLeftOutWithoutDeltas(report, fragment, entries[g].chunk, entries[g].slot);
+            } else {
+                entries[numKept++] = entries[g];
+            }
+        }
+        entries.resize(numKept);
     }
 
     // Pose PID -> DNA pose index (== ordinal-sorted position in poseRefs).

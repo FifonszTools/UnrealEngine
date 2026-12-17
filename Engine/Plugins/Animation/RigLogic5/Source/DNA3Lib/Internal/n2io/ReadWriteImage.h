@@ -679,7 +679,7 @@ public:
         // no longer describe.
         const impl::OperationScope scope{this};
         nextUnitGenerationsAt(0u, unitGenerations.length());
-        resize(aligned<SizeType>(sizeOf<TImageSchema>(), N2IO_DEFAULT_ALIGNMENT));
+        resize(impl::kManifestPrefixSize);
 
         // Zero the whole prefix, not just the header: on a re-init (load's
         // refusal path) the region retains what the load copied in - a
@@ -800,7 +800,7 @@ public:
         // cell must not read as unmoved over freshly loaded bytes.
         const impl::OperationScope scope{this};
         nextUnitGenerationsAt(0u, unitGenerations.length());
-        resize(aligned<SizeType>(sizeOf<TImageSchema>(), N2IO_DEFAULT_ALIGNMENT));
+        resize(impl::kManifestPrefixSize);
         if (manifest.data() == nullptr || StreamTraits<TStream>::size(*stream) < manifest.streamSize()) {
             return refuse();
         }
@@ -987,9 +987,9 @@ public:
 
     // Canonicalize in place WITHOUT serializing - exactly save's side effect
     // (save == clean + verbatim write). Only Dirty entries are re-hashed;
-    // inherited hashes are unverified wire data and the Hash gate is
-    // strictly opt-in, so `validate(Hash)` passes after save PROVIDED the
-    // source's stored hashes were valid.
+    // every other entry's stored hash is carried as it is, verified or not
+    // (the Hash gate is strictly opt-in), so `validate(Hash)` passes after
+    // save PROVIDED the source's stored hashes were valid.
     CleanResult clean() {
         return impl::clean<TImageSchema>(this, byteAllocator());
     }

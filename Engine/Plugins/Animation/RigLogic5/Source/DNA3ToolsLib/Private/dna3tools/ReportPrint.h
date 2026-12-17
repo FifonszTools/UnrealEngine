@@ -23,7 +23,8 @@ inline void print(const Report& report, const char* prefix, std::FILE* out) {
 }
 
 // Per-type tally in enum order, "N CONTENT, N ORDER-ONLY, ..., N REWRITE",
-// without a line end.
+// without a line end. Invalid is left out: the round trip it tallies
+// withdraws its entries where an export refuses.
 inline void printTally(const Report& report, std::FILE* out) {
     const Report::Type types[] = {Report::Type::Content,
                                   Report::Type::Order,

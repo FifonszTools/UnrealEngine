@@ -91,8 +91,6 @@ public:
 	DNA3EDITOR_API FDNA3ImportDialogModel(const FDNA3ImportSource& InSource, const UDNA3ImportOptions& InOptions);
 
 	DNA3EDITOR_API const FDNA3ImportSource& GetSource() const;
-	// The Error findings of the source's validation, over every code.
-	DNA3EDITOR_API int32 GetNumErrors() const;
 
 	DNA3EDITOR_API TConstArrayView<FDNA3ImportDialogAsset> GetAssets() const;
 	DNA3EDITOR_API int32 GetNumSelectedFragments(int32 AssetIndex) const;
@@ -135,7 +133,7 @@ private:
 
 	FDNA3ImportSource Source;
 	// Stands as long as the fragments' pointers do.
-	FDNA3LockedImage Locked;
+	FDNA3ImageLock<UE::DNA3Module::FFixedResidency> Locked;
 	TStrongObjectPtr<UDNA3ImportOptions> Options;
 	TArray<FDNA3ImportDialogAsset> Assets;
 	TArray<FDNA3ImportDialogComposition> Compositions;

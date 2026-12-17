@@ -39,8 +39,10 @@ public:
     //              it for a field MANDATORY in the format that was absent/empty
     //              on the source side, or a list lacking there what its own
     //              rows name, and populated on the round-trip side
-    //              (values agree where both carry them); direction-aware - the
-    //              inverse (populated -> absent/diverged) stays Content. An
+    //              (values agree where both carry them), and for a band the
+    //              source states with from past to and the round trip
+    //              swapped; direction-aware - the inverse (populated ->
+    //              absent/diverged, a band reversed) stays Content. An
     //              import records it at the seam where a legacy construct that
     //              is invalid as stated is re-expressed
     //              as a valid one, naming the construct and the repair; what
@@ -64,6 +66,10 @@ public:
     //              it was. Recorded by the pass; a compare never emits it. A
     //              conversion records it too where it re-expresses where or how
     //              a datum is stored, nothing dropped.
+    //   Invalid  - an Error dna3algo::validate reports of the fragment, recorded
+    //              by the validation gate: the entries an export refuses with,
+    //              alone, and those an import tool prints of the fragment it
+    //              wrote. A compare never emits it.
     enum class Type : std::uint8_t {
         Content,
         Order,
@@ -75,7 +81,8 @@ public:
         Repair,
         Loss,
         Contradiction,
-        Rewrite
+        Rewrite,
+        Invalid
     };
 
     // What an entry states, one enumerator per fact; the entry's type follows
@@ -167,6 +174,11 @@ public:
         // A LOD prefix table listing no row, its section holding none, is
         // sized other than the LOD count; it is read as absent.
         LODPrefixTableWithoutRowsSizedApartFromLODs,
+        // DNA skin weights carrying more influences on a vertex than the
+        // maximum per vertex its mesh declares; the maximum is raised to the
+        // widest vertex's, every influence kept. The entry names each mesh
+        // with the stated and the stored maximum.
+        MeshSkinInfluencesPastMaximum,
         // Raw controls are stored in the unit of the GUI control driving them,
         // not where their consumers place them.
         RawControlsFinerThanDrivingGUIControl,
@@ -197,6 +209,10 @@ public:
         // An ML scatter is listed at other LODs than the MLP operation it
         // reads; its rows follow the scatter's listing.
         MLScatterListedApartFromNetwork,
+        // GUI-to-raw or animated map entries state a band with from past to;
+        // stored, or written back, with from and to swapped, which both
+        // evaluators read alike.
+        BandsStatedReversed,
         // Quaternion-flagged joints' neutral rotations and Euler delta rows
         // are stored as quaternions; an export gives back their rotations,
         // not their numbers.
@@ -204,6 +220,10 @@ public:
         // Joints moved to the chunk of a driver active at that LOD; the entry
         // names every one with its two LODs.
         JointsRehomedToDriverLOD,
+        // Animated maps a merge's import paired and lists at a LOD a mapping
+        // row reads them at, moved to the chunk of that LOD; the entry names
+        // every one with its two LODs.
+        AnimatedMapsRehomedToMappingLOD,
         // RAF vertex tables shorter than their mesh's count, taken with the
         // masks at the count; the entry names each mesh it records with the
         // two lengths.
@@ -353,8 +373,8 @@ public:
         // RBF solvers state a weight threshold other than 0; RDF holds none,
         // so it is dropped.
         RBFSolverWeightThresholdUnheld,
-        // RBF solvers state driver values other than 0; RDF holds none, so
-        // they are dropped.
+        // RBF solvers state driver values (any deltas, zeros too); RDF holds
+        // none, so they are dropped.
         RBFSolverDriverValuesUnheld,
         // ML joints pairings name a joint past the rig's joints; dropped.
         MLJointsPairingsPastJoints,
@@ -369,6 +389,16 @@ public:
         SplitMapMasksPastMeshes,
         // ML joints pairings name an input no scatter writes; dropped.
         MLJointsPairingsNameUnwrittenInput,
+        // Several ML networks write one component group of a joint
+        // (translation, rotation or scale) at a LOD they share: the first
+        // network writing any attribute of the group, in ML joints pairing
+        // order, keeps the whole group and the others' pairings of it are
+        // dropped, as is a later pairing of an attribute it writes. The
+        // legacy evaluator reads a joint's first rotation writer alone and
+        // adds translation and scale writers; the imported rig evaluates the
+        // first alone. The import's entry names each joint and group with the
+        // network kept and each network dropped with its pairings.
+        MLJointsGroupWrittenBySeveralNetworks,
         // Fused ML controls are not in scatter and output order; the export
         // gives the slots back in that order, so outputs swap controls.
         MLControlsOutOfScatterOrder,
@@ -379,14 +409,14 @@ public:
         // own; its rows read the first, what the others write is dropped.
         MLScatterNamesSeveralNetworks,
         // An ML scatter writes outputs past what its network produces; their
-        // rows have no LOD that computes them.
+        // rows are dropped.
         MLScatterOutputsPastNetworkWidth,
         // An ML scatter names one MLP operation in several dependency entries,
         // its prefix ending inside the copies; the last copy is read.
         MLScatterNetworkNamedRepeatedly,
         // Two ML scatters consume the same operations; the export writes their
-        // paired outputs and controls as one scatter over the concatenated
-        // positions. One entry per scatter continuing such a span.
+        // outputs as one scatter over the concatenated positions. One entry
+        // per scatter continuing such a span.
         MLScattersConsumeSameOperations,
         // A weighted sum states other outputs than its first dependency
         // produces; the export writes the dependency's width.
@@ -614,12 +644,6 @@ public:
         // DNA vertex layouts naming a position index at or past their mesh's
         // vertex count; kept as stated.
         MeshVertexLayoutPositionsPastNumVertices,
-        // DNA skin weights carrying more influences on a vertex than the
-        // maximum per vertex its mesh declares; both kept as stated.
-        MeshSkinInfluencesPastMaximum,
-        // Several ML joints pairings write one joint attribute; none is
-        // dropped.
-        MLJointsPairingsWriteOneAttribute,
         // RBF controls several solvers write that are read, or unread and
         // already carried by the fragment, are kept as the DNA states them;
         // the entry names every one with its solvers.
@@ -660,7 +684,22 @@ public:
         // (Gather, Network, ControlScatter, TransformScatter): the legacy
         // export leaves each out of the operation's dependency lists. One
         // entry per operation: the number left out.
-        MLOperationDependenciesLeftOut
+        MLOperationDependenciesLeftOut,
+        // A legacy RBF pose's outputs name controls the rig carries that are
+        // no RBF control, the one kind a pose writes; dropped, with their
+        // weights where the format holds them. One entry per pose.
+        RBFPoseOutputsNameNoRBFControl,
+        // An RBF solver holds no deltas, a definition alone no evaluator
+        // evaluates; a legacy solver is always evaluated, so the DNA export
+        // leaves the solver out and keeps its poses. One entry per solver.
+        RBFSolverWithoutDeltasLeftOut,
+        // A legacy ML scatter's outputs name controls the rig carries that
+        // are no ML control, the one kind a scatter writes; dropped. One
+        // entry per scatter.
+        MLScatterOutputsNameNoMLControl,
+        // An Error dna3algo::validate reports of the fragment; the entry
+        // opens with the finding's IssueCode name.
+        ValidationError
     };
 
     // `memRes` holds the entries (nullptr = default resource).
@@ -721,6 +760,8 @@ inline const char* toString(Report::Type type) {
         return "CONTRADICTION";
     case Report::Type::Rewrite:
         return "REWRITE";
+    case Report::Type::Invalid:
+        return "INVALID";
     }
     return "?";
 }

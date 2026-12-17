@@ -265,6 +265,21 @@ struct PaddingScan : reflect::Unframed {
         instance(root);
     }
 
+    // The manifest's first slot holds the header and the IndexTable; its
+    // entries begin at the slot's end. PRECONDITION: hasValidIndexLength
+    // passed. Entries inside the slot are deviant before a byte is read: its
+    // tail would be theirs, and the image may end at them.
+    void manifest(char* base) {
+        const auto entriesStart = static_cast<AbsOffType>(reinterpret_cast<char*>(indexTableOf(base)->indices.data()) - base);
+        end = base;
+        if (entriesStart < kManifestPrefixSize) {
+            deviant = true;
+            return;
+        }
+        slot(base, sizeof(ImageHeader) + sizeof(IndexTable), kManifestPrefixSize);
+        deviant = deviant || entriesStart != kManifestPrefixSize;
+    }
+
 private:
     template<typename T>
     struct HoldsUnfielded : std::integral_constant<bool, reflect::HasPadding<T>::value || reflect::HasOwnedOffsets<T>::value> {};
@@ -470,17 +485,26 @@ inline SizeType reclaimIndicesGap(ResidentImage* image) {
 template<class TSchema, class TAllocator>
 CompactResult compact(ResidentImage* image, const TAllocator& alloc);
 
-// A Ready unit TSchema declares holds a byte no field occupies that is not
-// zero, a slot off its declared-order position, or bytes behind its last
-// slot: what compact's per-unit scan acts on, read without writing, so an
-// immutable backing answers too; false on an image holding no manifest.
-// SlotMap tail trims and the gap behind the IndexTable are not read.
+// The manifest head holds a byte that is not zero or its entries lie off the
+// aligned head, or a Ready unit TSchema declares holds a byte no field
+// occupies that is not zero, a slot off its declared-order position, or bytes
+// behind its last slot: what compact's manifest and per-unit scans act
+// on, read without writing, so an immutable backing answers too; false
+// on an image holding no manifest. SlotMap tail trims and the gap behind the
+// entries are not read.
 template<class TSchema>
 bool hasNonZeroPadding(const ResidentImage* image) {
     if (!validation::hasValidIndexLength(image)) {
         return false;
     }
-    const auto* indexTable = indexTableOf(image->get(0));
+    const char* const base = image->get(0);
+    // The const_casts are sound because a scan that is not zeroing only reads.
+    impl::PaddingScan head{false};
+    head.manifest(const_cast<char*>(base));
+    if (head.nonZero || head.deviant) {
+        return true;
+    }
+    const auto* indexTable = indexTableOf(base);
     const auto* const backing = static_cast<const ImageImpl*>(image);
     for (LengthType i = 0; i < indexTable->indices.length(); ++i) {
         const auto& idx = indexTable->indices[i];
@@ -489,7 +513,6 @@ bool hasNonZeroPadding(const ResidentImage* image) {
         if (captured.status != UnitStatus::Ready || unitBytes == nullptr) {
             continue;
         }
-        // The const_cast is sound because a scan that is not zeroing only reads.
         impl::PaddingScanDispatch padding{const_cast<char*>(unitBytes), false, false, false, nullptr};
         TSchema::forUnit(idx.type, idx.version, padding);
         N2IO_IGNORE_USELESS_CAST_PUSH
@@ -559,18 +582,6 @@ CleanResult clean(ResidentImage* image, const TAllocator& alloc) {
                 image->nextUnitGenerations(spanStart, spanEnd);
                 spanStart = spanEnd;
             }
-#ifndef NDEBUG
-            // Guard: a drift means a mutation path wrote unit bytes without
-            // marking Dirty. Presumes a hash-valid source - inherited hashes
-            // are unverified wire data (the Hash gate is opt-in), so debug
-            // runs over hostile blobs can trip this without any house bug.
-            N2IO_IGNORE_USELESS_CAST_PUSH
-            assert(fnv1a64qword(image->get(unitOff), static_cast<std::size_t>(idx.size)) == idx.hash &&
-                   "clean: clean Index entry's hash drifted - "
-                   "a mutation path forgot to mark dirty. Audit Buffer/Proxy "
-                   "ctors and any raw image->get write paths.");
-            N2IO_IGNORE_USELESS_CAST_POP
-#endif
         }
         idx.flags = (idx.flags & ~(kRuntimeFlagsMask | kDeclaredFlagsMask)) | declared;
         std::memset(idx.reserved, 0, sizeof(idx.reserved));
@@ -581,7 +592,6 @@ CleanResult clean(ResidentImage* image, const TAllocator& alloc) {
     if (rehashed) {
         nextGeneration(image);
     }
-
     refreshManifestHash(image);
     return result;
 }
@@ -599,6 +609,15 @@ CompactResult compactUnits(ResidentImage* image, const TAllocator& alloc) {
     LengthType undeclaredUnits = 0u;
 
     reclaimed += impl::reclaimIndicesGap(image);
+    // A load carries the stream's manifest head; entries off the aligned head
+    // - only a write into the store lays them so - leave it as it is.
+    {
+        impl::PaddingScan head{true};
+        head.manifest(image->get(0));
+        if (head.nonZero) {
+            refreshManifestHash(image);
+        }
+    }
 
     // Per unit: the scan judges without writing, so the layout step refuses
     // a unit before a step behind it writes; then the declared-order

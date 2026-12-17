@@ -17,6 +17,10 @@ namespace dna3algo {
 
 namespace {
 
+std::uint32_t standardChunksOf(std::uint32_t numLODs) {
+    return numLODs == 0u ? 1u : 2u * numLODs;
+}
+
 // The gap columns emptied ahead of the spans: a resize of a later column
 // leaves the values written to an earlier one in place.
 bool writeStandardColumns(const dna3::Descriptor<dna3::ReadWrite>& descriptor, std::uint32_t numLODs) {
@@ -25,7 +29,7 @@ bool writeStandardColumns(const dna3::Descriptor<dna3::ReadWrite>& descriptor, s
         !descriptor.lodGapLengths().resize(0u, n2io::Propagation::Off)) {
         return false;
     }
-    const std::uint32_t numChunks = 2u * numLODs;
+    const std::uint32_t numChunks = standardChunksOf(numLODs);
     auto spans = descriptor.lodSpans();
     if (!spans.resize(n2io::LengthType{numChunks}, n2io::Propagation::Off)) {
         return false;
@@ -52,7 +56,7 @@ Result setLODRanges(dna3::Fragment* fragment, std::uint32_t numLODs) {
     if (!descriptor.setNumLODs(numLODs) || !writeStandardColumns(descriptor, numLODs)) {
         return Result{Status::ResizeFailed, 0u};
     }
-    return Result{Status::Ok, 2u * numLODs};
+    return Result{Status::Ok, standardChunksOf(numLODs)};
 }
 
 }  // namespace dna3algo

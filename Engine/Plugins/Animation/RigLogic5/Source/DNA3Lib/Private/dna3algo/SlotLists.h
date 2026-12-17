@@ -11,6 +11,7 @@
 #include <arrayview/ArrayView.h>
 
 #include <algorithm>
+#include <cassert>
 #include <cstddef>
 
 namespace dna3algo {
@@ -32,8 +33,12 @@ public:
         pairs_.push_back(Pair{slot, value});
     }
 
-    // Lays the added entries out by slot, over `numSlots` slots.
+    // Lays the added entries out by slot, over `numSlots` slots, and
+    // releases them: called once, after the last add.
     void settle(n2io::LengthType numSlots) {
+        assert(starts_.empty());
+        // starts_[s + 1] counts slot s's entries, then, summed, ends them;
+        // placed from the back, each end steps down to its slot's first.
         starts_.assign(static_cast<std::size_t>(numSlots) + 1u, 0u);
         for (const Pair& pair : pairs_) {
             ++starts_[static_cast<std::size_t>(pair.slot) + 1u];
@@ -42,21 +47,35 @@ public:
             starts_[s] += starts_[s - 1u];
         }
         values_.resize(pairs_.size());
-        auto next = starts_;
-        for (const Pair& pair : pairs_) {
-            values_[next[static_cast<std::size_t>(pair.slot)]++] = pair.value;
+        for (auto pair = pairs_.rbegin(); pair != pairs_.rend(); ++pair) {
+            values_[--starts_[static_cast<std::size_t>(pair->slot) + 1u]] = pair->value;
         }
+        std::copy(starts_.begin() + 1, starts_.end(), starts_.begin());
+        starts_.back() = values_.size();
+        pma::Vector<Pair>{pairs_.get_allocator()}.swap(pairs_);
+        // A list of one entry or none is laid out already.
         std::size_t kept = 0u;
         for (std::size_t s = 0; s + 1u < starts_.size(); ++s) {
             const auto first = values_.begin() + static_cast<std::ptrdiff_t>(starts_[s]);
-            const auto last = values_.begin() + static_cast<std::ptrdiff_t>(starts_[s + 1u]);
-            std::sort(first, last);
+            auto last = values_.begin() + static_cast<std::ptrdiff_t>(starts_[s + 1u]);
+            const auto into = values_.begin() + static_cast<std::ptrdiff_t>(kept);
             starts_[s] = kept;
-            const auto end = std::copy(first, std::unique(first, last), values_.begin() + static_cast<std::ptrdiff_t>(kept));
-            kept = static_cast<std::size_t>(end - values_.begin());
+            if (last - first > 1) {
+                std::sort(first, last);
+                last = std::unique(first, last);
+            }
+            if (into != first) {
+                std::copy(first, last, into);
+            }
+            kept += static_cast<std::size_t>(last - first);
         }
         starts_.back() = kept;
         values_.resize(kept);
+    }
+
+    // Every list, slot after slot.
+    av::ConstArrayView<n2io::LengthType> values() const {
+        return {values_.data(), values_.size()};
     }
 
     av::ConstArrayView<n2io::LengthType> of(n2io::LengthType slot) const {

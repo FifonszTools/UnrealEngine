@@ -1,6 +1,8 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
+#include "riglogic5/riglogic/Filters.h"
+
 #include "riglogic5/riglogic/CompiledUnits.h"
 
 #include "riglogic5/compiledunits/CompiledMetadataCheck.h"
@@ -50,12 +52,7 @@ constexpr std::uint32_t kRigLODRule = ~std::uint32_t{0u};
 // at a chunk whose stated set holds a selected LOD.
 using LODRule = dna3::ext::LODFilter<format::CompiledUnitsSchema>;
 
-// The rule over the LODs of `lods`, none where it is empty.
-inline LODRule lodRuleOver(LODRange lods, MemoryResource* memRes) {
-    return (lods.first < lods.end) ? LODRule{lods.first, lods.end - 1u, nullptr, memRes} : LODRule{1u, 0u, nullptr, memRes};
-}
-
-// The rule of the fragments whose LOD maps hold `pairing` and `numLODs` (FragmentLODMap), whose own LODs a window of the
+// The rule of the fragments whose LOD maps hold `pairing` and `numLODs` (FragmentLODMap), whose source LODs a window of the
 // rig's LODs pairs alike.
 struct PairedLODRule {
     std::uint32_t pairing;
@@ -63,22 +60,22 @@ struct PairedLODRule {
     LODRule rule;
 };
 
-// The own LODs forEachOwnLod visits, from `first` to `last`, none where `first` is past `last`; `whole` where each differs
+// The source LODs forEachSourceLOD visits, from `first` to `last`, none where `first` is past `last`; `whole` where each differs
 // from the one visited before it by one at most, so that every LOD between the two is visited.
-struct OwnLODSpan {
+struct SourceLODSpan {
     std::uint32_t first;
     std::uint32_t last;
     bool whole;
 };
 
-inline OwnLODSpan ownLodSpanOf(const FragmentLODMap& map, LODRange lods) {
-    OwnLODSpan span{UINT32_MAX, 0u, true};
+inline SourceLODSpan sourceLODSpanOf(const FragmentLODMap& map, dna3::LODRange lods) {
+    SourceLODSpan span{UINT32_MAX, 0u, true};
     std::uint32_t previous = UINT32_MAX;
-    forEachOwnLod(map, lods, [&span, &previous](std::uint32_t own) {
-        span.first = std::min(span.first, own);
-        span.last = std::max(span.last, own);
-        span.whole = span.whole && ((previous == UINT32_MAX) || ((own <= previous + 1u) && (previous <= own + 1u)));
-        previous = own;
+    forEachSourceLOD(map, lods, [&span, &previous](std::uint32_t sourceLOD) {
+        span.first = std::min(span.first, sourceLOD);
+        span.last = std::max(span.last, sourceLOD);
+        span.whole = span.whole && ((previous == UINT32_MAX) || ((sourceLOD <= previous + 1u) && (previous <= sourceLOD + 1u)));
+        previous = sourceLOD;
     });
     return span;
 }
@@ -106,10 +103,10 @@ n2io::UnitKeyRange InlineUnitsFilter::keyRange() const {
 struct RigUnitsFilter::Impl {
     using Words = impl::WordIndices<impl::CompiledUnitTypes::kWords>;
 
-    // `lodRule` selects `lods` as given: the rule of every fragment whose own LODs those LODs evaluate it at are the ones
+    // `lodRule` selects `lods` as given: the rule of every fragment whose source LODs those LODs evaluate it at are the ones
     // of them it declares, a fragment on the rig's axis of the rig's LOD count among them; `pairedLodRules`, a rule a LOD
     // map of the others.
-    LODRange lods;
+    dna3::LODRange lods;
     impl::LODRule lodRule;
     Vector<impl::PairedLODRule> pairedLodRules;
     const n2io::ImageFilter* inner;
@@ -117,9 +114,9 @@ struct RigUnitsFilter::Impl {
     impl::CompiledSources sources;
     Vector<impl::FragmentStanding> fragments;
 
-    Impl(LODRange lods_, UnitRepresentation representation_, const n2io::ImageFilter* inner_, MemoryResource* memRes) :
+    Impl(dna3::LODRange lods_, UnitRepresentation representation_, const n2io::ImageFilter* inner_, MemoryResource* memRes) :
         lods{lods_},
-        lodRule{impl::lodRuleOver(lods_, memRes)},
+        lodRule{lods_.first, lods_.last, nullptr, memRes},
         pairedLodRules{memRes},
         inner{inner_},
         representation{representation_},
@@ -131,29 +128,29 @@ struct RigUnitsFilter::Impl {
         sources = impl::compiledSources(instances);
     }
 
-    // Appends the paired rule of `map`, laid at the first fragment of it: over the span of its own LODs where they leave no
+    // Appends the paired rule of `map`, laid at the first fragment of it: over the span of its source LODs where they leave no
     // gap, else over the list of them. Its entry of `pairedLodRules`.
-    std::uint32_t layPairedLodRule(const FragmentLODMap& map, const impl::OwnLODSpan& span) {
+    std::uint32_t layPairedLodRule(const impl::FragmentLODMap& map, const impl::SourceLODSpan& span) {
         MemoryResource* memRes = pairedLodRules.get_allocator().getMemoryResource();
         if ((span.first > span.last) || span.whole) {
             pairedLodRules.push_back(
-                impl::PairedLODRule{map.pairing, map.numLODs, impl::lodRuleOver(LODRange{span.first, span.last + 1u}, memRes)});
+                impl::PairedLODRule{map.pairing, map.numLODs, impl::LODRule{span.first, span.last, nullptr, memRes}});
         } else {
-            Vector<std::uint32_t> own{memRes};
-            forEachOwnLod(map, lods, [&own](std::uint32_t lod) { own.push_back(lod); });
-            pairedLodRules.push_back(
-                impl::PairedLODRule{map.pairing,
-                                    map.numLODs,
-                                    impl::LODRule{ConstArrayView<std::uint32_t>{own.data(), own.size()}, nullptr, memRes}});
+            Vector<std::uint32_t> sourceLODs{memRes};
+            impl::forEachSourceLOD(map, lods, [&sourceLODs](std::uint32_t lod) { sourceLODs.push_back(lod); });
+            pairedLodRules.push_back(impl::PairedLODRule{
+                map.pairing,
+                map.numLODs,
+                impl::LODRule{ConstArrayView<std::uint32_t>{sourceLODs.data(), sourceLODs.size()}, nullptr, memRes}});
         }
         return static_cast<std::uint32_t>(pairedLodRules.size() - 1u);
     }
 
     // The LOD rule of a fragment whose LOD map is `map` (FragmentStanding::lodRule): the rule over `lods` as given where
-    // the own LODs they evaluate it at are the ones of them it declares, else its map's paired rule, laid where no
+    // the source LODs they evaluate it at are the ones of them it declares, else its map's paired rule, laid where no
     // fragment before it laid one.
-    std::uint32_t layLodRule(const FragmentLODMap& map) {
-        if (ownLODs(map)) {
+    std::uint32_t layLodRule(const impl::FragmentLODMap& map) {
+        if (impl::sourceLODsAreRigLODs(map)) {
             return impl::kRigLODRule;
         }
         for (std::size_t r = 0u; r < pairedLodRules.size(); ++r) {
@@ -161,11 +158,11 @@ struct RigUnitsFilter::Impl {
                 return static_cast<std::uint32_t>(r);
             }
         }
-        const impl::OwnLODSpan span = impl::ownLodSpanOf(map, lods);
-        const std::uint32_t declaredEnd = std::min(lods.end, map.numLODs);
-        const bool asGiven = (span.first > span.last)
-                                 ? (lods.first >= declaredEnd)
-                                 : (span.whole && (span.first == lods.first) && (span.last + 1u == declaredEnd));
+        const impl::SourceLODSpan span = impl::sourceLODSpanOf(map, lods);
+        // A source LOD lies below the fragment's number of LODs, so a span holding one has a last declared LOD to meet.
+        const bool asGiven = (span.first > span.last) ? ((lods.first > lods.last) || (lods.first >= map.numLODs))
+                                                      : (span.whole && (span.first == lods.first) &&
+                                                         (span.last == std::min(lods.last, map.numLODs - 1u)));
         return asGiven ? impl::kRigLODRule : layPairedLodRule(map, span);
     }
 
@@ -264,7 +261,7 @@ struct RigUnitsFilter::Impl {
         return (first != standing.noLODChunks.end()) && (*first <= range.last);
     }
 
-    // The LOD rule: a unit at a chunk whose stated set holds an own LOD the rig's LODs evaluate it at; an id table also at a
+    // The LOD rule: a unit at a chunk whose stated set holds a source LOD the rig's LODs evaluate it at; an id table also at a
     // chunk whose set holds no LOD, as a rig lays that chunk's tables out at its coarsest LOD and numbers every slot behind them.
     template<typename TQuery>
     bool laid(const impl::FragmentStanding& standing, const TQuery& query, const n2io::FilterContext* context) const {
@@ -306,7 +303,7 @@ struct RigUnitsFilter::Impl {
 RigUnitsFilter::RigUnitsFilter(const DNA& dna,
                                const Modules& modules,
                                const Configuration* config,
-                               LODRange lods,
+                               dna3::LODRange lods,
                                UnitRepresentation representation,
                                const n2io::ImageFilter* inner,
                                MemoryResource* memRes) :

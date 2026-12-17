@@ -22,8 +22,7 @@ namespace UnrealBuildTool.Rules
 				new string[]
 				{
 					"BlueprintGraph",
-					"UnrealEd",
-					"DNA3Module"
+					"UnrealEd"
 				}
 			);
 		}

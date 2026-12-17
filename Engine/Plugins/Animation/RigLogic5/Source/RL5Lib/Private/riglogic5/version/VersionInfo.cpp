@@ -9,29 +9,20 @@
 
 namespace rl5 {
 
-namespace {
-
-constexpr int majorVersion = RL5_MAJOR_VERSION;
-constexpr int minorVersion = RL5_MINOR_VERSION;
-constexpr int patchVersion = RL5_PATCH_VERSION;
-constexpr const char* versionString = RL5_VERSION_STRING;
-
-}  // namespace
-
-int VersionInfo::getMajorVersion() {
-    return majorVersion;
+int VersionInfo::majorVersion() {
+    return RL5_MAJOR_VERSION;
 }
 
-int VersionInfo::getMinorVersion() {
-    return minorVersion;
+int VersionInfo::minorVersion() {
+    return RL5_MINOR_VERSION;
 }
 
-int VersionInfo::getPatchVersion() {
-    return patchVersion;
+int VersionInfo::patchVersion() {
+    return RL5_PATCH_VERSION;
 }
 
-StringView VersionInfo::getVersionString() {
-    return {versionString, std::strlen(versionString)};
+StringView VersionInfo::versionString() {
+    return {RL5_VERSION_STRING, std::strlen(RL5_VERSION_STRING)};
 }
 
 }  // namespace rl5

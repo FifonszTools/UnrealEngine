@@ -11,6 +11,7 @@
 #include "riglogic5/system/simd/SIMD.h"
 #include "riglogic5/system/simd/TDM.h"
 #include "riglogic5/types/AddressSpace.h"
+#include "riglogic5/utils/Dual.h"
 #include "riglogic5/utils/Macros.h"
 
 #include <tdm/Ang.h>
@@ -23,11 +24,47 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <type_traits>
 
 namespace rl5 {
 
 namespace constraints {
+
+// The lanes where a divisor is under the smallest normal float: there it and the numerators over it are lifted by 2^64,
+// exact on both. A fast floating point model takes a quotient as the numerator times the divisor's reciprocal, which
+// overflows from 2^-128 down; lifted, no reciprocal does, and a quotient's bits are those of the division. Elsewhere a
+// value is selected as it is, so that the Jacobian's dual lane keeps every slope's bits. Lifted, not read in subnormal
+// units: the numerators are signed and normal, weights of both signs can sum to a subnormal divisor, and a dual lane's
+// slope is a normal number the units form cannot hold.
+template<typename TF>
+FORCE_INLINE TF liftsDivisor(const TF& divisor) {
+    const TF least{std::numeric_limits<float>::min()};
+    return (divisor < least) & (divisor > -least);
+}
+
+template<typename TF>
+FORCE_INLINE TF lifted(const TF& value, const TF& lifts) {
+    return select(lifts, value * TF{18446744073709551616.0f}, value);
+}
+
+template<typename TF>
+FORCE_INLINE tdm::vec3<TF> lifted(const tdm::vec3<TF>& value, const TF& lifts) {
+    return tdm::vec3<TF>{lifted(value[0], lifts), lifted(value[1], lifts), lifted(value[2], lifts)};
+}
+
+// The lanes of `values` that are no number, judged on the bits: a fast floating point model answers a comparison with no
+// number as it likes.
+template<typename TF>
+FORCE_INLINE TF lanesOfNoNumber(const TF& values) {
+    alignas(64) float lanes[TF::size()];
+    values.alignedStore(lanes);
+    std::uint32_t noNumber = 0u;
+    for (std::size_t lane = 0ul; lane < TF::size(); ++lane) {
+        noNumber |= (isNoNumber(lanes[lane]) ? 1u : 0u) << lane;
+    }
+    return trimd::convert<TF>(trimd::Mask<TF::size(), typename TF::meta>{noNumber});
+}
 
 // A unit quaternion from a quaternion of any positive norm, the identity from the zero one.
 template<typename TF>
@@ -260,7 +297,9 @@ RL5_NOINLINE void solveTransform(const ConstraintsComputeUnit& unit,
         weightSum += weight;
     }
     *degenerate = weightSum == zero;
-    const TF divisor = select(*degenerate, one, weightSum);
+    const TF unlifted = select(*degenerate, one, weightSum);
+    const TF lifts = liftsDivisor(unlifted);
+    const TF divisor = lifted(unlifted, lifts);
     TF walking{};
     tdm::vec3<TF> translation{zero, zero, zero};
     tdm::quat<TF> averaged{zero, zero, zero, zero};
@@ -281,13 +320,14 @@ RL5_NOINLINE void solveTransform(const ConstraintsComputeUnit& unit,
         const TF flip = (entry.interpolation == dna3::InterpolationMode::Longest) ? (dotted > zero) : (dotted < zero);
         const tdm::quat<TF> oriented = tdm::select(flip, tdm::negate(frame.rotation), frame.rotation);
         const TF contributes = weight != zero;
-        blended =
-            tdm::select(contributes,
-                        tdm::select(walking, tdm::slerp<tdm::arc_policy::given>(blended, oriented, weight / divisor), oriented),
-                        blended);
+        blended = tdm::select(contributes,
+                              tdm::select(walking,
+                                          tdm::slerp<tdm::arc_policy::given>(blended, oriented, lifted(weight, lifts) / divisor),
+                                          oriented),
+                              blended);
         walking = walking | contributes;
     }
-    result->position = translation / divisor;
+    result->position = lifted(translation, lifts) / divisor;
     result->rotation = (entry.interpolation == dna3::InterpolationMode::Average) ? unitOf(averaged) : unitOf(blended);
 }
 
@@ -329,9 +369,14 @@ RL5_NOINLINE void solveAim(const ConstraintsComputeUnit& unit,
         weightSum += weight;
     }
     TF failed = weightSum == zero;
-    tdm::vec3<TF> aim = goal / select(failed, one, weightSum) - constrainedPosition;
+    const TF divisor = select(failed, one, weightSum);
+    const TF lifts = liftsDivisor(divisor);
+    tdm::vec3<TF> aim = lifted(goal, lifts) / lifted(divisor, lifts) - constrainedPosition;
     const TF aimLength2 = tdm::dot(aim, aim);
-    failed = failed | (aimLength2 == zero);
+    // An aim that is no number is answered as its own NaN, past every comparison below.
+    const TF noNumber = lanesOfNoNumber(aimLength2);
+    const tdm::quat<TF> noRotation{aimLength2, aimLength2, aimLength2, aimLength2};
+    failed = failed | select(noNumber, zero, aimLength2 == zero);
     aim /= sqrt(select(failed, one, aimLength2));
     const tdm::vec3<TF> localAim = broadcast<TF>(entry.aimBasis[0]);
     const tdm::vec3<TF> localUp = broadcast<TF>(entry.aimBasis[1]);
@@ -348,7 +393,7 @@ RL5_NOINLINE void solveAim(const ConstraintsComputeUnit& unit,
     const tdm::quat<TF> swing = unitOf(tdm::select(antipode, halfTurn, swung));
     *degenerate = failed;
     if (entry.upMode == dna3::WorldUpMode::NoUp) {
-        *result = swing;
+        *result = tdm::select(noNumber, noRotation, swing);
         return;
     }
     const Frame<TF> upObject = alongPath<TF>(unit, scratch, entry.upPathFirst, entry.numUpPathSteps, originFrame<TF>());
@@ -368,7 +413,7 @@ RL5_NOINLINE void solveAim(const ConstraintsComputeUnit& unit,
     // Rows are the parent-frame axes (tdm's row-vector matrix); the local frame's inverse applies first.
     const tdm::quat<TF> world = tdm::mat2quat(tdm::mat3<TF>{aim, up, tdm::cross(aim, up)});
     const tdm::quat<TF> local = tdm::mat2quat(tdm::mat3<TF>{localAim, localUp, broadcast<TF>(entry.aimBasis[2])});
-    *result = tdm::select(upless, swing, world * tdm::conjugate(local));
+    *result = tdm::select(noNumber, noRotation, tdm::select(upless, swing, world * tdm::conjugate(local)));
 }
 
 // The constrained joint's slots in `entry.writes` from the solve's `result`:

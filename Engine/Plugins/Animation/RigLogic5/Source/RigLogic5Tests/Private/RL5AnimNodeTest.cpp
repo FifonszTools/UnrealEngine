@@ -24,9 +24,10 @@
 #include "Animation/AnimCurveTypes.h"
 #include "Animation/AnimSequenceBase.h"
 #include "Animation/AttributesRuntime.h"
-#include "Animation/MorphTarget.h"
 #include "Animation/SkeletalMeshActor.h"
 #include "Animation/Skeleton.h"
+#include "Components/BoxComponent.h"
+#include "Components/LODSyncComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/SkeletalMesh.h"
@@ -236,13 +237,20 @@ bool FRL5AnimNodePassesTheSourcePoseThroughWithoutAnAsset::RunTest(const FString
 	TestNull(TEXT("without an asset no morph target curve is written"), Fixture.FindCurve(FAuthoredRig::MorphTargetCurves()[0]));
 	TestNull(TEXT("without an asset no animated map curve is written"), Fixture.FindCurve(FAuthoredRig::AnimatedMapCurve()));
 
-	// The asset attached while the instance runs, its rig made: the next update binds it.
+	// The asset attached while the instance runs, its rig made: user data added to a live mesh is not found by the
+	// steady updates behind it, and is by the bind of the update behind the next CacheBones, which a recalculation of the
+	// required bones brings. The update ahead of the attach is steady: the initialization's CacheBones is behind it.
+	Fixture.Tick();
 	TakeRigAhead(*this, *Fixture.Asset, *Fixture.Mesh);
 	UDNA3AssetUserData* UserData = NewObject<UDNA3AssetUserData>(Fixture.Mesh.Get(), NAME_None, RF_Transient);
 	UserData->DNA3Asset = Fixture.Asset.Get();
 	Fixture.Mesh->AddAssetUserData(UserData);
 	Fixture.Tick();
-	TestNotNull(TEXT("an asset attached to the mesh is evaluated from the next update"), Fixture.Native()->GetRigInstance());
+	TestNull(TEXT("an asset attached to a live mesh is not found by the next update"), Fixture.Native()->GetRigInstance());
+	Fixture.AnimInstance->RecalcRequiredBones();
+	Fixture.Tick();
+	Fixture.Tick();
+	TestNotNull(TEXT("an asset attached to a live mesh is evaluated from the update behind the next CacheBones"), Fixture.Native()->GetRigInstance());
 	const float Values[FAuthoredRig::NumControls] = {1.0f, 0.0f};
 	FAnimNodeFixture::FExpected Expected;
 	if (Fixture.Expect(*this, Values, Expected))
@@ -266,14 +274,15 @@ bool FRL5AnimNodePassesTheSourcePoseThroughUntilItsRigIsTaken::RunTest(const FSt
 
 	FAnimNodeFixture Fixture;
 	URL5SharedRigs* Rigs = GEngine != nullptr ? GEngine->GetEngineSubsystem<URL5SharedRigs>() : nullptr;
-	if (!TestNotNull(TEXT("the shared rigs"), Rigs) || !Fixture.Build(*this, false))
+	if (!TestNotNull(TEXT("the shared rigs"), Rigs) || !Fixture.BuildMesh(*this, false))
 	{
 		return false;
 	}
-	Fixture.Native()->SetControl(FAuthoredRig::ControlCurves()[0], 1.0f);
 	UDNA3AssetUserData* UserData = NewObject<UDNA3AssetUserData>(Fixture.Mesh.Get(), NAME_None, RF_Transient);
 	UserData->DNA3Asset = Fixture.Asset.Get();
 	Fixture.Mesh->AddAssetUserData(UserData);
+	Fixture.BuildComponent(URL5AnimInstance::StaticClass());
+	Fixture.Native()->SetControl(FAuthoredRig::ControlCurves()[0], 1.0f);
 	Fixture.Tick();
 
 	const TSharedPtr<FRL5Residency> Residency = Rigs->GetResidency(*Fixture.Asset);
@@ -449,6 +458,288 @@ bool FRL5AnimNodeClaimsTheEnginesLODUnmeasured::RunTest(const FString& Parameter
 	return true;
 }
 
+namespace UE::RL5Module::AnimNodeTests
+{
+	// A face and a body on one actor, as a LOD Sync syncs a character: the fixture's component, unregistered, owned by the
+	// world fixture's actor beside that actor's own component, the body. Nothing ticks the world, so no LOD Sync writes a
+	// LOD: the test sets by hand what one would have written, the face's forced LOD 0, never rendered, its mesh LOD 0. The
+	// frame's end its rig was taken ahead at is ended.
+	struct FSyncedFace
+	{
+		bool Build(FAutomationTestBase& Test)
+		{
+			if (!Body.BuildMesh(Test, false) || !World.Build(Test, *Body.Mesh) || !Face.BuildMesh(Test, true))
+			{
+				return false;
+			}
+			Face.BuildComponent(URL5AnimInstance::StaticClass(), 0, GetOwner());
+			Face.Component->bRecentlyRendered = false;
+			PRAGMA_DISABLE_DEPRECATION_WARNINGS
+			Face.Component->ForcedLodModel = 1;
+			PRAGMA_ENABLE_DEPRECATION_WARNINGS
+			URL5SharedRigs* Rigs = GEngine != nullptr ? GEngine->GetEngineSubsystem<URL5SharedRigs>() : nullptr;
+			Residency = Rigs != nullptr ? Rigs->GetResidency(*Face.Asset) : nullptr;
+			if (!Test.TestTrue(TEXT("the face's residency"), Residency.IsValid()))
+			{
+				return false;
+			}
+			NowSeconds = FPlatformTime::Seconds();
+			FRL5SharedRigsTestSeam::EndFrame(*Residency, NowSeconds);
+			return true;
+		}
+
+		// A LOD Sync on the actor at auto, Driver its one Drive entry, the face listed at FaceOption where set.
+		ULODSyncComponent& AddLODSync(FName Driver, TOptional<ESyncOption> FaceOption)
+		{
+			ULODSyncComponent* LODSync = NewObject<ULODSyncComponent>(GetOwner(), NAME_None, RF_Transient);
+			LODSync->ComponentsToSync.Add(FComponentSync(Driver, ESyncOption::Drive));
+			if (FaceOption.IsSet())
+			{
+				LODSync->ComponentsToSync.Add(FComponentSync(Face.Component->GetFName(), FaceOption.GetValue()));
+			}
+			return *LODSync;
+		}
+
+		AActor* GetOwner() const
+		{
+			return World.GetComponent()->GetOwner();
+		}
+
+		FName GetBodyName() const
+		{
+			return World.GetComponent()->GetFName();
+		}
+
+		// The LOD the face's node tells through its next update, behind a frame's end a second later than the last.
+		int32 NextToldLOD()
+		{
+			NowSeconds += 1.0;
+			return ToldLODOf(Face, *Residency, true, NowSeconds);
+		}
+
+		Tests::FAnimNodeFixture Body;
+		Tests::FWorldFixture World;
+		Tests::FAnimNodeFixture Face;
+		const Tests::FSetByCode NoGrace{TEXT("a.RigLogic5.ResidencyEvictionDelay"), 0};
+		TSharedPtr<FRL5Residency> Residency;
+		double NowSeconds = 0.0;
+	};
+}
+
+// The forced LOD a LOD Sync at auto writes while no driver was rendered is a placeholder: the node tells none for it.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5AnimNodeALODSyncSeedIsNotTold,
+	"RigLogic5.RL5.AnimNode.AForcedLODOnAComponentItsOwnersAutoLODSyncListsIsNotToldWhileNoDriverWasRendered",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRL5AnimNodeALODSyncSeedIsNotTold::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::AnimNodeTests;
+
+	FSyncedFace Synced;
+	if (!Synced.Build(*this))
+	{
+		return false;
+	}
+	Synced.AddLODSync(Synced.GetBodyName(), ESyncOption::Passive);
+	TestEqual(TEXT("forced by a LOD Sync at auto, no driver rendered: no LOD"), Synced.NextToldLOD(), static_cast<int32>(INDEX_NONE));
+	return true;
+}
+
+// The forced LOD stands as the LOD Sync wrote it, no driver rendered; then the driver turns rendered ahead of the face's
+// update, as a render landing behind the LOD Sync's tick does.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5AnimNodeALODSyncsLODIsToldFromTheUpdateBehindADriversRender,
+	"RigLogic5.RL5.AnimNode.AForcedLODOnAComponentItsOwnersAutoLODSyncListsIsToldFromTheUpdateBehindTheFirstThatFindsADriverRendered",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRL5AnimNodeALODSyncsLODIsToldFromTheUpdateBehindADriversRender::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::AnimNodeTests;
+
+	FSyncedFace Synced;
+	if (!Synced.Build(*this))
+	{
+		return false;
+	}
+	Synced.AddLODSync(Synced.GetBodyName(), ESyncOption::Passive);
+	USkeletalMeshComponent* Driver = Synced.World.GetComponent();
+	Driver->SetLastRenderTime(static_cast<float>(Driver->GetWorld()->GetTimeSeconds()));
+	TestEqual(TEXT("the update that first finds the driver rendered: no LOD"), Synced.NextToldLOD(), static_cast<int32>(INDEX_NONE));
+	TestEqual(TEXT("the update behind it: its mesh LOD"), Synced.NextToldLOD(), 0);
+	return true;
+}
+
+// The forced LOD stands as the LOD Sync wrote it, no driver rendered; then the face itself turns rendered ahead of its
+// update, as a render landing behind the LOD Sync's tick does.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5AnimNodeALODSyncsLODIsToldFromTheUpdateBehindTheComponentsRender,
+	"RigLogic5.RL5.AnimNode.AForcedLODOnAComponentItsOwnersAutoLODSyncListsIsToldFromTheUpdateBehindTheFirstThatFindsItRendered",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRL5AnimNodeALODSyncsLODIsToldFromTheUpdateBehindTheComponentsRender::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::AnimNodeTests;
+
+	FSyncedFace Synced;
+	if (!Synced.Build(*this))
+	{
+		return false;
+	}
+	Synced.AddLODSync(Synced.GetBodyName(), ESyncOption::Passive);
+	Synced.Face.Component->bRecentlyRendered = true;
+	TestEqual(TEXT("the update that first finds the face rendered: no LOD"), Synced.NextToldLOD(), static_cast<int32>(INDEX_NONE));
+	TestEqual(TEXT("the update behind it: its mesh LOD"), Synced.NextToldLOD(), 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5AnimNodeALODSyncsStatedLODIsToldAtOnce,
+	"RigLogic5.RL5.AnimNode.AForcedLODOnAComponentItsOwnersLODSyncListsAtAStatedForcedLODIsToldAtOnce",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRL5AnimNodeALODSyncsStatedLODIsToldAtOnce::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::AnimNodeTests;
+
+	FSyncedFace Synced;
+	if (!Synced.Build(*this))
+	{
+		return false;
+	}
+	Synced.AddLODSync(Synced.GetBodyName(), ESyncOption::Passive).ForcedLOD = 0;
+	TestEqual(TEXT("forced by a LOD Sync's ForcedLOD 0, no driver rendered: its mesh LOD"), Synced.NextToldLOD(), 0);
+	return true;
+}
+
+// The LOD Sync writes nothing where no Drive entry names a component of its owner.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5AnimNodeAForcedLODALODSyncResolvingNoDriverListsIsToldAtOnce,
+	"RigLogic5.RL5.AnimNode.AForcedLODOnAComponentItsOwnersAutoLODSyncListsWithNoDriverResolvedIsToldAtOnce",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRL5AnimNodeAForcedLODALODSyncResolvingNoDriverListsIsToldAtOnce::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::AnimNodeTests;
+
+	FSyncedFace Synced;
+	if (!Synced.Build(*this))
+	{
+		return false;
+	}
+	Synced.AddLODSync(FName(TEXT("NoComponentOfTheOwner")), ESyncOption::Passive);
+	TestEqual(TEXT("forced, its owner's LOD Sync at auto resolving no driver: its mesh LOD"), Synced.NextToldLOD(), 0);
+	return true;
+}
+
+// The LOD Sync's resolution keeps a Drive entry only where it names a primitive that syncs its LOD.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5AnimNodeAForcedLODALODSyncDrivenByAPrimitiveThatSyncsNoLODListsIsToldAtOnce,
+	"RigLogic5.RL5.AnimNode.AForcedLODOnAComponentItsOwnersAutoLODSyncListsWithItsDriveEntryOnAPrimitiveThatSyncsNoLODIsToldAtOnce",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRL5AnimNodeAForcedLODALODSyncDrivenByAPrimitiveThatSyncsNoLODListsIsToldAtOnce::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::AnimNodeTests;
+
+	FSyncedFace Synced;
+	if (!Synced.Build(*this))
+	{
+		return false;
+	}
+	const UBoxComponent* Box = NewObject<UBoxComponent>(Synced.GetOwner(), NAME_None, RF_Transient);
+	Synced.AddLODSync(Box->GetFName(), ESyncOption::Passive);
+	TestEqual(TEXT("forced, its owner's LOD Sync at auto driven by a box: its mesh LOD"), Synced.NextToldLOD(), 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5AnimNodeAForcedLODALODSyncListsAsDisabledIsToldAtOnce,
+	"RigLogic5.RL5.AnimNode.AForcedLODOnAComponentItsOwnersAutoLODSyncListsAsDisabledIsToldAtOnce",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRL5AnimNodeAForcedLODALODSyncListsAsDisabledIsToldAtOnce::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::AnimNodeTests;
+
+	FSyncedFace Synced;
+	if (!Synced.Build(*this))
+	{
+		return false;
+	}
+	Synced.AddLODSync(Synced.GetBodyName(), ESyncOption::Disabled);
+	TestEqual(TEXT("forced, its owner's LOD Sync at auto listing it as Disabled, no driver rendered: its mesh LOD"), Synced.NextToldLOD(), 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5AnimNodeAForcedLODALODSyncListsIsToldAtOnceUnderForceLOD,
+	"RigLogic5.RL5.AnimNode.AForcedLODOnAComponentItsOwnersAutoLODSyncListsIsToldAtOnceUnderRForceLOD",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRL5AnimNodeAForcedLODALODSyncListsIsToldAtOnceUnderForceLOD::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::AnimNodeTests;
+
+	FSyncedFace Synced;
+	if (!Synced.Build(*this))
+	{
+		return false;
+	}
+	Synced.AddLODSync(Synced.GetBodyName(), ESyncOption::Passive);
+	const UE::RL5Module::Tests::FSetByCode ForceLOD(TEXT("r.ForceLOD"), 1);
+	TestNotNull(TEXT("r.ForceLOD"), ForceLOD.Variable);
+	TestEqual(TEXT("forced, its owner's LOD Sync at auto listing it, r.ForceLOD 1, no driver rendered: its mesh LOD"), Synced.NextToldLOD(), 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5AnimNodeAForcedLODALODSyncListsIsToldAtOnceUnderSkeletalMeshForceLOD,
+	"RigLogic5.RL5.AnimNode.AForcedLODOnAComponentItsOwnersAutoLODSyncListsIsToldAtOnceUnderRSkeletalMeshForceLOD",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRL5AnimNodeAForcedLODALODSyncListsIsToldAtOnceUnderSkeletalMeshForceLOD::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::AnimNodeTests;
+
+	FSyncedFace Synced;
+	if (!Synced.Build(*this))
+	{
+		return false;
+	}
+	Synced.AddLODSync(Synced.GetBodyName(), ESyncOption::Passive);
+	const UE::RL5Module::Tests::FSetByCode ForceLOD(TEXT("r.SkeletalMeshForceLOD"), 0);
+	TestNotNull(TEXT("r.SkeletalMeshForceLOD"), ForceLOD.Variable);
+	TestEqual(TEXT("forced, its owner's LOD Sync at auto listing it, r.SkeletalMeshForceLOD 0, no driver rendered: its mesh LOD"), Synced.NextToldLOD(), 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5AnimNodeAForcedLODWithNoLODSyncIsToldAtOnce,
+	"RigLogic5.RL5.AnimNode.AForcedLODOnAComponentWhoseOwnerHasNoLODSyncIsToldAtOnce",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRL5AnimNodeAForcedLODWithNoLODSyncIsToldAtOnce::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::AnimNodeTests;
+
+	FSyncedFace Synced;
+	if (!Synced.Build(*this))
+	{
+		return false;
+	}
+	TestEqual(TEXT("forced, its owner with no LOD Sync, never rendered: its mesh LOD"), Synced.NextToldLOD(), 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5AnimNodeAForcedLODALODSyncDoesNotListIsToldAtOnce,
+	"RigLogic5.RL5.AnimNode.AForcedLODOnAComponentItsOwnersLODSyncDoesNotListIsToldAtOnce",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRL5AnimNodeAForcedLODALODSyncDoesNotListIsToldAtOnce::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::AnimNodeTests;
+
+	FSyncedFace Synced;
+	if (!Synced.Build(*this))
+	{
+		return false;
+	}
+	Synced.AddLODSync(Synced.GetBodyName(), NullOpt);
+	TestEqual(TEXT("forced, its owner's LOD Sync at auto not listing it, no driver rendered: its mesh LOD"), Synced.NextToldLOD(), 0);
+	return true;
+}
+
 // A host that cannot render, a server among them, evaluates at the component's own LOD: its node binds, tells that LOD
 // and writes the rig's pose at it, bit for bit the library's; a forced LOD is the component's LOD. On a host that
 // renders, the unforced LOD of a component never rendered is not told.
@@ -470,7 +761,7 @@ bool FRL5AnimNodeAHostThatCannotRenderEvaluatesAtItsComponentsLOD::RunTest(const
 	Fixture.BuildComponent(URL5AnimInstance::StaticClass());
 	const TSharedPtr<FRL5Residency> Residency = Rigs->GetResidency(*Fixture.Asset);
 	const TSharedPtr<FRL5SharedRig> Shared = Residency.IsValid() ? Residency->GetRig().Rig : nullptr;
-	if (!TestTrue(TEXT("the asset's residency and its rig of two LODs"), Shared.IsValid() && Shared->GetRigLogic().GetLibraryRig().lods() == 2u))
+	if (!TestTrue(TEXT("the asset's residency and its rig of two LODs"), Shared.IsValid() && Shared->GetRigLogic().GetLibraryRig().lods().length() == 2u))
 	{
 		return false;
 	}
@@ -512,6 +803,55 @@ bool FRL5AnimNodeAHostThatCannotRenderEvaluatesAtItsComponentsLOD::RunTest(const
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	Fixture.Component->ForcedLodModel = 0;
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	return true;
+}
+
+// At a rig LOD that maps no curve the node evaluates, writes no curve and leaves every curve of its source, a control's
+// and one no control reads, as the source gave it: the pose and curves bit for bit those of a twin passing the pose through.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5AnimNodeARigLODThatMapsNoCurveLeavesTheCurves,
+	"RigLogic5.RL5.AnimNode.ARigLODThatMapsNoCurveLeavesEveryCurveOfThePoseAsTheSourceGaveIt",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRL5AnimNodeARigLODThatMapsNoCurveLeavesTheCurves::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::Tests;
+
+	FAnimNodeFixture Bound;
+	FAnimNodeFixture PassingThrough;
+	URL5SharedRigs* Rigs = GEngine != nullptr ? GEngine->GetEngineSubsystem<URL5SharedRigs>() : nullptr;
+	if (!TestNotNull(TEXT("the shared rigs"), Rigs) || !Bound.BuildMesh(*this, true, 2u) || !PassingThrough.BuildMesh(*this, false, 2u))
+	{
+		return false;
+	}
+	Bound.BuildComponent(URL5AnimInstance::StaticClass(), 1);
+	PassingThrough.BuildComponent(URL5AnimInstance::StaticClass(), 1);
+	const FName NoControlsCurve(TEXT("NoControlReadsThisCurve"));
+	for (const FAnimNodeFixture* Each : {&Bound, &PassingThrough})
+	{
+		Each->Native()->SetControl(FAuthoredRig::ControlCurves()[0], 1.0f);
+		Each->Native()->SetControl(NoControlsCurve, 0.5f);
+	}
+	Bound.Tick();
+	PassingThrough.Tick();
+
+	const TSharedPtr<FRL5Residency> Residency = Rigs->GetResidency(*Bound.Asset);
+	const TSharedPtr<FRL5SharedRig> Shared = Residency.IsValid() ? Residency->GetRig().Rig : nullptr;
+	const TSharedPtr<const FRL5MeshMapping> Mapping = Shared.IsValid() ? Shared->GetMapping(*Bound.Mesh, ERL5NameCheck::Skip).Mapping : nullptr;
+	if (!TestTrue(TEXT("the mesh's mapping, whose rig LOD 1 maps no morph target and no animated map"),
+		Mapping.IsValid() && Mapping->GetNumLODs() == 2u && Mapping->GetLOD(FRL5RigLOD{1u}).MorphTargets.Num() == 0 && Mapping->GetLOD(FRL5RigLOD{1u}).AnimatedMaps.Num() == 0))
+	{
+		return false;
+	}
+	const FAnimNode_RL5& Node = FNativeHost::NodeOf(*Bound.Native());
+	const FRL5RigInstance* Evaluated = Bound.Native()->GetRigInstance();
+	const auto Record = FRL5SharedRigsTestSeam::GetEvaluationRecord(Node);
+	TestTrue(TEXT("the node is bound and its evaluation ran at rig LOD 1 to its writes"),
+		Node.IsBound() && Evaluated != nullptr && Evaluated->GetLibraryInstance().lod(0u) == 1u && Record.NumEvaluations > 0u);
+	TestTrue(TEXT("it wrote no curve"), Record.NumWrittenMorphTargetCurves == 0u && Record.NumWrittenAnimatedMapCurves == 0u);
+	TestFalse(TEXT("its twin is bound to no rig"), FNativeHost::NodeOf(*PassingThrough.Native()).IsBound());
+	int32 NumCurves = 0;
+	TestTrue(TEXT("the pose and every curve, the two set ones among them, are the twin's bit for bit"),
+		Bound.HoldsThePoseAndCurvesOf(PassingThrough, NumCurves) && NumCurves >= 2 && Bound.FindCurve(NoControlsCurve) != nullptr);
 	return true;
 }
 
@@ -582,11 +922,9 @@ bool FRL5AnimNodeALocalMeshFollowsItsPreviewAnimation::RunTest(const FString& Pa
 		AddError(TEXT("the mesh, the animation or the image named by the environment does not load"));
 		return false;
 	}
-	const TSharedPtr<FDNA3Image> Image = FDNA3ImageTestSeam::Load(MoveTemp(Bytes)).Image;
-	const FDNA3LockedImage LockedImage = Image.IsValid() ? Image->TryLock() : FDNA3LockedImage();
-	if (!Image.IsValid() || !LockedImage.Validate(dna3::ValidationTier::All) || !dna3algo::validate(LockedImage.GetDNA()))
+	const TSharedPtr<FDNA3Image> Image = UE::RL5Module::Tests::ImportImage(*this, MoveTemp(Bytes));
+	if (!Image.IsValid())
 	{
-		AddError(TEXT("the image named by the environment does not pass the validation gates"));
 		return false;
 	}
 	const TStrongObjectPtr<UDNA3Asset> Asset(NewObject<UDNA3Asset>(GetTransientPackage(), NAME_None, RF_Transient));

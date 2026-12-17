@@ -100,7 +100,7 @@ namespace UE::RL5Module::CookLayoutGateTests
 	// The dump's configuration as this machine runs it.
 	static FRL5Configuration OnThisMachine()
 	{
-		return FRL5Configuration::OfPlatform(n2io::PersistentId(), nullptr).Resolved();
+		return FRL5Configuration(n2io::PersistentId(), nullptr).Resolved();
 	}
 
 	static FDNA3CookedImage Dump(TConstArrayView<uint8> Bytes)
@@ -234,7 +234,7 @@ bool FRL5CompiledUnitsTheDumpRefusesACompiledUnitPastItsUnit::RunTest(const FStr
 		return false;
 	}
 	const TSharedPtr<FDNA3Image> Loaded = FDNA3ImageTestSeam::Load(TArray<uint8>(Forged)).Image;
-	const dna3::Result Structural = Loaded.IsValid() ? Loaded->TryLock().Validate(dna3::ValidationTier::Structural) : dna3::Result(dna3::Status::LoadFailed, 0);
+	const dna3::Result Structural = Loaded.IsValid() ? Loaded->TryLock()->GetDNA().validate(dna3::ValidationTier::Structural) : dna3::Result(dna3::Status::LoadFailed, 0);
 	TestTrue(*FString::Printf(TEXT("the forged image passes the load gates and the structural gates with no extension attached: %hs"), dna3::statusName(Structural.status)), static_cast<bool>(Structural));
 	const FDNA3CookedImage Refused = Dump(Forged);
 	TestTrue(*FString::Printf(TEXT("the dump refuses the image itself, writing nothing, in the words of the unit layout gate: %s"), *Refused.Message),

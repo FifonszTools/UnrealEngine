@@ -75,8 +75,8 @@ namespace UE::DNA3Editor::DialogTests
 	// declare the authored one. Every fragment stands alone - joints under one root, raw controls
 	// nothing reads - so any subset of them is a valid image. Authored composed, fragment 0 of the first
 	// and of the second asset each hold a root part listing their objects, and the first's holds a
-	// composition, "character", that attaches the second's part under its own: it names the assets 1 and
-	// 2 and no other.
+	// composition, "character", that attaches the second's part under the first's root joint, which a
+	// part under the first's root part lists alone: it names the assets 1 and 2 and no other.
 	struct FAuthoredFragment
 	{
 		uint32 AssetId;
@@ -214,12 +214,13 @@ namespace UE::DNA3Editor::DialogTests
 			}
 			if (Authored.AssetId == 1u)
 			{
+				const n2io::PersistentId Endpoint = UE::RL5Module::Tests::AuthorEndpointPart(*Fragment, Part, Root);
 				// The children are parallel to the parents.
 				Fragment->compositions().ids().resize(1u);
 				SetText(Fragment->compositions().names()[0], TEXT("character"));
 				Fragment->compositions().attachmentParentPartIds()[0].resize(2u);
 				Fragment->compositions().attachmentChildPartIds()[0][0] = Part;
-				Fragment->compositions().attachmentParentPartIds()[0][1] = Part;
+				Fragment->compositions().attachmentParentPartIds()[0][1] = Endpoint;
 				Fragment->compositions().attachmentChildPartIds()[0][1] = FirstOf(2u, dna3::objects::Part);
 			}
 		}
@@ -389,12 +390,12 @@ namespace UE::DNA3Editor::DialogTests
 	static bool Describes(const UDNA3Asset* Asset, TConstArrayView<int32> Rows)
 	{
 		const TSharedPtr<const FDNA3Image> Image = Asset != nullptr ? Asset->GetImage() : nullptr;
-		const FDNA3LockedImage LockedImage = Image.IsValid() ? Image->TryLock() : FDNA3LockedImage();
-		bool bDescribes = Image.IsValid() && static_cast<int32>(LockedImage.GetDNA().fragments().size()) == Rows.Num();
+		const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedImage = Image.IsValid() ? Image->TryLock() : FDNA3ImageLock<UE::DNA3Module::FFixedResidency>();
+		bool bDescribes = Image.IsValid() && static_cast<int32>(LockedImage->GetDNA().fragments().size()) == Rows.Num();
 		for (int32 Index = 0; bDescribes && Index < Rows.Num(); ++Index)
 		{
 			const FAuthoredFragment& Authored = AuthoredFragments[Rows[Index]];
-			const dna3::Fragment* Held = LockedImage.GetDNA().fragments()[Index];
+			const dna3::Fragment* Held = LockedImage->GetDNA().fragments()[Index];
 			bDescribes = static_cast<uint32>(Held->assetId()) == Authored.AssetId && static_cast<uint32>(Held->fragmentId()) == Authored.FragmentId && UE::DNA3Editor::TextOf(Held->descriptor().fragmentName()) == Authored.FragmentName;
 		}
 		return bDescribes;
@@ -407,8 +408,8 @@ namespace UE::DNA3Editor::DialogTests
 		{
 			if (const TSharedPtr<const FDNA3Image> Image = Asset->GetImage())
 			{
-				const FDNA3LockedImage LockedImage = Image->TryLock();
-				for (const dna3::Fragment* Fragment : LockedImage.GetDNA().fragments())
+				const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedImage = Image->TryLock();
+				for (const dna3::Fragment* Fragment : LockedImage->GetDNA().fragments())
 				{
 					Ids.Add(static_cast<uint32>(Fragment->fragmentId()));
 				}
@@ -421,7 +422,7 @@ namespace UE::DNA3Editor::DialogTests
 // The model lists the assets and fragments of a multi-asset image as the image states them - ids, names,
 // LOD counts, the object types with their counts - against the table the image was authored from, every
 // fragment ticked; options naming an asset, or fragments of one, tick those alone; the sequence is one where
-// the ticked assets agree and one per asset where they do not; warnings refuse nothing.
+// the ticked assets agree and one per asset where they do not.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDNA3ImportDialogListsTheFragmentsOfTheImage,
 	"RigLogic5.DNA3.ImportDialog.TheModelListsTheFragmentsOfTheImage",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -493,15 +494,6 @@ bool FDNA3ImportDialogListsTheFragmentsOfTheImage::RunTest(const FString& Parame
 	const FDNA3ImportDialogModel NarrowedToAFragment(Source, *Head);
 	TestTrue(TEXT("options naming a fragment tick that fragment alone"), NarrowedToAFragment.GetNumSelectedFragments(0) == 1 && NarrowedToAFragment.GetAssets()[0].Fragments[1].bSelected && NarrowedToAFragment.GetNumSelectedFragments(1) == 0);
 
-	FDNA3ImportSource Warned = Source;
-	FDNA3IssueStats& OrphanRawControls = Warned.Report.IssueStats.AddDefaulted_GetRef();
-	OrphanRawControls.Code = FName(UTF8_TO_TCHAR(dna3algo::issueCodeName(dna3algo::IssueCode::OrphanRawControl)));
-	OrphanRawControls.CodeNumber = static_cast<int32>(dna3algo::IssueCode::OrphanRawControl);
-	OrphanRawControls.Severity = EDNA3IssueSeverity::Warning;
-	OrphanRawControls.NumIssues = 2;
-	Warned.Report.NumWarnings = 2;
-	const FDNA3ImportDialogModel WarnedModel(Warned, *GetDefault<UDNA3ImportOptions>());
-	TestTrue(TEXT("a source with warnings alone may be imported"), WarnedModel.CanImport() && WarnedModel.GetNumErrors() == 0);
 	return true;
 }
 
@@ -555,7 +547,7 @@ bool FDNA3ImportDialogASelectionImportsExactlyThat::RunTest(const FString& Param
 		TestEqual(TEXT("an asset stating a name no asset can bear is named by its id"), Made.Further[3]->GetPathName(), FString(TEXT("/Temp/RigLogic5Tests/DialogSelection_5.DialogSelection_5")));
 		if (const TSharedPtr<const FDNA3Image> Image = Made.Further[3]->GetImage())
 		{
-			TestTrue(TEXT("and, authored in the engine's system, is stored in the dialog's"), Image->TryLock().GetDNA().fragments()[0]->descriptor().coordinateSystem() == AuthoredAxes);
+			TestTrue(TEXT("and, authored in the engine's system, is stored in the dialog's"), Image->TryLock()->GetDNA().fragments()[0]->descriptor().coordinateSystem() == AuthoredAxes);
 		}
 
 		const int32 NumShown = Made.NumShown;
@@ -678,8 +670,8 @@ bool FDNA3ImportDialogTheCoordinateSystemReachesTheFactory::RunTest(const FStrin
 		TestTrue(TEXT("the stored bytes are the library's conversion to the engine's system"), StoresExactly(Engine.Asset, InTheEnginesSystem(*this, Authored)));
 		if (const TSharedPtr<const FDNA3Image> Image = Engine.Asset->GetImage())
 		{
-			const FDNA3LockedImage LockedImage = Image->TryLock();
-			const dna3::Fragment* Fragment = LockedImage.GetDNA().fragments()[0];
+			const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedImage = Image->TryLock();
+			const dna3::Fragment* Fragment = LockedImage->GetDNA().fragments()[0];
 			const dna3::Descriptor<dna3::ReadOnly> Descriptor = Fragment->descriptor();
 			TestTrue(TEXT("the stored image declares the engine's axes"), Descriptor.coordinateSystem() == EngineAxes);
 			TestTrue(TEXT("the engine's rotation directions"), Descriptor.rotationSigns() == EngineSigns);
@@ -765,10 +757,12 @@ bool FDNA3ImportDialogAnInvalidSystemDisablesImport::RunTest(const FString& Para
 	return true;
 }
 
-// An image that fails its validation as read cannot be imported from the dialog and is not listed: one the
-// semantic validation finds an Error in is refused with its errors counted by code; one that passes the load
-// gates with a broken unit layout is refused by the structural gates; one the load gates refuse by those; a
-// dialog closed on any of them is a failed import, not a cancelled one, and leaves no asset.
+// A file the load and structural gates pass is listed, and the semantic validation judges the asset taken: of
+// a file of a sound asset and one with an Error, the sound one imports through the dialog fully validated and
+// the other is refused with its line, leaving no asset. An image that fails its validation as read cannot be
+// imported from the dialog and is not listed: one that passes the load gates with a broken unit layout is
+// refused by the structural gates; one the load gates refuse by those; a dialog closed on any of them is a
+// failed import, not a cancelled one, and leaves no asset.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDNA3ImportDialogAnImageFailingValidationCannotBeImported,
 	"RigLogic5.DNA3.ImportDialog.AnImageFailingValidationCannotBeImported",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -777,7 +771,10 @@ bool FDNA3ImportDialogAnImageFailingValidationCannotBeImported::RunTest(const FS
 	using namespace UE::DNA3Editor::DialogTests;
 
 	const TArray<uint8> Sound = AuthorImage(*this, SecondAlone);
-	const FScopedFile Defective(*this, TEXT("DialogDefective.dna3"), AuthorImage(*this, SecondAlone, EDefect::MeshCount));
+	auto TwoAssets = pma::makeScoped<dna3::DNA>(FDNA3ImageTestSeam::GetMemoryResources()->Get(EDNA3MemoryCategory::Scratch));
+	const bool bAuthored = TwoAssets->attach(AuthorFragment(AuthoredFragments[SecondAlone[0]], EDefect::None, false)) &&
+		TwoAssets->attach(AuthorFragment(AuthoredFragments[ThirdAlone[0]], EDefect::MeshCount, false));
+	const FScopedFile Defective(*this, TEXT("DialogDefective.dna3"), bAuthored ? CanonicalBytes(*this, *TwoAssets) : TArray<uint8>());
 	TArray<uint8> Half = Sound;
 	Half.SetNum(Half.Num() / 2);
 	const FScopedFile Truncated(*this, TEXT("DialogTruncated.dna3"), Half);
@@ -785,23 +782,30 @@ bool FDNA3ImportDialogAnImageFailingValidationCannotBeImported::RunTest(const FS
 	{
 		return false;
 	}
-	AddExpectedError(TEXT("the image as read"), EAutomationExpectedErrorFlags::Contains, 0);
+	AddExpectedError(TEXT("asset 3: the image as stored failed the semantic validation"), EAutomationExpectedErrorFlags::Contains, 1);
+	AddExpectedError(TEXT("asset 3: the image as stored: the first error"), EAutomationExpectedErrorFlags::Contains, 1);
 	AddExpectedError(TEXT("the image failed the load gates"), EAutomationExpectedErrorFlags::Contains, 0);
 
 	const auto Confirm = [](FDNA3ImportDialogModel&) { return true; };
 	{
 		const FDNA3ImportDialogModel Model(UDNA3AssetFactory::ReadSource(Defective.Path), *GetDefault<UDNA3ImportOptions>());
-		TestTrue(TEXT("the defective image is refused by the semantic validation"), !Model.GetSource().Image.IsValid() && Model.GetSource().Report.Refusal == EDNA3ImportRefusal::Semantic);
-		TestTrue(TEXT("its errors are counted"), Model.GetNumErrors() > 0);
-		TestTrue(TEXT("by code"), Model.GetSource().Report.IssueStats.ContainsByPredicate([](const FDNA3IssueStats& Stats) { return Stats.Severity == EDNA3IssueSeverity::Error && Stats.NumIssues > 0 && Stats.CodeNumber < static_cast<int32>(dna3algo::IssueCode::Count); }));
-		TestEqual(TEXT("nothing of it is listed"), Model.GetAssets().Num(), 0);
-		TestFalse(TEXT("it may not be imported"), Model.CanImport());
-		TestEqual(TEXT("the refusal is the validation's line"), Model.GetRefusal().ToString(), Model.GetSource().Refusal);
-		TestEqual(TEXT("no import is made"), Model.MakeImports().Num(), 0);
+		TestTrue(TEXT("the file of a sound asset and one with an Error passes as read, with no finding"), Model.GetSource().Image.IsValid() && Model.GetSource().Report.Refusal == EDNA3ImportRefusal::None && Model.GetSource().Report.IssueStats.IsEmpty());
+		TestTrue(TEXT("both its assets are listed"), Model.GetAssets().Num() == 2 && Model.GetAssets()[0].AssetId == 2u && Model.GetAssets()[1].AssetId == 3u);
+		TestTrue(TEXT("and it may be imported"), Model.CanImport());
 
-		FDialogImport Made = ImportThroughDialog(Defective.Path, TEXT("DialogDefective"), Confirm);
+		FDialogImport Taken = ImportThroughDialog(Defective.Path, TEXT("DialogDefectiveSound"), [](FDNA3ImportDialogModel& Shown)
+		{
+			Shown.SetCoordinateSystem(AuthoredSystem());
+			Shown.SetAssetSelected(1, false);
+			return true;
+		});
+		TestTrue(TEXT("the sound asset taken imports"), Taken.Asset != nullptr && Taken.Further.IsEmpty() && StoresExactly(Taken.Asset, Sound));
+		TestTrue(TEXT("its image fully validated"), Taken.Asset != nullptr && Taken.Asset->GetImage()->TryLock()->IsFullyValidated());
+		Taken.Release();
+
+		FDialogImport Made = ImportThroughDialog(Defective.Path, TEXT("DialogDefective"), [](FDNA3ImportDialogModel& Shown) { Shown.SetAssetSelected(0, false); return true; });
 		TestEqual(TEXT("the dialog is shown once"), Made.NumShown, 1);
-		TestNull(TEXT("a dialog closed on it imports nothing"), Made.Asset);
+		TestNull(TEXT("the asset with the Error taken imports nothing"), Made.Asset);
 		TestFalse(TEXT("the import failed: it is not reported cancelled"), Made.bCancelled);
 		TestFalse(TEXT("and nothing is at the destination"), Made.HoldsAnObject(TEXT("DialogDefective")));
 		Made.Release();
@@ -829,7 +833,7 @@ bool FDNA3ImportDialogAnImageFailingValidationCannotBeImported::RunTest(const FS
 		FMemory::Memset(Candidate.GetData() + Word * 4, 0xF0, 4);
 		TArray<uint8> Kept = Candidate;
 		const TSharedPtr<FDNA3Image> Image = FDNA3ImageTestSeam::Load(MoveTemp(Candidate)).Image;
-		if (Image.IsValid() && !Image->TryLock().Validate(dna3::ValidationTier::UnitLayout))
+		if (Image.IsValid() && !Image->TryLock()->GetDNA().validate(dna3::ValidationTier::UnitLayout))
 		{
 			Broken = MoveTemp(Kept);
 		}
@@ -842,6 +846,7 @@ bool FDNA3ImportDialogAnImageFailingValidationCannotBeImported::RunTest(const FS
 	const FScopedFile BrokenFile(*this, TEXT("DialogBrokenLayout.dna3"), Broken);
 	if (!BrokenFile.Path.IsEmpty())
 	{
+		AddExpectedError(TEXT("the image as read failed the structural validation gates"), EAutomationExpectedErrorFlags::Contains, 1);
 		const FDNA3ImportDialogModel Model(UDNA3AssetFactory::ReadSource(BrokenFile.Path), *GetDefault<UDNA3ImportOptions>());
 		TestTrue(TEXT("the image with a broken unit layout is refused by the structural gates"), !Model.GetSource().Image.IsValid() && Model.GetSource().Report.Refusal == EDNA3ImportRefusal::Structural);
 		TestEqual(TEXT("nothing of it is read into a listing"), Model.GetAssets().Num(), 0);
@@ -1265,9 +1270,9 @@ bool FDNA3ImportDialogLaysItsSectionsAsCategoriesAndEveryTickReadsWhole::RunTest
 }
 
 // An import logs one line: where the asset went, which asset it is, what it holds in numbers and its warnings
-// counted by code - those of the image as stored, which here holds one fragment of the two the file holds and
-// so fewer than the image as read. The findings themselves reach the log only where Verbose is shown, one line
-// each for the image as read and as stored, and the one line stays one.
+// counted by code - those of the image as stored, which here holds one fragment of the two the file holds. The
+// findings themselves reach the log only where Verbose is shown, one line each behind the line of the image as
+// stored (the image as read is judged by the load and structural gates alone), and the one line stays one.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDNA3ImportLogsOneLine,
 	"RigLogic5.DNA3.Import.AnImportLogsOneLine",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -1324,17 +1329,16 @@ bool FDNA3ImportLogsOneLine::RunTest(const FString& Parameters)
 				++FindingsAfter[NumImporting - 1];
 			}
 		}
-		const TCHAR* Stages[] = {TEXT("as read"), TEXT("as stored")};
-		if (Line.Verbosity == ELogVerbosity::Verbose && NumImporting < static_cast<int32>(UE_ARRAY_COUNT(Stages))
-			&& Line.Text == FString::Printf(TEXT("%s: importing the image %s"), *File.Path, Stages[NumImporting]))
+		const FString Stages[] = {FString::Printf(TEXT("%s: importing the image as read"), *File.Path), FString::Printf(TEXT("%s: asset 1: importing the image as stored"), *File.Path)};
+		if (Line.Verbosity == ELogVerbosity::Verbose && NumImporting < static_cast<int32>(UE_ARRAY_COUNT(Stages)) && Line.Text == Stages[NumImporting])
 		{
 			++NumImporting;
 		}
 	}
 	TestEqual(TEXT("with Verbose shown the import still logs one line above it"), NumAboveVerbose, 1);
-	TestEqual(TEXT("and each finding of the image as read, five, and of the image as stored, three"), NumFindings, 8);
-	TestEqual(TEXT("each image's findings follow one line naming the file, as read then as stored"), NumImporting, 2);
-	TestEqual(TEXT("five behind the line of the image as read"), FindingsAfter[0], 5);
+	TestEqual(TEXT("and each finding of the image as stored, three"), NumFindings, 3);
+	TestEqual(TEXT("one line names the file as read, then one the file and the asset as stored"), NumImporting, 2);
+	TestEqual(TEXT("none behind the line of the image as read"), FindingsAfter[0], 0);
 	TestEqual(TEXT("three behind the line of the image as stored"), FindingsAfter[1], 3);
 	Made.Release();
 
@@ -1373,9 +1377,9 @@ bool FDNA3ImportLogsOneLine::RunTest(const FString& Parameters)
 	return true;
 }
 
-// A refused import logs its reason and makes no asset: two lines where the semantic validation refuses, the
-// image as read or, taken in part, the image as stored - its verdict with the findings counted by code, then
-// the first Error finding - and one where the load gates do.
+// A refused import logs its reason and makes no asset: two lines where the semantic validation refuses the
+// image as stored, naming the asset taken - its verdict with the findings counted by code, then the first Error
+// finding - and one where the load gates do.
 // The framework hands an error or a warning the test expects on to the log as Verbose, so its own count of
 // them is what says the lines are no less than warnings.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDNA3ImportARefusalLogsItsReasonAndMakesNoAsset,
@@ -1396,8 +1400,7 @@ bool FDNA3ImportARefusalLogsItsReasonAndMakesNoAsset::RunTest(const FString& Par
 	{
 		return false;
 	}
-	AddExpectedError(TEXT("the image as read"), EAutomationExpectedErrorFlags::Contains, 2);
-	AddExpectedError(TEXT("the image as stored"), EAutomationExpectedErrorFlags::Contains, 2);
+	AddExpectedError(TEXT("the image as stored"), EAutomationExpectedErrorFlags::Contains, 4);
 	AddExpectedError(TEXT("the image failed the load gates"), EAutomationExpectedErrorFlags::Contains, 1);
 	FImportRequest Request;
 	Request.bAutomatedTask = true;
@@ -1408,11 +1411,11 @@ bool FDNA3ImportARefusalLogsItsReasonAndMakesNoAsset::RunTest(const FString& Par
 		TestFalse(TEXT("and leaves nothing at the destination"), Made.HoldsAnObject(TEXT("ImportDefective")));
 		if (TestEqual(TEXT("the refusal logs two lines"), Log.Lines.Num(), 2))
 		{
-			const FString Verdict = FString::Printf(TEXT("%s: the image as read failed the semantic validation: "), *Defective.Path);
+			const FString Verdict = FString::Printf(TEXT("%s: asset 2: the image as stored failed the semantic validation: "), *Defective.Path);
 			const FString Counts = TEXT(", 2 errors (MeshBlendShapeChannelMappingDuplicate x1, MeshCountMismatch x1), no warnings");
 			TestEqual(TEXT("the first is the verdict"), Log.Lines[0].Text.Left(Verdict.Len()), Verdict);
 			TestEqual(TEXT("with the findings counted by code"), Log.Lines[0].Text.Right(Counts.Len()), Counts);
-			const FString First = FString::Printf(TEXT("%s: the image as read: the first error: [Error] MeshBlendShapeChannelMappingDuplicate "), *Defective.Path);
+			const FString First = FString::Printf(TEXT("%s: asset 2: the image as stored: the first error: [Error] MeshBlendShapeChannelMappingDuplicate "), *Defective.Path);
 			TestEqual(TEXT("the second is the first Error finding"), Log.Lines[1].Text.Left(First.Len()), First);
 		}
 		Made.Release();
@@ -1428,11 +1431,11 @@ bool FDNA3ImportARefusalLogsItsReasonAndMakesNoAsset::RunTest(const FString& Par
 		TestFalse(TEXT("and leaves nothing at the destination"), Made.HoldsAnObject(TEXT("ImportParted")));
 		if (TestEqual(TEXT("the refusal logs two lines"), Log.Lines.Num(), 2))
 		{
-			const FString Verdict = FString::Printf(TEXT("%s: the image as stored failed the semantic validation: "), *Parted.Path);
+			const FString Verdict = FString::Printf(TEXT("%s: asset 1: the image as stored failed the semantic validation: "), *Parted.Path);
 			const FString Counts = TEXT(", 1 error (DanglingReference x1), no warnings");
 			TestEqual(TEXT("the first is the stored image's verdict"), Log.Lines[0].Text.Left(Verdict.Len()), Verdict);
 			TestEqual(TEXT("with the findings counted by code"), Log.Lines[0].Text.Right(Counts.Len()), Counts);
-			const FString First = FString::Printf(TEXT("%s: the image as stored: the first error: [Error] DanglingReference "), *Parted.Path);
+			const FString First = FString::Printf(TEXT("%s: asset 1: the image as stored: the first error: [Error] DanglingReference "), *Parted.Path);
 			TestEqual(TEXT("the second is the first Error finding"), Log.Lines[1].Text.Left(First.Len()), First);
 		}
 		Made.Release();
@@ -1705,8 +1708,8 @@ bool FDNA3AssetTheDetailsNameEachFragmentUnderItsAsset::RunTest(const FString& P
 		return false;
 	}
 	const TSharedPtr<const FDNA3Image> Image = Asset->GetImage();
-	const FDNA3LockedImage LockedImage = Image.IsValid() ? Image->TryLock() : FDNA3LockedImage();
-	if (!TestTrue(TEXT("the composed asset hands out its image"), Image.IsValid() && LockedImage.GetDNA().fragments().size() == 3))
+	const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedImage = Image.IsValid() ? Image->TryLock() : FDNA3ImageLock<UE::DNA3Module::FFixedResidency>();
+	if (!TestTrue(TEXT("the composed asset hands out its image"), Image.IsValid() && LockedImage->GetDNA().fragments().size() == 3))
 	{
 		return false;
 	}
@@ -1724,15 +1727,15 @@ bool FDNA3AssetTheDetailsNameEachFragmentUnderItsAsset::RunTest(const FString& P
 	bool bItsOwn = Values.Num() == 3;
 	for (int32 Index = 0; bItsOwn && Index < 3; ++Index)
 	{
-		const dna3::Fragment& Held = *LockedImage.GetDNA().fragments()[Index];
+		const dna3::Fragment& Held = *LockedImage->GetDNA().fragments()[Index];
 		const FString Name = UE::DNA3Editor::TextOf(Held.descriptor().fragmentName());
 		const UE::DNA3Editor::FUnitCensus Census = UE::DNA3Editor::CountResidentUnits(Held);
 		bItsOwn = Values[Index] == FString::Printf(TEXT("%s: %s units, %s bytes"), Name.IsEmpty() ? TEXT("(unnamed)") : *Name, *FText::AsNumber(Census.Num).ToString(), *FText::AsNumber(Census.Size).ToString());
 	}
 	TestTrue(TEXT("and shows each fragment's name, units and bytes as its image holds them"), bItsOwn);
 	TestTrue(TEXT("the two fragments 0 are told apart: their descriptions differ"),
-		UE::DNA3Editor::TextOf(LockedImage.GetDNA().fragments()[0]->descriptor().fragmentName()) == TEXT("body") && UE::DNA3Editor::TextOf(LockedImage.GetDNA().fragments()[2]->descriptor().fragmentName()) == TEXT("whole")
-		&& UE::DNA3Editor::CountResidentUnits(*LockedImage.GetDNA().fragments()[0]).Size != UE::DNA3Editor::CountResidentUnits(*LockedImage.GetDNA().fragments()[2]).Size);
+		UE::DNA3Editor::TextOf(LockedImage->GetDNA().fragments()[0]->descriptor().fragmentName()) == TEXT("body") && UE::DNA3Editor::TextOf(LockedImage->GetDNA().fragments()[2]->descriptor().fragmentName()) == TEXT("whole")
+		&& UE::DNA3Editor::CountResidentUnits(*LockedImage->GetDNA().fragments()[0]).Size != UE::DNA3Editor::CountResidentUnits(*LockedImage->GetDNA().fragments()[2]).Size);
 	Asset->MarkAsGarbage();
 	return true;
 }

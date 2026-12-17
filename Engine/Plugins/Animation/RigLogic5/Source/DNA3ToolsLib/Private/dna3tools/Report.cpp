@@ -90,6 +90,8 @@ CodeFacts factsOf(Report::Code code) {
         return {Report::Type::Repair, "BlendShapeChannelDrivenFromSeveralControls"};
     case Report::Code::LODPrefixTableWithoutRowsSizedApartFromLODs:
         return {Report::Type::Repair, "LODPrefixTableWithoutRowsSizedApartFromLODs"};
+    case Report::Code::MeshSkinInfluencesPastMaximum:
+        return {Report::Type::Repair, "MeshSkinInfluencesPastMaximum"};
     case Report::Code::RawControlsFinerThanDrivingGUIControl:
         return {Report::Type::Repair, "RawControlsFinerThanDrivingGUIControl"};
     case Report::Code::PSDControlsReadPastNetListing:
@@ -110,10 +112,14 @@ CodeFacts factsOf(Report::Code code) {
         return {Report::Type::Repair, "MLGatherListedShortOfNetwork"};
     case Report::Code::MLScatterListedApartFromNetwork:
         return {Report::Type::Repair, "MLScatterListedApartFromNetwork"};
+    case Report::Code::BandsStatedReversed:
+        return {Report::Type::Repair, "BandsStatedReversed"};
     case Report::Code::QuaternionFlaggedJointRotationsReencoded:
         return {Report::Type::Loss, "QuaternionFlaggedJointRotationsReencoded"};
     case Report::Code::JointsRehomedToDriverLOD:
         return {Report::Type::Rewrite, "JointsRehomedToDriverLOD"};
+    case Report::Code::AnimatedMapsRehomedToMappingLOD:
+        return {Report::Type::Rewrite, "AnimatedMapsRehomedToMappingLOD"};
     case Report::Code::RAFVertexTableShortOfMesh:
         return {Report::Type::Rewrite, "RAFVertexTableShortOfMesh"};
     case Report::Code::MeshesOutsideRecordedIndexList:
@@ -230,6 +236,8 @@ CodeFacts factsOf(Report::Code code) {
         return {Report::Type::Loss, "SplitMapMasksPastMeshes"};
     case Report::Code::MLJointsPairingsNameUnwrittenInput:
         return {Report::Type::Loss, "MLJointsPairingsNameUnwrittenInput"};
+    case Report::Code::MLJointsGroupWrittenBySeveralNetworks:
+        return {Report::Type::Loss, "MLJointsGroupWrittenBySeveralNetworks"};
     case Report::Code::MLControlsOutOfScatterOrder:
         return {Report::Type::Loss, "MLControlsOutOfScatterOrder"};
     case Report::Code::MLScatterRowsPerLODStatedOtherwise:
@@ -390,10 +398,6 @@ CodeFacts factsOf(Report::Code code) {
         return {Report::Type::Contradiction, "SplitMapMaskSizedApartFromMesh"};
     case Report::Code::MeshVertexLayoutPositionsPastNumVertices:
         return {Report::Type::Contradiction, "MeshVertexLayoutPositionsPastNumVertices"};
-    case Report::Code::MeshSkinInfluencesPastMaximum:
-        return {Report::Type::Contradiction, "MeshSkinInfluencesPastMaximum"};
-    case Report::Code::MLJointsPairingsWriteOneAttribute:
-        return {Report::Type::Contradiction, "MLJointsPairingsWriteOneAttribute"};
     case Report::Code::RBFControlWrittenBySeveralSolvers:
         return {Report::Type::Contradiction, "RBFControlWrittenBySeveralSolvers"};
     case Report::Code::RBFSolverReexpressedAsTwist:
@@ -414,6 +418,14 @@ CodeFacts factsOf(Report::Code code) {
         return {Report::Type::Loss, "MLWeightedSumTermsLeftOut"};
     case Report::Code::MLOperationDependenciesLeftOut:
         return {Report::Type::Loss, "MLOperationDependenciesLeftOut"};
+    case Report::Code::RBFPoseOutputsNameNoRBFControl:
+        return {Report::Type::Loss, "RBFPoseOutputsNameNoRBFControl"};
+    case Report::Code::RBFSolverWithoutDeltasLeftOut:
+        return {Report::Type::Loss, "RBFSolverWithoutDeltasLeftOut"};
+    case Report::Code::MLScatterOutputsNameNoMLControl:
+        return {Report::Type::Loss, "MLScatterOutputsNameNoMLControl"};
+    case Report::Code::ValidationError:
+        return {Report::Type::Invalid, "ValidationError"};
     }
     return {Report::Type::Content, "?"};
 }

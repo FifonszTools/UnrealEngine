@@ -144,9 +144,18 @@ struct Fragment::Impl {
     // to load into, its own; `empty()` and the branch of a load
     // (never-backed shell vs backed object) null-test it.
     ScopedImagePtr pImage;
-    // The dispatchers `attachExtensionsOf` installed, this fragment's own
-    // for its life: uninstalled and freed ahead of the image.
-    pma::Vector<ext::ExtensionDispatch::Owned> attached;
+    // A dispatcher this fragment installed: one `attachExtensionsOf`
+    // carried, the fragment's for its life, or one a wrapper's attach found
+    // no dispatcher of its delta for, gone with the last wrapper standing on
+    // it. A dispatcher installed by hand has none.
+    struct Attachment {
+        ext::ExtensionDispatch::Owned dispatch;
+        std::size_t wrappers;
+        bool carried;
+    };
+
+    // Uninstalled and freed ahead of the image.
+    pma::Vector<Attachment> attached;
     // A DNA holds this fragment. DNA alone writes it, on the fragment it
     // takes into its list (true) or hands back from detach (false); remap
     // reads it past its Mutable check alone, the load of another fragment
@@ -157,7 +166,7 @@ struct Fragment::Impl {
     Impl(ScopedImagePtr image_, MemoryResource* memRes_) :
         memRes{memRes_},
         pImage{std::move(image_)},
-        attached{pma::PolyAllocator<ext::ExtensionDispatch::Owned>{memRes_}} {
+        attached{pma::PolyAllocator<Attachment>{memRes_}} {
     }
 
     ~Impl();
@@ -185,8 +194,8 @@ struct Fragment::Impl {
     // Whether any extension is attached.
     bool hasExtensions() const;
 
-    // Whether every dispatcher on the image is in `attached`: no wrapper
-    // stands on it.
+    // Whether every dispatcher on the image is one `attached` holds with no
+    // wrapper standing on it.
     bool ownsExtensions() const;
 
     // The replace branch of a load over a Mutable backing: the image

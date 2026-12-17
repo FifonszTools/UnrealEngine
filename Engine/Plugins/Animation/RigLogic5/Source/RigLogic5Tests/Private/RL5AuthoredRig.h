@@ -8,6 +8,7 @@
 #include "DNA3ByteSource.h"
 #include "DNA3Image.h"
 #include "DNA3ImageTestSeam.h"
+#include "DNA3ImportReport.h"
 #include "DNA3Module.h"
 #include "Misc/AutomationTest.h"
 #include "Modules/ModuleManager.h"
@@ -207,10 +208,23 @@ namespace UE::RL5Module::Tests
 		const FKnownIssue* Known;
 	};
 
-	// The authored fragments of DNA as one image. Null, with the errors added, when it does not pass the
-	// structural gates or, with no Known, the semantic gate: the node trusts them, so a test on a rig that
-	// fails them proves nothing. With Known the semantic gate is to refuse the image for that finding,
-	// reported once, and no other Error: null where it does not.
+	// Bytes as FDNA3Image::Import makes them under an import's gates, the one image an asset takes; null, with the refusal
+	// added, where a gate refuses.
+	inline TSharedPtr<FDNA3Image> ImportImage(FAutomationTestBase& Test, TArray<uint8>&& Bytes)
+	{
+		FDNA3ImportedImage Imported = FDNA3Image::Import(MoveTemp(Bytes));
+		if (!Imported.Image.IsValid())
+		{
+			Test.AddError(FString::Printf(TEXT("the image fails the import's gates: %s%s%s"), *Imported.Report.Verdict,
+				Imported.Report.FirstError.IsEmpty() ? TEXT("") : TEXT("; the first error: "), *Imported.Report.FirstError));
+		}
+		return Imported.Image;
+	}
+
+	// The authored fragments of DNA as one image. With no Known, ImportImage's: the node trusts the gates, so a test on a
+	// rig that fails them proves nothing. With Known, an image of the load gates alone, which no asset takes, null, with
+	// the errors added, where it fails the structural gates or where the semantic gate does not refuse it for that
+	// finding, reported once, and no other Error.
 	inline TSharedPtr<FDNA3Image> ToImage(FAutomationTestBase& Test, dna3::DNA& DNA, const FKnownIssue* Known = nullptr)
 	{
 		pma::MemoryResource* MemRes = FDNA3ImageTestSeam::GetMemoryResources()->Get(EDNA3MemoryCategory::Scratch);
@@ -225,6 +239,10 @@ namespace UE::RL5Module::Tests
 		Stream->seek(0u);
 		Stream->read(reinterpret_cast<char*>(Bytes.GetData()), static_cast<std::size_t>(Bytes.Num()));
 
+		if (Known == nullptr)
+		{
+			return ImportImage(Test, MoveTemp(Bytes));
+		}
 		dna3::Result Result;
 		const FDNA3ImageTestSeam::FImageResult ImageLoaded = FDNA3ImageTestSeam::Load(MoveTemp(Bytes));
 		Result = ImageLoaded.Result;
@@ -234,18 +252,18 @@ namespace UE::RL5Module::Tests
 			Test.AddError(FString::Printf(TEXT("the authored rig does not load: %hs"), dna3::statusName(Result.status)));
 			return nullptr;
 		}
-		const FDNA3LockedImage LockedImage = Image->TryLock();
-		Result = LockedImage.Validate(dna3::ValidationTier::All);
+		const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedImage = Image->TryLock();
+		Result = LockedImage->GetDNA().validate(dna3::ValidationTier::All);
 		if (!Result)
 		{
 			Test.AddError(FString::Printf(TEXT("the authored rig fails the structural gates: %hs"), dna3::statusName(Result.status)));
 			return nullptr;
 		}
 		FLoggingIssueSink Sink(Test, Known);
-		const dna3algo::Result Semantic = dna3algo::validate(LockedImage.GetDNA(), nullptr, nullptr, &Sink, MemRes);
-		if (Known != nullptr ? (Semantic.status != dna3algo::Status::ValidationFailed || Sink.NumKnown != 1 || Sink.NumOther != 0) : !Semantic)
+		const dna3algo::Result Semantic = dna3algo::validate(LockedImage->GetDNA(), nullptr, nullptr, &Sink, MemRes);
+		if (Semantic.status != dna3algo::Status::ValidationFailed || Sink.NumKnown != 1 || Sink.NumOther != 0)
 		{
-			Test.AddError(Known != nullptr ? TEXT("the semantic gate does not report of the authored rig its one known finding and no other") : TEXT("the authored rig fails the semantic gate"));
+			Test.AddError(TEXT("the semantic gate does not report of the authored rig its one known finding and no other"));
 			return nullptr;
 		}
 		return Image;
@@ -476,6 +494,71 @@ namespace UE::RL5Module::Tests
 		}
 	}
 
+	// The driver joint's attribute AuthorMLNetwork writes, by its index in UE::RL5Module::JointAttributes: TranslationX,
+	// which no other writer of AuthorRigFragment's rig writes and the driver's neutral holds at 0.
+	inline constexpr int32 MLNetworkAttribute = 0;
+
+	// One graph of three ML operations at Chunk: a Gather of the first control, a Network of one Linear layer over it,
+	// 0.75 x + 0.125, each value exact in a half float, and a TransformScatter of its one output onto the driver joint's
+	// MLNetworkAttribute in the descriptor's convention. Lists are reached anew behind each resize, which may move the image.
+	inline void AuthorMLNetwork(dna3::Fragment& Fragment, uint32 Chunk)
+	{
+		constexpr n2io::LengthType NumOperations = 3u;
+		Fragment.mlGraphs().ids().resize(1u);
+		Fragment.mlOperations(Chunk).ids().resize(NumOperations);
+		const n2io::PersistentId Graph = Fragment.mlGraphs().ids()[0];
+		const n2io::PersistentId Gather = Fragment.mlOperations(Chunk).ids()[0];
+		const n2io::PersistentId Network = Fragment.mlOperations(Chunk).ids()[1];
+		const n2io::PersistentId Scatter = Fragment.mlOperations(Chunk).ids()[2];
+		const dna3::MLOperationType Types[NumOperations] = {dna3::MLOperationType::Gather, dna3::MLOperationType::Network, dna3::MLOperationType::TransformScatter};
+		for (n2io::LengthType Slot = 0; Slot < NumOperations; ++Slot)
+		{
+			Fragment.mlOperations(Chunk).types()[Slot] = Types[Slot];
+			Fragment.mlOperations(Chunk).mlGraphIds()[Slot] = Graph;
+		}
+		const n2io::PersistentId OnTheGather[] = {Gather};
+		const n2io::PersistentId OnTheNetwork[] = {Network};
+		SetList(Fragment.mlOperations(Chunk).dependencyOperationIds()[1], OnTheGather);
+		SetList(Fragment.mlOperations(Chunk).dependencyOperationIds()[2], OnTheNetwork);
+
+		const n2io::PersistentId Inputs[] = {Fragment.rawControls(Chunk).ids()[0]};
+		Fragment.mlGathers(Chunk).gathers().resize(1u);
+		Fragment.mlGathers(Chunk).gathers()[0].mlOperationId() = Gather;
+		SetList(Fragment.mlGathers(Chunk).gathers()[0].inputControlIds(), Inputs);
+
+		const float Weights[] = {0.75f};
+		const float Biases[] = {0.125f};
+		Fragment.mlNetworks(Chunk).networks().resize(1u);
+		Fragment.mlNetworks(Chunk).networks()[0].mlOperationId() = Network;
+		Fragment.mlNetworks(Chunk).networks()[0].layers().resize(1u);
+		{
+			const auto Layer = Fragment.mlNetworks(Chunk).networks()[0].layers()[0];
+			Layer.numInputs() = 1u;
+			Layer.numOutputs() = 1u;
+			Layer.activationFunction() = dna3::MLActivationFunctionType::Linear;
+		}
+		SetList(Fragment.mlNetworks(Chunk).networks()[0].layers()[0].weights(), Weights);
+		SetList(Fragment.mlNetworks(Chunk).networks()[0].layers()[0].biases(), Biases);
+
+		const dna3::Fragment& Authored = Fragment;
+		const n2io::PersistentId Outputs[] = {Authored.joints(Chunk).ids()[static_cast<n2io::LengthType>(FAuthoredRig::DriverJoint)]};
+		const dna3::JointAttribute Attributes[] = {UE::RL5Module::JointAttributes[MLNetworkAttribute]};
+		const uint32 Sources[] = {0u};
+		Fragment.mlTransformScatters(Chunk).transformScatters().resize(1u);
+		{
+			const auto Written = Fragment.mlTransformScatters(Chunk).transformScatters()[0];
+			Written.mlOperationId() = Scatter;
+			Written.coordinateSystem() = Authored.descriptor().coordinateSystem();
+			Written.rotationSequence() = Authored.descriptor().rotationSequence();
+			Written.rotationSigns() = Authored.descriptor().rotationSigns();
+			Written.translationMeasure() = Authored.descriptor().translationMeasure();
+			Written.rotationMeasure() = Authored.descriptor().rotationMeasure();
+		}
+		SetList(Fragment.mlTransformScatters(Chunk).transformScatters()[0].outputJointIds(), Outputs);
+		SetList(Fragment.mlTransformScatters(Chunk).transformScatters()[0].outputAttributes(), Attributes);
+		SetList(Fragment.mlTransformScatters(Chunk).transformScatters()[0].sourceIndices(), Sources);
+	}
+
 	// The rig of NumLODs, its objects stored at the unit LOD: at 0, a LOD past the first holds nothing. AuthorMore
 	// (optional) adds to the rig's fragment ahead of its image.
 	inline FAuthoredRig AuthorRig(FAutomationTestBase& Test, uint32 NumLODs, TFunction<void(dna3::Fragment&)> AuthorMore = nullptr, uint32 LOD = 0u)
@@ -491,10 +574,10 @@ namespace UE::RL5Module::Tests
 	}
 
 	// A rig of NumLODs LODs holding units no rig reads, of DNA3's geometry preset and outside it: its first mesh holds a
-	// geometry, and its root joint a symmetry.
-	inline FAuthoredRig AuthorRigBeyondWhatItReads(FAutomationTestBase& Test, uint32 NumLODs)
+	// geometry, and its root joint a symmetry. AuthorMore (optional) adds to the rig's fragment behind them.
+	inline FAuthoredRig AuthorRigBeyondWhatItReads(FAutomationTestBase& Test, uint32 NumLODs, TFunction<void(dna3::Fragment&)> AuthorMore = nullptr)
 	{
-		return AuthorRig(Test, NumLODs, [](dna3::Fragment& Fragment)
+		return AuthorRig(Test, NumLODs, [&AuthorMore](dna3::Fragment& Fragment)
 		{
 			const n2io::PersistentId Mesh = Fragment.meshes(0u).ids()[0];
 			auto Geometries = Fragment.meshGeometries(0u).geometries();
@@ -506,13 +589,25 @@ namespace UE::RL5Module::Tests
 			SetList(Symmetries.jointIds(), Root);
 			SetList(Symmetries.mirrorJointIds(), Root);
 			SetList(Symmetries.sides(), Center);
+			if (AuthorMore)
+			{
+				AuthorMore(Fragment);
+			}
 		});
 	}
 
 	inline constexpr rl5::AddressSpace OutputSpaces[] = {rl5::AddressSpace::Transform, rl5::AddressSpace::BlendShapeWeight, rl5::AddressSpace::AnimatedMap};
 
-	// The values of the three output spaces, in OutputSpaces' order, of one lane of Rig at LOD with every
-	// raw control at 1; empty where the instance or the LOD is refused.
+	// The value EvaluatedAt sets Control to, by its id alone so that two rigs of the same controls are set alike: 1 at an
+	// even ordinal, 0.25 at an odd one. A rig's controls assigned in turn alternate, so a swap of two of its control
+	// columns moves the values.
+	inline float RawControlValueOf(n2io::PersistentId Control)
+	{
+		return Control.ordinal() % 2u == 0u ? 1.0f : 0.25f;
+	}
+
+	// The values of the three output spaces, in OutputSpaces' order, of one lane of Rig at LOD with every raw control at
+	// RawControlValueOf; empty where the instance or the LOD is refused.
 	inline TArray<float> EvaluatedAt(const FRL5RigLogic& Rig, uint32 LOD)
 	{
 		TArray<float> Values;
@@ -523,7 +618,7 @@ namespace UE::RL5Module::Tests
 		}
 		for (const n2io::PersistentId Control : Rig.GetLibraryRig().controls(rl5::ControlType::Raw))
 		{
-			Instance->GetLibraryInstance().setControl(0u, Control, 1.0f);
+			Instance->GetLibraryInstance().setControl(0u, Control, RawControlValueOf(Control));
 		}
 		Rig.Evaluate(*Instance);
 		for (const rl5::AddressSpace Space : OutputSpaces)
@@ -544,7 +639,7 @@ namespace UE::RL5Module::Tests
 		}
 		for (const n2io::PersistentId Control : RawControls)
 		{
-			Instance->setControl(0u, Control, 1.0f);
+			Instance->setControl(0u, Control, RawControlValueOf(Control));
 		}
 		Rig.evaluate(Instance.get());
 		for (const rl5::AddressSpace Space : OutputSpaces)
@@ -559,12 +654,12 @@ namespace UE::RL5Module::Tests
 	// library's own rig that Like's values are compared with bit for bit.
 	inline pma::ScopedPtr<rl5::RigLogic> CreateLibraryRig(const FDNA3LockedImage& LockedImage, n2io::PersistentId Composition, const FRL5RigLogic& Like)
 	{
-		const rl5::Stats Stats = Like.GetStats(nullptr);
+		const rl5::ActiveFeatures Active = Like.GetLibraryRig().configuration().active();
 		rl5::Configuration Configuration;
 		Configuration.composition = Composition;
-		Configuration.cpu.instructionSet = Stats.instructionSet;
-		Configuration.cpu.floatingPointType = Stats.floatingPointType;
-		Configuration.cpu.floatingPointModel = Stats.floatingPointModel;
+		Configuration.cpu.instructionSet = Active.instructionSet;
+		Configuration.cpu.floatingPointType = Active.floatingPointType;
+		Configuration.cpu.floatingPointModel = Active.floatingPointModel;
 		const pma::ScopedPtr<rl5::Modules> Modules{rl5::Modules::builtins()};
 		return pma::ScopedPtr<rl5::RigLogic>{rl5::RigLogic::create(LockedImage.GetDNA(), *Modules, &Configuration)};
 	}
@@ -579,7 +674,7 @@ namespace UE::RL5Module::Tests
 	inline TArray<TArray<float>> EvaluatedAtEachLOD(const FRL5RigLogic& Rig)
 	{
 		TArray<TArray<float>> Values;
-		for (uint32 LOD = 0; LOD < Rig.GetLibraryRig().lods(); ++LOD)
+		for (uint32 LOD = 0; LOD <= Rig.GetLibraryRig().lods().last; ++LOD)
 		{
 			Values.Add(EvaluatedAt(Rig, LOD));
 		}
@@ -590,7 +685,7 @@ namespace UE::RL5Module::Tests
 	inline TArray<TArray<float>> EvaluatedAtEachLOD(const rl5::RigLogic& Rig, const rl5::ControlList& RawControls)
 	{
 		TArray<TArray<float>> Values;
-		for (uint32 LOD = 0; LOD < Rig.lods(); ++LOD)
+		for (uint32 LOD = 0; LOD <= Rig.lods().last; ++LOD)
 		{
 			Values.Add(EvaluatedAt(Rig, RawControls, LOD));
 		}
@@ -685,6 +780,15 @@ namespace UE::RL5Module::Tests
 		return bHolds;
 	}
 
+	// Whether Rig's output at LOD of Authored's driver joint at MLNetworkAttribute holds AuthorMLNetwork's row: a value
+	// other than the neutral's 0.
+	inline bool HoldsTheMLNetworkRowAt(const FRL5RigLogic& Rig, const FAuthoredRig& Authored, uint32 LOD)
+	{
+		const TArray<float> Outputs = OutputsByIdAt(Rig, Authored, LOD);
+		const int32 At = FAuthoredRig::DriverJoint * FRL5JointMapping::NumAttributes + MLNetworkAttribute;
+		return Outputs.IsValidIndex(At) && Outputs[At] != 0.0f;
+	}
+
 	class FObjectIds final : public dna3algo::ObjectEnumerator
 	{
 	public:
@@ -726,7 +830,7 @@ namespace UE::RL5Module::Tests
 		{
 			return Meshes;
 		}
-		Meshes.SetNum(static_cast<int32>(Rig.lods()));
+		Meshes.SetNum(static_cast<int32>(Rig.lods().length()));
 		for (int32 LOD = 0; LOD < Meshes.Num(); ++LOD)
 		{
 			FObjectIds Active;
@@ -757,6 +861,19 @@ namespace UE::RL5Module::Tests
 		}
 	}
 
+	// A part of Fragment under Parent listing Joint alone: an attachment under it names that one joint as the endpoint
+	// its child hangs under, where a parent listing more joints with none given a ChainEnd role names none.
+	inline n2io::PersistentId AuthorEndpointPart(dna3::Fragment& Fragment, n2io::PersistentId Parent, n2io::PersistentId Joint)
+	{
+		const n2io::LengthType Slot = Fragment.parts().ids().length();
+		Fragment.parts().ids().resize(Slot + 1u);
+		Fragment.parts().parentIds()[Slot] = Parent;
+		const n2io::PersistentId Part = Fragment.parts().ids()[Slot];
+		const n2io::PersistentId Joints[] = {Joint};
+		ListMembers(Fragment, Part, dna3::objects::Joint, Joints);
+		return Part;
+	}
+
 	// A root part of Fragment listing every object AuthorRigFragment gave Rig: what a composition attaches.
 	inline n2io::PersistentId AuthorRootPart(dna3::Fragment& Fragment, const FAuthoredRig& Rig)
 	{
@@ -778,8 +895,9 @@ namespace UE::RL5Module::Tests
 	// name. The composing asset, 1, is AuthorRig's rig declaring two LODs and holds the composition; the
 	// member, 2, is the same rig named behind "body_", declaring five LODs, its objects stored at unit 3
 	// - its joints active at its LODs 0 to 3, its mesh at its LOD 3 alone, nothing at its LOD 4 - and
-	// attached under the composing asset's root part; the composition pairs the character's LODs 0 and 1
-	// with the member's 3 and 4. The third, 3, is the rig named behind "other_", its objects at its unit 0.
+	// attached under the composing asset's root joint, which a part under its root part lists alone; the
+	// composition pairs the character's LODs 0 and 1 with the member's 3 and 4. The third, 3, is the rig
+	// named behind "other_", its objects at its unit 0.
 	struct FComposedRig
 	{
 		enum EAssets : uint32
@@ -829,12 +947,13 @@ namespace UE::RL5Module::Tests
 		const n2io::PersistentId ComposingPart = AuthorRootPart(*Composing, Rig.Rigs[0]);
 		const n2io::PersistentId MemberPart = AuthorRootPart(*Member, Rig.Rigs[1]);
 		AuthorRootPart(*Unnamed, Rig.Rigs[2]);
+		const n2io::PersistentId Endpoint = AuthorEndpointPart(*Composing, ComposingPart, Rig.Rigs[0].JointIds[0]);
 		{
 			const uint32 NumCompositions = SecondMemberLODs.Num() > 0 ? 2u : 1u;
 			Composing->compositions().ids().resize(NumCompositions);
 			Rig.Composition = Composing->compositions().ids()[0];
 			// The children are parallel to the parents, the member LODs to the member assets.
-			const n2io::PersistentId Parents[] = {n2io::PersistentId(), ComposingPart};
+			const n2io::PersistentId Parents[] = {n2io::PersistentId(), Endpoint};
 			const n2io::AssetId MemberAssets[] = {static_cast<n2io::AssetId>(2u)};
 			for (uint32 Index = 0; Index < NumCompositions; ++Index)
 			{

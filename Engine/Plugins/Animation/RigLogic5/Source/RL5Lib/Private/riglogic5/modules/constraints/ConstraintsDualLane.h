@@ -188,6 +188,11 @@ DualLane<TFLane> select(const DualLane<TFLane>& mask, const DualLane<TFLane>& a,
 }
 
 template<typename TFLane>
+DualLane<TFLane> lanesOfNoNumber(const DualLane<TFLane>& v) {
+    return DualLane<TFLane>::mask(isNoNumber(v.dual.value));
+}
+
+template<typename TFLane>
 DualLane<TFLane> sqrt(const DualLane<TFLane>& v) {
     const bool none = !hasLength(v.dual.value);
     return DualLane<TFLane>{tdm::element<Dual<TFLane, kSlopes>>::sqrt(v.dual), (none || (v.lengthless != 0.0f)) ? 1.0f : 0.0f};

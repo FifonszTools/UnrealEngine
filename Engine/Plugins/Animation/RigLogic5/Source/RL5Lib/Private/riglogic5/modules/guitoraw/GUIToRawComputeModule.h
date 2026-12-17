@@ -32,7 +32,7 @@ public:
     // Ok's `data` is 1 when the fragment holds the configured mapping set, entries or none, so the rig can
     // tell a mapping no fragment holds from one that compiles nothing.
     Result compile(CompileContext* context, ComputeUnit* unit) const override;
-    Result dump(const ComputeUnit* unit, const Ports& ports, Fragment* fragment, n2io::UnitId unitId) const override;
+    Result dump(const ComputeUnit* unit, const Ports& ports, Fragment* fragment, n2io::UnitKey key) const override;
     // Ok's `data` as compile's, the one the dump recorded.
     Result restore(CompileContext* context, ComputeUnit* unit) const override;
     void evaluate(const ComputeUnit* unit, ComputePoolState* pool, ComputeState* state, const Chunk& chunk) const override;

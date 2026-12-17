@@ -50,7 +50,7 @@ bool groupsBounded(const DeltaGroupUnit& groups, MemoryResource* memRes) {
 }  // namespace
 
 Result compileJointsSingleton(const Fragment& fragment, JointsComputeUnit* target) {
-    target->unit = kSingletonUnitId;
+    target->unit = 0u;
     const n2io::Unit table = fragment.unit(dna3::units::deltaGroupIdTable, 0u);
     if (!table) {
         return Status::Ok;
@@ -97,7 +97,7 @@ Result restoreJointsSingleton(const Fragment& fragment, JointsComputeUnit* targe
         std::memcpy(groups->ids.data(), arrays.view<PersistentId>(kIdsArray).data(), length * sizeof(PersistentId));
         std::memcpy(groups->slots.data(), arrays.view<std::uint32_t>(kSlotsArray).data(), length * sizeof(std::uint32_t));
     }
-    target->unit = kSingletonUnitId;
+    target->unit = 0u;
     return groupsBounded(*groups, target->memRes) ? Result{Status::Ok} : refused;
 }
 

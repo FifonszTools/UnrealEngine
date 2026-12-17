@@ -31,8 +31,9 @@ namespace impl {
 constexpr std::size_t kNoGUIToRawKey = static_cast<std::size_t>(-1);
 constexpr n2io::LengthType kNoGUIToRawEntry = std::numeric_limits<n2io::LengthType>::max();
 
-// An entry's band as the evaluator reads it - the closed interval between
-// its two ends, `low` > `high` where a NaN end leaves it no input - with
+// An entry's band as the evaluator reads it - the closed interval from
+// fromValue to toValue, holding no input where it runs backwards or a NaN
+// end leaves it none - with
 // the line the entry adds and where it stands: the entries its run and its
 // chain begin at, a chain being the runs of a pair that are checked against
 // each other. `earliest` is the check's: the earliest entry its
@@ -80,15 +81,7 @@ struct GUIToRawBand {
 };
 
 inline GUIToRawBand bandOf(n2io::LengthType index, const dna3::GUIToRawMapping& entry) {
-    GUIToRawBand band{index, index, index, kNoGUIToRawEntry, 1.0f, 0.0f, entry.slope, entry.cut};
-    if (entry.fromValue <= entry.toValue) {
-        band.low = entry.fromValue;
-        band.high = entry.toValue;
-    } else if (entry.toValue < entry.fromValue) {
-        band.low = entry.toValue;
-        band.high = entry.fromValue;
-    }
-    return band;
+    return GUIToRawBand{index, index, index, kNoGUIToRawEntry, entry.fromValue, entry.toValue, entry.slope, entry.cut};
 }
 
 // The runs of one guiToRawMappings unit as dna3::GUIToRawMapping states

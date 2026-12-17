@@ -60,7 +60,7 @@ Result PSDSource::read(const Fragment& fragment, const ResidentUnits& resident, 
     }
     inputs.trackBehaviorInputs(fragment, resident, unit);
     Vector<Vector<std::uint16_t>> buckets{memRes};
-    buckets.resize(std::size_t{spanOf(own).end});
+    buckets.resize(static_cast<std::uint32_t>(lodsThrough(spanOf(own)).length()));
     for (std::uint16_t s = 0u; s < numControls; ++s) {
         const auto controls = inputControlIds[s];
         const auto factors = multipliers[s];

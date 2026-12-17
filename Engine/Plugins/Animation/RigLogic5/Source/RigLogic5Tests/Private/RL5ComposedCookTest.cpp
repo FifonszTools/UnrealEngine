@@ -208,7 +208,7 @@ bool FDNA3AssetACookedComposedAssetEvaluatesAsTheOneThatWasCooked::RunTest(const
 				BulkData->GetImageSize() == Bytes.Num() && BulkData->GetNumPayloads() == static_cast<int32>(FComposedRig::NumMemberLODs));
 			bool bHoldsTheInlineUnitsAlone = false;
 			{
-				const FDNA3LockedImage LockedStreamed = Streamed->TryLock();
+				const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedStreamed = Streamed->TryLock();
 				bHoldsTheInlineUnitsAlone = !Streamed->HasFetchInFlight() && HoldsTheInlineUnitsAlone(LockedStreamed) && NumWithStatus(UnitsOf(LockedStreamed), n2io::UnitStatus::Ready) == 5;
 			}
 			TestTrue(*FString::Printf(TEXT("%s: its load leaves no fetch in flight and holds the five inline units, two a fragment and the composition's table, and no other"), Pairing.Name), bHoldsTheInlineUnitsAlone);
@@ -263,7 +263,7 @@ bool FDNA3AssetAStoredLayoutOfAComposedImageIsByEachFragmentsOwnLODs::RunTest(co
 
 		FRL5Configuration UnderTheComposition;
 		UnderTheComposition.Composition = Whole.Composition;
-		const FDNA3LockedImage LockedWhole = Whole.Image->TryLock();
+		const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedWhole = Whole.Image->TryLock();
 		const TSharedPtr<FRL5RigLogic> Composed = ValueOrNull(FRL5RigLogic::Create(LockedWhole, UnderTheComposition));
 		if (!TestTrue(*FString::Printf(TEXT("%s: the image compiles under its composition"), Pairing.Name), Composed.IsValid()))
 		{
@@ -272,7 +272,7 @@ bool FDNA3AssetAStoredLayoutOfAComposedImageIsByEachFragmentsOwnLODs::RunTest(co
 		const pma::ScopedPtr<rl5::RigLogic> LibraryRig = CreateLibraryRig(LockedWhole, Whole.Composition, *Composed);
 		const rl5::EvaluationPlan* Plan = LibraryRig ? LibraryRig->plan() : nullptr;
 		TArray<const dna3::Fragment*> Fragments;
-		for (const dna3::Fragment* Fragment : LockedWhole.GetDNA().fragments())
+		for (const dna3::Fragment* Fragment : LockedWhole->GetDNA().fragments())
 		{
 			Fragments.Add(Fragment);
 		}
@@ -282,7 +282,7 @@ bool FDNA3AssetAStoredLayoutOfAComposedImageIsByEachFragmentsOwnLODs::RunTest(co
 			return false;
 		}
 		if (!TestTrue(*FString::Printf(TEXT("%s: the library's rig has the character's LODs over the composing asset's fragment and the member's"), Pairing.Name),
-			LibraryRig->lods() == FComposedRig::NumLODs && Fragments.Num() == 2 && static_cast<uint32>(Fragments[0]->assetId()) == 1u && static_cast<uint32>(Fragments[1]->assetId()) == 2u))
+			LibraryRig->lods().length() == FComposedRig::NumLODs && Fragments.Num() == 2 && static_cast<uint32>(Fragments[0]->assetId()) == 1u && static_cast<uint32>(Fragments[1]->assetId()) == 2u))
 		{
 			return false;
 		}
@@ -295,7 +295,7 @@ bool FDNA3AssetAStoredLayoutOfAComposedImageIsByEachFragmentsOwnLODs::RunTest(co
 			const TSharedPtr<FDNA3Image> Streamed = FDNA3ImageTestSeam::Load(StoredLayout->GetFirstInlineRange(), MakeUnique<FDNA3BulkByteSource>(StoredLayout.ToSharedRef())).Image;
 			const dna3::filters::LODFilter FromTheCharactersLOD(LOD, static_cast<uint32>(NumLODs - 1), nullptr, FDNA3ImageTestSeam::GetMemoryResources()->Get(EDNA3MemoryCategory::Scratch));
 			// The stored layout's payloads are in memory: the reads land inside the Fetch.
-			FDNA3FetchLock LockedStreamed = Streamed.IsValid() ? Streamed->TryLockToFetch() : FDNA3FetchLock();
+			FDNA3ImageLock<UE::DNA3Module::FMutableResidency> LockedStreamed = Streamed.IsValid() ? Streamed->TryLockToFetch() : FDNA3ImageLock<UE::DNA3Module::FMutableResidency>();
 			const UE::Tasks::FTaskEvent Fetched(UE_SOURCE_LOCATION);
 			const bool bTheInlineUnits = FetchTheInlineUnits(LockedStreamed);
 			if (bTheInlineUnits)
@@ -318,7 +318,7 @@ bool FDNA3AssetAStoredLayoutOfAComposedImageIsByEachFragmentsOwnLODs::RunTest(co
 		int64 NumBytes = 0;
 		for (const FUnitExtent& Extent : ExtentsOf(Bytes))
 		{
-			if (static_cast<uint32>(Extent.Entry.assetId) == 2u && !FDNA3ImageTestSeam::IsInlineUnit(Extent.Entry.type) && LODOf(Extent.Entry, LockedWhole.GetDNA(), NumLODs) < static_cast<int32>(Pairing.MemberLODs[0]))
+			if (static_cast<uint32>(Extent.Entry.assetId) == 2u && !FDNA3ImageTestSeam::IsInlineUnit(Extent.Entry.type) && LODOf(Extent.Entry, LockedWhole->GetDNA(), NumLODs) < static_cast<int32>(Pairing.MemberLODs[0]))
 			{
 				NumBytes += static_cast<int64>(Extent.Entry.size);
 			}
@@ -373,7 +373,7 @@ bool FDNA3CookAComposedCharactersMeshCarriesOneRecordOverEveryMember::RunTest(co
 		return Joint.Bone >= FAuthoredRig::NumJoints;
 	});
 	TestTrue(TEXT("its joints lie on the composing asset's bones and on the member's"), bOnTheComposingAssetsBones && bOnTheMembersBones);
-	const FDNA3LockedImage Locked = Whole.Image->TryLock();
+	const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> Locked = Whole.Image->TryLock();
 	const TOptional<uint64> UnderNone = UE::RL5Module::Private::RigNamesDigestOf(Locked, n2io::PersistentId(), FComposedRig::NumLODs);
 	if (!TestTrue(TEXT("the image's names are keyed under no composition"), UnderNone.IsSet()))
 	{
@@ -577,10 +577,10 @@ bool FRL5CompiledUnitsACookedComposedAssetRestoresUnderEverySet::RunTest(const F
 	}
 	const auto RunsOnThisMachine = [&Whole, Running](ERL5InstructionSet Set)
 	{
-		FRL5Configuration Under = FRL5Configuration::OfPlatform(Whole.Composition, Running);
+		FRL5Configuration Under = FRL5Configuration(Whole.Composition, Running);
 		Under.InstructionSet = Set;
 		const TSharedPtr<FRL5RigLogic> Made = ValueOrNull(FRL5RigLogic::Create(Whole.Image->TryLock(), Under));
-		return Made.IsValid() && Made->GetStats(nullptr).instructionSet == static_cast<rl5::InstructionSet>(Set);
+		return Made.IsValid() && Made->GetLibraryRig().configuration().active().instructionSet == static_cast<rl5::InstructionSet>(Set);
 	};
 	if (!RunsOnThisMachine(ERL5InstructionSet::AVX))
 	{
@@ -638,7 +638,7 @@ bool FRL5CompiledUnitsACookedComposedAssetRestoresUnderEverySet::RunTest(const F
 		const TSharedPtr<FRL5Residency> Residency = Rigs->GetResidency(*InAGame);
 		if (TestTrue(*FString::Printf(TEXT("%s: the game's rig and the uncooked image's are made"), *What), Taken.Rig.IsValid() && Uncooked.IsValid() && Residency.IsValid()))
 		{
-			const rl5::Stats Stats = Taken.Rig->GetRigLogic().GetStats(nullptr);
+			const rl5::Stats Stats = Taken.Rig->GetRigLogic().GetStats();
 			const uint32 NumJointsUnits = NumUnitsOf(InAGame->GetImage()->TryLock(), {CompiledJointsUnitType(), CompiledJointsSingletonUnitType()});
 			TestTrue(*FString::Printf(TEXT("%s: of %u units %u restored, %u adapted of %u Joints units, %u refused"), *What, Stats.numUnits, Stats.numRestoredUnits,
 				Stats.numAdaptedUnits, NumJointsUnits, Stats.numRefusedUnits),
@@ -656,7 +656,7 @@ bool FRL5CompiledUnitsACookedComposedAssetRestoresUnderEverySet::RunTest(const F
 				TestTrue(*FString::Printf(TEXT("%s: the rig's outputs hold the four rows each rig's group adds"), *What),
 					HoldsTheTallLinearRowsAt(Taken.Rig->GetRigLogic(), TConstArrayView<FAuthoredRig>(Of.Rigs, 2), 0u));
 			}
-			bool bSame = Taken.Rig->GetRigLogic().GetLibraryRig().lods() == FComposedRig::NumLODs && Uncooked->GetLibraryRig().lods() == FComposedRig::NumLODs;
+			bool bSame = Taken.Rig->GetRigLogic().GetLibraryRig().lods().length() == FComposedRig::NumLODs && Uncooked->GetLibraryRig().lods().length() == FComposedRig::NumLODs;
 			for (uint32 LOD = 0; bSame && LOD < FComposedRig::NumLODs; ++LOD)
 			{
 				bSame = AreTheSameOutputsByIdAt(Taken.Rig->GetRigLogic(), *Uncooked, TConstArrayView<FAuthoredRig>(Of.Rigs, 2), LOD);
@@ -712,7 +712,7 @@ bool FRL5CompiledUnitsACookedComposedAssetWhoseMemberNoLODReadsRestoresEveryUnit
 	{
 		return false;
 	}
-	FRL5Configuration UnderAVX = FRL5Configuration::OfPlatform(Whole.Composition, Running);
+	FRL5Configuration UnderAVX = FRL5Configuration(Whole.Composition, Running);
 	UnderAVX.InstructionSet = ERL5InstructionSet::AVX;
 	if (UnderAVX.Resolved().InstructionSet != ERL5InstructionSet::AVX)
 	{
@@ -756,7 +756,7 @@ bool FRL5CompiledUnitsACookedComposedAssetWhoseMemberNoLODReadsRestoresEveryUnit
 		}
 	}
 	const FSetByCode CompiledUnits(TEXT("a.RigLogic5.RepresentationPolicy"), TEXT("Compiled"));
-	const rl5::Stats TwinStats = Twin.IsValid() ? Twin->GetRigLogic().GetStats(nullptr) : rl5::Stats{};
+	const rl5::Stats TwinStats = Twin.IsValid() ? Twin->GetRigLogic().GetStats() : rl5::Stats{};
 	if (TestTrue(TEXT("the character cooked under Source saves, and its rig, read as a game reads it, compiles every unit from source"),
 		Twin.IsValid() && TwinStats.numUnits > 0u && TwinStats.numRestoredUnits == 0u))
 	{
@@ -774,14 +774,14 @@ bool FRL5CompiledUnitsACookedComposedAssetWhoseMemberNoLODReadsRestoresEveryUnit
 			if (TestTrue(*FString::Printf(TEXT("%s: the game's rig is made, over an image holding every rig unit exactly where the level is not Compiled units only"), *What),
 				Taken.Rig.IsValid() && Residency.IsValid() && InAGame->GetImage().IsValid() && InAGame->GetImage()->HoldsEveryRigUnit() == (Level != EDNA3CookedContent::Compiled)))
 			{
-				const rl5::Stats Stats = Taken.Rig->GetRigLogic().GetStats(nullptr);
+				const rl5::Stats Stats = Taken.Rig->GetRigLogic().GetStats();
 				TestTrue(*FString::Printf(TEXT("%s: of %u units %u restored, %u refused, %u compiled from source, the twin's %u units"), *What, Stats.numUnits, Stats.numRestoredUnits,
 					Stats.numRefusedUnits, Stats.numUnits - Stats.numRestoredUnits, TwinStats.numUnits),
 					Stats.numUnits == TwinStats.numUnits && Stats.numRestoredUnits == Stats.numUnits && Stats.numRefusedUnits == 0u);
 				TestTrue(*FString::Printf(TEXT("%s: the step record holds no turn to source"), *What), FRL5SharedRigsTestSeam::GetStepRecord(*Residency).NumSourceFallbacks == 0u);
 				TestTrue(*FString::Printf(TEXT("%s: the rig, no mesh claimed, reads its names: the image holds the names' units of what it evaluates"), *What),
 					FRL5SharedRigsTestSeam::GetNames(*Taken.Rig) != nullptr);
-				bool bSame = Taken.Rig->GetRigLogic().GetLibraryRig().lods() == FComposedRig::NumLODs && Twin->GetRigLogic().GetLibraryRig().lods() == FComposedRig::NumLODs;
+				bool bSame = Taken.Rig->GetRigLogic().GetLibraryRig().lods().length() == FComposedRig::NumLODs && Twin->GetRigLogic().GetLibraryRig().lods().length() == FComposedRig::NumLODs;
 				for (uint32 LOD = 0; bSame && LOD < FComposedRig::NumLODs; ++LOD)
 				{
 					bSame = AreTheSameOutputsByIdAt(Taken.Rig->GetRigLogic(), Twin->GetRigLogic(), Evaluated, LOD);

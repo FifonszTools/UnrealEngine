@@ -160,8 +160,10 @@ void checkComponentRowBlocks(Reporter& reporter, const Frame& frame, const pma::
 
 void checkDeltaGroupsFrame(const Context& ctx, Reporter& reporter, const Frame& frame) {
     const dna3::Fragment& f = *frame.fragment;
+    const bool references = ctx.config.selects(IssueType::References);
     const bool uniqueness = ctx.config.selects(IssueType::Uniqueness);
     const RowKinds rowKinds = rowKindsOf(ctx.config);
+    const FragmentStamp home = stampOf(f);
     auto slotsOf = impl::makeHashed<PidToSlots>(ctx.alloc);
     auto blockOf = impl::makeHashed<PidToLength>(ctx.alloc);
     for (const auto chunk : frame.chunkIds) {
@@ -179,6 +181,13 @@ void checkDeltaGroupsFrame(const Context& ctx, Reporter& reporter, const Frame& 
             const auto entryLength = attributes.length();
             const auto group = block.deltaGroupId();
             const bool blockChecked = unitChecked && objectAdmitted(ctx, group);
+            if (blockChecked && references && entryLength != 0u && group.objectType() == dna3::objects::DeltaGroup &&
+                ofAnotherFragment(home, group)) {
+                Issue issue = makeIssue(IssueCode::DeltaBlockOutsideGroupFragment, chunk, "deltaGroupId");
+                issue.object = group;
+                issue.index = b;
+                reporter.report(issue);
+            }
             if (uniqueness) {
                 const auto slot = impl::groupSlotOf(f, block);
                 if (slot != n2io::kInvalidSlot) {
@@ -208,7 +217,7 @@ void checkDeltaGroupsFrame(const Context& ctx, Reporter& reporter, const Frame& 
                 issue.subIndex = k;
                 reporter.report(issue);
             }
-            if (!unitChecked) {
+            if (!unitChecked || !rowKinds.any()) {
                 continue;
             }
             slotsOf.clear();

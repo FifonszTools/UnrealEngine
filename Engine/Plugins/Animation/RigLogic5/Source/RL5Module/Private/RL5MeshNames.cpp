@@ -304,8 +304,8 @@ dna3::Result UE::RL5Module::Private::ValidateRigNamesHashes(const FDNA3LockedIma
 {
 	const n2io::UnitTypeFilter NamesUnits(RigNamesUnitTypes, UE_ARRAY_COUNT(RigNamesUnitTypes));
 	const n2io::UnitTypeFilter ShapeUnits(RigShapeUnitTypes, UE_ARRAY_COUNT(RigShapeUnitTypes));
-	const dna3::Result OfNames = Locked.Validate(dna3::ValidationTier::Hash, &NamesUnits);
-	return OfNames ? Locked.Validate(dna3::ValidationTier::Hash, &ShapeUnits) : OfNames;
+	const dna3::Result OfNames = Locked.GetDNA().validate(dna3::ValidationTier::Hash, &NamesUnits);
+	return OfNames ? Locked.GetDNA().validate(dna3::ValidationTier::Hash, &ShapeUnits) : OfNames;
 }
 
 uint64 UE::RL5Module::Private::MeshNamesDigestOf(const FRL5MeshCapture& Mesh)

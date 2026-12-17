@@ -38,7 +38,7 @@ public:
     void destroyState(ComputeState* state, MemoryResource* memRes) const override;
     ModuleMetadata metadata() const override;
     Result compile(CompileContext* context, ComputeUnit* unit) const override;
-    Result dump(const ComputeUnit* unit, const Ports& ports, Fragment* fragment, n2io::UnitId unitId) const override;
+    Result dump(const ComputeUnit* unit, const Ports& ports, Fragment* fragment, n2io::UnitKey key) const override;
     Result restore(CompileContext* context, ComputeUnit* unit) const override;
     void evaluate(const ComputeUnit* unit, ComputePoolState* pool, ComputeState* state, const Chunk& chunk) const override;
     Result differentiate(const RigInstance& instance,

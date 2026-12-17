@@ -21,7 +21,7 @@ struct FDNA3ImportDialogImport;
 class FFeedbackContext;
 class UDNA3ImportOptions;
 
-// A source as read and validated.
+// A source as read, through the load and structural gates.
 struct FDNA3ImportSource
 {
 	// The .dna3 file, or the name a converted legacy DNA goes by: its object's path name, or its file's.
@@ -45,6 +45,8 @@ struct FDNA3ImportSource
 struct FDNA3ImportResult
 {
 	UDNA3Asset* Asset = nullptr;
+	// The validation of the first asset's image as stored; empty where the import stopped ahead of it.
+	FDNA3ImportReport Report;
 	// The person closed the dialog over a source that passed; a source that did not pass has failed.
 	bool bOperationCanceled = false;
 	bool bCreated = false;
@@ -81,13 +83,15 @@ public:
 	// progress go through Warn, GWarn where null.
 	DNA3EDITOR_API static bool ImportFile(const FString& Filename, const UDNA3ImportOptions& Options, UDNA3Asset* Asset, FFeedbackContext* Warn = nullptr);
 
-	// The .dna3 image as it is, through the load gates and the whole validation as read: DNA::validate(All),
-	// then dna3algo::validate with no Error finding.
+	// The .dna3 image as it is, through the load gates and DNA::validate(All): what it holds is listed, and
+	// dna3algo::validate judges only what ImportSource takes of it.
 	DNA3EDITOR_API static FDNA3ImportSource ReadSource(const FString& Filename, FFeedbackContext* Warn = nullptr);
 	// The fragments Options take of a source that passed (one asset's, or a composition's assets'), converted to
-	// their coordinate system and validated whole again where either step changed the image, into Asset with
-	// its import data but for the source file. False, Asset untouched, on a refusal.
-	DNA3EDITOR_API static bool ImportSource(const FDNA3ImportSource& Source, const UDNA3ImportOptions& Options, UDNA3Asset* Asset, FFeedbackContext* Warn = nullptr);
+	// their coordinate system, then that image as stored through FDNA3Image::Import's every tier, dna3algo::validate
+	// among them, into Asset with its import data but for the source file: an Error in an asset not taken refuses
+	// nothing. False, Asset untouched, on a refusal. Report, where not null, is emptied, then gets the validation as
+	// stored, or the conversion's refusal.
+	DNA3EDITOR_API static bool ImportSource(const FDNA3ImportSource& Source, const UDNA3ImportOptions& Options, UDNA3Asset* Asset, FFeedbackContext* Warn = nullptr, FDNA3ImportReport* Report = nullptr);
 
 	// Asks a person (IsInteractiveImport) over the dialog, then ImportTicked of what was ticked; asking nobody,
 	// ImportTicked of none.

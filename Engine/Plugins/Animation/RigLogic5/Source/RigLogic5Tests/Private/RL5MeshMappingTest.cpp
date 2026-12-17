@@ -65,10 +65,7 @@ namespace UE::RL5Module::Tests
 		{
 			Joint.Written = Written;
 			Joint.Read = Read;
-			for (int32 Attribute = 0; Attribute < FRL5JointMapping::NumAttributes; ++Attribute)
-			{
-				Joint.Slots[Attribute] = static_cast<rl5::Slot>(Attribute);
-			}
+			Joint.Base = 0;
 			for (float& Element : Delta)
 			{
 				Element = Sentinel;
@@ -77,7 +74,7 @@ namespace UE::RL5Module::Tests
 
 		float& DeltaOf(int32 Attribute)
 		{
-			return Delta[rl5::address(Joint.Slots[Attribute], 0, LaneStride)];
+			return Delta[rl5::address(static_cast<rl5::Slot>(Joint.Base + Attribute), 0, LaneStride)];
 		}
 
 		void SetDelta(const float (&Values)[FRL5JointMapping::NumAttributes])
@@ -95,7 +92,7 @@ namespace UE::RL5Module::Tests
 			{
 				for (uint32 Lane = 1; Lane < LaneStride; ++Lane)
 				{
-					if (Delta[rl5::address(Joint.Slots[Attribute], Lane, LaneStride)] != Sentinel)
+					if (Delta[rl5::address(static_cast<rl5::Slot>(Joint.Base + Attribute), Lane, LaneStride)] != Sentinel)
 					{
 						return false;
 					}
@@ -152,7 +149,7 @@ bool FRL5MeshMappingComposeTurnsInTheJointsFrameAndAddsTranslationAndScale::RunT
 	FComposedJoint Fixture(FRL5JointMapping::AllAttributes, 0);
 	Fixture.SetDelta(QuarterTurnAboutXDelta);
 	FTransform Composed = IncomingPose();
-	FRL5MeshMapping::Compose(Fixture.Joint, Fixture.Neutral, Fixture.Delta, FComposedJoint::LaneStride, Composed);
+	FRL5MeshMapping::Compose(Fixture.Joint.Base, Fixture.Joint.Written, Fixture.Neutral, Fixture.Delta, FComposedJoint::LaneStride, Composed);
 
 	TestTrue(TEXT("the translation is the neutral's plus the delta's, unturned"), Composed.GetTranslation().Equals(FVector(1.0, 2.0, 0.0), 1.0e-6));
 	TestTrue(TEXT("the scale is the neutral's plus the delta's"), Composed.GetScale3D().Equals(FVector(1.5, 1.0, 1.0), 1.0e-6));
@@ -165,7 +162,7 @@ bool FRL5MeshMappingComposeTurnsInTheJointsFrameAndAddsTranslationAndScale::RunT
 	FComposedJoint Partial(TranslationX | FRL5JointMapping::Rotation | ScaleZ, 0);
 	Partial.SetDelta(QuarterTurnAboutXDelta);
 	FTransform PartlyComposed = IncomingPose();
-	FRL5MeshMapping::Compose(Partial.Joint, Partial.Neutral, Partial.Delta, FComposedJoint::LaneStride, PartlyComposed);
+	FRL5MeshMapping::Compose(Partial.Joint.Base, Partial.Joint.Written, Partial.Neutral, Partial.Delta, FComposedJoint::LaneStride, PartlyComposed);
 	TestTrue(TEXT("written X is composed, unwritten Y and Z are the incoming pose's"), PartlyComposed.GetTranslation().Equals(FVector(1.0, 8.0, 9.0), 1.0e-6));
 	TestTrue(TEXT("the written rotation is composed"), PartlyComposed.GetRotation().Equals(FQuat(0.5, 0.5, 0.5, 0.5), 1.0e-6));
 	TestTrue(TEXT("written Z scale is composed, unwritten X and Y are the incoming pose's"), PartlyComposed.GetScale3D().Equals(FVector(3.0, 4.0, 1.0), 1.0e-6));
@@ -173,7 +170,7 @@ bool FRL5MeshMappingComposeTurnsInTheJointsFrameAndAddsTranslationAndScale::RunT
 	FComposedJoint Unwritten(0, FRL5JointMapping::AllAttributes);
 	Unwritten.SetDelta(QuarterTurnAboutXDelta);
 	FTransform Kept = IncomingPose();
-	FRL5MeshMapping::Compose(Unwritten.Joint, Unwritten.Neutral, Unwritten.Delta, FComposedJoint::LaneStride, Kept);
+	FRL5MeshMapping::Compose(Unwritten.Joint.Base, Unwritten.Joint.Written, Unwritten.Neutral, Unwritten.Delta, FComposedJoint::LaneStride, Kept);
 	TestTrue(TEXT("a joint the rig only reads keeps the incoming pose"), Kept.Equals(IncomingPose(), 0.0));
 	return true;
 }
@@ -188,7 +185,7 @@ bool FRL5MeshMappingDecomposeIsTheInverseOfComposeAndWritesItsLaneAlone::RunTest
 	const FTransform Pose = ComposedPose();
 
 	FComposedJoint Fixture(FRL5JointMapping::AllAttributes, FRL5JointMapping::AllAttributes);
-	FRL5MeshMapping::Decompose(Fixture.Joint, Pose, Fixture.Neutral, Fixture.Delta, FComposedJoint::LaneStride);
+	FRL5MeshMapping::Decompose(Fixture.Joint.Base, Fixture.Joint.Read, Pose, Fixture.Neutral, Fixture.Delta, FComposedJoint::LaneStride);
 	for (int32 Attribute = 0; Attribute < FRL5JointMapping::NumAttributes; ++Attribute)
 	{
 		TestTrue(FString::Printf(TEXT("attribute %d of the delta is the one that composes to the pose"), Attribute),
@@ -197,12 +194,12 @@ bool FRL5MeshMappingDecomposeIsTheInverseOfComposeAndWritesItsLaneAlone::RunTest
 	TestTrue(TEXT("the other lanes' elements are untouched"), Fixture.OtherLanesHoldTheSentinel());
 
 	FTransform Composed = IncomingPose();
-	FRL5MeshMapping::Compose(Fixture.Joint, Fixture.Neutral, Fixture.Delta, FComposedJoint::LaneStride, Composed);
+	FRL5MeshMapping::Compose(Fixture.Joint.Base, Fixture.Joint.Written, Fixture.Neutral, Fixture.Delta, FComposedJoint::LaneStride, Composed);
 	TestTrue(TEXT("composed again it is the pose"), Composed.Equals(Pose, 1.0e-6));
 
 	// A joint the rig reads in part: the read attributes' deltas are set, every other element is left alone.
 	FComposedJoint Partial(0, TranslationX | FRL5JointMapping::Rotation | ScaleZ);
-	FRL5MeshMapping::Decompose(Partial.Joint, Pose, Partial.Neutral, Partial.Delta, FComposedJoint::LaneStride);
+	FRL5MeshMapping::Decompose(Partial.Joint.Base, Partial.Joint.Read, Pose, Partial.Neutral, Partial.Delta, FComposedJoint::LaneStride);
 	for (int32 Attribute = 0; Attribute < FRL5JointMapping::NumAttributes; ++Attribute)
 	{
 		const bool bRead = (Partial.Joint.Read & (1 << Attribute)) != 0;
@@ -230,12 +227,12 @@ bool FRL5MeshMappingAMappingIsMadeWithNoReadOfTheImage::RunTest(const FString& P
 		return false;
 	}
 	const TSharedPtr<FRL5RigLogic> Rig = ValueOrNull(FRL5RigLogic::Create(Authored.Image->TryLock(), FRL5Configuration()));
-	if (!TestTrue(TEXT("the authored rig compiles with its two LODs"), Rig.IsValid() && Rig->GetLibraryRig().lods() == 2u))
+	if (!TestTrue(TEXT("the authored rig compiles with its two LODs"), Rig.IsValid() && Rig->GetLibraryRig().lods().length() == 2u))
 	{
 		return false;
 	}
 
-	const FRL5RigNames Names = FRL5RigNames::Read(Authored.Image->TryLock(), Rig->GetLibraryRig().lods(), n2io::PersistentId());
+	const FRL5RigNames Names = FRL5RigNames::Read(Authored.Image->TryLock(), static_cast<uint32>(Rig->GetLibraryRig().lods().length()), n2io::PersistentId());
 	{
 		TArray<FName> JointNames;
 		TBitArray<> RootJoints(false, FAuthoredRig::NumJoints);
@@ -387,7 +384,7 @@ bool FRL5MeshMappingTheMeshRegionsAreReadByIdAndName::RunTest(const FString& Par
 	{
 		return false;
 	}
-	const FRL5RigNames Names = FRL5RigNames::Read(Authored.Image->TryLock(), Rig->GetLibraryRig().lods(), n2io::PersistentId());
+	const FRL5RigNames Names = FRL5RigNames::Read(Authored.Image->TryLock(), static_cast<uint32>(Rig->GetLibraryRig().lods().length()), n2io::PersistentId());
 	if (!TestTrue(TEXT("the mesh regions, by id and name"),
 		Names.MeshRegions.Ids == TArray<n2io::PersistentId>(RegionIds, 2) && Names.MeshRegions.Names == TArray<FName>({FName(TEXT("CTRL_ML_brow")), FName(TEXT("CTRL_ML_jaw"))})))
 	{
@@ -454,9 +451,13 @@ namespace UE::RL5Module::FrameEndTests
 				return false;
 			}
 			Rigs = GEngine->GetEngineSubsystem<URL5SharedRigs>();
-			Residency = Rigs != nullptr ? Rigs->GetResidency(*Fixture.Asset) : nullptr;
+			if (!Test.TestNotNull(TEXT("the shared rigs subsystem"), Rigs))
+			{
+				return false;
+			}
+			Residency = Rigs->GetResidency(*Fixture.Asset);
 			Shared = Residency.IsValid() ? Residency->GetRig().Rig : nullptr;
-			return Test.TestTrue(TEXT("the authored rig stands"), Shared.IsValid() && Shared->GetRigLogic().GetLibraryRig().lods() == NumLODs);
+			return Test.TestTrue(TEXT("the authored rig stands"), Shared.IsValid() && Shared->GetRigLogic().GetLibraryRig().lods().length() == NumLODs);
 		}
 
 		// The pass that maps every live holder whole from FirstLOD, launched and ended on its worker - the game
@@ -674,7 +675,7 @@ bool FRL5FrameEndTheMappingOfAMeshIsTimed::RunTest(const FString& Parameters)
 	}
 	const double PassSeconds = FPlatformTime::Seconds() - PassStart;
 	// FRL5MeshNames::Resolve and FRL5MeshMapping::Create alone, the median of repeated calls: what a pass costs its worker for each holder.
-	const FRL5RigNames Names = FRL5RigNames::Read(On.Fixture.Rig.Image->TryLock(), On.Shared->GetRigLogic().GetLibraryRig().lods(), n2io::PersistentId());
+	const FRL5RigNames Names = FRL5RigNames::Read(On.Fixture.Rig.Image->TryLock(), static_cast<uint32>(On.Shared->GetRigLogic().GetLibraryRig().lods().length()), n2io::PersistentId());
 	TArray<double> CreateSeconds;
 	for (int32 Repetition = 0; Repetition < 21; ++Repetition)
 	{
@@ -706,7 +707,7 @@ bool FRL5FrameEndAMeshClaimedAheadOfItsRigIsMappedOnTheRigsTask::RunTest(const F
 	}
 	const TCHAR* const Unprefixed[] = {TEXT("")};
 	Fixture.BuildSkeletalMesh(Unprefixed);
-	const TSharedRef<FRL5Residency> Residency = FRL5Residency::Create(Fixture.Rig.Image.ToSharedRef(), FRL5Configuration::OfPlatform(n2io::PersistentId(), nullptr), EDNA3ResidencyPolicy::OnDemand, EDNA3EvictionPolicy::Never, rl5::UnitRepresentation::Compiled, TEXT("claimed mesh"));
+	const TSharedRef<FRL5Residency> Residency = FRL5Residency::Create(Fixture.Rig.Image.ToSharedRef(), FRL5Configuration(n2io::PersistentId(), nullptr), EDNA3ResidencyPolicy::OnDemand, EDNA3EvictionPolicy::Never, rl5::UnitRepresentation::Compiled, TEXT("claimed mesh"));
 	FLoggedLines Mapped(TEXT("mesh mapping:"));
 	Residency->KeepAlive(FRL5MeshLOD{0}, nullptr, Fixture.Mesh.Get());
 	const TSharedRef<FRL5Residency> Polled = Residency;
@@ -1128,11 +1129,11 @@ bool FRL5MeshMappingComposeIsBitForBitAtEveryMask::RunTest(const FString& Parame
 			Expected.SetScale3D(Scale);
 		}
 		FTransform Composed = IncomingPose();
-		FRL5MeshMapping::Compose(Fixture.Joint, Fixture.Neutral, Fixture.Delta, FComposedJoint::LaneStride, Composed);
+		FRL5MeshMapping::Compose(Fixture.Joint.Base, Fixture.Joint.Written, Fixture.Neutral, Fixture.Delta, FComposedJoint::LaneStride, Composed);
 		NumComposed += SameBytes(Composed, Expected) ? 1 : 0;
 
 		FComposedJoint Read(0, Written);
-		FRL5MeshMapping::Decompose(Read.Joint, Composed, Read.Neutral, Read.Delta, FComposedJoint::LaneStride);
+		FRL5MeshMapping::Decompose(Read.Joint.Base, Read.Joint.Read, Composed, Read.Neutral, Read.Delta, FComposedJoint::LaneStride);
 		bool bBack = Read.OtherLanesHoldTheSentinel();
 		for (int32 Attribute = 0; Attribute < FRL5JointMapping::NumAttributes; ++Attribute)
 		{
@@ -1200,7 +1201,7 @@ bool FRL5MeshMappingEachObjectIsBoundOnceAndEachLODsPlanIsWalkedOnce::RunTest(co
 		return false;
 	}
 	const TSharedPtr<FRL5RigLogic> Rig = ValueOrNull(FRL5RigLogic::Create(Authored.Image->TryLock(), FRL5Configuration()));
-	if (!TestTrue(TEXT("the authored rig compiles with its two LODs"), Rig.IsValid() && Rig->GetLibraryRig().lods() == 2u))
+	if (!TestTrue(TEXT("the authored rig compiles with its two LODs"), Rig.IsValid() && Rig->GetLibraryRig().lods().length() == 2u))
 	{
 		return false;
 	}
@@ -1341,7 +1342,7 @@ bool FRL5MeshMappingAChannelOnThreeMeshesIsBoundOnceForEachMeshsMorphTarget::Run
 	const FName MoreMorphTargets[] = {FName(TEXT("teeth_lod0_mesh__jawOpen")), FName(TEXT("eye_lod0_mesh__jawOpen"))};
 	Fixture.BuildSkeletalMesh(Unprefixed, MoreMorphTargets);
 	const TSharedPtr<FRL5RigLogic> Rig = ValueOrNull(FRL5RigLogic::Create(Authored.Image->TryLock(), FRL5Configuration()));
-	if (!TestTrue(TEXT("the authored rig with three meshes compiles with its two LODs"), Rig.IsValid() && Rig->GetLibraryRig().lods() == 2u))
+	if (!TestTrue(TEXT("the authored rig with three meshes compiles with its two LODs"), Rig.IsValid() && Rig->GetLibraryRig().lods().length() == 2u))
 	{
 		return false;
 	}
@@ -1403,7 +1404,7 @@ bool FRL5MeshMappingAChannelOnThreeMeshesIsBoundOnceForEachMeshsMorphTarget::Run
 	TestFalse(TEXT("the first LOD: the pair that names no morph target maps none"), MorphTargets.Contains(FName(TEXT("eye_lod0_mesh__browUp"))));
 	const FRL5JointMapping* OnTheJaw = First.Joints.FindByPredicate([](const FRL5JointMapping& Joint) { return Joint.Bone.GetInt() == 1; });
 	TestTrue(TEXT("the first LOD: the jaw joint is on bone 1, at its own slots, writing what its author wrote"),
-		OnTheJaw != nullptr && static_cast<int32>(OnTheJaw->Slots[0]) == JawSlot && OnTheJaw->Written == FAuthoredRig::Joints()[1].Written);
+		OnTheJaw != nullptr && static_cast<int32>(OnTheJaw->Base) == JawSlot && OnTheJaw->Written == FAuthoredRig::Joints()[1].Written);
 	const FRL5LODMapping& Second = Mapping->GetLOD(FRL5RigLOD{1u});
 	TestTrue(TEXT("the second LOD: no mesh is active, no morph target is mapped"), Second.MorphTargets.Num() == 0);
 	return true;
@@ -1425,7 +1426,7 @@ bool FRL5MeshMappingACurveOnTheMeshesOfTwoLODsIsMappedAtEachFromThePairOfItsActi
 		return false;
 	}
 	const TSharedPtr<FRL5RigLogic> Rig = ValueOrNull(FRL5RigLogic::Create(Fixture.Rig.Image->TryLock(), FRL5Configuration()));
-	if (!TestTrue(TEXT("the authored rig compiles with its two LODs"), Rig.IsValid() && Rig->GetLibraryRig().lods() == 2u))
+	if (!TestTrue(TEXT("the authored rig compiles with its two LODs"), Rig.IsValid() && Rig->GetLibraryRig().lods().length() == 2u))
 	{
 		return false;
 	}

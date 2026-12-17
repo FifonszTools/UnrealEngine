@@ -67,8 +67,9 @@ inline bool writePayload(const char* function, trio::MemoryStream& payload, dna3
 // The export `exporter` through a legacy writer: `write` hands back the
 // payload, null where it refuses, and writePayload puts it into `output`.
 // False where `output` is null - the one output gate of the call, reported
-// under `function` and `call` - and a refusal behind that withdraws what
-// `write` recorded into `report`.
+// under `function` and `call` - and where `write` refuses, as it records;
+// an `output` taking less than the payload withdraws what `write` recorded
+// into `report`.
 template<typename TWrite>
 bool exportPayload(const char* function,
                    const char* call,
@@ -81,7 +82,10 @@ bool exportPayload(const char* function,
     }
     const std::size_t recorded = report != nullptr ? report->length() : 0u;
     const Payload payload = write();
-    if (payload && writePayload(exporter, *payload, output)) {
+    if (!payload) {
+        return false;
+    }
+    if (writePayload(exporter, *payload, output)) {
         return true;
     }
     if (report != nullptr) {
@@ -200,8 +204,9 @@ void recordUnitsUnheld(const dna3::Fragment& fragment,
 
 // The payload `exported` writes of `fragment`, every export's one body:
 // conversionGated, its refusal reported under `exported.function`, then
-// recordUnitsUnheld, then the writer.
-// Null on any refusal.
+// validationVerdictOf, its refusal keeping its entries, then
+// recordUnitsUnheld, then the writer, a refusal of which withdraws what the
+// two recorded. Null on any refusal.
 Payload gatedPayload(const FragmentExport& exported,
                      const dna3::Fragment& fragment,
                      Report* report,

@@ -29,10 +29,10 @@ enum class Status : std::uint16_t {
     UnknownObject,
     // A fragment the rig is not made of, handed to reserve: one of another database than the rig's or, under a
     // `composition`, of an asset that is neither the composing one nor a member the composition names; another
-    // fragment than the one the id handed beside it names; at retire one the rig was never shown.
+    // fragment than the one the id handed beside it names; at retire and `RigLogic::resident` one the rig was never shown.
     UnknownFragment,
     UnknownLOD,
-    // A unit type no module of the rig is registered under, in the id handed to reserve or retire.
+    // A unit type no module of the rig is registered under, in the id handed to reserve, retire or `RigLogic::resident`.
     UnknownUnitType,
     UnknownLane,
     UnknownStep,
@@ -46,11 +46,13 @@ enum class Status : std::uint16_t {
     // the writers of its slot undecided; `data` = the unit type that closed it, or the reader's.
     PortCycle,
     // A compute module's build refused its data, or its `differentiate` a request with any verdict but
-    // NotDifferentiable, or it added other entries than its first call of the request; `data` = the unit type.
+    // NotDifferentiable, or it added other entries than its first call of the request, or the rig's create refused its
+    // ModuleMetadata; `data` = the unit type.
     ModuleRefused,
     // A write to a slot that some module's declared write set owns, or owned before its unit
-    // was retired: a host setter's, or at the plan a second chunk's outside Transform; `data` = that
-    // second writer's unit type, zero for a setter.
+    // was retired: a host setter's, or at the plan a second chunk's outside Transform; `data` = the unit
+    // type of one of the slot's first two writers: the plan's where the other is a unit of the rig the link keeps, else
+    // the restored one where it alone is restored, else the second; zero for a setter.
     SlotWrittenByModule,
     // The instance or binding was made against an earlier rig generation.
     StaleGeneration,

@@ -33,8 +33,8 @@ struct GUIToRawSource {
     Vector<PersistentId> outputs;           // per table output: the raw control, driven or not     (identity)  [r2 r0]
     Vector<std::uint16_t> inputIndices;     // per row: the table input it reads                                [0 1 2]
     Vector<std::uint16_t> outputIndices;    // per row: the table output it drives                              [0 0 1]
-    Vector<float> fromValues;               // per row: the band's low end                                      [0.0]
-    Vector<float> toValues;                 // per row: the band's high end                                     [1.0]
+    Vector<float> fromValues;               // per row                                                          [0.0]
+    Vector<float> toValues;                 // per row                                                          [1.0]
     Vector<float> slopeValues;              // per row                                                          [1.0]
     Vector<float> cutValues;                // per row                                                          [0.0]
     Vector<std::uint16_t> storesAt;         // per LOD to its chunk's span's end, every output, ascending       [0 1 | 0 1]
@@ -43,7 +43,7 @@ struct GUIToRawSource {
     explicit GUIToRawSource(MemoryResource* memRes);
 
     Result read(const Fragment& fragment,
-                ConstArrayView<const ComputeUnit*> published,
+                const ModuleUnits& published,
                 GUIToRawComputeUnit* captured,
                 PersistentId guiMapping,
                 n2io::UnitId unit);

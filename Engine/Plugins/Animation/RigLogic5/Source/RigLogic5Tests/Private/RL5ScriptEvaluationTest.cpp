@@ -416,15 +416,16 @@ bool FRL5ScriptEvaluationRigStats::RunTest(const FString& Parameters)
 		Asset->MarkAsGarbage();
 		return false;
 	}
-	const rl5::Stats Of = Taken.Rig->GetRigLogic().GetStats(nullptr);
+	const rl5::Stats Of = Taken.Rig->GetRigLogic().GetStats();
+	const rl5::ActiveFeatures Active = Taken.Rig->GetRigLogic().GetLibraryRig().configuration().active();
 	const FRL5RigStats Stats = Rigs->GetRigStats(Asset);
-	TestTrue(TEXT("Ok, member for member the rig's rl5::Stats"), Stats.Result.Status == EDNA3ScriptStatus::Ok
-		&& static_cast<uint8>(Stats.InstructionSet) == static_cast<uint8>(Of.instructionSet) && static_cast<uint8>(Stats.FloatingPointType) == static_cast<uint8>(Of.floatingPointType)
-		&& static_cast<uint8>(Stats.FloatingPointModel) == static_cast<uint8>(Of.floatingPointModel)
-		&& Stats.NumLODs == Of.numLODs && Stats.NumUnits == Of.numUnits && Stats.NumSteps == Of.numSteps && Stats.NumOrderedLODs == Of.numOrderedLODs
+	TestTrue(TEXT("Ok, the rig's rl5::Stats, the kernels its configuration runs and its LOD count, no lanes"), Stats.Result.Status == EDNA3ScriptStatus::Ok
+		&& static_cast<uint8>(Stats.InstructionSet) == static_cast<uint8>(Active.instructionSet) && static_cast<uint8>(Stats.FloatingPointType) == static_cast<uint8>(Active.floatingPointType)
+		&& static_cast<uint8>(Stats.FloatingPointModel) == static_cast<uint8>(Active.floatingPointModel)
+		&& Stats.NumLODs == static_cast<int64>(Taken.Rig->GetRigLogic().GetLibraryRig().lods().length()) && Stats.NumUnits == Of.numUnits && Stats.NumSteps == Of.numSteps && Stats.NumOrderedLODs == Of.numOrderedLODs
 		&& Stats.NumControlSlots == Of.numControlSlots && Stats.NumTransformSlots == Of.numTransformSlots && Stats.NumBlendShapeWeightSlots == Of.numBlendShapeWeightSlots
 		&& Stats.NumAnimatedMapSlots == Of.numAnimatedMapSlots && Stats.NumMaskSlots == Of.numMaskSlots && Stats.NumIntermediateSlots == Of.numIntermediateSlots
-		&& Stats.NumLanes == Of.numLanes && Stats.NumRestoredUnits == Of.numRestoredUnits && Stats.NumRefusedUnits == Of.numRefusedUnits
+		&& Stats.NumLanes == 0 && Stats.NumRestoredUnits == Of.numRestoredUnits && Stats.NumRefusedUnits == Of.numRefusedUnits
 		&& Stats.NumDamagedUnits == Of.numDamagedUnits && Stats.NumAdaptedUnits == Of.numAdaptedUnits && Stats.NumBlockLayoutUnits == Of.numBlockLayoutUnits);
 	TestTrue(TEXT("the authored rig is not a rig of nothing: two LODs, units, slots"), Stats.NumLODs == 2 && Stats.NumUnits > 0 && Stats.NumTransformSlots > 0);
 	const FRL5CompiledUnitsStatus Units = Rigs->GetCompiledUnitsStatus(Asset);

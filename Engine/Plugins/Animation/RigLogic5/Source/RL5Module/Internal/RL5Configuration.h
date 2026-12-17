@@ -35,7 +35,7 @@ enum class ERL5FloatingPointType : uint8
 };
 
 // The model a rig requests and a cook carries. RL5Lib compiles one kernel set, under the target's floating point
-// flags: every request evaluates with it, and rl5::Stats reports Default.
+// flags: every request evaluates with it, and rl5::Configuration::active answers Default.
 UENUM(BlueprintType)
 enum class ERL5FloatingPointModel : uint8
 {
@@ -51,8 +51,9 @@ enum class ERL5RotationType : uint8
 	Quaternions,
 };
 
-// What a rig is created with, read once at FRL5RigLogic::Create; default-constructed it is the
-// library's default configuration.
+// What a rig is created with, read once at FRL5RigLogic::Create; default-constructed it holds the library's default
+// configuration's values but FloatingPointType, which asks HalfFloat whatever the library's default asks. No shipped
+// rig runs one: OfAsset sets the floating point type from the cooked bytes or the settings.
 struct FRL5Configuration
 {
 	// The first byte of ToCookedConfiguration's bytes, the form of the rest: stepped on any change of what they carry or
@@ -62,18 +63,20 @@ struct FRL5Configuration
 		CookedConfigurationForm = 1
 	};
 
+	FRL5Configuration() = default;
 	// URL5Settings' project-wide values (the pruning thresholds) and Composition, each value URL5Settings sets by platform
 	// at its default.
-	static RL5MODULE_API FRL5Configuration OfSettings(n2io::PersistentId Composition);
+	explicit RL5MODULE_API FRL5Configuration(n2io::PersistentId Composition);
 #if WITH_EDITOR
-	// OfSettings with URL5Settings' values for Target, the platform the editor runs on where Target is null: the
-	// floating point type, model and instruction set a rig for Target runs, which a cook for Target carries in the asset.
-	static RL5MODULE_API FRL5Configuration OfPlatform(n2io::PersistentId Composition, const ITargetPlatform* Target);
+	// The settings' configuration of Composition with URL5Settings' values for Target, the platform the editor runs on
+	// where Target is null: the floating point type, model and instruction set a rig for Target runs, which a cook for
+	// Target carries in the asset.
+	RL5MODULE_API FRL5Configuration(n2io::PersistentId Composition, const ITargetPlatform* Target);
 #endif
-	// The configuration a rig of Asset runs: OfSettings with the values its cooked package carries in
-	// CookedConfigurationForm; else
-	// OfPlatform(Running) where Running is named (an editor names the platform it runs on, a build without the editor
-	// none); else unset, and no rig of Asset is made: no build macro stands in for the platform's setting.
+	// The configuration a rig of Asset runs: the settings' configuration of its composition with the values its cooked
+	// package carries in CookedConfigurationForm; else the platform configuration for Running where Running is named (an
+	// editor names the platform it runs on, a build without the editor none); else unset, and no rig of Asset is made: no
+	// build macro stands in for the platform's setting. A named function, not a constructor: it may make none.
 	static RL5MODULE_API TOptional<FRL5Configuration> OfAsset(const UDNA3Asset& Asset, const ITargetPlatform* Running);
 	// CookedConfigurationForm, then the floating point type, model and instruction set, one byte each in that order: what
 	// a cooked asset carries.

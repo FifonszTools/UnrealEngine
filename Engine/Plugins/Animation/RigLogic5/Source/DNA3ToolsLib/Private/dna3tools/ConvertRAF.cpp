@@ -1011,14 +1011,11 @@ bool importRAFBytes(av::ConstArrayView<char> rafBytes,
     Report ownReport{memRes};
     Report& out = report != nullptr ? *report : ownReport;
     const std::size_t recorded = out.length();
-    // A fragment that states no LOD sets takes the standard ones of its
-    // declared count, 1 where it declares none: mixRegions at unit 0 is then
-    // active at LOD 0 and each mask at its mesh's chunk. A stated fragment's
-    // sets are left as they are.
-    const auto descriptor = asConst(*fragment).descriptor();
-    const bool stated = descriptor.lodSpans().length() != 0u;
-    const std::uint32_t numLODs = std::max(descriptor.numLODs(), std::uint32_t{1u});
-    if ((!stated && dna3algo::setLODRanges(fragment, numLODs).status != dna3algo::Status::Ok) ||
+    // A fragment stating no LOD (resolveNumLODs), its chunk 0 stating none
+    // or no chunk stated at all, takes the standard sets of one LOD:
+    // mixRegions at unit 0 is then active at LOD 0 and each mask at its
+    // mesh's chunk. A fragment stating LODs keeps its sets.
+    if ((resolveNumLODs(asConst(*fragment)) == 0u && dna3algo::setLODRanges(fragment, 1u).status != dna3algo::Status::Ok) ||
         !authorRAFSet(*reader, *fragment, out, alloc) ||
         // A joint a region weights is active at the LOD the region is;
         // RAF imports no joint list.

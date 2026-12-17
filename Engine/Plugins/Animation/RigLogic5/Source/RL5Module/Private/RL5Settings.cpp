@@ -106,7 +106,7 @@ ERL5InstructionSet URL5Settings::GetCookedInstructionSet(FName Platform) const
 	case ERL5CookedJointsLayout::EightRows:
 		return OfTargetBuild(Platform).bArm ? ERL5InstructionSet::NEON : ERL5InstructionSet::SSE;
 	case ERL5CookedJointsLayout::FollowTheCookingMachine:
-		return FRL5Configuration::OfPlatform(n2io::PersistentId(), nullptr).Resolved().InstructionSet;
+		return FRL5Configuration(n2io::PersistentId(), nullptr).Resolved().InstructionSet;
 	default:
 		return OfProcessorFamily(Platform);
 	}

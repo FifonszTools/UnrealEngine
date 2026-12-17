@@ -15,8 +15,8 @@
 namespace dna3 {
 
 // One linear band of the GUI configuration `guiId` names: while the
-// value of `guiControlId` is inside the closed band between fromValue and
-// toValue, in either order, the entry adds slope * input + cut to
+// value of `guiControlId` is inside the closed band from fromValue to
+// toValue, the entry adds slope * input + cut to
 // `rawControlId`. A configuration reads its own entries of a unit in
 // stored order, the other configurations' entries not among them:
 // consecutive entries of one (guiControlId, rawControlId) pair are a run,

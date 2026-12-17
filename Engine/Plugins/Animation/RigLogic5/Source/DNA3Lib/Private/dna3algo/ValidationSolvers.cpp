@@ -8,6 +8,7 @@
 #include "dna3algo/DeltaRows.h"
 
 #include <dna3/Fragment.h>
+#include <dna3/LODSets.h>
 #include <dna3/Types.h>
 #include <dna3/views/AnimatedMapMappings.h>
 #include <dna3/views/GUIToRawMappings.h>
@@ -30,6 +31,7 @@
 #include <tdm/Vec.h>
 
 N2IO_IGNORE_STDLIB_WARNINGS_PUSH
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -81,26 +83,42 @@ bool automaticRadiusKnown(dna3::AutomaticRadiusMode radius) {
     return radius == dna3::AutomaticRadiusMode::On || radius == dna3::AutomaticRadiusMode::Off;
 }
 
+struct ConfigCell {
+    const char* column;
+    bool known;
+    // Not checked on a solver withoutDeltas: a cell the evaluator alone reads
+    // (the coordinate conversion carries an unknown axis as it is), or the
+    // radius mode such a solver does not state.
+    bool exemptOnDefinition;
+};
+
 // Every configuration cell of every solver names an enumerator.
 void checkRBFSolverConfigs(const Context& ctx,
                            Reporter& reporter,
                            std::uint32_t chunk,
                            const dna3::RBFSolvers<dna3::ReadOnly>& solvers) {
     const auto ids = solvers.ids();
+    const auto attributes = solvers.attributes();
+    const auto poses = solvers.rbfPoseIds();
+    const auto deltas = solvers.deltas();
     forEachAdmittedSlot(ctx, reporter, ids, ids.length(), [&](LengthType s) {
-        const char* const invalid[] = {
-            solverTypeKnown(cellAt(solvers.solverTypes(), s)) ? nullptr : "solverTypes",
-            distanceMethodKnown(cellAt(solvers.distanceMethods(), s)) ? nullptr : "distanceMethods",
-            functionTypeKnown(cellAt(solvers.functionTypes(), s)) ? nullptr : "functionTypes",
-            normalizeMethodKnown(cellAt(solvers.normalizeMethods(), s)) ? nullptr : "normalizeMethods",
-            automaticRadiusKnown(cellAt(solvers.automaticRadiusModes(), s)) ? nullptr : "automaticRadiusModes",
-            twistAxisKnown(cellAt(solvers.axes(), s)) ? nullptr : "axes",
+        const bool evaluated = !impl::withoutDeltas(impl::rowOf(attributes, s).length(),
+                                                    impl::rowOf(poses, s).length(),
+                                                    impl::rowOf(deltas, s).length());
+        const dna3::AutomaticRadiusMode radius = cellAt(solvers.automaticRadiusModes(), s);
+        const ConfigCell cells[] = {
+            {"solverTypes", solverTypeKnown(cellAt(solvers.solverTypes(), s)), false},
+            {"distanceMethods", distanceMethodKnown(cellAt(solvers.distanceMethods(), s)), false},
+            {"functionTypes", functionTypeKnown(cellAt(solvers.functionTypes(), s)), false},
+            {"normalizeMethods", normalizeMethodKnown(cellAt(solvers.normalizeMethods(), s)), true},
+            {"automaticRadiusModes", automaticRadiusKnown(radius), radius == dna3::AutomaticRadiusMode::Invalid},
+            {"axes", twistAxisKnown(cellAt(solvers.axes(), s)), true},
         };
-        for (const char* field : invalid) {
-            if (field == nullptr) {
+        for (const ConfigCell& cell : cells) {
+            if (cell.known || (cell.exemptOnDefinition && !evaluated)) {
                 continue;
             }
-            Issue issue = makeIssue(IssueCode::RBFSolverConfigInvalid, chunk, field);
+            Issue issue = makeIssue(IssueCode::RBFSolverConfigInvalid, chunk, cell.column);
             issue.object = ids[s];
             issue.index = s;
             reporter.report(issue);
@@ -381,6 +399,35 @@ void checkTargetQuaternions(Reporter& reporter,
     }
 }
 
+// Whether `listed[p]` sits at an earlier position of its row. A solver's
+// row is short: up to kPairwisePoses the pairwise scan, beyond them the
+// set `seen` (empty at p = 0) - the set alone costs 0.07 percent of a
+// validate on a real rig (measured), the scan alone is quadratic in a
+// hostile row.
+bool listedEarlier(n2io::Buffer<const PersistentId> listed, LengthType p, PidSet& seen) {
+    const LengthType kPairwisePoses = 32u;
+    if (listed.length() <= kPairwisePoses) {
+        for (LengthType earlier = 0; earlier < p; ++earlier) {
+            if (listed[earlier] == listed[p]) {
+                return true;
+            }
+        }
+        return false;
+    }
+    return !seen.insert(listed[p]).second;
+}
+
+// Empties `seen` of the row's ids at the cost of the row: a clear costs
+// every bucket the set ever grew, the largest row's times the long rows.
+void forgetListed(n2io::Buffer<const PersistentId> listed, PidSet* seen) {
+    if (seen->empty()) {
+        return;
+    }
+    for (LengthType p = 0; p < listed.length(); ++p) {
+        seen->erase(listed[p]);
+    }
+}
+
 // Each solver's rows under the row codes, then - for a rotation-measuring
 // distance method - every joint's rotation rows complete in the family the
 // joint uses (a quaternion row anywhere makes it the quaternion family),
@@ -390,7 +437,9 @@ void checkRBFSolversFrame(const Context& ctx, Reporter& reporter, const Frame& f
     const dna3::Fragment& f = *frame.fragment;
     const bool shapes = ctx.config.selects(IssueType::Shapes);
     const bool values = ctx.config.selects(IssueType::Values);
+    const bool uniqueness = ctx.config.selects(IssueType::Uniqueness);
     const RowKinds rowKinds = rowKindsOf(ctx.config);
+    auto listedPoses = impl::makeHashed<PidSet>(ctx.alloc);
     auto slotsOf = impl::makeHashed<PidToSlots>(ctx.alloc);
     auto scratch = impl::makeVec<float>(ctx.alloc);
     auto quaternionOf = impl::makeHashed<PidToLength>(ctx.alloc);
@@ -427,26 +476,50 @@ void checkRBFSolversFrame(const Context& ctx, Reporter& reporter, const Frame& f
             const auto attrs = impl::rowOf(attributes, s);
             const auto numRows = attrs.length();
             const auto numPoses = impl::rowOf(poses, s).length();
-            if (compiled && numPoses > kMaxNumRBFSolverPoses) {
-                Issue issue = makeIssue(IssueCode::NumRBFSolverPoses, chunk, "rbfPoseIds");
+            const auto solverIssue = [&](IssueCode code, const char* field) {
+                Issue issue = makeIssue(code, chunk, field);
                 issue.object = ids[s];
                 issue.index = s;
+                return issue;
+            };
+            if (compiled && numPoses > kMaxNumRBFSolverPoses) {
+                Issue issue = solverIssue(IssueCode::NumRBFSolverPoses, "rbfPoseIds");
                 issue.subIndex = numPoses;
                 issue.measure = static_cast<float>(kMaxNumRBFSolverPoses);
                 reporter.report(issue);
             }
-            const bool shapeHolds = joints.length() == numRows && impl::rowOf(deltas, s).length() == numRows * numPoses;
+            if (uniqueness) {
+                const auto listed = impl::rowOf(poses, s);
+                for (LengthType p = 0; p < numPoses && reporter.keepWalking(); ++p) {
+                    if (!isNull(listed[p]) && listedEarlier(listed, p, listedPoses)) {
+                        Issue issue = solverIssue(IssueCode::RBFSolverPoseDuplicate, "rbfPoseIds");
+                        issue.reference = listed[p];
+                        issue.subIndex = p;
+                        reporter.report(issue);
+                    }
+                }
+                forgetListed(listed, &listedPoses);
+            }
+            const auto numCells = impl::rowOf(deltas, s).length();
+            const bool definition = impl::withoutDeltas(numRows, numPoses, numCells);
+            const bool shapeHolds = joints.length() == numRows && (numCells == numRows * numPoses || definition);
             const auto method = cellAt(methods, s);
             const auto axis = cellAt(axes, s);
-            // A solver off its shape, without a row or without a pose is not
-            // evaluated.
-            const bool populated = shapeHolds && numRows != 0u && numPoses != 0u;
+            // A solver off its shape, without a row, without a pose or
+            // without its deltas is not evaluated.
+            const bool populated = shapeHolds && numRows != 0u && numPoses != 0u && !definition;
+            if (values && definition) {
+                Issue issue = solverIssue(IssueCode::RBFSolverWithoutDeltas, "deltas");
+                issue.severity = Severity::Warning;
+                reporter.report(issue);
+            }
             rotations.clear();
-            if (values && shapeHolds && measuresRotation(method)) {
+            if (values && populated && measuresRotation(method)) {
                 mapMetricRotations(joints, attrs, quaternionOf, eulerOf, rotations);
             }
             bool degenerate = false;
-            if (values && s < automaticRadiusModes.length() && automaticRadiusModes[s] == dna3::AutomaticRadiusMode::On) {
+            if (values && !definition && s < automaticRadiusModes.length() &&
+                automaticRadiusModes[s] == dna3::AutomaticRadiusMode::On) {
                 // An unreadable method or axis is RBFSolverConfigInvalid's
                 // alone, a Euler triple under an unreadable convention
                 // RotationConventionInvalid's.
@@ -456,10 +529,7 @@ void checkRBFSolversFrame(const Context& ctx, Reporter& reporter, const Frame& f
                      twistAxisKnown(axis)) &&
                     (convention.known || !holdsEuler(rotations));
                 if (numPoses < 2u) {
-                    Issue issue = makeIssue(IssueCode::RBFAutomaticRadiusUndefined, chunk, "automaticRadiusModes");
-                    issue.object = ids[s];
-                    issue.index = s;
-                    reporter.report(issue);
+                    reporter.report(solverIssue(IssueCode::RBFAutomaticRadiusUndefined, "automaticRadiusModes"));
                 } else if (measurable && automaticRadiusDegenerate(method,
                                                                    axis,
                                                                    convention,
@@ -469,28 +539,21 @@ void checkRBFSolversFrame(const Context& ctx, Reporter& reporter, const Frame& f
                                                                    rotations,
                                                                    scratch)) {
                     degenerate = true;
-                    Issue issue = makeIssue(IssueCode::RBFAutomaticRadiusDegenerate, chunk, "automaticRadiusModes");
-                    issue.object = ids[s];
-                    issue.index = s;
-                    reporter.report(issue);
+                    reporter.report(solverIssue(IssueCode::RBFAutomaticRadiusDegenerate, "automaticRadiusModes"));
                 }
             } else if (values && populated && s < automaticRadiusModes.length() &&
                        automaticRadiusModes[s] == dna3::AutomaticRadiusMode::Off && s < radii.length()) {
                 const float radius = radii[s];
                 if (std::isfinite(radius) && radius <= 0.0f) {
-                    Issue issue = makeIssue(IssueCode::RBFRadiusNotPositive, chunk, "radii");
-                    issue.object = ids[s];
-                    issue.index = s;
+                    Issue issue = solverIssue(IssueCode::RBFRadiusNotPositive, "radii");
                     issue.measure = radius;
                     reporter.report(issue);
                 }
             }
             checkTargetQuaternions(reporter, chunk, ids[s], s, impl::rowOf(poses, s), impl::rowOf(deltas, s), rotations);
             if (values && populated && numPoses >= 2u && !degenerate && targetsEqual(numRows, numPoses, impl::rowOf(deltas, s))) {
-                Issue issue = makeIssue(IssueCode::RBFPoseTargetsAllEqual, chunk, "deltas");
+                Issue issue = solverIssue(IssueCode::RBFPoseTargetsAllEqual, "deltas");
                 issue.severity = Severity::Warning;
-                issue.object = ids[s];
-                issue.index = s;
                 reporter.report(issue);
             }
             slotsOf.clear();
@@ -500,10 +563,8 @@ void checkRBFSolversFrame(const Context& ctx, Reporter& reporter, const Frame& f
                 if (!rowFinding(slotsOf, shapeHolds, rowKinds, joint, attrs[r], code)) {
                     continue;
                 }
-                Issue issue = makeIssue(code, chunk, "attributes");
-                issue.object = ids[s];
+                Issue issue = solverIssue(code, "attributes");
                 issue.reference = joint;
-                issue.index = s;
                 issue.subIndex = r;
                 reporter.report(issue);
             }
@@ -531,10 +592,8 @@ void checkRBFSolversFrame(const Context& ctx, Reporter& reporter, const Frame& f
                 if ((rotation & required) == required) {
                     continue;
                 }
-                Issue issue = makeIssue(IssueCode::RBFRotationRowsIncomplete, chunk, "attributes");
-                issue.object = ids[s];
+                Issue issue = solverIssue(IssueCode::RBFRotationRowsIncomplete, "attributes");
                 issue.reference = joint;
-                issue.index = s;
                 issue.subIndex = r;
                 reporter.report(issue);
             }
@@ -558,19 +617,16 @@ void checkAxes(const Context& ctx,
     });
 }
 
-// Every output joint listed once and never among the inputs; the later
-// listing reports.
+// Every output joint listed once; the later listing reports.
 void checkOutputsDistinct(const Context& ctx,
                           Reporter& reporter,
                           IssueCode code,
                           std::uint32_t chunk,
                           n2io::Buffer<const PersistentId> ids,
-                          n2io::Buffer<n2io::Buffer<const PersistentId>> inputs,
                           n2io::Buffer<n2io::Buffer<const PersistentId>> outputs,
                           PidSet& taken) {
     forEachAdmittedSlot(ctx, reporter, ids, ids.length(), [&](LengthType t) {
         taken.clear();
-        insertIds(taken, impl::rowOf(inputs, t));
         const auto out = impl::rowOf(outputs, t);
         const auto numOut = out.length();
         for (LengthType r = 0; r < numOut && reporter.keepWalking(); ++r) {
@@ -649,14 +705,12 @@ constexpr std::size_t kNoEarlier = ~std::size_t{0u};
 // chunk, the twists ahead of the swings, slot.
 using TwistSwingWriters = pma::UnorderedMap<PersistentId, pma::Vector<TwistSwingWriter>>;
 
-// One chunk of the twist or swing tables, its entryActivity, and the joint
-// list column its reader walks: the outputs where writers are recorded, the
-// inputs where drivers are checked. The caller hands in the columns it
-// fetched, so no column is fetched twice.
+// One chunk of the twist or swing tables, its entryActivity, and its
+// output joints. The caller hands in the columns it fetched, so no column
+// is fetched twice.
 struct TableChunk {
     std::size_t frame;
     n2io::UnitType table;
-    const char* unit;
     std::uint32_t unitId;
     dna3::LODSet active;
     n2io::Buffer<const PersistentId> ids;
@@ -673,7 +727,7 @@ TableChunk chunkOf(const Context& ctx,
                    n2io::UnitType table,
                    n2io::Buffer<const PersistentId> ids,
                    n2io::Buffer<n2io::Buffer<const PersistentId>> joints) {
-    return TableChunk{fx, table, tableName(table), chunk, entryActivity(ctx.frames[fx], chunk), ids, joints};
+    return TableChunk{fx, table, chunk, entryActivity(ctx.frames[fx], chunk), ids, joints};
 }
 
 // Whether `a` stands first in the finding of the pair it forms with `b`.
@@ -740,9 +794,9 @@ impl::Need reportWritersMet(Reporter& reporter, pma::Vector<TwistSwingWriter>* l
 
 // Every joint each entry of one chunk writes recorded, the entry once per
 // joint however often it lists it (an entry's own repeats are
-// TwistOutputNotDistinct's or SwingOutputNotDistinct's); where `checked`,
-// paired first with the writers it meets. A chunk entryActivity places nowhere writes nothing.
-void recordChunkWriters(Reporter& reporter, TwistSwingWriters& writers, const TableChunk& chunk, bool checked) {
+// TwistOutputNotDistinct's or SwingOutputNotDistinct's), paired first with
+// the writers it meets. A chunk entryActivity places nowhere writes nothing.
+void recordChunkWriters(Reporter& reporter, TwistSwingWriters& writers, const TableChunk& chunk) {
     if (!impl::anyLOD(chunk.active)) {
         return;
     }
@@ -766,11 +820,9 @@ void recordChunkWriters(Reporter& reporter, TwistSwingWriters& writers, const Ta
                                     t,
                                     r,
                                     chunk.active,
-                                    checked && earlier ? impl::Need::Unasked : impl::Need::Needed,
+                                    earlier ? impl::Need::Unasked : impl::Need::Needed,
                                     listed.size()};
-            if (checked) {
-                writer.need = reportWritersMet(reporter, &listed, writer);
-            }
+            writer.need = reportWritersMet(reporter, &listed, writer);
             if (writer.need == impl::Need::Unneeded) {
                 writer.latestNeeded = listed.back().latestNeeded;
             }
@@ -786,7 +838,6 @@ void checkTwistSwingFrame(const Context& ctx, Reporter& reporter, std::size_t fx
     const bool values = ctx.config.selects(IssueType::Values);
     const bool uniqueness = ctx.config.selects(IssueType::Uniqueness);
     const bool writersChecked = ctx.config.selects(IssueType::Writers);
-    const bool collecting = writersChecked || ctx.config.selects(IssueType::Graphs);
     auto taken = impl::makeHashed<PidSet>(ctx.alloc);
     for (const auto chunk : frame.chunkIds) {
         if (!(reporter.keepWalking())) {
@@ -802,20 +853,12 @@ void checkTwistSwingFrame(const Context& ctx, Reporter& reporter, std::size_t fx
             checkNumInputs(ctx, reporter, IssueCode::NumTwistInputs, chunk, ids, twists.inputJointIds());
         }
         if (twistsChecked && uniqueness) {
-            checkOutputsDistinct(ctx,
-                                 reporter,
-                                 IssueCode::TwistOutputNotDistinct,
-                                 chunk,
-                                 ids,
-                                 twists.inputJointIds(),
-                                 twists.outputJointIds(),
-                                 taken);
+            checkOutputsDistinct(ctx, reporter, IssueCode::TwistOutputNotDistinct, chunk, ids, twists.outputJointIds(), taken);
         }
-        if (collecting) {
+        if (writersChecked) {
             recordChunkWriters(reporter,
                                writers,
-                               chunkOf(ctx, fx, chunk, dna3::units::twistIdTable, ids, twists.outputJointIds()),
-                               writersChecked);
+                               chunkOf(ctx, fx, chunk, dna3::units::twistIdTable, ids, twists.outputJointIds()));
         }
         if (twistsChecked && values) {
             checkForms(ctx, reporter, IssueCode::TwistFormInvalid, chunk, ids, twists.forms());
@@ -835,73 +878,13 @@ void checkTwistSwingFrame(const Context& ctx, Reporter& reporter, std::size_t fx
                                  IssueCode::SwingOutputNotDistinct,
                                  chunk,
                                  swings.ids(),
-                                 swings.inputJointIds(),
                                  swings.outputJointIds(),
                                  taken);
         }
-        if (collecting) {
+        if (writersChecked) {
             recordChunkWriters(reporter,
                                writers,
-                               chunkOf(ctx, fx, chunk, dna3::units::swingIdTable, swings.ids(), swings.outputJointIds()),
-                               writersChecked);
-        }
-    }
-}
-
-// Every driver cell of one chunk against the writers of the set, the
-// entry's own outputs aside.
-void checkDrivers(const Context& ctx, Reporter& reporter, const TwistSwingWriters& writers, const TableChunk& chunk) {
-    if (!impl::anyLOD(chunk.active)) {
-        return;
-    }
-    const dna3::LODSet& active = chunk.active;
-    forEachAdmittedSlot(ctx, reporter, chunk.ids, chunk.ids.length(), [&](LengthType t) {
-        const auto in = impl::rowOf(chunk.joints, t);
-        const auto numIn = in.length();
-        for (LengthType k = 0; k < numIn && reporter.keepWalking(); ++k) {
-            const auto found = isNull(in[k]) ? writers.end() : writers.find(in[k]);
-            if (found == writers.end()) {
-                continue;
-            }
-            for (const TwistSwingWriter& writer : found->second) {
-                if (writer.at(chunk.frame, chunk.table, chunk.unitId, t) || !impl::coActive(writer.active, active)) {
-                    continue;
-                }
-                Issue issue = makeIssue(IssueCode::TwistSwingDependencyChain, chunk.unitId, "inputJointIds");
-                issue.unit = chunk.unit;
-                issue.object = chunk.ids[t];
-                issue.reference = writer.entry;
-                issue.index = t;
-                issue.subIndex = k;
-                reporter.report(issue);
-                break;
-            }
-        }
-    });
-}
-
-void checkTwistSwingChains(const Context& ctx, Reporter& reporter, const TwistSwingWriters& writers) {
-    for (std::size_t fx = 0; fx < ctx.frames.size() && reporter.keepWalking(); ++fx) {
-        const Frame& frame = ctx.frames[fx];
-        reporter.setFrame(*frame.fragment);
-        for (const auto chunk : frame.chunkIds) {
-            if (!(reporter.keepWalking())) {
-                break;
-            }
-            if (unitAdmitted(ctx, frame, dna3::units::twistIdTable, chunk)) {
-                const auto twists = frame.fragment->twists(chunk);
-                checkDrivers(ctx,
-                             reporter,
-                             writers,
-                             chunkOf(ctx, fx, chunk, dna3::units::twistIdTable, twists.ids(), twists.inputJointIds()));
-            }
-            if (unitAdmitted(ctx, frame, dna3::units::swingIdTable, chunk)) {
-                const auto swings = frame.fragment->swings(chunk);
-                checkDrivers(ctx,
-                             reporter,
-                             writers,
-                             chunkOf(ctx, fx, chunk, dna3::units::swingIdTable, swings.ids(), swings.inputJointIds()));
-            }
+                               chunkOf(ctx, fx, chunk, dna3::units::swingIdTable, swings.ids(), swings.outputJointIds()));
         }
     }
 }
@@ -913,9 +896,6 @@ void checkTwistSwing(const Context& ctx, Reporter& reporter) {
     for (std::size_t fx = 0; fx < ctx.frames.size() && reporter.keepWalking(); ++fx) {
         reporter.setFrame(*ctx.frames[fx].fragment);
         checkTwistSwingFrame(ctx, reporter, fx, writers);
-    }
-    if (ctx.config.selects(IssueType::Graphs) && !writers.empty() && reporter.keepWalking()) {
-        checkTwistSwingChains(ctx, reporter, writers);
     }
 }
 
@@ -938,9 +918,8 @@ bool poseSlotOf(const Frame& frame, PersistentId pose, std::uint32_t& poseChunk,
     return false;
 }
 
-// The frame holding `pose`: `own` first, then the frame the pose's
-// partition names (its slot map answers in O(1)), then the other frames of
-// the set in order; nullptr for a pose no frame holds.
+}  // namespace
+
 const Frame* poseFrameOf(const Context& ctx, const Frame& own, PersistentId pose, std::uint32_t& poseChunk, LengthType& slot) {
     if (poseSlotOf(own, pose, poseChunk, slot)) {
         return &own;
@@ -967,61 +946,7 @@ const Frame* poseFrameOf(const Context& ctx, const Frame& own, PersistentId pose
     return nullptr;
 }
 
-// A pose a solver lists, where the walk found it: the frame holding it, its
-// unit and slot there, and that unit's control columns.
-struct ListedPose {
-    PersistentId id;
-    const Frame* holder;
-    std::uint32_t chunk;
-    LengthType slot;
-    n2io::Buffer<n2io::Buffer<const PersistentId>> inputControlIds;
-    n2io::Buffer<n2io::Buffer<const PersistentId>> outputRBFControlIds;
-};
-
-// visit(solver, s, p, pose) for every pose the keyed solvers of `chunk`
-// of `frame` list, in solver slot and rbfPoseIds order, until it returns
-// false. A chunk stating no LOD lists nothing, and a pose no
-// validated fragment holds is not visited. The columns are fetched when the
-// walk enters a unit, not per pose.
-template<class TVisit>
-void forEachListedPose(const Context& ctx, const Frame& frame, std::uint32_t chunk, TVisit&& visit) {
-    if (!activeAnywhere(frame, chunk)) {
-        return;
-    }
-    const auto solvers = frame.fragment->rbfSolvers(chunk);
-    const auto ids = solvers.ids();
-    const auto rbfPoseIds = solvers.rbfPoseIds();
-    const auto length = ids.length();
-    ListedPose pose{};
-    for (LengthType s = 0; s < length; ++s) {
-        const auto solver = ids[s];
-        if (isNull(solver)) {
-            continue;
-        }
-        const auto poses = impl::rowOf(rbfPoseIds, s);
-        const auto numPoses = poses.length();
-        for (LengthType p = 0; p < numPoses; ++p) {
-            std::uint32_t poseChunk = 0u;
-            LengthType slot = n2io::kInvalidSlot;
-            const Frame* holder = poseFrameOf(ctx, frame, poses[p], poseChunk, slot);
-            if (holder == nullptr) {
-                continue;
-            }
-            if (holder != pose.holder || poseChunk != pose.chunk) {
-                const auto unit = holder->fragment->rbfPoses(poseChunk);
-                pose.inputControlIds = unit.inputControlIds();
-                pose.outputRBFControlIds = unit.outputRBFControlIds();
-            }
-            pose.id = poses[p];
-            pose.holder = holder;
-            pose.chunk = poseChunk;
-            pose.slot = slot;
-            if (!visit(solver, s, p, pose)) {
-                return;
-            }
-        }
-    }
-}
+namespace {
 
 // Every resident solver's poses in unit, solver slot, rbfPoseIds and output
 // column order: a control's first writing solver claims it, any other
@@ -1062,140 +987,6 @@ void checkRBFSolverWritersFrame(const Context& ctx,
     }
 }
 
-// A node of the solver dependency graph: a solver or a control by its id,
-// a pose by its id and the frame holding it. A pose is two nodes - its
-// multipliers, which the solvers listing it read through, and its outputs,
-// which they write through - or every solver would depend on itself
-// through each pose it lists.
-struct SolverGraphNode {
-    enum class Role : std::uint32_t {
-        Solver,
-        Control,
-        PoseMultipliers,
-        PoseOutputs
-    };
-
-    PersistentId id;
-    std::uint32_t frame;
-    Role role;
-
-    bool operator==(const SolverGraphNode& other) const {
-        return id == other.id && frame == other.frame && role == other.role;
-    }
-};
-
-struct SolverGraphNodeHash {
-    std::size_t operator()(const SolverGraphNode& node) const {
-        const std::hash<PersistentId> hashId;
-        return combineHash(combineHash(hashId(node.id), node.frame), static_cast<std::size_t>(node.role));
-    }
-};
-
-using SolverGraph = impl::Map<SolverGraphNode, pma::Vector<SolverGraphNode>, SolverGraphNodeHash>;
-
-// Solver -> the multipliers of each pose it lists -> each control they
-// name -> the outputs of each pose writing it -> each solver listing that
-// pose. The relays lead only forward, multipliers to a control to outputs
-// to a solver, so every cycle passes a solver and at most three relays
-// lie between two solvers. A pose's cells enter at its first listing and
-// every later listing is one edge each way, so the graph is linear in the
-// listings and the cells however many solvers share a pose.
-void checkRBFSolverCycles(const Context& ctx, Reporter& reporter) {
-    auto multipliers = impl::makeHashed<PidSet>(ctx.alloc);
-    for (std::size_t fx = 0; fx < ctx.frames.size(); ++fx) {
-        const Frame& frame = ctx.frames[fx];
-        for (const auto chunk : frame.chunkIds) {
-            const auto inputs = frame.fragment->rbfPoses(chunk).inputControlIds();
-            const auto numPoses = inputs.length();
-            for (LengthType p = 0; p < numPoses; ++p) {
-                const auto row = inputs[p];
-                const auto length = row.length();
-                for (LengthType k = 0; k < length; ++k) {
-                    const PersistentId control = row[k];
-                    if (!isNull(control)) {
-                        multipliers.insert(control);
-                    }
-                }
-            }
-        }
-    }
-    if (multipliers.empty()) {
-        return;
-    }
-    using Role = SolverGraphNode::Role;
-    auto seeds = impl::makeVec<SolverGraphNode>(ctx.alloc);
-    auto edges = impl::makeHashed<SolverGraph>(ctx.alloc);
-    bool written = false;
-    for (const Frame& frame : ctx.frames) {
-        for (const auto chunk : frame.chunkIds) {
-            forEachListedPose(ctx, frame, chunk, [&](PersistentId solver, LengthType, LengthType, const ListedPose& pose) {
-                const auto holder = static_cast<std::uint32_t>(frameIndexOf(ctx, *pose.holder));
-                const SolverGraphNode lister{solver, 0u, Role::Solver};
-                const SolverGraphNode multiplied{pose.id, holder, Role::PoseMultipliers};
-                const SolverGraphNode writing{pose.id, holder, Role::PoseOutputs};
-                // Whether the pose writes a control some multiplier names.
-                bool writes = false;
-                auto reads = edges.find(multiplied);
-                if (reads == edges.end()) {
-                    const auto outputs = impl::rowOf(pose.outputRBFControlIds, pose.slot);
-                    const auto numOutputs = outputs.length();
-                    for (LengthType k = 0; k < numOutputs; ++k) {
-                        if (multipliers.count(outputs[k]) != 0u) {
-                            const SolverGraphNode control{outputs[k], 0u, Role::Control};
-                            edges[control].push_back(writing);
-                            writes = true;
-                        }
-                    }
-                    auto& controls = edges[multiplied];
-                    const auto inputs = impl::rowOf(pose.inputControlIds, pose.slot);
-                    const auto numInputs = inputs.length();
-                    for (LengthType k = 0; k < numInputs; ++k) {
-                        if (!isNull(inputs[k])) {
-                            const SolverGraphNode control{inputs[k], 0u, Role::Control};
-                            controls.push_back(control);
-                        }
-                    }
-                    reads = edges.find(multiplied);
-                    written = written || writes;
-                } else {
-                    writes = edges.find(writing) != edges.end();
-                }
-                if (!reads->second.empty()) {
-                    if (seeds.empty() || !(seeds.back() == lister)) {
-                        seeds.push_back(lister);
-                    }
-                    edges[lister].push_back(multiplied);
-                }
-                if (writes) {
-                    edges[writing].push_back(lister);
-                }
-                return true;
-            });
-        }
-    }
-    if (!written) {
-        return;
-    }
-    // The solvers each solver was reported as depending on.
-    auto reported = impl::makeHashed<pma::UnorderedMap<PersistentId, PidSet>>(ctx.alloc);
-    detectCycles(
-        reporter,
-        seeds,
-        edges,
-        [](const SolverGraphNode& node) { return node.role == Role::Solver; },
-        [&](const SolverGraphNode& object, const SolverGraphNode& reference) {
-            // Two poses or two controls between one pair of solvers are two back edges.
-            if (!reported[object.id].insert(reference.id).second) {
-                return;
-            }
-            Issue issue = makeIssue(IssueCode::RBFSolverDependencyCycle, 0u, "rbfPoses.inputControlIds");
-            issue.object = object.id;
-            issue.reference = reference.id;
-            reporter.report(issue);
-        },
-        ctx.alloc);
-}
-
 }  // namespace
 
 void checkRBFSolvers(const Context& ctx, Reporter& reporter) {
@@ -1208,9 +999,6 @@ void checkRBFSolvers(const Context& ctx, Reporter& reporter) {
         if (ctx.config.selects(IssueType::Writers)) {
             checkRBFSolverWritersFrame(ctx, reporter, ctx.frames[fx], ctx.alloc);
         }
-    }
-    if (ctx.config.selects(IssueType::Graphs) && reporter.keepWalking()) {
-        checkRBFSolverCycles(ctx, reporter);
     }
 }
 

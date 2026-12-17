@@ -657,7 +657,11 @@ void checkGeometryFrame(const Context& ctx, Reporter& reporter, const Frame& fra
     }
 }
 
-// A (first, second) pair seen before in `pairs`; records it otherwise.
+// A (first, second) pair seen before in `pairs`; records it otherwise. The
+// scan compares the half holding the ordinal first: one asset's ids share
+// the other, and the order operator== leaves to the compiler costs two
+// instructions a compare where it picks that one (measured: 3.3 percent of
+// a validate on a real rig).
 bool pairSeen(PidToIds& pairs, PersistentId first, PersistentId second, const pma::PolyAllocator<char>& alloc) {
     auto it = pairs.find(first);
     if (it == pairs.end()) {
@@ -665,7 +669,7 @@ bool pairSeen(PidToIds& pairs, PersistentId first, PersistentId second, const pm
         it = pairs.emplace(first, fresh).first;
     }
     for (std::size_t i = 0; i < it->second.size(); ++i) {
-        if (it->second[i] == second) {
+        if (it->second[i].lo == second.lo && it->second[i].hi == second.hi) {
             return true;
         }
     }
@@ -673,10 +677,107 @@ bool pairSeen(PidToIds& pairs, PersistentId first, PersistentId second, const pm
     return false;
 }
 
-const MeshPayload kNoMeshPayload{0u, 0u, 0u, false, 0u, false};
+const MeshPayload kNoMeshPayload{0u, 0u, 0u, false, 0u, false, false, false};
+
+// The mesh whose one entry of its kind `entry` is; null: no mesh's.
+PersistentId payloadMesh(const n2io::Proxy<const dna3::MeshGeometry>& entry) {
+    return entry.meshId();
+}
+
+PersistentId payloadMesh(const n2io::Proxy<const dna3::MeshSkin>& entry) {
+    return entry.influenceLengths().length() != 0u ? entry.meshId() : PersistentId{};
+}
+
+PersistentId payloadMesh(const n2io::Proxy<const dna3::BlendShapeTarget>& entry) {
+    return entry.meshId();
+}
+
+// The payload of `mesh`, its entry of the kind `resident` flags noted: a
+// second entry of the kind is a repeat. `out` is never null.
+MeshPayload& notePayload(PersistentId mesh, bool MeshPayload::* resident, MeshPayloads* out) {
+    auto& payload = out->byMesh.emplace(mesh, kNoMeshPayload).first->second;
+    out->repeated = out->repeated || payload.*resident;
+    payload.*resident = true;
+    return payload;
+}
+
+// The uv pool a mesh's numUVs counts is the "uv0" set's, else the first.
+LengthType uvLengthOf(const n2io::Proxy<const dna3::MeshGeometry>& entry, const PidSet& uv0) {
+    const auto setIds = entry.uvSetIds();
+    const auto pools = entry.uvs();
+    const auto numPools = pools.length();
+    LengthType chosen = 0u;
+    for (LengthType s = 0; s < numPools && s < setIds.length(); ++s) {
+        if (uv0.count(setIds[s]) != 0u) {
+            chosen = s;
+        }
+    }
+    return pools[chosen].length();
+}
+
+// `out` is never null.
+void noteGeometries(n2io::Buffer<n2io::Proxy<const dna3::MeshGeometry>> geometries, const PidSet& uv0, MeshPayloads* out) {
+    for (LengthType g = 0; g < geometries.length(); ++g) {
+        const auto entry = geometries[g];
+        const PersistentId mesh = payloadMesh(entry);
+        if (isNull(mesh)) {
+            continue;
+        }
+        MeshPayload& payload = notePayload(mesh, &MeshPayload::geometryResident, out);
+        payload.positions = entry.positions().length();
+        payload.faces = entry.faceLengths().length();
+        if (entry.uvs().length() != 0u) {
+            payload.uvs = uvLengthOf(entry, uv0);
+            payload.uvsResident = payload.uvs != 0u;
+        }
+    }
+}
+
+// The widest influence is the widest over every skin entry of the mesh.
+// `out` is never null.
+void noteSkins(n2io::Buffer<n2io::Proxy<const dna3::MeshSkin>> skins, MeshPayloads* out) {
+    for (LengthType k = 0; k < skins.length(); ++k) {
+        const auto entry = skins[k];
+        const PersistentId mesh = payloadMesh(entry);
+        if (isNull(mesh)) {
+            continue;
+        }
+        const auto lengths = entry.influenceLengths();
+        const auto vertexLength = lengths.length();
+        MeshPayload& payload = notePayload(mesh, &MeshPayload::skinResident, out);
+        LengthType widest = payload.widestInfluence;
+        for (LengthType v = 0; v < vertexLength; ++v) {
+            widest = lengths[v] > widest ? lengths[v] : widest;
+        }
+        payload.widestInfluence = widest;
+    }
+}
+
+// `out` is never null.
+void noteMappedChannels(n2io::Buffer<const dna3::MeshBlendShapeChannelMapping> mappings,
+                        const pma::PolyAllocator<char>& alloc,
+                        MeshPayloads* out) {
+    for (LengthType k = 0; k < mappings.length(); ++k) {
+        const auto mapping = mappings[k];
+        if (!isNull(mapping.meshId) && !isNull(mapping.blendShapeChannelId)) {
+            N2IO_UNUSED(pairSeen(out->mappedChannels, mapping.meshId, mapping.blendShapeChannelId, alloc));
+        }
+    }
+}
+
+// `out` is never null.
+void noteTargets(n2io::Buffer<n2io::Proxy<const dna3::BlendShapeTarget>> targets, MeshPayloads* out) {
+    for (LengthType t = 0; t < targets.length(); ++t) {
+        const PersistentId mesh = payloadMesh(targets[t]);
+        if (!isNull(mesh)) {
+            N2IO_UNUSED(notePayload(mesh, &MeshPayload::targetsResident, out));
+        }
+    }
+}
 
 MeshPayloads collectMeshPayloads(const Context& ctx) {
     MeshPayloads out{impl::makeHashed<PidToMeshPayload>(ctx.alloc),
+                     false,
                      impl::makeVec<std::uint8_t>(ctx.alloc),
                      impl::makeHashed<PidToIds>(ctx.alloc)};
     // Per frame: some chunk of the fragment holds a mapping entry.
@@ -701,57 +802,14 @@ MeshPayloads collectMeshPayloads(const Context& ctx) {
     for (std::size_t fx = 0; fx < ctx.frames.size(); ++fx) {
         const dna3::Fragment& f = *ctx.frames[fx].fragment;
         for (const auto chunk : ctx.frames[fx].chunkIds) {
-            const auto geometries = f.meshGeometries(chunk).geometries();
-            const auto geometryLength = geometries.length();
-            for (LengthType g = 0; g < geometryLength; ++g) {
-                const auto entry = geometries[g];
-                if (isNull(entry.meshId())) {
-                    continue;
-                }
-                auto& payload = out.byMesh.emplace(entry.meshId(), kNoMeshPayload).first->second;
-                payload.positions = entry.positions().length();
-                payload.faces = entry.faceLengths().length();
-                const auto setIds = entry.uvSetIds();
-                const auto pools = entry.uvs();
-                const auto numPools = pools.length();
-                if (numPools != 0u) {
-                    LengthType chosen = 0u;
-                    for (LengthType s = 0; s < numPools && s < setIds.length(); ++s) {
-                        if (uv0.count(setIds[s]) != 0u) {
-                            chosen = s;
-                        }
-                    }
-                    payload.uvs = pools[chosen].length();
-                    payload.uvsResident = payload.uvs != 0u;
-                }
-            }
-            const auto skins = f.meshSkins(chunk).skins();
-            const auto skinLength = skins.length();
-            for (LengthType k = 0; k < skinLength; ++k) {
-                const auto entry = skins[k];
-                if (isNull(entry.meshId())) {
-                    continue;
-                }
-                const auto lengths = entry.influenceLengths();
-                const auto vertexLength = lengths.length();
-                if (vertexLength == 0u) {
-                    continue;
-                }
-                auto& payload = out.byMesh.emplace(entry.meshId(), kNoMeshPayload).first->second;
-                payload.skinResident = true;
-                for (LengthType v = 0; v < vertexLength; ++v) {
-                    payload.widestInfluence = lengths[v] > payload.widestInfluence ? lengths[v] : payload.widestInfluence;
-                }
-            }
+            noteGeometries(f.meshGeometries(chunk).geometries(), uv0, &out);
+            noteSkins(f.meshSkins(chunk).skins(), &out);
+            noteTargets(f.blendShapeTargets(chunk).targets(), &out);
             const auto mappings = f.meshBlendShapeChannelMappings(chunk).mappings();
-            const auto mappingLength = mappings.length();
-            for (LengthType k = 0; k < mappingLength; ++k) {
+            if (mappings.length() != 0u) {
                 mappingsResident[fx] = 1u;
-                const auto mapping = mappings[k];
-                if (!isNull(mapping.meshId) && !isNull(mapping.blendShapeChannelId)) {
-                    N2IO_UNUSED(pairSeen(out.mappedChannels, mapping.meshId, mapping.blendShapeChannelId, ctx.alloc));
-                }
             }
+            noteMappedChannels(mappings, ctx.alloc, &out);
         }
     }
     for (std::size_t fx = 0; fx < ctx.frames.size(); ++fx) {
@@ -866,6 +924,42 @@ void checkTargetChannelsMappedFrame(const Context& ctx, Reporter& reporter, cons
     }
 }
 
+// The census notes that a repeat exists; the entries are read again, in
+// walk order, only then.
+void reportMeshEntryRepeats(const Context& ctx, Reporter& reporter) {
+    auto geometriesNamed = impl::makeHashed<PidSet>(ctx.alloc);
+    auto skinsNamed = impl::makeHashed<PidSet>(ctx.alloc);
+    auto targetsNamed = impl::makeHashed<PidSet>(ctx.alloc);
+    const auto report = [&](std::uint32_t chunk, const char* unit, PersistentId mesh, LengthType m, PidSet& named) {
+        if (isNull(mesh) || named.insert(mesh).second) {
+            return;
+        }
+        Issue issue = makeIssue(IssueCode::AuxiliaryEntryDuplicate, chunk, "meshId");
+        issue.unit = unit;
+        issue.object = mesh;
+        issue.index = m;
+        reporter.report(issue);
+    };
+    for (std::size_t fx = 0; fx < ctx.frames.size() && reporter.keepWalking(); ++fx) {
+        const dna3::Fragment& f = *ctx.frames[fx].fragment;
+        reporter.setFrame(f);
+        for (const auto chunk : ctx.frames[fx].chunkIds) {
+            const auto geometries = f.meshGeometries(chunk).geometries();
+            for (LengthType m = 0; m < geometries.length() && reporter.keepWalking(); ++m) {
+                report(chunk, "meshGeometries", payloadMesh(geometries[m]), m, geometriesNamed);
+            }
+            const auto skins = f.meshSkins(chunk).skins();
+            for (LengthType m = 0; m < skins.length() && reporter.keepWalking(); ++m) {
+                report(chunk, "meshSkins", payloadMesh(skins[m]), m, skinsNamed);
+            }
+            const auto targets = f.blendShapeTargets(chunk).targets();
+            for (LengthType m = 0; m < targets.length() && reporter.keepWalking(); ++m) {
+                report(chunk, "blendShapeTargets", payloadMesh(targets[m]), m, targetsNamed);
+            }
+        }
+    }
+}
+
 }  // namespace
 
 void checkGeometry(const Context& ctx, Reporter& reporter) {
@@ -881,6 +975,9 @@ void checkGeometry(const Context& ctx, Reporter& reporter) {
         if (coverage) {
             checkTargetChannelsMappedFrame(ctx, reporter, ctx.frames[fx]);
         }
+    }
+    if (ctx.config.selects(IssueType::Uniqueness) && reporter.keepWalking() && ctx.meshPayloads().repeated) {
+        reportMeshEntryRepeats(ctx, reporter);
     }
 }
 

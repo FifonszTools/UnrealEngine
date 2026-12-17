@@ -12,8 +12,8 @@
 #include <dna3algo/Validation.h>
 #endif
 
-#include <dna3/Filters.h>
 #include <dna3/Fragment.h>
+#include <dna3algo/Characterization.h>
 #include <n2io/Manifest.h>
 #include <n2io/Unit.h>
 
@@ -123,13 +123,12 @@ namespace UE::DNA3Module::Private
 	}
 }
 
-FDNA3ImportReport FDNA3LockedImage::ValidateForImport(dna3::ValidationTier Tiers, bool bSemantic, int32 MaxNumIssues) const
+FDNA3ImportReport UE::DNA3Module::ValidateForImport(const FDNA3LockedImage& Locked, dna3::ValidationTier Tiers, bool bSemantic, int32 MaxNumIssues)
 {
 	using namespace UE::DNA3Module::Private;
 
-	check(Image.IsValid());
 	FDNA3ImportReport Report;
-	const dna3::Result Structural = Validate(bSemantic ? Tiers | dna3::ValidationTier::Structural : Tiers);
+	const dna3::Result Structural = Locked.GetDNA().validate(bSemantic ? Tiers | dna3::ValidationTier::Structural : Tiers);
 	if (!Structural)
 	{
 		Report.Refusal = EDNA3ImportRefusal::Structural;
@@ -140,9 +139,9 @@ FDNA3ImportReport FDNA3LockedImage::ValidateForImport(dna3::ValidationTier Tiers
 	{
 		return Report;
 	}
-	pma::MemoryResource* MemRes = Image->MemoryResources->Get(EDNA3MemoryCategory::Scratch);
+	pma::MemoryResource* MemRes = Locked.GetMemoryResources()->Get(EDNA3MemoryCategory::Scratch);
 	dna3algo::CollectingIssueSink Sink{MemRes};
-	const dna3algo::Result Semantic = dna3algo::validate(GetDNA(), nullptr, nullptr, &Sink, MemRes);
+	const dna3algo::Result Semantic = dna3algo::validate(Locked.GetDNA(), nullptr, nullptr, &Sink, MemRes);
 	TMap<uint32, int32> Errors;
 	TMap<uint32, int32> Warnings;
 	TArray<FDNA3Issue> Kept;
@@ -197,9 +196,11 @@ FDNA3ImportedImage FDNA3Image::Import(TArray<uint8>&& InBytes, dna3::ValidationT
 		return Imported;
 	}
 	const TSharedRef<FDNA3Image> Image = Loaded.StealValue();
-	Imported.Report = Image->TryLock().ValidateForImport(Tiers, bSemantic, MaxNumIssues);
+	Imported.Report = UE::DNA3Module::ValidateForImport(Image->TryLock(), Tiers, bSemantic, MaxNumIssues);
 	if (Imported.Report.Refusal == EDNA3ImportRefusal::None)
 	{
+		// The tiers ValidateForImport ran: the semantic walk adds the structural ones.
+		Image->bFullyValidated = bSemantic && (Tiers | dna3::ValidationTier::Structural) == dna3::ValidationTier::All;
 		Imported.Image = Image;
 	}
 	return Imported;
@@ -267,19 +268,19 @@ bool FDNA3Image::TryHold() const
 	return true;
 }
 
-FDNA3LockedImage FDNA3Image::TryLock() const
+FDNA3ImageLock<UE::DNA3Module::FFixedResidency> FDNA3Image::TryLock() const
 {
-	return TryHold() ? FDNA3LockedImage(AsShared()) : FDNA3LockedImage();
+	return TryHold() ? FDNA3ImageLock<UE::DNA3Module::FFixedResidency>(AsShared()) : FDNA3ImageLock<UE::DNA3Module::FFixedResidency>();
 }
 
-FDNA3FetchLock FDNA3Image::TryLockToFetch()
+FDNA3ImageLock<UE::DNA3Module::FMutableResidency> FDNA3Image::TryLockToFetch()
 {
 	if (IsStreamed() && !IsLocked())
 	{
 		// A fetch whose locked image ended first is answered here, on the game thread, which owns the image while none stands.
 		AnswerTheLandedReads();
 	}
-	return TryHold() ? FDNA3FetchLock(AsShared()) : FDNA3FetchLock();
+	return TryHold() ? FDNA3ImageLock<UE::DNA3Module::FMutableResidency>(AsShared()) : FDNA3ImageLock<UE::DNA3Module::FMutableResidency>();
 }
 
 TConstArrayView<uint8> FDNA3Image::GetBytes() const
@@ -308,89 +309,49 @@ uint64 FDNA3Image::GetResidentSize() const
 	return ResidentSize;
 }
 
-FDNA3LockedImage::FDNA3LockedImage() = default;
-
-FDNA3LockedImage::FDNA3LockedImage(TSharedRef<const FDNA3Image>&& InImage)
-	: Image(MoveTemp(InImage))
+void FDNA3Image::EndHold() const
 {
-}
-
-FDNA3LockedImage::FDNA3LockedImage(FDNA3LockedImage&& Other)
-	: Image(MoveTemp(Other.Image))
-{
-}
-
-FDNA3LockedImage& FDNA3LockedImage::operator=(FDNA3LockedImage&& Other)
-{
-	if (this != &Other)
+	if (IsStreamed())
 	{
-		End();
-		Image = MoveTemp(Other.Image);
+		// Triggered through a handle of its own: the next TryLock may replace the image's ahead of the trigger's return.
+		UE::Tasks::FTaskEvent Ended = Held.GetValue();
+		Ended.Trigger();
 	}
-	return *this;
-}
-
-FDNA3LockedImage::~FDNA3LockedImage()
-{
-	End();
-}
-
-void FDNA3LockedImage::End()
-{
-	if (Image.IsValid())
-	{
-		if (Image->IsStreamed())
-		{
-			// Triggered through a handle of its own: the next TryLock may replace the image's ahead of the trigger's return.
-			UE::Tasks::FTaskEvent Ended = Image->Held.GetValue();
-			Ended.Trigger();
-		}
-		Image.Reset();
-	}
-}
-
-bool FDNA3LockedImage::IsValid() const
-{
-	return Image.IsValid();
 }
 
 bool FDNA3LockedImage::IsStreamed() const
 {
-	check(Image.IsValid());
 	return Image->IsStreamed();
 }
 
 bool FDNA3LockedImage::HoldsEveryRigUnit() const
 {
-	check(Image.IsValid());
 	return Image->HoldsEveryRigUnit();
+}
+
+bool FDNA3LockedImage::IsFullyValidated() const
+{
+	return Image->bFullyValidated;
 }
 
 const dna3::DNA& FDNA3LockedImage::GetDNA() const
 {
-	check(Image.IsValid());
 	return *Image->DNA;
 }
 
-const FDNA3Image& FDNA3LockedImage::GetImage() const
+TArray<uint32> UE::DNA3Module::GetCompositionAssetIds(const FDNA3LockedImage& Locked, n2io::PersistentId Composition)
 {
-	check(Image.IsValid());
-	return *Image;
-}
-
-TArray<uint32> FDNA3LockedImage::GetCompositionAssetIds(n2io::PersistentId InComposition) const
-{
-	check(Image.IsValid());
 	TArray<uint32> AssetIds;
+	const dna3::DNA& DNA = Locked.GetDNA();
 	// The null id, no composition, is held by none: the fragment its asset and fragment ids name may exist.
-	const dna3::Fragment* Holder = InComposition == n2io::PersistentId() ? nullptr : Image->DNA->find(InComposition.assetId(), InComposition.fragmentId());
+	const dna3::Fragment* Holder = Composition == n2io::PersistentId() ? nullptr : DNA.find(Composition.assetId(), Composition.fragmentId());
 	if (Holder == nullptr)
 	{
 		return AssetIds;
 	}
 	// A filter over a fragment that does not hold the composition keeps no asset, that fragment's own included. With no
 	// inner it reads no context: asked bare.
-	const dna3::filters::CompositionFilter Members(*Holder, InComposition, nullptr, Image->MemoryResources->Get(EDNA3MemoryCategory::Scratch));
+	const dna3algo::CompositionFilter Members(*Holder, Composition, nullptr, Locked.GetMemoryResources()->Get(EDNA3MemoryCategory::Scratch));
 	const auto IsNamed = [&Members](const dna3::Fragment& Fragment)
 	{
 		return Members.isUnitRangeNeeded(n2io::UnitRangeQuery(dna3::units::fragmentMetadata, n2io::VersionType(), n2io::UnitId(), n2io::UnitId(), Fragment.assetId(), Fragment.fragmentId()), nullptr);
@@ -398,7 +359,7 @@ TArray<uint32> FDNA3LockedImage::GetCompositionAssetIds(n2io::PersistentId InCom
 	if (IsNamed(*Holder))
 	{
 		AssetIds.Add(Holder->assetId());
-		for (const dna3::Fragment* Fragment : Image->DNA->fragments())
+		for (const dna3::Fragment* Fragment : DNA.fragments())
 		{
 			if (IsNamed(*Fragment))
 			{
@@ -407,12 +368,6 @@ TArray<uint32> FDNA3LockedImage::GetCompositionAssetIds(n2io::PersistentId InCom
 		}
 	}
 	return AssetIds;
-}
-
-dna3::Result FDNA3LockedImage::Validate(dna3::ValidationTier Tiers, const n2io::ImageFilter* Filter) const
-{
-	check(Image.IsValid());
-	return Image->DNA->validate(Tiers, Filter);
 }
 
 namespace UE::DNA3Module::Private
@@ -445,7 +400,6 @@ namespace UE::DNA3Module::Private
 
 bool FDNA3LockedImage::HoldsBytesOf(const n2io::ImageFilter* Filter) const
 {
-	check(Image.IsValid());
 	if (!Image->Source.IsValid())
 	{
 		return true;
@@ -463,108 +417,83 @@ bool FDNA3LockedImage::HoldsBytesOf(const n2io::ImageFilter* Filter) const
 
 const TSharedRef<FDNA3MemoryResources>& FDNA3LockedImage::GetMemoryResources() const
 {
-	check(Image.IsValid());
 	return Image->MemoryResources;
 }
 
-FDNA3FetchLock::FDNA3FetchLock(TSharedRef<FDNA3Image>&& InImage)
-	: FDNA3LockedImage(TSharedRef<const FDNA3Image>(MoveTemp(InImage)))
+void FDNA3Image::ExpectFetch(UE::Tasks::FTaskEvent OnFetched)
 {
-}
-
-FDNA3Image& FDNA3FetchLock::GetFetchedImage()
-{
-	// Constructed from a changeable image alone, so the cast restores what TryLockToFetch handed over; the base holds the
-	// one reference, its reads const.
-	return const_cast<FDNA3Image&>(GetImage());
-}
-
-FDNA3FetchLock& FDNA3FetchLock::ExpectFetch(UE::Tasks::FTaskEvent OnFetched)
-{
-	check(IsInGameThread() && IsValid());
-	FDNA3Image& Fetched = GetFetchedImage();
-	if (Fetched.IsStreamed() && !Fetched.HasFetchInFlight())
+	check(IsInGameThread());
+	if (IsStreamed() && !HasFetchInFlight())
 	{
-		Fetched.Landed.Emplace(MoveTemp(OnFetched));
+		Landed.Emplace(MoveTemp(OnFetched));
 	}
-	return *this;
 }
 
-FDNA3IssuedReads FDNA3FetchLock::Fetch(const n2io::ImageFilter* Filter, UE::Tasks::FTaskEvent OnFetched)
+FDNA3IssuedReads FDNA3Image::Fetch(const n2io::ImageFilter* Filter, UE::Tasks::FTaskEvent OnFetched)
 {
-	check(IsValid());
-	FDNA3Image& Fetched = GetFetchedImage();
-	if (!Fetched.Source.IsValid())
+	if (!Source.IsValid())
 	{
 		OnFetched.Trigger();
 		return FDNA3IssuedReads();
 	}
 	// The one before is answered first: a request's answers find it alone. One not landed refuses this one, in every
 	// build: its fragments still answer the request it holds. Landed is read here, written by the game thread ahead of
-	// the hand-off that ordered it before this call, and by no thread while the locked image stands.
-	Fetched.AnswerTheLandedReads();
-	if (!ensure(!Fetched.Request.IsValid() && Fetched.Landed.IsSet() && Fetched.Landed.GetValue() == OnFetched))
+	// the hand-off that ordered it before this call, and by no thread while the lock stands.
+	AnswerTheLandedReads();
+	if (!ensure(!Request.IsValid() && Landed.IsSet() && Landed.GetValue() == OnFetched))
 	{
 		OnFetched.Trigger();
 		return FDNA3IssuedReads();
 	}
-	Fetched.Request = MakeUnique<FDNA3FetchRequest>();
-	FDNA3FetchRequest* Request = Fetched.Request.Get();
+	Request = MakeUnique<FDNA3FetchRequest>();
+	FDNA3FetchRequest* Asked = Request.Get();
 	if (OnFetched.IsCompleted())
 	{
-		Request->Status = n2io::ReadResult::Status::Failed;
+		Asked->Status = n2io::ReadResult::Status::Failed;
 		return FDNA3IssuedReads();
 	}
-	const FDNA3IssuedReads Ahead = Fetched.Source->GetIssuedReads();
-	const av::ArrayView<dna3::Fragment*> Fragments = Fetched.DNA->fragments();
+	const FDNA3IssuedReads Ahead = Source->GetIssuedReads();
+	const av::ArrayView<dna3::Fragment*> Fragments = DNA->fragments();
 	// One more than the fragments' answers: none given inside a fetch completes the request ahead of the last fragment's.
-	Request->NumPending = static_cast<int32>(Fragments.size()) + 1;
+	Asked->NumPending = static_cast<int32>(Fragments.size()) + 1;
 	for (dna3::Fragment* Fragment : Fragments)
 	{
 		// The callback fires for Issued alone: every other answer is the fragment's here.
-		switch (Fragment->fetch(Filter, &FDNA3FetchRequest::OnFragmentFetched, Request, n2io::CancelToken()))
+		switch (Fragment->fetch(Filter, &FDNA3FetchRequest::OnFragmentFetched, Asked, n2io::CancelToken()))
 		{
 		case n2io::FetchStatus::Issued:
 			break;
 		case n2io::FetchStatus::Ready:
-			Request->OnFragmentCompleted(n2io::ReadResult::Status::Done);
+			Asked->OnFragmentCompleted(n2io::ReadResult::Status::Done);
 			break;
 		case n2io::FetchStatus::Pending:
 			// Reads in flight under an earlier fetch: none can stand, as a Fetch behind one not landed is refused above
 			// and nothing else fetches the image. Failed: the residency's retry asks again once they have landed.
 			ensure(false);
-			Request->OnFragmentCompleted(n2io::ReadResult::Status::Failed);
+			Asked->OnFragmentCompleted(n2io::ReadResult::Status::Failed);
 			break;
 		case n2io::FetchStatus::Refused:
-			Request->OnFragmentCompleted(n2io::ReadResult::Status::Failed);
+			Asked->OnFragmentCompleted(n2io::ReadResult::Status::Failed);
 			break;
 		}
 	}
 	// Ahead of the Flush, which issues the reads held back and asks for none.
-	const FDNA3IssuedReads Behind = Fetched.Source->GetIssuedReads();
-	Fetched.Source->Flush(MoveTemp(OnFetched));
-	Request->OnFragmentCompleted(n2io::ReadResult::Status::Done);
+	const FDNA3IssuedReads Behind = Source->GetIssuedReads();
+	Source->Flush(MoveTemp(OnFetched));
+	Asked->OnFragmentCompleted(n2io::ReadResult::Status::Done);
 	return FDNA3IssuedReads{Behind.NumUnits - Ahead.NumUnits, Behind.NumBytes - Ahead.NumBytes};
 }
 
-n2io::ReadResult::Status FDNA3FetchLock::Commit()
+uint32 FDNA3Image::Unload(const n2io::ImageFilter* Filter)
 {
-	check(IsValid());
-	return GetFetchedImage().AnswerTheLandedReads();
-}
-
-uint32 FDNA3FetchLock::Unload(const n2io::ImageFilter* Filter)
-{
-	check(IsValid());
-	FDNA3Image& Fetched = GetFetchedImage();
 	if (IsInGameThread())
 	{
-		Fetched.ForTestRecord([](FDNA3ImageTestRecord& Record) { ++Record.NumUnloadsOnTheGameThread; });
+		ForTestRecord([](FDNA3ImageTestRecord& Record) { ++Record.NumUnloadsOnTheGameThread; });
 	}
 	uint32 NumUnloaded = 0;
-	if (Fetched.Source.IsValid())
+	if (Source.IsValid())
 	{
-		for (dna3::Fragment* Fragment : Fetched.DNA->fragments())
+		for (dna3::Fragment* Fragment : DNA->fragments())
 		{
 			NumUnloaded += static_cast<uint32>(Fragment->evict(Filter).data);
 		}

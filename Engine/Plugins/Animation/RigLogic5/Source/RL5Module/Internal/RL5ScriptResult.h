@@ -33,7 +33,7 @@ struct FRL5CompiledUnitsStatus
 	bool bHasResidency = false;
 };
 
-// rl5::Stats of a standing rig, member for member.
+// rl5::Stats of a standing rig, with the kernels its configuration runs and its LOD count; NumLanes stays 0: a rig holds no instance's lanes.
 USTRUCT(BlueprintType)
 struct FRL5RigStats
 {

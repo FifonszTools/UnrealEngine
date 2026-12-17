@@ -62,16 +62,7 @@ struct GraphEdge {
 // chunk's set holds another's. Nodes and edges are numbered in 32 bits, the
 // last two values reserved: a frame whose nodes or edges do not fit is
 // left unchecked before a number past them indexes an array or the edges
-// size one. The step edges join the operations RigLogic 5 evaluates in one
-// step of their chunk: behind an operation or copy the producers of its
-// chunk its list names, behind a Gather the operations of its chunk its
-// list names and each ControlScatter of its chunk writing a control it
-// reads, and behind such a named operation the Gather; each between two
-// live nodes alone, one reaching a ControlScatter of its chunk through the
-// lists of that chunk. A component of the graph and its step edges holding
-// operations of two chunks is a ring of chunks reading each other: 4 bytes
-// per step edge, at most two per list entry and one per Gather input and
-// scatter writing it in one chunk.
+// size one.
 struct ControlGraph {
     pma::Vector<PersistentId> idOf;
     pma::Vector<std::uint32_t> chunkOf;
@@ -82,13 +73,8 @@ struct ControlGraph {
     pma::Vector<std::uint32_t> inputsOf;
     pma::Vector<std::uint8_t> numEntries;
     pma::Vector<GraphEdge> listEdges;
-    // Per entry of a Gather's list naming an operation of its chunk: `from`
-    // the named, `to` the Gather.
-    pma::Vector<GraphEdge> gatherListEdges;
     pma::Vector<std::uint32_t> behindOffset;
     pma::Vector<std::uint32_t> behind;
-    pma::Vector<std::uint32_t> stepOffset;
-    pma::Vector<std::uint32_t> stepBehind;
     PidToNode nodes;
     std::uint32_t numControls;
     std::uint32_t operationsEnd;
@@ -101,11 +87,8 @@ struct ControlGraph {
         inputsOf{impl::makeVec<std::uint32_t>(alloc)},
         numEntries{impl::makeVec<std::uint8_t>(alloc)},
         listEdges{impl::makeVec<GraphEdge>(alloc)},
-        gatherListEdges{impl::makeVec<GraphEdge>(alloc)},
         behindOffset{impl::makeVec<std::uint32_t>(alloc)},
         behind{impl::makeVec<std::uint32_t>(alloc)},
-        stepOffset{impl::makeVec<std::uint32_t>(alloc)},
-        stepBehind{impl::makeVec<std::uint32_t>(alloc)},
         nodes{impl::makeHashed<PidToNode>(alloc)},
         numControls{0u},
         operationsEnd{0u},
@@ -136,17 +119,10 @@ struct ControlGraph {
         return behind.begin() + static_cast<std::ptrdiff_t>(behindOffset[node + 1u]);
     }
 
-    // The node `k`-th behind `node`, its step edges counted behind its own
-    // where `steps`; kNoComponent past them.
-    std::uint32_t behindAt(std::uint32_t node, std::uint32_t k, bool steps) const {
+    // The node `k`-th behind `node`; kNoComponent past them.
+    std::uint32_t behindAt(std::uint32_t node, std::uint32_t k) const {
         const std::uint32_t own = behindOffset[node + 1u] - behindOffset[node];
-        if (k < own) {
-            return behind[behindOffset[node] + k];
-        }
-        if (steps && k - own < stepOffset[node + 1u] - stepOffset[node]) {
-            return stepBehind[stepOffset[node] + k - own];
-        }
-        return kNoComponent;
+        return k < own ? behind[behindOffset[node] + k] : kNoComponent;
     }
 
     void add(PersistentId id, std::uint32_t chunk) {
@@ -163,6 +139,38 @@ struct ControlGraph {
         return added;
     }
 };
+
+// Whether `n` nodes, or edges, fit the graph's 32-bit numbering.
+inline bool numbered(std::uint64_t n) {
+    return n < kNoChunk;
+}
+
+// The edges `edges(visit)` calls `visit(from, to)` for, laid out per node
+// into `offset` and `behind` in the order they are met: one pass counting
+// them, one placing them; false, nothing placed, where they do not fit the
+// numbering.
+template<class TEdges>
+bool layOut(std::uint32_t numNodes, TEdges edges, pma::Vector<std::uint32_t>* offset, pma::Vector<std::uint32_t>* behind) {
+    offset->assign(std::size_t{numNodes} + 1u, 0u);
+    std::uint64_t numEdges = 0u;
+    edges([offset, &numEdges](std::uint32_t from, std::uint32_t) {
+        ++(*offset)[from + 1u];
+        ++numEdges;
+    });
+    if (!numbered(numEdges)) {
+        return false;
+    }
+    for (std::uint32_t n = 0u; n < numNodes; ++n) {
+        (*offset)[n + 1u] += (*offset)[n];
+    }
+    behind->assign((*offset)[numNodes], 0u);
+    edges([offset, behind](std::uint32_t from, std::uint32_t to) { (*behind)[(*offset)[from]++] = to; });
+    for (std::uint32_t n = numNodes; n > 0u; --n) {
+        (*offset)[n] = (*offset)[n - 1u];
+    }
+    (*offset)[0] = 0u;
+    return true;
+}
 
 // The frame the check walks and its graph.
 struct ControlWalk {
@@ -181,7 +189,7 @@ struct ControlWrite {
 };
 
 // Tarjan's strongly connected components of the nodes `inside` holds,
-// through the step edges too where `steps`, numbered into `component`
+// numbered into `component`
 // (kNoComponent outside), walked by an explicit stack whose depth is the
 // number of nodes at most. `chunkOf` of the result: per component the chunk
 // of its operations, or kNoComponent where they span two chunks or more.
@@ -198,7 +206,6 @@ struct Components {
     pma::Vector<std::uint32_t> held;
     pma::Vector<WalkStep> walk;
     std::uint32_t numOrdered;
-    bool steps;
 
     explicit Components(const pma::PolyAllocator<char>& alloc) :
         component{impl::makeVec<std::uint32_t>(alloc)},
@@ -207,12 +214,10 @@ struct Components {
         low{impl::makeVec<std::uint32_t>(alloc)},
         held{impl::makeVec<std::uint32_t>(alloc)},
         walk{impl::makeVec<WalkStep>(alloc)},
-        numOrdered{0u},
-        steps{false} {
+        numOrdered{0u} {
     }
 
-    void number(const ControlGraph& graph, const pma::Vector<std::uint8_t>& inside, bool throughSteps) {
-        steps = throughSteps;
+    void number(const ControlGraph& graph, const pma::Vector<std::uint8_t>& inside) {
         const std::uint32_t numNodes = graph.numNodes();
         component.assign(numNodes, kNoComponent);
         order.assign(numNodes, kNoComponent);
@@ -237,7 +242,7 @@ private:
         enter(root);
         while (!walk.empty()) {
             const std::uint32_t at = walk.back().node;
-            const std::uint32_t next = graph.behindAt(at, walk.back().edge, steps);
+            const std::uint32_t next = graph.behindAt(at, walk.back().edge);
             if (next != kNoComponent) {
                 ++walk.back().edge;
                 step(inside, at, next);
@@ -288,6 +293,60 @@ private:
         chunkOf.push_back(chunk);
     }
 };
+
+// The operation `op` of frame `frame`; null where the asset holds none there.
+const ObjectSlot* operationIn(const MLIndex& index, PersistentId op, std::uint32_t frame);
+
+// The list of the operation at `at` the list walks read: none for a
+// Gather, whose own list carries nothing.
+inline n2io::Buffer<const PersistentId> walkedDependenciesAt(const Context& ctx, const ObjectSlot& at) {
+    return operationTypeAt(ctx, at) == dna3::MLOperationType::Gather ? n2io::Buffer<const PersistentId>{}
+                                                                     : dependenciesAt(ctx, at);
+}
+
+// Calls `visit(named, slot)` per entry of `list`, the walkedDependenciesAt
+// of an operation of frame `frame`, naming an operation of that frame.
+template<class TVisit>
+void forEachNamedOperation(const Context& ctx, n2io::Buffer<const PersistentId> list, std::uint32_t frame, TVisit visit) {
+    for (LengthType k = 0; k < list.length(); ++k) {
+        const ObjectSlot* named = operationIn(ctx.mlIndex(), list[k], frame);
+        if (named != nullptr) {
+            visit(list[k], *named);
+        }
+    }
+}
+
+// The operations the list walks from the scatters' own operations enter,
+// as a ControlGraph of operations alone numbered in walk order, each
+// behind the operations whose lists name it, with Tarjan's components of
+// it, a component's members contiguous in `members`.
+struct OperationReach {
+    ControlGraph graph;
+    pma::Vector<ObjectSlot> slots;
+    Components components;
+    pma::Vector<std::uint32_t> memberOffset;
+    pma::Vector<std::uint32_t> members;
+
+    explicit OperationReach(const pma::PolyAllocator<char>& alloc) :
+        graph{alloc},
+        slots{impl::makeVec<ObjectSlot>(alloc)},
+        components{alloc},
+        memberOffset{impl::makeVec<std::uint32_t>(alloc)},
+        members{impl::makeVec<std::uint32_t>(alloc)} {
+    }
+
+    // The component of `op`, an operation the reach holds.
+    std::uint32_t componentOf(PersistentId op) const;
+};
+
+// Numbers into `reach`, never null, `op`, at `at`, and every operation the
+// walk of the lists from it enters, depth first.
+void enterReach(const Context& ctx, OperationReach* reach, PersistentId op, const ObjectSlot& at);
+
+// Writes `reach`, never null: `graph.behind` of its numbered operations,
+// then their components and each component's members; false, components
+// unnumbered, where its nodes or edges do not fit the numbering.
+bool numberReach(const Context& ctx, OperationReach* reach);
 
 // Whether `row` is the configuration row of `op`, an operation of `type`.
 bool configures(const Context& ctx, const MLIndex& index, PersistentId op, dna3::MLOperationType type, const ObjectSlot& row);

@@ -19,7 +19,14 @@
 // activity the move retires recorded as one. A format with no source
 // entry has no view to keep and gets none. A joint no format and no
 // referrer lists stays in the chunk that states no LOD, which no LOD
-// selection loads. The pass is one transaction: the fragment is captured before the
+// selection loads. An animated map a merge's second importer pairs stays
+// where the first placed it while its rows go where the second lists it:
+// a map a mapping row names at a LOD its placement misses moves to the
+// chunk of the greatest such LOD, each format's view kept as for a joint,
+// where the list of a format other than the importer numbers it (the
+// placement is an import's). A placement no format recorded stays: the
+// rows contradict it, and validation reports that. The
+// pass is one transaction: the fragment is captured before the
 // first write and restored if any move or write refuses, so a refusal
 // never leaves a child above its parent.
 
@@ -49,11 +56,13 @@ enum class DriverVerdict : std::uint8_t {
     Unrestored
 };
 
-// An Applied pass that moved joints records them on `report`
-// (Report::Code::JointsRehomedToDriverLOD). `importer` is the format whose
-// import runs the pass: a joint its list does not number
-// (unnumberedObjects) is no joint of its file and stays; null, a pass
-// importing no such list, moves every joint its activity places elsewhere.
+// An Applied pass that moved joints or animated maps records each kind on
+// `report` (Report::Code::JointsRehomedToDriverLOD,
+// Report::Code::AnimatedMapsRehomedToMappingLOD). `importer` is the format
+// whose import runs the pass: a joint or a map its list does not number
+// (unnumberedObjects) is no object of its file and stays, and a map moves
+// only to a LOD its LOD set lists it at; null, a pass importing no such
+// list, moves every joint its activity places elsewhere and no map.
 DriverVerdict authorDriverActivity(dna3::Fragment& fragment,
                                    const Format* importer,
                                    Report& report,

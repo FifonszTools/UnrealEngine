@@ -117,7 +117,6 @@ struct DNA3API_TYPE AttachedUnitDeclarations {
     n2io::UnitType type;
     n2io::VersionType version;
     bool declared;
-    bool required;  // UnitDeclarations::required of the fold
     // The fold's UnitDeclarations::typeDeclared and declaration, of the base
     // schema's walk where no attached extension declares the type.
     bool typeDeclared;
@@ -134,7 +133,6 @@ struct DNA3API_TYPE AttachedUnitDeclarations {
         type{},
         version{},
         declared{false},
-        required{false},
         typeDeclared{false},
         declaration{} {
     }
@@ -181,6 +179,15 @@ struct DNA3API_TYPE AttachedUnitDeclarations {
         return queryOf<TSchema>(idx.type, idx.version, idx.id, idx.assetId, idx.fragmentId, idx.flags, table);
     }
 
+    // `filter`'s ask of `unit`, a query n2io formed under no declaration of
+    // the base schema (flags::Unknown), under the declaration queryOf states.
+    // Out of line: the query's frame in a scope's inline ask costs every
+    // unit of the walk (an evict of every unit, 85 units: 1,110
+    // instructions; callgrind, gcc-11 -O3).
+    DNA3API_MEMBER bool isAttachedUnitNeeded(const n2io::ImageFilter* filter,
+                                             const n2io::UnitQuery& unit,
+                                             const n2io::FilterContext* context);
+
     // Out of line: the fold and the dispatcher chain in the per-unit body's
     // frame cost every unit of the walk, the base schema's included
     // (measured, gcc-11 -O3).
@@ -193,18 +200,6 @@ inline bool passedBy(const n2io::Index& idx, AttachedUnitDeclarations& attached,
         return false;
     }
     return pass == Pass::Delta || (pass == Pass::Base && attached.declares(idx.type, idx.version));
-}
-
-// Whether a verb's eviction takes the unit at `idx` for Derived: by its
-// query's n2io::flags::Derived - a declared unit's from its declaration -
-// unless the unit is undeclared and a walked schema states its type
-// Required: a forged bit never takes a unit a build must hold.
-template<class TSchema>
-inline bool isEvictedAsDerived(const n2io::Index& idx, AttachedUnitDeclarations& attached) {
-    if ((attached.queryOf<TSchema>(idx, nullptr).flags & n2io::flags::Derived) == 0u) {
-        return false;
-    }
-    return knownUnit<TSchema>(idx) || attached.declared || (!attached.required && !n2io::isRequiredUnit<TSchema>(idx.type));
 }
 
 // A read's walk verdict over one partition: Cancelled when the visitor
@@ -335,15 +330,11 @@ struct ReferenceEditPartitionBody {
 // The admitted Ready units of a pass, counted before any write: `numUnits`
 // it does not edit - Whole what TSchema does not declare, Base what neither
 // TSchema nor an attached extension declares, Delta nothing - `numRefused`
-// of them not taken by isEvictedAsDerived, which a verb refuses, and
-// `numEdited` the units it edits. `numDerived` counts the undeclared units
-// isEvictedAsDerived takes over the whole fragment, whatever the filter: a
-// Derived unit may be made from any unit of its fragment, so a verb editing
-// any evicts every Derived unit of the fragment, declared or not - no build
-// knows the edges between Derived units it does not declare. A declared
-// unit counts as edited whether or not the eviction takes it: a filtered
-// edit whose scope admits only an attached extension's Derived unit evicts
-// it and edits nothing.
+// of them whose query under the attached declarations carries no
+// n2io::flags::Derived, which a verb refuses, and `numEdited` the units it
+// edits. A declared unit counts as edited whether or not the eviction takes
+// it: a filtered edit whose scope admits only an attached extension's
+// Derived unit evicts it and edits nothing.
 template<class TSchema>
 struct UndeclaredUnits {
     AttachedUnitDeclarations attached;
@@ -351,7 +342,6 @@ struct UndeclaredUnits {
     n2io::SizeType numUnits;
     n2io::SizeType numRefused;
     n2io::SizeType numEdited;
-    n2io::SizeType numDerived;
 
     void operator()(const n2io::Index& idx) {
         if (knownUnit<TSchema>(idx) || (pass == Pass::Base && attached.declares(idx.type, idx.version))) {
@@ -359,9 +349,7 @@ struct UndeclaredUnits {
             return;
         }
         ++numUnits;
-        if (isEvictedAsDerived<TSchema>(idx, attached)) {
-            ++numDerived;
-        } else {
+        if ((attached.queryOf<TSchema>(idx, nullptr).flags & n2io::flags::Derived) == 0u) {
             ++numRefused;
         }
     }
@@ -369,21 +357,38 @@ struct UndeclaredUnits {
 
 template<class TSchema>
 inline UndeclaredUnits<TSchema> undeclaredUnits(const Fragment& frag, const n2io::ImageFilter* filter, Pass pass) {
-    UndeclaredUnits<TSchema> units{AttachedUnitDeclarations{frag}, pass, 0u, 0u, 0u, 0u};
+    UndeclaredUnits<TSchema> units{AttachedUnitDeclarations{frag}, pass, 0u, 0u, 0u};
     if (pass == Pass::Delta) {
         return units;
     }
     const FragmentScope scoped{frag, filter};
     N2IO_UNUSED(
         n2io::walk::forEachPartitionUnit<TSchema>(ext::image(&frag), frag.assetId(), frag.fragmentId(), scoped.scope(), units));
-    if (filter != nullptr) {
-        UndeclaredUnits<TSchema> whole{AttachedUnitDeclarations{frag}, pass, 0u, 0u, 0u, 0u};
-        const FragmentScope all{frag, nullptr};
-        N2IO_UNUSED(
-            n2io::walk::forEachPartitionUnit<TSchema>(ext::image(&frag), frag.assetId(), frag.fragmentId(), all.scope(), whole));
-        units.numDerived = whole.numDerived;
-    }
     return units;
+}
+
+// Whether `frag` holds a Ready unit whose query carries n2io::flags::Derived
+// and n2io::flags::Unknown - a Derived unit neither the base schema nor an
+// attached extension declares at its version - over the whole fragment: a
+// verb editing any unit of it then evicts every Derived unit of the
+// fragment, declared or not, moving the store - a Derived unit may be made
+// from any unit of its fragment and no build knows the edges between Derived
+// units it does not declare. The one question of whether that eviction
+// runs: the Python binding's write-root choice asks this enumerate under
+// this filter through the public API.
+inline bool holdsUndeclaredDerivedUnit(const Fragment& frag) {
+    struct ReadyUnit final : n2io::Enumerator {
+        bool held = false;
+
+        bool visit(n2io::Unit unit) override {
+            held = unit.status() == n2io::UnitStatus::Ready;
+            return !held;
+        }
+    };
+    const n2io::UnitFlagsFilter undeclaredDerived{n2io::flags::Derived | n2io::flags::Unknown, n2io::flags::None};
+    ReadyUnit ready;
+    N2IO_UNUSED(frag.enumerate(&ready, &undeclaredDerived));
+    return ready.held;
 }
 
 template<class TSchema>
@@ -564,8 +569,9 @@ inline Result introspect(Fragment* f, n2io::ReferenceEditor& sink, const n2io::I
     if (undeclared.numRefused != 0u) {
         return Result{Status::UnknownUnit, undeclared.numRefused};
     }
-    if (undeclared.numDerived != 0u && undeclared.numEdited != 0u) {
-        evictDerivedUnits(f);
+    if (undeclared.numEdited != 0u && holdsUndeclaredDerivedUnit(*f)) {
+        const n2io::UnitFlagsFilter derived{n2io::flags::Derived, n2io::flags::None};
+        N2IO_UNUSED(f->evict(&derived));
         image = ext::image(f);
     }
     ReferenceEditPartitionBody<TSchema> body{image, &sink, 0, false};

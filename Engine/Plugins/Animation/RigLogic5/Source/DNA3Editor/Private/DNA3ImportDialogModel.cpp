@@ -93,7 +93,7 @@ FDNA3ImportDialogModel::FDNA3ImportDialogModel(const FDNA3ImportSource& InSource
 	{
 		Locked = Source.Image->TryLock();
 		TMap<uint32, int32> AssetIndices;
-		for (const dna3::Fragment* Fragment : FragmentsOf(Locked.GetDNA()))
+		for (const dna3::Fragment* Fragment : FragmentsOf(Locked->GetDNA()))
 		{
 			const dna3::Descriptor<dna3::ReadOnly> Descriptor = Fragment->descriptor();
 			const uint32 AssetId = Fragment->assetId();
@@ -124,7 +124,7 @@ FDNA3ImportDialogModel::FDNA3ImportDialogModel(const FDNA3ImportSource& InSource
 				(InOptions.FragmentIds.IsEmpty() || InOptions.FragmentIds.Contains(Listed.FragmentId));
 			Listed.Fragment = Fragment;
 		}
-		for (const dna3::Fragment* Fragment : FragmentsOf(Locked.GetDNA()))
+		for (const dna3::Fragment* Fragment : FragmentsOf(Locked->GetDNA()))
 		{
 			const dna3::Compositions<dna3::ReadOnly> Held = Fragment->compositions();
 			const n2io::LengthType NumHeld = Held.ids().length();
@@ -138,7 +138,7 @@ FDNA3ImportDialogModel::FDNA3ImportDialogModel(const FDNA3ImportSource& InSource
 				FDNA3ImportDialogComposition& Listed = Compositions.AddDefaulted_GetRef();
 				Listed.Id = Held.ids()[Slot];
 				Listed.Name = Slot < Held.names().length() ? TextOf(Held.names()[Slot]) : FString();
-				Listed.AssetIds = Locked.GetCompositionAssetIds(Listed.Id);
+				Listed.AssetIds = UE::DNA3Module::GetCompositionAssetIds(Locked, Listed.Id);
 				Listed.bSelected = FDNA3PersistentId(Listed.Id) == InOptions.Composition;
 			}
 		}
@@ -149,11 +149,6 @@ FDNA3ImportDialogModel::FDNA3ImportDialogModel(const FDNA3ImportSource& InSource
 const FDNA3ImportSource& FDNA3ImportDialogModel::GetSource() const
 {
 	return Source;
-}
-
-int32 FDNA3ImportDialogModel::GetNumErrors() const
-{
-	return Source.Report.NumErrors;
 }
 
 TConstArrayView<FDNA3ImportDialogAsset> FDNA3ImportDialogModel::GetAssets() const

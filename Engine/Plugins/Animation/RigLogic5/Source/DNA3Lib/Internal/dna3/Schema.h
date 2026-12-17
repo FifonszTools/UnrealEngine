@@ -3488,7 +3488,7 @@ namespace format {
 // entries: the consumer derives its evaluation order from the joints an
 // entry reads - its references and the hierarchy between them and the
 // constrained joint's parent frame; a cycle in that dependency is
-// ConstraintDependencyCycle's. An entry is active only where the
+// EvaluationDependencyCycle's. An entry is active only where the
 // constrained joint and every joint it names are; where one is absent it is
 // not listed at that LOD, never re-targeted. Its chunk's set is the LODs its
 // constrained joint is active at. Quaternions are XYZW; translations are in the
@@ -4028,7 +4028,8 @@ namespace format {
 // RBFSolver: hyperparameters and the solver's driver rows in the
 // DeltaGroup row vocabulary: row r is (jointIds[r], attributes[r]), its
 // attribute's family its representation, and `deltas` is the row-major
-// [rows x rbfPoseIds.length] matrix of its values, one column per pose, each
+// [rows x rbfPoseIds.length] matrix of its values or absent (the solver's
+// definition alone, as an RDF file holds it), one column per pose, each
 // a delta from the joint's neutral in its family's sense (a quaternion
 // family's column composes onto the neutral, as a DeltaGroup's does). Rows
 // are sparse (a single-component driver is
@@ -4201,7 +4202,7 @@ struct Reflect<dna3::format::RBFSolverIdTableUnit> {
     struct Deltas : Field<dna3::format::RBFSolverIdTableUnit,
                           decltype(dna3::format::RBFSolverIdTableUnit::deltas),
                           &dna3::format::RBFSolverIdTableUnit::deltas> {
-        using Column = DataColumn<Deltas, Matrix<JointIds, RbfPoseIds, Required>>;
+        using Column = DataColumn<Deltas, Matrix<JointIds, RbfPoseIds>>;
         static const std::size_t kOffset = offsetof(dna3::format::RBFSolverIdTableUnit, deltas);
         static constexpr const char* name() {
             return "deltas";
@@ -5090,7 +5091,9 @@ struct PartMemberRolesUnit : n2io::UnitDef<dna3::units::partMemberRoles, n2io::r
 //                          reads no finer LOD of a member.
 //                          An asset without an entry - an empty
 //                          memberLods[a], or no memberAssetIds cell - uses
-//                          LOD k clamped to its last LOD.
+//                          LOD k clamped to its last LOD. The composing
+//                          asset is at the character's own LOD k: an
+//                          entry of its own is not read.
 struct CompositionIdTableUnit
     : n2io::UnitDef<dna3::units::compositionIdTable, n2io::rev(1, 0), n2io::rev(3, 0), n2io::Singleton, n2io::Required> {
     static constexpr const char* unitLabel() {

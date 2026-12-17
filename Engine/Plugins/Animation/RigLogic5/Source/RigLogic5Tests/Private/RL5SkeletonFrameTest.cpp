@@ -773,7 +773,8 @@ bool FRL5SkeletonFrameASkeletonInAnotherJointFrameIsRefused::RunTest(const FStri
 				TestTrue(TEXT("the mesh rebuilt in the rig's frame: its evaluation makes a rig instance and logs one line"), FRL5SharedRigsTestSeam::GetRigInstance(Node) != nullptr && Log.Lines.Num() == 1);
 			}
 
-			// The mesh back in its own frame and its asset replaced by the rig in that frame: the next bind finds it.
+			// The mesh back in its own frame and its asset replaced by the rig in that frame: the bind behind the node's next
+			// CacheBones finds it.
 			{
 				FReferenceSkeletonModifier Modifier(Fixture.Mesh->GetRefSkeleton(), Fixture.Skeleton.Get());
 				for (int32 Bone = 0; Bone < NumJoints; ++Bone)
@@ -792,6 +793,7 @@ bool FRL5SkeletonFrameASkeletonInAnotherJointFrameIsRefused::RunTest(const FStri
 				UE::RL5Module::Tests::TakeRigAhead(*this, *InTheSkeletonsFrame, *Fixture.Mesh);
 				FBindLog Log;
 				Fixture.UserData->DNA3Asset = InTheSkeletonsFrame.Get();
+				Node.CacheBones_AnyThread(FAnimationCacheBonesContext(&Fixture.Proxy));
 				Node.PreUpdate(Fixture.AnimInstance.Get());
 				Node.PreUpdate(Fixture.AnimInstance.Get());
 				TestTrue(TEXT("the rig in the skeleton's frame on the same mesh: bound"), Node.IsBound());

@@ -51,6 +51,7 @@ struct ConditionalTable {
     void calculateForward(const float* inputs, float* outputs) const;
     void calculateForward(const float* inputs, float* outputs, std::uint16_t numRows) const;
 
+    // A row's band, its ends as stored: ascending, validation reports a band stored descending.
     ArrayView<float> fromValues;
     ArrayView<float> toValues;
     ArrayView<float> slopeValues;

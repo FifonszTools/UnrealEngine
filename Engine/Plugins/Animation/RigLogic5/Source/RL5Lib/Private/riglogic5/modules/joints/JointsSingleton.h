@@ -9,7 +9,7 @@
 
 namespace rl5 {
 
-// The Joints module's Singleton unit of `fragment` (kSingletonUnitId) into `target`: the fragment's deltaGroupIdTable as
+// The Joints module's Singleton unit of `fragment` into `target`: the fragment's deltaGroupIdTable as
 // readDeltaGroups captures it, waiting while that is listed and not loaded; a fragment listing none keeps nothing.
 Result compileJointsSingleton(const Fragment& fragment, JointsComputeUnit* target);
 

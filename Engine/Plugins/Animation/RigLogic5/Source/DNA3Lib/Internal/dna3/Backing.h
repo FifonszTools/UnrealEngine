@@ -37,11 +37,44 @@ inline n2io::UnitStatus residencyOf(const n2io::ResidentImage* image,
 
 namespace ext {
 
-// The author tier's bridge to a fragment's image: Fragment's single friend,
-// defined here so the public Fragment definition is identical in every TU.
+class ExtensionDispatch;
+
+// The extension author tier's one door into a fragment's private state, so
+// that the public Fragment stays identical in every TU and consumers never
+// see the storage layer; a member belongs here only when it needs state of
+// Fragment::Impl that no author-tier type may hold.
 struct DNA3API_TYPE Backing {
+    // A dispatcher reaches the image's chain through `attach`; one installed
+    // on the image by hand is an `ExtensionDispatch`, as the fragment's verbs
+    // read every dispatcher on the chain as one, unchecked: a plain
+    // `n2io::SchemaDispatch` there is undefined behaviour.
     DNA3API_MEMBER static n2io::ResidentImage* image(Fragment* fragment);
     DNA3API_MEMBER static const n2io::ResidentImage* image(const Fragment* fragment);
+
+    // A wrapper's attach: it stands on the dispatcher on `fragment`'s image
+    // that declares the same non-empty set of unit types `prototype`
+    // declares - whoever installed it: a copy, a view, an earlier wrapper
+    // or an author by hand - and where none does, on the one
+    // `prototype->over(fragment)` makes, installed: a fragment carries one
+    // dispatcher a delta whatever the wrappers over it. A `prototype` whose
+    // delta declares no unit type has no dispatcher to find and installs
+    // its own. A dispatcher declaring none of those types is another
+    // extension's; one declaring some of them and not all, or others beside
+    // them, is two schemas claiming one unit type, a defect an assert trips
+    // on. A dispatcher a copy carries counts as attached to the copy for the
+    // copy's life: two extensions whose deltas share a unit type are never
+    // used on one fragment or on its copies. The match walks each dispatcher's unit records
+    // against `prototype`'s declarations, allocating nothing. Null where
+    // `fragment` or `prototype` is null or `over` hands none. An attach and
+    // a detach mutate `fragment`: neither runs beside a const operation on
+    // it on another thread.
+    DNA3API_MEMBER static ExtensionDispatch* attach(Fragment* fragment, const ExtensionDispatch* prototype);
+
+    // A wrapper's end, `dispatch` the one its attach answered, `fragment`
+    // never null: the fragment is left as that attach found it, a
+    // dispatcher the attach installed going with the last wrapper standing
+    // on it.
+    DNA3API_MEMBER static void detach(Fragment* fragment, const ExtensionDispatch* dispatch);
 };
 
 inline n2io::ResidentImage* image(Fragment* fragment) {
@@ -52,10 +85,9 @@ inline const n2io::ResidentImage* image(const Fragment* fragment) {
     return Backing::image(fragment);
 }
 
-// The dispatcher a wrapper installs on its fragment's image, carrying the
+// The dispatcher a wrapper stands on, installed on its fragment's image, carrying the
 // per-extension operations beside the engine's edit hooks. The installed
-// chain is the fragment's registry of attached extensions: every
-// dispatcher on a fragment's image is one of these, and the fragment's
+// chain is the fragment's registry of attached extensions: the fragment's
 // whole-image verbs (and the aggregate's, fragment by fragment) drive the
 // operations below in install order, each verb at the point its own
 // contract states. Each hook and operation covers the units the

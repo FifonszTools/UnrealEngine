@@ -10,7 +10,7 @@
 #include "UObject/WeakObjectPtr.h"
 
 #include "DNA3Image.h"
-#include "RL5Arrival.h"
+#include "RL5ResidencyUpdate.h"
 #include "RL5KeptAlive.h"
 #include "RL5MeshMapping.h"
 #include "RL5SharedRig.h"
@@ -67,7 +67,7 @@ public:
 		// record key and each claimed mesh's record verdict (parallel to Meshes). The key, where no claimed mesh carries a
 		// record or the issue's walk was refused, on the task ahead of the rig.
 		TOptional<FRL5RecordKey> RecordKey;
-		// Parsed whole at the issue, where an arrival's (FRL5Arrival::Records) are parsed on its task as its pass needs
+		// Parsed whole at the issue, where an arrival's (FRL5ResidencyUpdate::Holders' Records) are parsed on its task as its pass needs
 		// them: whether the rig reads its names, which shapes the first use's fetch, rests on them.
 		TArray<FRL5RecordVerdict> Records;
 		// Parallel to Meshes once the rig is made; null for a mesh neither a record nor the rig's names map.
@@ -98,7 +98,7 @@ public:
 		double CreateSeconds = 0.0;
 		double MappingsSeconds = 0.0;
 		uint64 NumBytesUnloaded = 0;
-		// Of the fetch the task was launched behind, as FDNA3FetchLock::Fetch hands them back: the units it asked its byte
+		// Of the fetch the task was launched behind, as FDNA3ImageLock::Fetch hands them back: the units it asked its byte
 		// source to read, and their payload bytes.
 		uint32 NumUnitsFetched = 0;
 		uint64 NumBytesFetched = 0;
@@ -112,7 +112,7 @@ public:
 	{
 		// Moved into the task at its launch and back here. Declared first: what the rest holds into the image's fragments
 		// ends ahead of it.
-		FDNA3FetchLock Locked;
+		FDNA3ImageLock<UE::DNA3Module::FMutableResidency> Locked;
 		// The registered image extension at the launch, read on the game thread and never written behind it: what the
 		// task's units filter asks the rig unit types of.
 		const IDNA3ImageExtension* Extension = nullptr;
@@ -123,7 +123,7 @@ public:
 		rl5::Result RigResult;
 		TOptional<FFirstUse> FirstUse;
 		// Set for a task over a rig that stands: its result waits for a frame's end. Neither set: the task unloads alone.
-		TOptional<FRL5Arrival> Arrival;
+		TOptional<FRL5ResidencyUpdate> Arrival;
 		bool bUnloaded = false;
 		// The task's start on its worker: the fetch wait stat's, and the record's.
 		uint64 StartCycles = 0;
@@ -164,7 +164,7 @@ public:
 		Window,
 	};
 
-	// Where IssueFetch runs: inline at the launch, or on a worker where FDNA3FetchLock::Fetch may run off the game thread
+	// Where IssueFetch runs: inline at the launch, or on a worker where FDNA3ImageLock::Fetch may run off the game thread
 	// (a cooked game).
 	enum class EIssue : uint8
 	{
@@ -179,7 +179,7 @@ public:
 	// Moves Locked into the task. Behind Window, OnFetched is made the image's ExpectFetch and Locked moves first into
 	// IssueFetch's task, issued as EIssue says; the task runs behind OnFetched and that task's end, no frame's end between
 	// the reads and it, and none polling them. Configuration: the residency's, copied into the task.
-	void Launch(FDNA3FetchLock&& Locked, EFetch Fetched, TOptional<FFirstUse>&& FirstUse, TOptional<FRL5Arrival>&& Arrival, const FRL5Configuration& Configuration);
+	void Launch(FDNA3ImageLock<UE::DNA3Module::FMutableResidency>&& Locked, EFetch Fetched, TOptional<FFirstUse>&& FirstUse, TOptional<FRL5ResidencyUpdate>&& Arrival, const FRL5Configuration& Configuration);
 	// From the launch to the take, or the hand-off, that ends what it made.
 	bool IsInFlight() const;
 	// From the task's end on its worker to its take; a true answer stands until then.
@@ -216,10 +216,10 @@ private:
 
 	static FTaskResult Run(FTaskResult&& Handed, const FRL5Configuration& Configuration);
 	static FTaskResult RunFirstUse(FTaskResult&& Result, FFirstUse&& FirstUse, const FRL5Configuration& Configuration);
-	static FTaskResult RunArrival(FTaskResult&& Result, FRL5Arrival&& Arrival, const FRL5Configuration& Configuration);
+	static FTaskResult RunArrival(FTaskResult&& Result, FRL5ResidencyUpdate&& Arrival, const FRL5Configuration& Configuration);
 	static FTaskResult RunUnload(FTaskResult&& Result);
-	// Arrival's ReadNames, timed and counted in Ran's record; nothing where it reads no names.
-	static void ReadArrivalNames(FTaskResult& Ran, FRL5Arrival& Arrival, const FRL5Configuration& Configuration);
+	// Arrival's CaptureRigNames, timed and counted in Ran's record; nothing where it reads no names.
+	static void ReadArrivalNames(FTaskResult& Ran, FRL5ResidencyUpdate& Arrival, const FRL5Configuration& Configuration);
 	// The locked image's holder: what the window of Handed's arrival adds to its rig's, from the rig's fragment LODs, or the
 	// window of its first use from the image under Configuration's composition; then the Fetch of it. A first use over an
 	// image whose layout holds no bytes of a unit its rig reads is refused in RigResult instead, OnFetched triggered and

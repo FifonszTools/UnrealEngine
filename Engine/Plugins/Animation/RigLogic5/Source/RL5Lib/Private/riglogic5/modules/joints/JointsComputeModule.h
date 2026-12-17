@@ -46,9 +46,10 @@ bool bounded(ConstArrayView<format::CompiledJointGroup> laid,
 // and a chunk per group at each; a Linear group's rows add, a Quaternion
 // group's blend, written in the rig's rotation representation. Nothing is shared between units: a
 // retired unit's storage is read by nothing else. The Prepare chunk lists a one-lane instance's nonzero
-// columns from every control the unit's Linear groups read, once a control, so it follows every writer of
-// them and every group follows it: a rig where a control one group reads follows, through other units, a
-// joint another group of the unit writes at the same LOD is a port cycle, refused at validate and create.
+// columns from every control the unit's Linear groups read, once a control, and every group follows it. A
+// rig where a control one kernel group reads follows, through other units, a joint another kernel group of
+// the unit writes at the same LOD is planned with the Prepare chunk dispatched again ahead of the one reading;
+// one where the control and the joint are one kernel group's is a port cycle, refused at validate and create.
 class JointsComputeModule : public ComputeModule {
 public:
     explicit JointsComputeModule(const Configuration& config_);
@@ -66,7 +67,7 @@ public:
     // where this build holds them), Adapted.
     CompilationStatus validate(const Configuration& stated, const CompiledModuleMetadata& listed) const override;
     Result compile(CompileContext* context, ComputeUnit* unit) const override;
-    Result dump(const ComputeUnit* unit, const Ports& ports, Fragment* fragment, n2io::UnitId unitId) const override;
+    Result dump(const ComputeUnit* unit, const Ports& ports, Fragment* fragment, n2io::UnitKey key) const override;
     // Refused where a group is of a type the build lays no kernel table of for the rig's rotation sequence, as its
     // compile is.
     Result restore(CompileContext* context, ComputeUnit* unit) const override;

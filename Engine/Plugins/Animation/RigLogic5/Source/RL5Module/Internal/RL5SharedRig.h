@@ -140,7 +140,8 @@ public:
 		return RecordKey;
 	}
 	// A copy of the mesh's holder: the rig's task made it where KeepAlive named the mesh ahead of the rig; else made here,
-	// unmapped, on first use and again, in place of the one that stood, once FRL5MeshCapture::IsCurrent fails. Game thread.
+	// unmapped, on first use and again, in place of the one that stood, once FRL5MeshCapture::IsCurrent or
+	// IsRecordCurrent fails. Game thread.
 	RL5MODULE_API FRL5PublishedMapping GetMapping(const USkeletalMesh& Mesh, ERL5NameCheck NameCheck);
 	// Drops the holders of the meshes that were collected; whether one was dropped. Game thread.
 	RL5MODULE_API bool Purge();

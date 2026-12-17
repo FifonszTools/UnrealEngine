@@ -148,8 +148,7 @@ bool hasSlack(const n2io::ResidentImage* image) {
     }
     const n2io::AbsOffType indicesStart = sizeof(n2io::ImageHeader) + offsetof(n2io::IndexTable, indices) +
                                           static_cast<n2io::AbsOffType>(indexTable->indices.offset());
-    n2io::AbsOffType cursor =
-        n2io::aligned<n2io::AbsOffType>(sizeof(n2io::ImageHeader) + sizeof(n2io::IndexTable), N2IO_DEFAULT_ALIGNMENT);
+    n2io::AbsOffType cursor = n2io::impl::kManifestPrefixSize;
     if (indicesStart != cursor) {
         return true;
     }
@@ -379,7 +378,8 @@ public:
 Fragment::Impl::~Impl() {
     if (pImage) {
         for (std::size_t i = 0; i < attached.size(); ++i) {
-            pImage->uninstallSchemaDispatch(attached[i].get());
+            assert(attached[i].wrappers == 0u && "a fragment destroyed under an attached extension wrapper");
+            pImage->uninstallSchemaDispatch(attached[i].dispatch.get());
         }
     }
     attached.clear();
@@ -401,7 +401,7 @@ bool Fragment::Impl::ownsExtensions() const {
     }
     const auto owned = driveExtensions(pImage.get(), [this](ext::ExtensionDispatch& extension) {
         for (const auto& own : attached) {
-            if (own.get() == &extension) {
+            if (own.dispatch.get() == &extension && own.wrappers == 0u) {
                 return Result{Status::Ok, 0u};
             }
         }
@@ -725,123 +725,99 @@ struct ListedUnits : n2io::ImageFilter {
 
 namespace impl {
 
-void evictDerivedUnits(Fragment* frag) {
-    assert(frag != nullptr && "evictDerivedUnits: a null fragment");
-    N2IO_UNUSED(evictDerivedUnits(frag->pImpl->image(), frag->pImpl->memRes));
-}
+namespace {
 
-n2io::SizeType evictDerivedUnits(n2io::ResidentImage* image, MemoryResource* memRes) {
-    struct DerivedKeys {
-        AttachedUnitDeclarations attached;
-        pma::Vector<n2io::UnitKey>* keys;
-
-        void operator()(const n2io::Index& idx) {
-            if (isEvictedAsDerived<format::DNASchema>(idx, attached)) {
-                keys->push_back(n2io::UnitKey{idx.type, idx.version, idx.id});
-            }
-        }
-    };
-    assert((image->traits() & n2io::traits::Mutable) != 0u && "evictDerivedUnits: a backing that is not Mutable");
-    pma::Vector<n2io::UnitKey> keys{PolyAllocator<n2io::UnitKey>{memRes}};
-    DerivedKeys derived{AttachedUnitDeclarations{image}, &keys};
-    N2IO_UNUSED(
-        n2io::walk::forEachPartitionUnit<format::DNASchema>(image, image->assetId(), image->fragmentId(), nullptr, derived));
-    if (keys.empty()) {
-        return 0u;
+// Evict filters select what to DROP - the inverse of load's keep - so this
+// mirrors FragmentFilter rather than reusing it: foreign-partition units
+// and the base schema's Required units never pass, so content never
+// outlives its identity record and the ordinal counters stay monotonic. A
+// unit n2io asks of under no declaration of its (type, version)
+// (flags::Unknown) is asked of `filter` under the attached extensions'
+// (AttachedUnitDeclarations): a flags filter reads a declared unit's
+// declaration, never its entry's forged bit.
+class EvictScope final : public n2io::ImageFilter {
+public:
+    EvictScope(const n2io::ResidentImage* image, const n2io::ImageFilter* filter_) :
+        assetId{image->assetId()},
+        fragmentId{image->fragmentId()},
+        filter{filter_},
+        attached{image} {
     }
-    // Versioned: a forged bit on one version of a coordinate takes no other
-    // version held there.
-    std::sort(keys.begin(), keys.end());
-    ListedUnits listed{};
-    listed.units = av::ConstArrayView<n2io::UnitKey>{keys.data(), keys.size()};
-    listed.versioned = true;
-    N2IO_IGNORE_USELESS_CAST_PUSH
-    return static_cast<n2io::SizeType>(image->evict(&listed));
-    N2IO_IGNORE_USELESS_CAST_POP
-}
 
-bool isEvictedAsDerived(const Fragment& frag, n2io::UnitKey unit) {
-    struct Lookup {
-        AttachedUnitDeclarations attached;
-        n2io::UnitKey unit;
-        bool evicted;
-
-        void operator()(const n2io::Index& idx) {
-            if (idx.type == unit.type && idx.version == unit.version && idx.id == unit.id) {
-                evicted = isEvictedAsDerived<format::DNASchema>(idx, attached);
-            }
+    bool isUnitNeeded(const n2io::UnitQuery& unit, const n2io::FilterContext* context) const override {
+        if (!evictable(n2io::UnitRangeQuery{unit})) {
+            return false;
         }
-    };
-    const n2io::ExactUnitFilter exact{unit.type, unit.version, unit.id};
-    const FragmentScope scoped{frag, &exact};
-    Lookup lookup{AttachedUnitDeclarations{frag}, unit, false};
-    N2IO_UNUSED(n2io::walk::forEachPartitionUnit<format::DNASchema>(ext::image(&frag),
-                                                                    frag.assetId(),
-                                                                    frag.fragmentId(),
-                                                                    scoped.scope(),
-                                                                    lookup));
-    return lookup.evicted;
-}
+        if (filter == nullptr) {
+            return true;
+        }
+        if ((unit.flags & n2io::flags::Unknown) == 0u) {
+            return filter->isUnitNeeded(unit, context);
+        }
+        return attached.isAttachedUnitNeeded(filter, unit, context);
+    }
 
-bool evictsDerivedUnits(const Fragment& frag) {
-    return undeclaredUnits<format::DNASchema>(frag, nullptr, Pass::Base).numDerived != 0u;
+    bool isUnitRangeNeeded(const n2io::UnitRangeQuery& range, const n2io::FilterContext* context) const override {
+        return evictable(range) && (filter == nullptr || filter->isUnitRangeNeeded(range, context));
+    }
+
+    n2io::UnitKeyRange keyRange() const override {
+        return filter != nullptr ? filter->keyRange() : n2io::everyUnitKey();
+    }
+
+private:
+    bool evictable(const n2io::UnitRangeQuery& range) const {
+        return range.assetId == assetId && range.fragmentId == fragmentId && !n2io::isRequiredUnit<format::DNASchema>(range.type);
+    }
+
+    n2io::AssetId assetId;
+    n2io::FragmentId fragmentId;
+    const n2io::ImageFilter* filter;
+    mutable AttachedUnitDeclarations attached;
+};
+
+}  // namespace
+
+n2io::SizeType evictPartitionUnits(n2io::ResidentImage* image, const n2io::ImageFilter* filter) {
+    const EvictScope scope{image, filter};
+    N2IO_IGNORE_USELESS_CAST_PUSH
+    return static_cast<n2io::SizeType>(image->evict(&scope));
+    N2IO_IGNORE_USELESS_CAST_POP
 }
 
 }  // namespace impl
 
 Result Fragment::evict(const n2io::ImageFilter* filter) {
-    // Evict filters select what to DROP - the inverse of load's keep - so
-    // this mirrors FragmentFilter rather than reusing it: foreign-partition
-    // units and Required units never pass, so content never outlives its
-    // identity record and the ordinal counters stay monotonic.
-    struct EvictScope : n2io::ImageFilter {
-        n2io::AssetId assetId;
-        n2io::FragmentId fragmentId;
-        impl::FragmentScope inner;
-
-        EvictScope(const Fragment& fragment, const n2io::ImageFilter* filter) :
-            assetId{fragment.assetId()},
-            fragmentId{fragment.fragmentId()},
-            inner{fragment, filter} {
-        }
-
-        bool isUnitNeeded(const n2io::UnitQuery& unit, const n2io::FilterContext* context) const override {
-            return evictable(n2io::UnitRangeQuery{unit}) && (inner.scope() == nullptr || inner.isUnitNeeded(unit, context));
-        }
-
-        bool isUnitRangeNeeded(const n2io::UnitRangeQuery& range, const n2io::FilterContext* context) const override {
-            return evictable(range) && (inner.scope() == nullptr || inner.isUnitRangeNeeded(range, context));
-        }
-
-        bool evictable(const n2io::UnitRangeQuery& range) const {
-            return range.assetId == assetId && range.fragmentId == fragmentId &&
-                   !n2io::isRequiredUnit<format::DNASchema>(range.type);
-        }
-    };
-    const EvictScope scope{*this, filter};
-    if (scope.inner.answersUnheld(*this)) {
+    const impl::FragmentScope scoped{*this, filter};
+    if (scoped.answersUnheld(*this)) {
         return Result{Status::UnitNotResident, 0u};
     }
-    // A unit evicted is not one the clean finds changed, so the Derived
-    // units go with a unit that is not Derived here.
+    // The walk finds what the evict takes: nothing found, no evict. A unit
+    // evicted is not one the clean finds changed, so the Derived units go
+    // with a unit that is not Derived here.
     struct Source {
         impl::AttachedUnitDeclarations attached;
+        bool any;
         bool taken;
 
         void operator()(const n2io::Index& idx) {
-            taken = taken || !impl::isEvictedAsDerived<format::DNASchema>(idx, attached);
+            any = true;
+            taken = taken || (attached.queryOf<format::DNASchema>(idx, nullptr).flags & n2io::flags::Derived) == 0u;
         }
     };
     n2io::ResidentImage* image = pImpl->image();
-    Source source{impl::AttachedUnitDeclarations{image}, false};
-    if (cleanable(image)) {
-        N2IO_UNUSED(n2io::walk::forEachPartitionUnit<format::DNASchema>(image, assetId(), fragmentId(), &scope, source));
+    const impl::EvictScope scope{image, scoped.scope()};
+    Source source{impl::AttachedUnitDeclarations{image}, false, false};
+    N2IO_UNUSED(n2io::walk::forEachPartitionUnit<format::DNASchema>(image, assetId(), fragmentId(), &scope, source));
+    if (!source.any) {
+        return Result{Status::Ok, 0u};
     }
     N2IO_IGNORE_USELESS_CAST_PUSH
     auto evicted = static_cast<n2io::SizeType>(image->evict(&scope));
     N2IO_IGNORE_USELESS_CAST_POP
-    if (source.taken) {
-        evicted += impl::evictDerivedUnits(image, pImpl->memRes);
+    if (source.taken && cleanable(image)) {
+        const n2io::UnitFlagsFilter derived{n2io::flags::Derived, n2io::flags::None};
+        evicted += impl::evictPartitionUnits(image, &derived);
     }
     return Result{Status::Ok, evicted};
 }
@@ -1781,7 +1757,7 @@ bool Fragment::Impl::attachExtensionsOf(const Fragment& source, Fragment* target
             return Result{Status::LoadFailed, 0u};
         }
         target->pImpl->image()->installSchemaDispatch(owned.get());
-        target->pImpl->attached.push_back(std::move(owned));
+        target->pImpl->attached.push_back(Attachment{std::move(owned), 0u, true});
         return Result{Status::Ok, 0u};
     });
     return static_cast<bool>(carried);
@@ -1838,7 +1814,7 @@ Result Fragment::remap(n2io::DatabaseId newDatabaseId, n2io::AssetId newAssetId,
     // target, is exempt; it changes no identity, so it evicts nothing.
     const bool sameTriple =
         newDatabaseId == image->databaseId() && newAssetId == image->assetId() && newFragmentId == image->fragmentId();
-    const bool evicts = undeclared.numDerived != 0u && !sameTriple;
+    const bool evicts = !sameTriple && impl::holdsUndeclaredDerivedUnit(*this);
     if (!sameTriple) {
         const auto status = impl::validateIdentityCarry<format::DNASchema>(image,
                                                                            assetId(),
@@ -1859,7 +1835,8 @@ Result Fragment::remap(n2io::DatabaseId newDatabaseId, n2io::AssetId newAssetId,
         checkpoint.capture(image);
     }
     if (evicts) {
-        impl::evictDerivedUnits(this);
+        const n2io::UnitFlagsFilter derived{n2io::flags::Derived, n2io::flags::None};
+        N2IO_UNUSED(impl::evictPartitionUnits(image, &derived));
         image = pImpl->image();
     }
 

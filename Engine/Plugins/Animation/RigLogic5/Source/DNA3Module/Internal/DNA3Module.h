@@ -4,6 +4,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "HAL/LowLevelMemTracker.h"
 #include "Modules/ModuleInterface.h"
 
 #include <dna3/Fragment.h>
@@ -17,6 +18,10 @@
 class IDNA3ImageExtension;
 
 DNA3MODULE_API DECLARE_LOG_CATEGORY_EXTERN(LogDNA3, Log, All);
+
+// The memory tracker's tag of DNA3Module's and RL5Module's memory, Animation/RigLogic5: scoped where an allocation
+// starts outside the resources, which scope their own, and on no evaluation path.
+LLM_DECLARE_TAG_API(Animation_RigLogic5, DNA3MODULE_API);
 
 // What an allocation of DNA3Module and RL5Module is for. The category follows the block's lifetime.
 enum class EDNA3MemoryCategory : uint8

@@ -18,7 +18,7 @@ namespace dna3algo {
 // The span chunk `chunk` states in the standard layout of `numLODs` (N)
 // LODs, a pure function of N whatever the unit type: chunk c below N states
 // [0, c]; chunk N states dna3::kNoLOD (the objects no LOD uses keep their
-// id); chunk N + l states [l, l] for 0 < l < N; a chunk from 2N on is past
+// id); chunk N + l states [l, l] for 0 < l < N; a chunk past those is past
 // the stated chunks and states dna3::kNoLOD, as dna3::LODSets::setOf reads
 // it. The standard layout states no gap.
 inline dna3::LODRange standardSpanOf(std::uint32_t numLODs, n2io::UnitId chunk) {
@@ -32,14 +32,15 @@ inline dna3::LODRange standardSpanOf(std::uint32_t numLODs, n2io::UnitId chunk) 
 }
 
 // Writes `numLODs` (N) and the four LOD columns of `fragment`'s descriptor,
-// creating the unit, in the standard layout: chunk c below 2N states
-// standardSpanOf(N, c), the gap columns written empty, the packed form of a
-// pool holding none. N = 0 states no chunk: the fragment's Partitioned units
-// then are active at no LOD. It overwrites: whatever sets the fragment stated, it states these
-// after the call; any other ranges are written through the raw columns of
-// dna3::Descriptor. Ok with `data` the chunks stated, 2N; NullArgument for
-// a null `fragment`, ImmutableBacking on a backing that is not Mutable and
-// InvalidTarget for N past
+// creating the unit, in the standard layout: chunk c below 2N, and chunk 0
+// where N = 0, states standardSpanOf(N, c), the gap columns written empty,
+// the packed form of a pool holding none. Chunk N, the chunk of no LOD, is
+// stated for every N: the objects of a rig of no LOD sit at chunk 0. It
+// overwrites: whatever sets the fragment stated, it states these after the
+// call; any other ranges, stating no chunk included, are written through the
+// raw columns of dna3::Descriptor. Ok with `data` the chunks stated, 2N or 1
+// where N = 0; NullArgument for a null `fragment`, ImmutableBacking on a
+// backing that is not Mutable and InvalidTarget for N past
 // dna3::kMaxNumLODs, nothing written; ResizeFailed where a column cannot be
 // resized, the descriptor then partly written.
 DNA3ALGO_API Result setLODRanges(dna3::Fragment* fragment, std::uint32_t numLODs);

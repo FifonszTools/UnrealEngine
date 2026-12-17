@@ -552,7 +552,7 @@ RigLODMaps::RigLODMaps(const DNA& dna, PersistentId composition_, MemoryResource
 FragmentLODMap RigLODMaps::of(AssetId asset, std::uint32_t numDeclaredLODs) const {
     // No map is known: a fragment off the axis is read at every LOD it declares, the most a map can pair it with.
     if (!held && !onRigAxis(composition, asset)) {
-        return FragmentLODMap{numDeclaredLODs, numDeclaredLODs, kOwnLODs, nullptr};
+        return FragmentLODMap{numDeclaredLODs, numDeclaredLODs, kSourceLODs, nullptr};
     }
     const std::uint32_t pairing = pairingOf(composition, pairings, asset);
     return FragmentLODMap{numLODs, numDeclaredLODs, pairing, memberLodsAt(pairings, pairing)};

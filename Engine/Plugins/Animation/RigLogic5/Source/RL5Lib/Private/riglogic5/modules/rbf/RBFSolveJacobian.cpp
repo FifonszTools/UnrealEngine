@@ -327,7 +327,7 @@ differentiateSolve(const RBFSolver& solver, const float* values, const float* me
     const bool normalized = (sumWeight > 1.0f) || (solver.normalizeMethod == RBFNormalizeMethod::AlwaysNormalize);
     // The solve's lift.
     const bool lifted = normalized && (sumWeight < std::numeric_limits<float>::min()) && (sumWeight > 0.0f);
-    const float ratio = normalized ? (1.0f / (lifted ? (sumWeight * kSubnormalSumLift) : sumWeight)) : 1.0f;
+    const float ratio = normalized ? (1.0f / (lifted ? inSubnormalUnits(sumWeight) : sumWeight)) : 1.0f;
     double* sumRow = out->sumRow.data();
     std::fill(sumRow, sumRow + numMetrics, 0.0);
     for (std::size_t t = 0ul; t < numPoses; ++t) {
@@ -345,7 +345,7 @@ differentiateSolve(const RBFSolver& solver, const float* values, const float* me
     for (std::size_t t = 0ul; t < numPoses; ++t) {
         double* row = weightRows + t * numMetrics;
         const double unnormalized = static_cast<double>(weights[t]);
-        const float weight = (lifted ? ((weights[t] * kSubnormalSumLift) * ratio) : (weights[t] * ratio)) * scales[t];
+        const float weight = ((lifted ? inSubnormalUnits(weights[t]) : weights[t]) * ratio) * scales[t];
         const bool passes = weight > solver.weightThreshold;
         weights[t] = passes ? weight : 0.0f;
         if (overAZeroSum || (!passes && !keepsUnderTheThreshold(clampSlope))) {

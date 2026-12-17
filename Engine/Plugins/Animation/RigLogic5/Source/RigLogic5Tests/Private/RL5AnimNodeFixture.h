@@ -32,8 +32,10 @@
 #include "Engine/EngineBaseTypes.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/World.h"
+#include "GameFramework/Actor.h"
 #include "HAL/CriticalSection.h"
 #include "HAL/Event.h"
+#include "HAL/PlatformTLS.h"
 #include "Logging/LogVerbosity.h"
 #include "Logging/StructuredLog.h"
 #include "Misc/AutomationTest.h"
@@ -179,10 +181,11 @@ namespace UE::RL5Module::Tests
 			}
 		}
 
-		// MeshLOD: the component's LOD from its anim instance's initialization on, which its nodes' first bind reads.
-		void BuildComponent(UClass* AnimClass, int32 MeshLOD = 0)
+		// MeshLOD: the component's LOD from its anim instance's initialization on, which its nodes' first bind reads. Owner,
+		// where given, owns the component as an actor owns its components, unregistered all the same.
+		void BuildComponent(UClass* AnimClass, int32 MeshLOD = 0, AActor* Owner = nullptr)
 		{
-			Component.Reset(NewObject<USkeletalMeshComponent>(GetTransientPackage(), NAME_None, RF_Transient));
+			Component.Reset(NewObject<USkeletalMeshComponent>(Owner != nullptr ? static_cast<UObject*>(Owner) : GetTransientPackage(), NAME_None, RF_Transient));
 			Component->SetSkinnedAssetAndUpdate(Mesh.Get(), true);
 			Component->SetPredictedLODLevel(MeshLOD);
 			const int32 NumBones = Mesh->GetRefSkeleton().GetNum();
@@ -787,8 +790,9 @@ namespace UE::RL5Module::Tests
 			const FString Line(Text);
 			if (Category == LogRL5.GetCategoryName() && Line.Contains(Containing))
 			{
+				const uint32 ThreadId = FPlatformTLS::GetCurrentThreadId();
 				const FScopeLock Lock(&LinesGuard);
-				const int32 Noted = NotedLines.IndexOfByPredicate([&Line](const FNotedLine& Each) { return Each.Text.Equals(Line, ESearchCase::CaseSensitive); });
+				const int32 Noted = NotedLines.IndexOfByPredicate([&Line, ThreadId](const FNotedLine& Each) { return Each.ThreadId == ThreadId && Each.Text.Equals(Line, ESearchCase::CaseSensitive); });
 				Lines.Add(Line);
 				if (Noted == INDEX_NONE)
 				{
@@ -818,6 +822,7 @@ namespace UE::RL5Module::Tests
 		{
 			FString Text;
 			ELogVerbosity::Type Verbosity;
+			uint32 ThreadId;
 		};
 
 		// GWarn, for every thread, while the lines stand: notes each line it takes, then hands it on beneath itself.
@@ -861,14 +866,16 @@ namespace UE::RL5Module::Tests
 			UE::FFeedbackContextScope Scope;
 		};
 
-		// A noted line is taken by the one Serialize of GLog that receives the same text.
+		// A noted line is taken by the one Serialize of GLog that receives the same text on the thread that noted it: two
+		// threads logging one text at two verbosities keep each its own.
 		void Note(const TCHAR* Text, ELogVerbosity::Type Verbosity, const FName& Category)
 		{
 			FString Line(Text);
 			if (Category == LogRL5.GetCategoryName() && Line.Contains(Containing))
 			{
+				const uint32 ThreadId = FPlatformTLS::GetCurrentThreadId();
 				const FScopeLock Lock(&LinesGuard);
-				NotedLines.Add({MoveTemp(Line), static_cast<ELogVerbosity::Type>(Verbosity & ELogVerbosity::VerbosityMask)});
+				NotedLines.Add({MoveTemp(Line), static_cast<ELogVerbosity::Type>(Verbosity & ELogVerbosity::VerbosityMask), ThreadId});
 			}
 		}
 

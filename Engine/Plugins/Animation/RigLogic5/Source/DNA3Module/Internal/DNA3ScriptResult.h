@@ -29,7 +29,9 @@ enum class EDNA3ScriptStatus : uint8
 	UnknownPlatform,
 	// The file is absent, unreadable or empty.
 	FileNotRead,
-	// Report.Refusal names the gate, Report.Verdict its word, Report.Issues the findings.
+	// Report.Refusal names the gate, Report.Verdict its word, Report.Issues the findings; with Report.Refusal None, an
+	// import's step behind the gates refused (the extraction, the asset taking the image, the destination) and Message
+	// says which.
 	ValidationRefused,
 	// The asset still needs its load or its PostLoad.
 	AssetNotLoaded,
@@ -41,6 +43,8 @@ enum class EDNA3ScriptStatus : uint8
 	ImageStreamed,
 	// The options name no asset, fragment or composition the file holds.
 	NothingSelected,
+	// The conversion into the options' coordinate system refuses the file's descriptors or, with Report.Refusal
+	// CoordinateSystem, the taken asset's data.
 	CoordinateSystemRefused,
 	// The destination holds an object of another class or another DNA3 asset.
 	DestinationHeldByAnother,

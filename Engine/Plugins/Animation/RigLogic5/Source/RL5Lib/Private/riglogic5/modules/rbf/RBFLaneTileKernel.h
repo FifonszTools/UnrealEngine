@@ -221,7 +221,6 @@ RBFKernels kernelsWithoutLanes(tdm::rot_seq sequence) {
     RBFKernels kernels{};
     kernels.vectorWidth = 0u;
     kernels.narrowWidth = 0u;
-    kernels.buildTables = &buildTables<TFNarrow, TFWide>;
     kernels.solve = &solveOneLane<TFNarrow, TFWide>;
     kernels.evaluateLane = &evaluateLane<TFNarrow, TFWide>;
     kernels.evaluateLanes = nullptr;

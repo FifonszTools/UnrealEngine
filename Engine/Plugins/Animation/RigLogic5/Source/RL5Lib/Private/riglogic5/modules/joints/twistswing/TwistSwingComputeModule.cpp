@@ -124,7 +124,7 @@ void fillEntries(const TwistSwingSource<TWeight>& source, ConstArrayView<std::ui
 // its outputs: `ported(k, e)` declares chunk k's reads (entry e's driver) and writes (its outputs), each a rotation span
 // per joint, the writes after the types `writesAfter` names.
 template<class TUnit, class TPorted>
-Result declareChunks(Ports* ports, LODRange lods, const TUnit& unit, TPorted&& ported) {
+Result declareChunks(Ports* ports, dna3::LODRange lods, const TUnit& unit, TPorted&& ported) {
     ChunkConfig chunkConfig{lods};
     chunkConfig.type = ChunkType::Prepare;
     Result declared = ports->configure(0u, chunkConfig);
@@ -159,7 +159,7 @@ Result declareObjectChunks(CompileContext* context,
             perJoint.push_back(attributes[a]);
         }
     };
-    return declareChunks(ports, context->lods(), *unit, [&](std::uint32_t k, std::uint32_t e) {
+    return declareChunks(ports, context->metadata().lods, *unit, [&](std::uint32_t k, std::uint32_t e) {
         const TwistSwingEntrySource& authored = source.entries[sourceOf[e]];
         joints.clear();
         perJoint.clear();
@@ -203,7 +203,7 @@ template<typename TWeight, class TUnit>
 Result declareSlotChunks(CompileContext* context, const TUnit& unit) {
     Ports* ports = context->ports();
     const std::size_t span = unit.rotationSpan;
-    return declareChunks(ports, context->lods(), unit, [&](std::uint32_t k, std::uint32_t e) {
+    return declareChunks(ports, context->metadata().lods, unit, [&](std::uint32_t k, std::uint32_t e) {
         const TwistSwingEntry& entry = unit.entries[e];
         const Slot* slots = unit.slots.data();
         const Result ported = ports->read(k, AddressSpace::Transform, ConstArrayView<Slot>{slots + entry.driverSlots, span});
@@ -296,11 +296,12 @@ Result TwistSwingComputeModule<TUnit>::compile(CompileContext* context, ComputeU
 template<class TUnit>
 Result TwistSwingComputeModule<TUnit>::compileTables(CompileContext* context, TUnit* target) const {
     const Fragment& fragment = context->fragment();
-    const n2io::UnitId unitId = context->unitId();
+    const n2io::UnitId unitId = context->metadata().unitId;
     using TWeight = typename TUnit::Weight;
     MemoryResource* memRes = target->memRes;
     target->unit = unitId;
-    // One past the last rig LOD the unit is evaluated at: at most the rig's number of LODs, which DNA3 holds to kMaxNumLODs.
+    // The number of the rig's LODs from LOD 0 through the last the unit is evaluated at: at most the rig's number of LODs, which
+    // DNA3 holds to kMaxNumLODs.
     static_assert(dna3::kMaxNumLODs < std::numeric_limits<std::uint16_t>::max(), "the number of LODs is kept in 16 bits");
     target->numLODs = static_cast<std::uint16_t>(context->metadata().numLODs);
     target->rotationType = transformLayout.rotationType;
@@ -337,21 +338,21 @@ template<class TUnit>
 Result TwistSwingComputeModule<TUnit>::dump(const ComputeUnit* unit,
                                             const Ports& ports,
                                             Fragment* fragment,
-                                            n2io::UnitId unitId) const {
+                                            n2io::UnitKey key) const {
     using TWeight = typename TUnit::Weight;
     if (fragment == nullptr) {
         return Status::NullArgument;
     }
     const auto& source = *static_cast<const TUnit*>(unit);
-    const LODRange span = spanOf(setAt(lodSetsOf(*fragment), unitId));
+    const dna3::LODRange span = spanOf(setAt(lodSetsOf(*fragment), key.id));
     bool declaredAgain = (ports.chunks() == source.numChunks());
     for (std::uint32_t k = 0u; declaredAgain && (k < ports.chunks()); ++k) {
-        const LODRange lods = ports.configuration(k).lods;
-        declaredAgain = (lods.first == span.first) && (lods.end == span.end);
+        const dna3::LODRange lods = ports.configuration(k).lods;
+        declaredAgain = (lods.first == span.first) && (lods.last == span.last);
     }
     const bool dumped =
         declaredAgain && (impl::dumpCompiledTables<format::CompiledTwistSwingUnit<TWeight>>(dna3::ext::image(fragment),
-                                                                                            unitId,
+                                                                                            key.id,
                                                                                             source,
                                                                                             ports,
                                                                                             {},
@@ -365,7 +366,7 @@ Result TwistSwingComputeModule<TUnit>::restore(CompileContext* context, ComputeU
     using TWeight = typename TUnit::Weight;
     using Unit = format::CompiledTwistSwingUnit<TWeight>;
     auto* target = static_cast<TUnit*>(unit);
-    const n2io::UnitId unitId = context->unitId();
+    const n2io::UnitId unitId = context->metadata().unitId;
     const Result refused{Status::ModuleRefused, TwistSwingTable<TWeight>::unitType};
     impl::CompiledArrays arrays;
     if (!impl::readCompiledArrays<Unit>(impl::compiledUnitBytes<Unit>(context->fragment(), unitId), &arrays)) {

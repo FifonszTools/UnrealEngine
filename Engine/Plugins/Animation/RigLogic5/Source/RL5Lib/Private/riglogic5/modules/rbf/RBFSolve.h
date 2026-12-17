@@ -5,12 +5,15 @@
 
 #include "riglogic5/TypeDefs.h"
 #include "riglogic5/modules/rbf/RBFComputeUnit.h"
+#include "riglogic5/system/simd/SIMD.h"
+#include "riglogic5/utils/Dual.h"
 #include "riglogic5/utils/Macros.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 
 namespace rl5 {
@@ -42,11 +45,12 @@ namespace rbf {
 //                                         t2: d2a d2b d2c d2d
 
 // A Form's `target(row, t)` is the vector of pose t of a table row, `input(vector, r)` the vector
-// of row r of the input, `at(t)` the scratch index of pose t, `kStep` the poses one iteration
+// of row r of the input, `kWidth` the lanes one input holds, `at(t)` the scratch index of pose t, `kStep` the poses one iteration
 // covers up to `bound`, `numDistances` the scratch entries of a table, `numScalars` those that hold a
 // pose.
 template<typename TF>
 struct PoseForm {
+    static constexpr std::size_t kWidth = 1ul;
     static constexpr std::size_t kStep = TF::size();
     static constexpr bool kLaneMajor = false;
 
@@ -106,6 +110,29 @@ struct LaneForm {
     }
 };
 
+// Whether any of `length` floats is no number, counted with no way out, so that a compiler takes several at a time.
+FORCE_INLINE bool holdsNoNumber(const float* values, std::size_t length) {
+    std::size_t noNumber = 0ul;
+    for (std::size_t i = 0ul; i < length; ++i) {
+        noNumber += isNoNumber(values[i]) ? 1ul : 0ul;
+    }
+    return noNumber != 0ul;
+}
+
+// The distances of every lane whose metric's vector of `numMetrics` holds no number, no number.
+template<typename Form>
+RL5_NOINLINE void markLanesOfNoNumber(const RBFSolver& solver, const float* input, float* distances) {
+    for (std::size_t lane = 0ul; lane < Form::kWidth; ++lane) {
+        bool noNumber = false;
+        for (std::size_t r = 0ul; r < solver.numMetrics; ++r) {
+            noNumber = noNumber || isNoNumber(input[r * Form::kWidth + lane]);
+        }
+        for (std::size_t t = 0ul; noNumber && (t < solver.numPoses); ++t) {
+            distances[Form::at(t) + lane] = std::numeric_limits<float>::quiet_NaN();
+        }
+    }
+}
+
 // `Distance` writes the distances of the metric's vector `input` to every pose of `targets` into
 // `distances`; `chords` is scratch of the same length.
 template<typename TF, RBFDistanceMethod Method, typename Form>
@@ -139,7 +166,7 @@ struct Distance<TF, RBFDistanceMethod::Euclidean, Form> {
 // their dot moves by 7e-4 rad per float step of the dot. A quaternion is measured as it is held,
 // never renormalized: one off unit length by e reads an arc off by under 3 e, the half chord is cut
 // at a half turn's (so no arc exceeds pi and a zero quaternion is 2 pi / 3 from a unit one, zero
-// from another), and a NaN stays NaN.
+// from another), and a NaN, judged on the bits of the input, stays NaN.
 template<typename TF, typename Form>
 struct Distance<TF, RBFDistanceMethod::Quaternion, Form> {
     static void compute(const RBFSolver& solver, const float* targets, const float* input, float* distances, float* chords) {
@@ -169,7 +196,6 @@ struct Distance<TF, RBFDistanceMethod::Quaternion, Form> {
                 opposed += (ty + y) * (ty + y);
                 opposed += (tz + z) * (tz + z);
                 opposed += (tw + w) * (tw + w);
-                // min gives its second operand on a NaN, so the cut passes one through.
                 min(halfTurn, sqrt(quarter * min(apart, opposed))).alignedStore(chords + Form::at(t));
             }
             // The loops over a transcendental stay scalar: MSVC's auto-vectorizer would call its
@@ -184,6 +210,9 @@ struct Distance<TF, RBFDistanceMethod::Quaternion, Form> {
         }
         for (std::size_t i = 0ul; i < numScalars; ++i) {
             distances[i] = std::sqrt(distances[i]);
+        }
+        if (holdsNoNumber(input, solver.numMetrics * Form::kWidth)) {
+            markLanesOfNoNumber<Form>(solver, input, distances);
         }
     }
 };
@@ -350,13 +379,18 @@ inline void interpolate(const RBFSolver& solver, const float* coefficients, cons
     }
 }
 
-// A positive sum of weights under the smallest normal float and its weights are lifted by 2^64 ahead of the division,
-// exact on both: from 2^-128 down, where the reciprocal overflows, the normalized weights come out finite, each within
-// two roundings of w / s, and above it the lift changes no bit of them. Every form decides the lift on the sum: the
-// overflowed reciprocal is an infinity only where rounded to nearest or upward, and gcc 13 compiles its comparison
-// with the largest float away. That one lane and many answer the same bits under a directed mode is what the tests
-// hold on the compilers that build them, no more.
-constexpr float kSubnormalSumLift = 18446744073709551616.0f;
+// A positive sum of weights under the smallest normal float is normalized in units of the smallest subnormal, 2^-149:
+// no weight is negative, so each is subnormal or zero and the sign the bits drop is positive: the bits of each, as a
+// float, are its value in those units, exact. The quotients come out finite, each w / s rounded twice, the bits the lift
+// of any power of two answers, with no reciprocal that overflows and no constant a fast floating point model may cancel.
+// Every form decides the lift on the sum: the overflowed reciprocal is an infinity only where rounded to nearest or
+// upward, and gcc 13 compiles its comparison with the largest float away. That one lane and many answer the same bits
+// under a directed mode is what the tests hold on the compilers that build them, no more.
+FORCE_INLINE float inSubnormalUnits(float subnormal) {
+    std::uint32_t bits;
+    std::memcpy(&bits, &subnormal, sizeof(bits));
+    return static_cast<float>(bits & 0x7FFFFFFFu);
+}
 
 // Every output weight times the ratio and its pose's scale, those not above the threshold cut to zero.
 template<typename TF>
@@ -374,11 +408,10 @@ FORCE_INLINE void scaleAndCutOff(const RBFSolver& solver, const float* scales, f
 // body rig (gcc 11).
 template<typename TF>
 RL5_NOINLINE void normalizeLiftedAndCutOff(const RBFSolver& solver, const float* scales, float* outputWeights, float sumWeight) {
-    const TF lift{kSubnormalSumLift};
-    for (std::size_t t = 0ul; t < solver.poseStride; t += TF::size()) {
-        (TF::fromAlignedSource(outputWeights + t) * lift).alignedStore(outputWeights + t);
+    for (std::size_t t = 0ul; t < solver.poseStride; ++t) {
+        outputWeights[t] = inSubnormalUnits(outputWeights[t]);
     }
-    scaleAndCutOff<TF>(solver, scales, outputWeights, 1.0f / (sumWeight * kSubnormalSumLift));
+    scaleAndCutOff<TF>(solver, scales, outputWeights, 1.0f / inSubnormalUnits(sumWeight));
 }
 
 // Normalizes the output weights by their sum when it exceeds one (always under AlwaysNormalize),
@@ -405,27 +438,53 @@ inline void normalizeAndCutOff(const RBFSolver& solver, const float* scales, flo
     scaleAndCutOff<TF>(solver, scales, outputWeights, normalizationRatio);
 }
 
-// The lane form's normalization: the sum over poses per lane, the ratio of each lane selected by
-// its own sum. The lift is a factor of each lane's sum and weights, one where the lane is not normalized
-// or its sum is normal: it takes every subnormal sum and a sum of zero, to the bits the pose form answers
-// (no weight is negative, so no sum is).
+// The lane form's normalization where a lane's sum is lifted: lane by lane in the pose form's arithmetic, out of line as
+// the pose form's.
+template<typename TF>
+RL5_NOINLINE void laneNormalizeLiftedAndCutOff(const RBFSolver& solver,
+                                               const float* scales,
+                                               float* outputWeights,
+                                               const TF& sumWeight,
+                                               const TF& normalized) {
+    constexpr std::size_t width = TF::size();
+    alignas(64) float sums[width];
+    sumWeight.alignedStore(sums);
+    const auto normalizes = trimd::convert<trimd::Mask<width, typename TF::meta>>(normalized);
+    for (std::size_t lane = 0ul; lane < width; ++lane) {
+        const bool lifted = normalizes.test(lane) && (sums[lane] < std::numeric_limits<float>::min()) && (sums[lane] > 0.0f);
+        const float ratio = normalizes.test(lane) ? (1.0f / (lifted ? inSubnormalUnits(sums[lane]) : sums[lane])) : 1.0f;
+        for (std::size_t t = 0ul; t < solver.numPoses; ++t) {
+            float* weight = outputWeights + t * width + lane;
+            const float scaled = ((lifted ? inSubnormalUnits(*weight) : *weight) * ratio) * scales[t];
+            *weight = (scaled > solver.weightThreshold) ? scaled : 0.0f;
+        }
+    }
+}
+
+// The lane form's normalization: the sum over poses per lane, the ratio of each lane selected by its own sum, a vector
+// with a lane to lift sent out of line whole. A sum of zero takes the reciprocal's infinity, which the cut turns to zero
+// as the pose form's (no weight is negative, so no sum is).
 template<typename TF>
 inline void laneNormalizeAndCutOff(const RBFSolver& solver, const float* scales, float* outputWeights) {
     constexpr std::size_t width = TF::size();
     const std::size_t numPoses = solver.numPoses;
+    const TF zero{};
     const TF one{1.0f};
     TF sumWeight{};
     for (std::size_t t = 0ul; t < numPoses; ++t) {
         sumWeight += TF::fromAlignedSource(outputWeights + t * width);
     }
     const TF normalized = (solver.normalizeMethod == RBFNormalizeMethod::AlwaysNormalize) ? (one == one) : (sumWeight > one);
-    const TF subnormal = normalized & (sumWeight < TF{std::numeric_limits<float>::min()});
-    const TF lift = (subnormal & TF{kSubnormalSumLift}) | andnot(subnormal, one);
-    const TF ratio = (normalized & (one / (sumWeight * lift))) | andnot(normalized, one);
+    const TF lifted = normalized & (sumWeight < TF{std::numeric_limits<float>::min()}) & (sumWeight > zero);
+    if (trimd::convert<trimd::Mask<width, typename TF::meta>>(lifted).any()) {
+        laneNormalizeLiftedAndCutOff<TF>(solver, scales, outputWeights, sumWeight, normalized);
+        return;
+    }
+    const TF ratio = (normalized & (one / sumWeight)) | andnot(normalized, one);
     const TF threshold{solver.weightThreshold};
     for (std::size_t t = 0ul; t < numPoses; ++t) {
         float* lanes = outputWeights + t * width;
-        const TF weight = ((TF::fromAlignedSource(lanes) * lift) * ratio) * TF{scales[t]};
+        const TF weight = (TF::fromAlignedSource(lanes) * ratio) * TF{scales[t]};
         (weight & (weight > threshold)).alignedStore(lanes);
     }
 }

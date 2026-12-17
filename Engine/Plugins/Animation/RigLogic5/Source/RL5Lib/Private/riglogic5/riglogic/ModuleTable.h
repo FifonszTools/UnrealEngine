@@ -24,23 +24,35 @@ struct BackendSelection {
     Backend backend;
 };
 
+struct RepresentationSelection {
+    UnitType unitType;
+    UnitRepresentation representation;
+};
+
 // Defined here so RigLogic, a friend, reads the table without accessors in the public header.
 struct Modules::Impl {
     MemoryResource* memRes;
     Vector<ModuleRegistration> registrations;
     Backend backend;
     Vector<BackendSelection> selections;
-    // Whether `RigLogic::create` of the table asks `ComputeModule::restore` where it may: false in a copy
-    // `ModuleInstances::copyFromSource` makes alone, whose rig compiles every unit from source at its create and
-    // compiles none after. The rig keeps no copy of it: `RigLogic::compile` asks a restore wherever it may.
-    bool restores;
+    // The unit types set to a representation (`setRepresentation`), each once; every other type's is Compiled.
+    Vector<RepresentationSelection> representations;
 
     explicit Impl(MemoryResource* memRes_) :
         memRes{memRes_},
         registrations{memRes_},
         backend{kCPUBackend},
         selections{memRes_},
-        restores{true} {
+        representations{memRes_} {
+    }
+
+    UnitRepresentation representationOf(UnitType unitType) const {
+        for (const RepresentationSelection& selection : representations) {
+            if (selection.unitType == unitType) {
+                return selection.representation;
+            }
+        }
+        return UnitRepresentation::Compiled;
     }
 
     // The registration a unit type runs: its selected backend's, else the CPU one; null when
@@ -81,9 +93,12 @@ struct Modules::Impl {
     }
 };
 
+// `representation`: the one the table stated for `unitType` at the rig's create (`Modules::setRepresentation`).
 struct ModuleInstance {
     UnitType unitType;
+    UnitType singletonUnitType;
     Backend backend;
+    UnitRepresentation representation;
     ComputeModule* computeModule;
     ComputeModuleCreator creator;
     const void* context;
@@ -97,11 +112,17 @@ struct ModuleInstances {
                        const Configuration& config,
                        Vector<ModuleInstance>* instances,
                        MemoryResource* memRes) {
-        for (const ModuleRegistration* registration : table.pImpl->active(memRes)) {
+        const auto active = table.pImpl->active(memRes);
+        instances->reserve(instances->size() + active.size());
+        for (const ModuleRegistration* registration : active) {
             ComputeModule* computeModule = registration->creator(config, registration->context, memRes);
             if (computeModule != nullptr) {
+                const ModuleMetadata stated = computeModule->metadata();
+                const bool readsSingleton = (stated.singletonUnitTypes.size() != 0u);
                 instances->push_back(ModuleInstance{registration->unitType,
+                                                    readsSingleton ? stated.compiledSingletonUnitType : UnitType{},
                                                     registration->backend,
+                                                    table.pImpl->representationOf(registration->unitType),
                                                     computeModule,
                                                     registration->creator,
                                                     registration->context,
@@ -110,12 +131,15 @@ struct ModuleInstances {
         }
     }
 
-    // `table`'s registrations and selections into the empty `copy`, whose rig asks no restore.
+    // `table`'s registrations and selections into the empty `copy`, every registered unit type at Source: its rig asks no
+    // restore.
     static void copyFromSource(const Modules& table, Modules* copy) {
         copy->pImpl->registrations.assign(table.pImpl->registrations.begin(), table.pImpl->registrations.end());
         copy->pImpl->backend = table.pImpl->backend;
         copy->pImpl->selections.assign(table.pImpl->selections.begin(), table.pImpl->selections.end());
-        copy->pImpl->restores = false;
+        for (const ModuleRegistration& registration : table.pImpl->registrations) {
+            copy->setRepresentation(registration.unitType, UnitRepresentation::Source);
+        }
     }
 
     static void destroy(const Vector<ModuleInstance>& instances, MemoryResource* memRes) {

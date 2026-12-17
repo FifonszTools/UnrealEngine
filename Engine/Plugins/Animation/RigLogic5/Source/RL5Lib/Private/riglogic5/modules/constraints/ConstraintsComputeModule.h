@@ -29,7 +29,7 @@ struct ConstraintsPathStep;
 // world frame exists. Evaluation order within the unit is derived from the data: an entry runs after every entry writing a slot
 // its paths read, through a reference or the hierarchy between a target and the parent frame; independent entries of one group
 // keep ordinal order (the transform table's entries, then the aim table's); a cycle the entries' reads close, through a reference
-// or through the hierarchy, is refused as PortCycle: dna3algo's ConstraintDependencyCycle judges the same relation, and the
+// or through the hierarchy, is refused as PortCycle: dna3algo's EvaluationDependencyCycle reports the same relation, and the
 // module's refusal is engine self-defence. Refused as well: a joint the rig lacks, a listed scale attribute, an attribute tag
 // naming no attribute, and under Euler rotation a descriptor rotation sequence or unit outside the enums.
 class ConstraintsComputeModule : public ComputeModule {
@@ -45,7 +45,7 @@ public:
     void destroyState(ComputeState* state, MemoryResource* memRes) const override;
     ModuleMetadata metadata() const override;
     Result compile(CompileContext* context, ComputeUnit* unit) const override;
-    Result dump(const ComputeUnit* unit, const Ports& ports, Fragment* fragment, n2io::UnitId unitId) const override;
+    Result dump(const ComputeUnit* unit, const Ports& ports, Fragment* fragment, n2io::UnitKey key) const override;
     Result restore(CompileContext* context, ComputeUnit* unit) const override;
     void evaluate(const ComputeUnit* unit, ComputePoolState* pool, ComputeState* state, const Chunk& chunk) const override;
     LocalJacobian* createLocalJacobian(const ComputeUnit* unit, MemoryResource* memRes) const override;

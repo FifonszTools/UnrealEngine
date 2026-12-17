@@ -306,13 +306,13 @@ PartSlot nextChildOf(const TForest& forest, n2io::PersistentId parent, const Par
 // Hands `visit` every strict descendant of the part `root` names in
 // preorder; a root no slot keys still has the children whose parent cell
 // names it. Whether `visit` never returned false. The step bound (every
-// part down and up once) is a guard: a child nextChildOf accepts has, in
-// the cell the ascent reads, the parent it was found under, so the walk
-// never leaves the subtree.
+// part down and up once) ends a walk only over data validate refuses (a
+// root on a parent cycle, PartParentCycle): there the walk stops at the
+// bound and its visits may repeat; over validated data it never ends one.
 template<class TForest, class TVisit>
 bool forEachDescendant(const TForest& forest, n2io::PersistentId root, TVisit visit) {
     // A null root would claim every root of the forest as its child.
-    if (root == n2io::PersistentId{} || chainReaches(forest, forest.resolve(root), root)) {
+    if (root == n2io::PersistentId{}) {
         return true;
     }
     const auto bound = 2u * numSlots(forest) + 2u;

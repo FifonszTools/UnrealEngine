@@ -131,7 +131,8 @@ public:
 	/**
 	 * The floating point type compiled units are cooked in, by platform: Auto, half float on platforms outside the desktop
 	 * group whose build holds half floats and float on the others; Float; Half Float, float on a platform whose build holds
-	 * none. A game that runs floats restores half float units widened; one that runs half floats restores no Float unit.
+	 * none. Of the compiled units only Joints and ML hold values of the type: a game that runs floats restores them
+	 * widened from half floats, one that runs half floats narrowed from floats; the others restore as cooked.
 	 */
 	UPROPERTY(config, EditAnywhere, Category = "Cook")
 	FPerPlatformRL5FloatingPointType FloatingPointType;

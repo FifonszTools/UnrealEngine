@@ -18,6 +18,7 @@
 #include "Containers/ArrayView.h"
 #include "Containers/StringConv.h"
 #include "HAL/IConsoleManager.h"
+#include "HAL/LowLevelMemTracker.h"
 #include "HAL/PlatformProperties.h"
 #include "Misc/CoreMisc.h"
 #include "Misc/DataValidation.h"
@@ -75,6 +76,15 @@ namespace UE::DNA3Module::Private
 		return true;
 #endif
 	}
+
+#if WITH_EDITOR
+	// A cook validates and cooks a whole image alone: a streamed one, handed out outside the cook commandlet, holds units
+	// no validation read.
+	static const TCHAR* DescribeStreamedCookRefusal()
+	{
+		return TEXT("the editor streams its image, and a cook validates and cooks a whole image alone");
+	}
+#endif
 
 	// A file version as its generation and its major revision.
 	static FString DescribeFileVersion(uint32 Version)
@@ -212,17 +222,14 @@ bool UDNA3Asset::Import(const TSharedRef<FDNA3Image>& InImage, n2io::PersistentI
 {
 	using namespace UE::DNA3Module::Private;
 
-	if (InImage->IsStreamed())
+	const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> Locked = InImage->TryLock();
+	// What an asset takes is never named invalid later: the one admission gate, and what makes the typed reads below and
+	// every reader the image is handed out to safe. No streamed image bears the mark.
+	if (!Locked.IsValid() || !Locked->IsFullyValidated())
 	{
 		return false;
 	}
-	const FDNA3LockedImage Locked = InImage->TryLock();
-	// Ahead of the typed reads below, and of every reader the image is handed out to as it is.
-	if (!Locked.Validate(dna3::ValidationTier::UnitLayout))
-	{
-		return false;
-	}
-	const av::ArrayView<const dna3::Fragment* const> FragmentViews = Locked.GetDNA().fragments();
+	const av::ArrayView<const dna3::Fragment* const> FragmentViews = Locked->GetDNA().fragments();
 	if (FragmentViews.size() == 0)
 	{
 		return false;
@@ -231,7 +238,7 @@ bool UDNA3Asset::Import(const TSharedRef<FDNA3Image>& InImage, n2io::PersistentI
 	// those the composition names, none where no fragment holds it.
 	const TArray<uint32> Held = InComposition == n2io::PersistentId()
 		? TArray<uint32>({static_cast<uint32>(FragmentViews[0]->assetId())})
-		: Locked.GetCompositionAssetIds(InComposition);
+		: UE::DNA3Module::GetCompositionAssetIds(Locked, InComposition);
 	if (Held.IsEmpty())
 	{
 		return false;
@@ -262,6 +269,7 @@ bool UDNA3Asset::Import(const TSharedRef<FDNA3Image>& InImage, n2io::PersistentI
 		AssetImportData->Modify();
 	}
 	Composition = FDNA3PersistentId(InComposition);
+	++ImageGeneration;
 	BulkData = MakeShared<FDNA3ImageBulkData>();
 	ReplaceImage(InImage);
 	// The gates above hold a fragment of the asset the composition names.
@@ -281,6 +289,7 @@ void UDNA3Asset::InitializeImage()
 	using namespace UE::DNA3Module::Private;
 
 	TRACE_CPUPROFILER_EVENT_SCOPE(UDNA3Asset::InitializeImage);
+	LLM_SCOPE_BYTAG(Animation_RigLogic5);
 	check(IsInGameThread());
 	ReplaceImage(nullptr);
 	// The class default object holds no image and is not validated.
@@ -313,8 +322,8 @@ void UDNA3Asset::InitializeImage()
 			{
 				return;
 			}
-			const FDNA3LockedImage Locked = Loaded->TryLock();
-			for (const dna3::Fragment* Fragment : Locked.GetDNA().fragments())
+			const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> Locked = Loaded->TryLock();
+			for (const dna3::Fragment* Fragment : Locked->GetDNA().fragments())
 			{
 				const dna3::FileVersion FileVersion = Fragment->fileVersion();
 				if (!UE::DNA3Module::PassesSchemaFingerprintGate(SchemaFingerprint.GetValue(), FileVersion))
@@ -331,7 +340,7 @@ void UDNA3Asset::InitializeImage()
 		// Loaded as the unit layout gate over Gated's units (null: every one) passes it, or none with the refusal.
 		const auto GateUnitLayout = [&Loaded, &Result, &LoadError](const n2io::ImageFilter* Gated)
 		{
-			Result = Loaded->TryLock().Validate(dna3::ValidationTier::UnitLayout, Gated);
+			Result = Loaded->TryLock()->GetDNA().validate(dna3::ValidationTier::UnitLayout, Gated);
 			if (!Result)
 			{
 				Loaded.Reset();
@@ -382,7 +391,7 @@ void UDNA3Asset::InitializeImage()
 			if (LoadError.IsEmpty())
 			{
 				// The inline units arrive from memory, inside the fetch, which triggers its event there.
-				FDNA3FetchLock Locked = Loaded->TryLockToFetch();
+				FDNA3ImageLock<UE::DNA3Module::FMutableResidency> Locked = Loaded->TryLockToFetch();
 				const UE::Tasks::FTaskEvent InlineFetched(UE_SOURCE_LOCATION);
 				Locked.ExpectFetch(InlineFetched).Fetch(InlineUnits, InlineFetched);
 				if (!InlineFetched.IsCompleted() || Locked.Commit() != n2io::ReadResult::Status::Done)
@@ -448,6 +457,7 @@ void UDNA3Asset::ReplaceImage(const TSharedPtr<FDNA3Image>& InImage)
 	SavedLayouts.Reset();
 #endif
 	Image = InImage;
+	++ImageGeneration;
 }
 
 TSharedPtr<const FDNA3Image> UDNA3Asset::GetImage() const
@@ -465,6 +475,12 @@ TSharedPtr<FDNA3Image> UDNA3Asset::GetImage()
 n2io::PersistentId UDNA3Asset::GetComposition() const
 {
 	return Composition.GetId();
+}
+
+uint32 UDNA3Asset::GetImageGeneration() const
+{
+	check(IsInGameThread());
+	return ImageGeneration;
 }
 
 const TArray<uint8>& UDNA3Asset::GetCookedConfiguration() const
@@ -537,6 +553,7 @@ FDNA3LODLimit UDNA3Asset::GetLODLimit() const
 
 void UDNA3Asset::Serialize(FArchive& Ar)
 {
+	LLM_SCOPE_BYTAG(Animation_RigLogic5);
 	const bool bCookSave = Ar.IsSaving() && Ar.IsCooking() && !Ar.IsObjectReferenceCollector();
 	// A cooked package's layout is the number in its own bytes, never a stamp of the package: every pass of a cook's save
 	// (its reference collectors too) writes it and a cooked load reads it, and neither asks the archive. Only an editor
@@ -556,7 +573,12 @@ void UDNA3Asset::Serialize(FArchive& Ar)
 	TArray<uint8> SavedConfiguration;
 	bool bCookRefused = false;
 	const FSavedLayout* Prepared = bCookSave ? SavedLayouts.Find(Ar.CookingTarget()) : nullptr;
-	if (bCookSave && Image.IsValid() && !Image->IsStreamed())
+	if (bCookSave && Image.IsValid() && Image->IsStreamed())
+	{
+		UE_LOGF(LogDNA3, Error, "%ls: the image is not cooked: %ls", *GetPathName(), UE::DNA3Module::Private::DescribeStreamedCookRefusal());
+		bCookRefused = true;
+	}
+	else if (bCookSave && Image.IsValid())
 	{
 		const FString* Refusal = !CookRefusal.IsEmpty() ? &CookRefusal : Prepared != nullptr && !Prepared->Refusal.IsEmpty() ? &Prepared->Refusal : nullptr;
 		if (ValidatedImage.Pin() != Image || (Refusal == nullptr && Prepared == nullptr))
@@ -757,9 +779,13 @@ TOptional<UDNA3Asset::FSavedLayout> UDNA3Asset::PrepareCook(const ITargetPlatfor
 	// Every cooked package carries its target's resolved settings, whatever image it holds.
 	const FString Platform = Target != nullptr ? Target->IniPlatformName() : FString();
 	const FDNA3AssetSettings Settings = SettingsOf(FName(*Platform));
-	if (!Image.IsValid() || Image->IsStreamed())
+	if (!Image.IsValid())
 	{
 		return FSavedLayout{nullptr, TArray<uint8>(), FString(), Settings};
+	}
+	if (Image->IsStreamed())
+	{
+		return FSavedLayout{nullptr, TArray<uint8>(), UE::DNA3Module::Private::DescribeStreamedCookRefusal(), Settings};
 	}
 	TRACE_CPUPROFILER_EVENT_SCOPE(UDNA3Asset::PrepareCook);
 	ValidateForCook();
@@ -805,7 +831,7 @@ void UDNA3Asset::ValidateForCook()
 	}
 	CookRefusal.Reset();
 	// The image's own DNA, no copy: a whole image hands out a locked image whenever asked, and its load gates held at its load.
-	const FDNA3ImportReport Report = Image->TryLock().ValidateForImport();
+	const FDNA3ImportReport Report = UE::DNA3Module::ValidateForImport(Image->TryLock());
 	if (Report.Refusal != EDNA3ImportRefusal::None)
 	{
 		const TCHAR* Gate = Report.Refusal == EDNA3ImportRefusal::Semantic ? TEXT("the semantic validation")
@@ -932,7 +958,7 @@ TValueOrError<TSharedPtr<FDNA3ImageBulkData>, FString> UDNA3Asset::CreateCookedL
 		{
 			return FDNA3ImageBulkData::Create(Cooked, Kept);
 		}
-		const FDNA3LockedImage Locked = Cooked.TryLock();
+		const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> Locked = Cooked.TryLock();
 		const TUniquePtr<const n2io::ImageFilter> CompiledRigUnits = ImageExtension->MakeCompiledRigUnits(Locked, GetComposition(), Target);
 		return FDNA3ImageBulkData::Create(Cooked, Kept, CompiledRigUnits.Get());
 	};
@@ -947,7 +973,7 @@ TValueOrError<TSharedPtr<FDNA3ImageBulkData>, FString> UDNA3Asset::CreateCookedL
 		{
 			return FString::Printf(TEXT("it does not load: %hs"), dna3::statusName(Loaded.GetError().status));
 		}
-		const dna3::Result Gated = Loaded.GetValue()->TryLock().Validate(dna3::ValidationTier::Structural | dna3::ValidationTier::Hash);
+		const dna3::Result Gated = Loaded.GetValue()->TryLock()->GetDNA().validate(dna3::ValidationTier::Structural | dna3::ValidationTier::Hash);
 		if (!Gated)
 		{
 			return FString::Printf(TEXT("it fails the structural gates or the hash gate: %hs"), dna3::statusName(Gated.status));
@@ -1087,13 +1113,13 @@ void UDNA3Asset::GetResourceSizeEx(FResourceSizeEx& CumulativeResourceSize)
 	}
 	CumulativeResourceSize.AddDedicatedSystemMemoryBytes(BulkData->GetInlineData().Num());
 	// A residency's task fetches and unloads under the locked image it holds, so its units are read only where none stands.
-	const FDNA3LockedImage Locked = Image->TryLock();
+	const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> Locked = Image->TryLock();
 	if (!Locked.IsValid())
 	{
 		CumulativeResourceSize.AddDedicatedSystemMemoryBytes(static_cast<SIZE_T>(Image->GetResidentSize()));
 		return;
 	}
-	for (const dna3::Fragment* Fragment : Locked.GetDNA().fragments())
+	for (const dna3::Fragment* Fragment : Locked->GetDNA().fragments())
 	{
 		CumulativeResourceSize.AddDedicatedSystemMemoryBytes(static_cast<SIZE_T>(Fragment->residentSize()));
 	}
@@ -1157,6 +1183,8 @@ void UDNA3Asset::PostEditUndo(TSharedPtr<ITransactionObjectAnnotation> Transacti
 		BulkData = Recorded->BulkData.ToSharedRef();
 		ReplaceImage(Recorded->Image);
 	}
+	// The transaction may have written the composition back with no annotation.
+	++ImageGeneration;
 	Super::PostEditUndo(TransactionAnnotation);
 }
 #endif

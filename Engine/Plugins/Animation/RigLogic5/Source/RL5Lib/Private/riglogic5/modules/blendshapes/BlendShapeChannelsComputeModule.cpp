@@ -79,7 +79,7 @@ void distinctSlots(ConstArrayView<Slot> rows, Vector<std::uint8_t>* marks, Vecto
 Result compileTables(CompileContext* context, BlendShapeChannelsUnit* compiled) {
     const Fragment& fragment = context->fragment();
     Ports* ports = context->ports();
-    const n2io::UnitId unitId = context->unitId();
+    const n2io::UnitId unitId = context->metadata().unitId;
     MemoryResource* memRes = compiled->memRes;
     BlendShapeChannelsSource source{memRes};
     const ResidentUnits& resident = CompileContextAccess::units(*context);
@@ -106,7 +106,7 @@ Result compileTables(CompileContext* context, BlendShapeChannelsUnit* compiled) 
     }
     const Result declared = impl::declareChunk(ports,
                                                0u,
-                                               context->lods(),
+                                               context->metadata().lods,
                                                AddressSpace::BlendShapeWeight,
                                                ConstArrayView<PersistentId>{inputs.objects},
                                                ConstArrayView<PersistentId>{outputs.objects});
@@ -137,20 +137,17 @@ Result BlendShapeChannelsModule::compile(CompileContext* context, ComputeUnit* u
     return tables ? formed : tables;
 }
 
-Result BlendShapeChannelsModule::dump(const ComputeUnit* unit,
-                                      const Ports& ports,
-                                      Fragment* fragment,
-                                      n2io::UnitId unitId) const {
+Result BlendShapeChannelsModule::dump(const ComputeUnit* unit, const Ports& ports, Fragment* fragment, n2io::UnitKey key) const {
     if (fragment == nullptr) {
         return Status::NullArgument;
     }
     const auto& source = *static_cast<const BlendShapeChannelsUnit*>(unit);
     // The one chunk's LODs are the span the unit's chunk states: restore declares them again from it.
-    const LODRange lods = ports.configuration(0u).lods;
-    const LODRange span = spanOf(setAt(lodSetsOf(*fragment), unitId));
-    const bool dumped = (ports.chunks() == 1u) && (lods.first == span.first) && (lods.end == span.end) &&
+    const dna3::LODRange lods = ports.configuration(0u).lods;
+    const dna3::LODRange span = spanOf(setAt(lodSetsOf(*fragment), key.id));
+    const bool dumped = (ports.chunks() == 1u) && (lods.first == span.first) && (lods.last == span.last) &&
                         impl::dumpCompiledTables<format::CompiledBlendShapeChannelsUnit>(dna3::ext::image(fragment),
-                                                                                         unitId,
+                                                                                         key.id,
                                                                                          source,
                                                                                          ports,
                                                                                          {},
@@ -161,7 +158,7 @@ Result BlendShapeChannelsModule::dump(const ComputeUnit* unit,
 
 Result BlendShapeChannelsModule::restore(CompileContext* context, ComputeUnit* unit) const {
     auto* target = static_cast<BlendShapeChannelsUnit*>(unit);
-    const n2io::UnitId unitId = context->unitId();
+    const n2io::UnitId unitId = context->metadata().unitId;
     const Result refused{Status::ModuleRefused, dna3::units::blendShapeChannelIdTable};
     using Unit = format::CompiledBlendShapeChannelsUnit;
     impl::CompiledArrays arrays;
@@ -194,7 +191,7 @@ Result BlendShapeChannelsModule::restore(CompileContext* context, ComputeUnit* u
     distinctSlots(ConstArrayView<Slot>{target->outputSlots.data(), target->outputSlots.size()}, &marks, &outputs);
     const Result declared = impl::declareChunk(context->ports(),
                                                0u,
-                                               context->lods(),
+                                               context->metadata().lods,
                                                AddressSpace::BlendShapeWeight,
                                                ConstArrayView<Slot>{inputs},
                                                ConstArrayView<Slot>{outputs});

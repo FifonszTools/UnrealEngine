@@ -9,10 +9,10 @@
 namespace rl5 {
 
 struct RL5API_TYPE VersionInfo {
-    RL5API_MEMBER static int getMajorVersion();
-    RL5API_MEMBER static int getMinorVersion();
-    RL5API_MEMBER static int getPatchVersion();
-    RL5API_MEMBER static StringView getVersionString();
+    RL5API_MEMBER static int majorVersion();
+    RL5API_MEMBER static int minorVersion();
+    RL5API_MEMBER static int patchVersion();
+    RL5API_MEMBER static StringView versionString();
 };
 
 }  // namespace rl5

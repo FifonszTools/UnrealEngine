@@ -135,7 +135,8 @@ inline bool anyRadiusOf(const dna3::RBFSolvers<dna3::ReadOnly>& solvers, Distanc
 // that skipped one would publish the new scale over unconverted rows.
 bool rowTablesRescalable(const dna3::Fragment& fragment, DistanceSpace space, const pma::PolyAllocator<char>& alloc);
 
-// Every delta block and RBF solver of one chunk holding a row and a column,
+// Every delta block and RBF solver of one chunk holding a row and a column
+// (a solver its deltas too),
 // handed to `visitor.rows` with the table's tags, its column count, the
 // `family` asked for (the translation or the Euler one) and its matrix's
 // fetch.
@@ -159,7 +160,9 @@ bool forEachFamilyRows(TFragment& fragment, std::uint32_t chunk, std::uint32_t f
     for (n2io::LengthType s = 0; s < numSolvers; ++s) {
         const auto attributes = rowOf(solvers.attributes(), s);
         const auto numPoses = rowOf(solvers.rbfPoseIds(), s).length();
-        if (attributes.length() != 0u && numPoses != 0u && !visitor.rows(attributes, numPoses, family, [&fragment, chunk, s] {
+        if (attributes.length() != 0u && numPoses != 0u &&
+            !withoutDeltas(attributes.length(), numPoses, rowOf(solvers.deltas(), s).length()) &&
+            !visitor.rows(attributes, numPoses, family, [&fragment, chunk, s] {
                 return fragment.rbfSolvers(chunk).deltas()[s];
             })) {
             return false;

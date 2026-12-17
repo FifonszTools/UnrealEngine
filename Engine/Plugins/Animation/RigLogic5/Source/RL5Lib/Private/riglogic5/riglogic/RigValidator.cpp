@@ -4,6 +4,7 @@
 #include "riglogic5/riglogic/RigValidator.h"
 
 #include "riglogic5/TypeDefs.h"
+#include "riglogic5/compiledunits/CompiledMetadataCheck.h"
 #include "riglogic5/riglogic/ConfigurationValidator.h"
 #include "riglogic5/riglogic/Slots.h"
 #include "riglogic5/sources/IdTables.h"
@@ -26,8 +27,9 @@ Result validateRig(const DNA& dna, const Configuration& config, MemoryResource* 
         memberAssetsOf(*dna.find(config.composition.assetId(), config.composition.fragmentId()), config.composition, &members);
     }
     const TransformLayout transformLayout{config};
-    // Fragments, their resident unit ids ascending (a sum per space, as large in the coarsest-first order
-    // boot and reserve assign in), the id tables in order, a
+    const impl::RigLODMaps lodMaps{dna, config.composition, memRes};
+    // Fragments, their resident unit ids the rig holds (layoutLodOf) ascending (a sum per space, as large in the
+    // coarsest-first order boot and reserve assign in), the id tables in order, a
     // Transform table's span before its WorldTransform block and a RestGeometry table's before its
     // skinned geometry, each table against the ceiling of the space it lands in.
     std::uint64_t lengths[kNumAddressSpaces] = {};
@@ -50,9 +52,10 @@ Result validateRig(const DNA& dna, const Configuration& config, MemoryResource* 
         if (resident.setsRefused()) {
             return Status::UnknownLOD;
         }
+        const impl::FragmentLODMap lods = lodMaps.of(fragment->assetId(), resident.numLODs());
         const Vector<std::uint8_t>& ready = resident.ready();
         for (std::uint32_t id = 0u; id < ready.size(); ++id) {
-            if (ready[id] == 0u) {
+            if ((ready[id] == 0u) || (impl::layoutLodOf(lods, resident.setOf(id)) == UINT32_MAX)) {
                 continue;
             }
             for (const auto& table : kIdTables) {

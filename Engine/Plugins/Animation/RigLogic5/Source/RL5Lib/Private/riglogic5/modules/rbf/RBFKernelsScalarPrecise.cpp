@@ -15,6 +15,19 @@ namespace rl5 {
 
 namespace rbf {
 
+void buildTables(RBFSolver* solver,
+                 const RBFCompiledTables& tables,
+                 const EulerConvention& convention,
+                 ConstArrayView<float> targets,
+                 ConstArrayView<float> scales,
+                 bool automaticRadius,
+                 float* values,
+                 RBFTableScratch* scratch) {
+    using ISA = ISAVectors<InstructionSet::Scalar, trimd::FPModel::Precise>;
+    buildTables<typename ISA::TF128,
+                typename ISA::TF256>(solver, tables, convention, targets, scales, automaticRadius, values, scratch);
+}
+
 RBFKernels kernelsScalarPrecise(tdm::rot_seq sequence) {
     using ISA = ISAVectors<InstructionSet::Scalar, trimd::FPModel::Precise>;
     return ISAKernels<ISA>::of(sequence);

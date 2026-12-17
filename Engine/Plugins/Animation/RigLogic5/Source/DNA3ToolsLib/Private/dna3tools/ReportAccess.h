@@ -15,6 +15,7 @@
 N2IO_IGNORE_STDLIB_WARNINGS_PUSH
 #include <cstddef>
 #include <cstring>
+#include <utility>
 N2IO_IGNORE_STDLIB_WARNINGS_POP
 
 namespace dna3tools {
@@ -43,6 +44,25 @@ struct ReportAccess {
             impl.codes.resize(length);
             impl.texts.erase(impl.texts.begin() + static_cast<std::ptrdiff_t>(length), impl.texts.end());
         }
+    }
+
+    // Withdraws the entries from `length` on but those of `kept`, in their
+    // order: a refusal that names its findings keeps them.
+    static void withdrawFrom(Report& report, std::size_t length, Report::Code kept) {
+        auto& impl = *report.pImpl;
+        std::size_t to = length;
+        for (std::size_t from = length; from < impl.codes.size(); ++from) {
+            if (impl.codes[from] != kept) {
+                continue;
+            }
+            // A self-move empties the text.
+            if (to != from) {
+                impl.codes[to] = impl.codes[from];
+                impl.texts[to] = std::move(impl.texts[from]);
+            }
+            ++to;
+        }
+        withdrawFrom(report, to);
     }
 
     static pma::MemoryResource* memoryResource(const Report& report) {

@@ -195,7 +195,7 @@ DNA3API const char* unitLabel(n2io::UnitType type, n2io::VersionType version);
 // the scope may hold declared references this build cannot see. Where
 // every such unit carries it and the fragment holds one such unit anywhere,
 // filter or none, an edit whose scope admits a unit it edits evicts every
-// Derived unit of the fragment (impl::evictDerivedUnits) behind the
+// Derived unit of the fragment (Fragment::evict) behind the
 // refusals and before the first cell, the one write not in place: a view
 // or pointer into the image taken before such a call is not used after it.
 // A null fragment

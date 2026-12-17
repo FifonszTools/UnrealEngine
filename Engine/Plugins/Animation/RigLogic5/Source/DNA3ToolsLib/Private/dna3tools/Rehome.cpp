@@ -50,6 +50,7 @@
 
 N2IO_IGNORE_STDLIB_WARNINGS_PUSH
 #include <algorithm>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -68,9 +69,10 @@ using ActivityMap = pma::UnorderedMap<n2io::PersistentId, std::int32_t>;
 using impl::isNull;
 
 // Consumer-activity accumulator mirroring how computeControlOwnerLods
-// advances an owner: regular (on-axis) consumers raise the owner
-// monotonically; consumers in the chunk that states no LOD only LIFT
-// otherwise-unreferenced controls to that chunk (real activity from any
+// advances an owner, over the last LOD each consumer's chunk states
+// (ChunkLODs::ownerOf): regular (on-axis) consumers raise the owner LOD
+// monotonically; consumers whose chunk states no LOD only LIFT
+// otherwise-unreferenced controls to no LOD (real activity from any
 // on-axis consumer wins, whichever order the passes meet them), exactly like
 // the DNA walk's unlisted-solver lift. A lifted control holds kLifted until
 // an on-axis consumer names it.
@@ -79,55 +81,57 @@ struct Activity {
         kLifted = -1
     };
 
-    // A raw control the mapping raised, with the chunk its consumers gave it.
+    // A raw control the mapping raised, with the LOD its consumers gave it.
     struct Raised {
         n2io::PersistentId control;
         std::int32_t from;
     };
 
     ActivityMap active;
-    std::uint16_t noLODChunk;
+    // The axis: a LOD at or past it is no LOD.
+    std::uint16_t numLODs;
     pma::Vector<Raised> raised;
 
     explicit Activity(const pma::PolyAllocator<char>& alloc) :
         active{impl::makeHashed<ActivityMap>(alloc)},
-        noLODChunk{0},
+        numLODs{0},
         raised{alloc} {
     }
 
     // True when the entry was inserted or raised, the fixpoint's change
     // signal.
-    bool advance(n2io::PersistentId id, std::uint16_t chunk) {
+    bool advance(n2io::PersistentId id, std::uint16_t lod) {
         if (isNull(id)) {
             return false;
         }
-        if (chunk >= noLODChunk) {
+        if (lod >= numLODs) {
             const std::int32_t lifted = kLifted;
             return active.emplace(id, lifted).second;
         }
         const std::int32_t lowest = 0;
         const auto entry = active.emplace(id, lowest);
         auto& slot = entry.first->second;
-        // A fresh entry starts at 0, below every on-axis chunk, so a plain
+        // A fresh entry starts at 0, below every on-axis LOD, so a plain
         // max works once a lifted entry gives way to its first on-axis
         // consumer.
-        if (slot == kLifted || static_cast<std::int32_t>(chunk) > slot) {
-            slot = static_cast<std::int32_t>(chunk);
+        if (slot == kLifted || static_cast<std::int32_t>(lod) > slot) {
+            slot = static_cast<std::int32_t>(lod);
             return true;
         }
         return entry.second;
     }
 
-    // A control none of the modelled consumers names takes chunk 0, the DNA
+    // A control none of the modelled consumers names takes LOD 0, the DNA
     // walk's rule: the pass cannot tell such a control from one a consumer
     // it does not model reads (an RDF expression input), and those are read
-    // at every LOD. Only a consumer in the chunk of no LOD lifts.
+    // at every LOD. Only a consumer whose chunk states no LOD lifts, to the
+    // axis.
     std::uint16_t ownerOf(n2io::PersistentId id) const {
         const auto it = active.find(id);
         if (it == active.end()) {
             return static_cast<std::uint16_t>(0u);
         }
-        return it->second == kLifted ? noLODChunk : static_cast<std::uint16_t>(it->second);
+        return it->second == kLifted ? numLODs : static_cast<std::uint16_t>(it->second);
     }
 };
 
@@ -139,15 +143,15 @@ impl::String bufferString(n2io::Buffer<const char> buf, const pma::PolyAllocator
 
 using PidSet = pma::UnorderedSet<n2io::PersistentId>;
 
-// Every control the rows of one table name is live at `chunk`, bar the
+// Every control the rows of one table name is live at `lod`, bar the
 // controls of `stated`.
 template<class TRows>
-void advanceRows(Activity& activity, const TRows& rows, std::uint16_t chunk, const PidSet& stated) {
+void advanceRows(Activity& activity, const TRows& rows, std::uint16_t lod, const PidSet& stated) {
     for (n2io::LengthType i = 0; i < rows.length(); ++i) {
         const auto row = rows[i];
         for (n2io::LengthType k = 0; k < row.length(); ++k) {
             if (stated.count(row[k]) == 0u) {
-                activity.advance(row[k], chunk);
+                activity.advance(row[k], lod);
             }
         }
     }
@@ -167,15 +171,14 @@ Activity deriveControlActivity(const dna3::Fragment& cfrag,
                                const pma::PolyAllocator<char>& alloc) {
     const std::uint32_t chunks = chunkSpanOf(cfrag);
     Activity activity{alloc};
-    // The chunk that states no LOD is index numLODs on the unit-id axis; a
-    // consumer stored there (or beyond) lifts, never raises.
-    activity.noLODChunk = numLODs;
+    // A consumer stored in a chunk stating no LOD lifts, never raises.
+    activity.numLODs = numLODs;
 
     // The controls whose placement states the LODs they exist at: a held
     // PSD control, and a scatter output which its own chunk and the
     // delta blocks, mappings, gathers and solvers reading it leave below
-    // the chunk of an on-axis scatter naming it (`cutOff` holds the
-    // coarsest such chunk) - the row prefix cuts it off there. A constraint
+    // the LOD of an on-axis scatter naming it (`cutOff` holds the
+    // coarsest such LOD) - the row prefix cuts it off there. A constraint
     // or a PSD control reading a stated control past those LODs is a data
     // error (dna3algo::validate's InactiveReferenceAtLOD), raising nothing.
     auto stated = impl::makeHashed<PidSet>(alloc);
@@ -186,14 +189,15 @@ Activity deriveControlActivity(const dna3::Fragment& cfrag,
     }
     auto cutOff = impl::makeHashed<pma::UnorderedMap<n2io::PersistentId, std::uint16_t>>(alloc);
 
-    // Delta blocks: a block's columns are live at the block's chunk when it
-    // has rows; the coarsest on-axis chunk among them is the control's, a
-    // block in the chunk of no LOD alone lifts.
+    // Delta blocks: a block's columns are live at the block's LOD when it
+    // has rows; the coarsest on-axis LOD among them is the control's, a
+    // block in a chunk of no LOD alone lifts.
     {
         const auto groupIds = cfrag.deltaGroups().ids();
+        const ChunkLODs blockChunks{cfrag, dna3::units::deltaBlock, alloc};
         for (std::uint32_t chunkAt = 0; chunkAt < chunks; ++chunkAt) {
-            const auto L = static_cast<std::uint16_t>(chunkAt);
-            const auto blocks = cfrag.deltaBlocks(L).blocks();
+            const auto L = blockChunks.ownerOf(chunkAt);
+            const auto blocks = cfrag.deltaBlocks(chunkAt).blocks();
             for (n2io::LengthType b = 0; b < blocks.length(); ++b) {
                 const auto slot = groupIds.slot(blocks[b].deltaGroupId());
                 if (slot == n2io::kInvalidSlot || blocks[b].jointIds().length() == 0u) {
@@ -208,68 +212,84 @@ Activity deriveControlActivity(const dna3::Fragment& cfrag,
     }
 
     // A channel's driver and an animated-map row's input control are live
-    // at the chunk holding the channel and the row.
-    for (std::uint32_t chunkAt = 0; chunkAt < chunks; ++chunkAt) {
-        const auto L = static_cast<std::uint16_t>(chunkAt);
-        const auto drivers = cfrag.blendShapeChannels(L).controlIds();
-        for (n2io::LengthType i = 0; i < drivers.length(); ++i) {
-            activity.advance(drivers[i], L);
-        }
-        const auto am = cfrag.animatedMapMappings(L).mappings();
-        for (n2io::LengthType i = 0; i < am.length(); ++i) {
-            activity.advance(am[i].controlId, L);
-        }
-    }
-
-    // The chunk each control sits in before the pass moves any.
-    auto currentChunk = impl::makeHashed<pma::UnorderedMap<n2io::PersistentId, std::uint16_t>>(alloc);
-    for (std::uint32_t chunkAt = 0; chunkAt < chunks; ++chunkAt) {
-        const auto L = static_cast<std::uint16_t>(chunkAt);
-        const auto rawIds = cfrag.rawControls(L).ids();
-        for (n2io::LengthType i = 0; i < rawIds.length(); ++i) {
-            currentChunk.emplace(rawIds[i], L);
-        }
-        const auto psdIds = cfrag.psdControls(L).ids();
-        for (n2io::LengthType i = 0; i < psdIds.length(); ++i) {
-            currentChunk.emplace(psdIds[i], L);
-        }
-        const auto mlIds = cfrag.mlControls(L).ids();
-        for (n2io::LengthType i = 0; i < mlIds.length(); ++i) {
-            currentChunk.emplace(mlIds[i], L);
-        }
-        const auto rbfIds = cfrag.rbfControls(L).ids();
-        for (n2io::LengthType i = 0; i < rbfIds.length(); ++i) {
-            currentChunk.emplace(rbfIds[i], L);
-        }
-        const auto extensionIds = cfrag.extensionControls(L).ids();
-        for (n2io::LengthType i = 0; i < extensionIds.length(); ++i) {
-            currentChunk.emplace(extensionIds[i], L);
+    // at the LOD of the chunk holding the channel and the row.
+    {
+        const ChunkLODs channelChunks{cfrag, dna3::units::blendShapeChannelIdTable, alloc};
+        const ChunkLODs mapChunks{cfrag, dna3::units::animatedMapMapping, alloc};
+        for (std::uint32_t chunkAt = 0; chunkAt < chunks; ++chunkAt) {
+            const auto drivers = cfrag.blendShapeChannels(chunkAt).controlIds();
+            for (n2io::LengthType i = 0; i < drivers.length(); ++i) {
+                activity.advance(drivers[i], channelChunks.ownerOf(chunkAt));
+            }
+            const auto am = cfrag.animatedMapMappings(chunkAt).mappings();
+            for (n2io::LengthType i = 0; i < am.length(); ++i) {
+                activity.advance(am[i].controlId, mapChunks.ownerOf(chunkAt));
+            }
         }
     }
 
-    // ML gather inputs: live at the op's owner chunk. Scatter outputs: live
-    // at the op's owner chunk, capped at the output's CURRENT chunk - an MLP
+    // The LOD of the chunk each control sits in before the pass moves any.
+    auto currentLOD = impl::makeHashed<pma::UnorderedMap<n2io::PersistentId, std::uint16_t>>(alloc);
+    {
+        const ChunkLODs rawChunks{cfrag, dna3::units::rawControlIdTable, alloc};
+        const ChunkLODs psdChunks{cfrag, dna3::units::psdControlIdTable, alloc};
+        const ChunkLODs mlChunks{cfrag, dna3::units::mlControlIdTable, alloc};
+        const ChunkLODs rbfChunks{cfrag, dna3::units::rbfControlIdTable, alloc};
+        const ChunkLODs extensionChunks{cfrag, dna3::units::extensionControlIdTable, alloc};
+        for (std::uint32_t chunkAt = 0; chunkAt < chunks; ++chunkAt) {
+            const auto rawIds = cfrag.rawControls(chunkAt).ids();
+            const std::uint16_t rawLOD = rawChunks.ownerOf(chunkAt);
+            for (n2io::LengthType i = 0; i < rawIds.length(); ++i) {
+                currentLOD.emplace(rawIds[i], rawLOD);
+            }
+            const auto psdIds = cfrag.psdControls(chunkAt).ids();
+            const std::uint16_t psdLOD = psdChunks.ownerOf(chunkAt);
+            for (n2io::LengthType i = 0; i < psdIds.length(); ++i) {
+                currentLOD.emplace(psdIds[i], psdLOD);
+            }
+            const auto mlIds = cfrag.mlControls(chunkAt).ids();
+            const std::uint16_t mlLOD = mlChunks.ownerOf(chunkAt);
+            for (n2io::LengthType i = 0; i < mlIds.length(); ++i) {
+                currentLOD.emplace(mlIds[i], mlLOD);
+            }
+            const auto rbfIds = cfrag.rbfControls(chunkAt).ids();
+            const std::uint16_t rbfLOD = rbfChunks.ownerOf(chunkAt);
+            for (n2io::LengthType i = 0; i < rbfIds.length(); ++i) {
+                currentLOD.emplace(rbfIds[i], rbfLOD);
+            }
+            const auto extensionIds = cfrag.extensionControls(chunkAt).ids();
+            const std::uint16_t extensionLOD = extensionChunks.ownerOf(chunkAt);
+            for (n2io::LengthType i = 0; i < extensionIds.length(); ++i) {
+                currentLOD.emplace(extensionIds[i], extensionLOD);
+            }
+        }
+    }
+
+    // ML gather inputs: live at the op's LOD. Scatter outputs: live at the
+    // op's LOD, capped at the LOD of the output's CURRENT chunk - an MLP
     // truncated to a row prefix at coarser LODs leaves its tail outputs
     // owned finer than the op, and for a scatter pairing no output that
     // placement is the only record of the truncation (the DNA export
     // re-derives the row counts from it).
     {
+        const ChunkLODs gatherChunks{cfrag, dna3::units::mlGather, alloc};
+        const ChunkLODs scatterChunks{cfrag, dna3::units::mlControlScatter, alloc};
         for (std::uint32_t chunkAt = 0; chunkAt < chunks; ++chunkAt) {
-            const auto L = static_cast<std::uint16_t>(chunkAt);
-            const auto gathers = cfrag.mlGathers(L).gathers();
+            const auto gathers = cfrag.mlGathers(chunkAt).gathers();
             for (n2io::LengthType i = 0; i < gathers.length(); ++i) {
                 const auto row = gathers[i].inputControlIds();
                 for (n2io::LengthType k = 0; k < row.length(); ++k) {
-                    activity.advance(row[k], L);
+                    activity.advance(row[k], gatherChunks.ownerOf(chunkAt));
                 }
             }
-            const auto scatters = cfrag.mlControlScatters(L).controlScatters();
+            const auto L = scatterChunks.ownerOf(chunkAt);
+            const auto scatters = cfrag.mlControlScatters(chunkAt).controlScatters();
             for (n2io::LengthType i = 0; i < scatters.length(); ++i) {
                 const auto row = scatters[i].outputMLControlIds();
                 for (n2io::LengthType k = 0; k < row.length(); ++k) {
-                    const auto cur = currentChunk.find(row[k]);
-                    const bool cut = cur != currentChunk.end() && cur->second < L;
-                    if (cut && L < activity.noLODChunk) {
+                    const auto cur = currentLOD.find(row[k]);
+                    const bool cut = cur != currentLOD.end() && cur->second < L;
+                    if (cut && L < activity.numLODs) {
                         auto& coarsest = cutOff.emplace(row[k], L).first->second;
                         coarsest = coarsest < L ? L : coarsest;
                     }
@@ -279,8 +299,8 @@ Activity deriveControlActivity(const dna3::Fragment& cfrag,
         }
     }
 
-    // RBF: pose input/output controls are live at each owning solver's
-    // chunk; the solver's raw rotation drivers resolve by joint name, the
+    // RBF: pose input/output controls are live at the LOD of each owning
+    // solver's chunk; the solver's raw rotation drivers resolve by joint name, the
     // same remap the DNA exporter uses (rebuildJointRotationControlIndices).
     {
         struct PoseControls {
@@ -343,9 +363,10 @@ Activity deriveControlActivity(const dna3::Fragment& cfrag,
             }
         }
 
+        const ChunkLODs solverChunks{cfrag, dna3::units::rbfSolverIdTable, alloc};
         for (std::uint32_t chunkAt = 0; chunkAt < chunks; ++chunkAt) {
-            const auto L = static_cast<std::uint16_t>(chunkAt);
-            const auto solvers = cfrag.rbfSolvers(L);
+            const auto L = solverChunks.ownerOf(chunkAt);
+            const auto solvers = cfrag.rbfSolvers(chunkAt);
             const auto ids = solvers.ids();
             const auto poseRefs = solvers.rbfPoseIds();
             const auto rowJoints = solvers.jointIds();
@@ -448,27 +469,36 @@ Activity deriveControlActivity(const dna3::Fragment& cfrag,
     }
 
     // Constraints: a target's weight control is live at the constraint's
-    // chunk. A constraint in the chunk of no LOD is active at no LOD and
-    // places nothing: a lift would take a control an unmodelled consumer
-    // reads off the axis.
-    for (std::uint32_t chunkAt = 0; chunkAt < chunks && chunkAt < activity.noLODChunk; ++chunkAt) {
-        const auto L = static_cast<std::uint16_t>(chunkAt);
-        advanceRows(activity, cfrag.transformConstraints(L).targetWeightControlIds(), L, stated);
-        advanceRows(activity, cfrag.directionConstraints(L).targetWeightControlIds(), L, stated);
+    // LOD. A constraint in a chunk of no LOD is active at no LOD and places
+    // nothing: a lift would take a control an unmodelled consumer reads off
+    // the axis.
+    {
+        const ChunkLODs transformChunks{cfrag, dna3::units::transformConstraintIdTable, alloc};
+        const ChunkLODs directionChunks{cfrag, dna3::units::directionConstraintIdTable, alloc};
+        for (std::uint32_t chunkAt = 0; chunkAt < chunks; ++chunkAt) {
+            const auto transformLOD = transformChunks.ownerOf(chunkAt);
+            if (transformLOD < numLODs) {
+                advanceRows(activity, cfrag.transformConstraints(chunkAt).targetWeightControlIds(), transformLOD, stated);
+            }
+            const auto directionLOD = directionChunks.ownerOf(chunkAt);
+            if (directionLOD < numLODs) {
+                advanceRows(activity, cfrag.directionConstraints(chunkAt).targetWeightControlIds(), directionLOD, stated);
+            }
+        }
     }
 
     // A PSD control RDF lists is active through the LOD RDF lists it at,
     // whatever its consumers say; held, no further than that LOD and the
-    // chunk it sits in: a consumer reading it past both raises nothing
-    // the control's net reads.
+    // LOD of the chunk it sits in: a consumer reading it past both raises
+    // nothing the control's net reads.
     for (auto it = listed.begin(); it != listed.end(); ++it) {
         activity.advance(it->first, it->second);
         if (!held) {
             continue;
         }
-        const auto sits = currentChunk.find(it->first);
+        const auto sits = currentLOD.find(it->first);
         const auto live = activity.active.find(it->first);
-        if (sits == currentChunk.end() || live == activity.active.end()) {
+        if (sits == currentLOD.end() || live == activity.active.end()) {
             continue;
         }
         const auto bound = static_cast<std::int32_t>(sits->second < it->second ? it->second : sits->second);
@@ -478,8 +508,8 @@ Activity deriveControlActivity(const dna3::Fragment& cfrag,
     }
 
     // PSD transitivity: a PSD output on the axis - one no consumer names
-    // sits at chunk 0 (ownerOf's rule) - pulls its input controls, bar the
-    // stated ones, to at least its chunk, and a lifted one lifts those
+    // sits at LOD 0 (ownerOf's rule) - pulls its input controls, bar the
+    // stated ones, to at least its LOD, and a lifted one lifts those
     // nothing on the axis names; fixpoint covers PSD->PSD chains.
     {
         struct NetLink {
@@ -526,7 +556,7 @@ Activity deriveControlActivity(const dna3::Fragment& cfrag,
     // GUI owners derive from the raw controls each GUI control drives: the
     // max over its on-axis raws' activity; a lifted raw lifts the gui
     // control only when no raw of it is on the axis (the DNA walk computes
-    // gui AFTER its lift to the chunk of no LOD, so a gui control whose raws
+    // gui AFTER its lift to no LOD, so a gui control whose raws
     // are all lifted follows them there). Every mapping's entries are read.
     for (std::uint32_t chunkAt = 0; chunkAt < chunks; ++chunkAt) {
         const auto L = static_cast<std::uint16_t>(chunkAt);
@@ -537,17 +567,17 @@ Activity deriveControlActivity(const dna3::Fragment& cfrag,
                 continue;
             }
             const auto raw = activity.active.find(entry.rawControlId);
-            // A raw no modelled consumer names is on the axis at chunk 0
+            // A raw no modelled consumer names is on the axis at LOD 0
             // (ownerOf's rule), so it holds its gui control there.
-            const std::int32_t rawChunk = raw == activity.active.end() ? 0 : raw->second;
-            if (rawChunk == Activity::kLifted) {
+            const std::int32_t rawLOD = raw == activity.active.end() ? 0 : raw->second;
+            if (rawLOD == Activity::kLifted) {
                 const std::int32_t lifted = Activity::kLifted;
                 activity.active.emplace(entry.guiControlId, lifted);
                 continue;
             }
             auto& slot = activity.active[entry.guiControlId];
-            if (slot == Activity::kLifted || rawChunk > slot) {
-                slot = rawChunk;
+            if (slot == Activity::kLifted || rawLOD > slot) {
+                slot = rawLOD;
             }
         }
     }
@@ -555,14 +585,14 @@ Activity deriveControlActivity(const dna3::Fragment& cfrag,
     // The legacy formats state no LOD for a control and evaluate the
     // mapping at every LOD, so a raw control its consumers leave finer
     // than its GUI control is still written there: the controls the
-    // entries join take the coarsest chunk any of them has. A stated raw
+    // entries join take the coarsest LOD any of them has. A stated raw
     // control joins none and stays where its placement states it.
     {
         N2IO_IGNORE_USELESS_CAST_PUSH
         auto nodeOf = impl::makeHashed<pma::UnorderedMap<n2io::PersistentId, std::uint32_t>>(alloc);
         pma::Vector<std::uint32_t> parent{alloc};
-        // Per root, the coarsest chunk among its controls; kLifted is below
-        // every on-axis chunk.
+        // Per root, the coarsest LOD among its controls; kLifted is below
+        // every on-axis LOD.
         pma::Vector<std::int32_t> coarsest{alloc};
         const auto rootOf = [&activity, &nodeOf, &parent, &coarsest](n2io::PersistentId control) {
             const std::uint32_t index = static_cast<std::uint32_t>(parent.size());
@@ -607,13 +637,13 @@ Activity deriveControlActivity(const dna3::Fragment& cfrag,
                 if (!joins(entry)) {
                     continue;
                 }
-                const std::int32_t chunk = coarsest[rootOf(entry.guiControlId)];
+                const std::int32_t lod = coarsest[rootOf(entry.guiControlId)];
                 auto& raw = activity.active[entry.rawControlId];
-                if (raw != chunk) {
+                if (raw != lod) {
                     activity.raised.push_back(Activity::Raised{entry.rawControlId, raw});
-                    raw = chunk;
+                    raw = lod;
                 }
-                activity.active[entry.guiControlId] = chunk;
+                activity.active[entry.guiControlId] = lod;
             }
         }
         N2IO_IGNORE_USELESS_CAST_POP
@@ -622,42 +652,47 @@ Activity deriveControlActivity(const dna3::Fragment& cfrag,
     return activity;
 }
 
-// Move every entry of one control table whose canonical owner differs from
-// its current chunk; an entry in `held` keeps its placement. Slots are
-// walked descending so the source shifts don't invalidate pending slots;
+// Move every entry of one control table whose canonical owner chunk - the
+// chunk `tableChunks` states LODs 0 to its owner LOD in - differs from its
+// current chunk; an entry in `held` keeps its placement. Slots are walked
+// descending so the source shifts don't invalidate pending slots;
 // destinations append. Handles refetch per move (structural edits
 // invalidate them).
 template<class ViewFn, class ConstViewFn>
 RehomeOutcome rehomeTable(const char* table,
                           std::uint32_t chunks,
+                          const ChunkLODs& tableChunks,
                           const Activity& activity,
                           const pma::UnorderedMap<n2io::PersistentId, std::uint16_t>* held,
                           ViewFn view,
                           ConstViewFn constView) {
     RehomeOutcome outcome;
     for (std::uint32_t chunkAt = 0; chunkAt < chunks; ++chunkAt) {
-        const auto L = static_cast<std::uint16_t>(chunkAt);
-        const auto length = constView(L).ids().length();
+        const auto chunk = static_cast<std::uint16_t>(chunkAt);
+        const auto length = constView(chunk).ids().length();
         for (n2io::LengthType s = length; s-- > 0u;) {
-            const auto pid = constView(L).ids()[s];
+            const auto pid = constView(chunk).ids()[s];
             if (isNull(pid) || (held != nullptr && held->count(pid) != 0u)) {
                 continue;
             }
-            const auto owner = activity.ownerOf(pid);
-            if (owner == L) {
+            const n2io::UnitId ownerChunk = tableChunks.ownerChunkOf(activity.ownerOf(pid));
+            assert(ownerChunk != ChunkLODs::kNoChunk && "rehomeTable: the pass is gated on everyLODHasOwnerChunk");
+            if (ownerChunk == chunk) {
                 continue;
             }
-            if (!moveToLod(view, L, s, 1u, owner)) {
-                std::fprintf(stderr,
-                             "REHOME %s: move refused for ordinal %u (LOD %u -> %u; src ids/names %u/%u, dst ids/names %u/%u)\n",
-                             table,
-                             pid.ordinal(),
-                             L,
-                             owner,
-                             static_cast<unsigned>(constView(L).ids().length()),
-                             static_cast<unsigned>(constView(L).names().length()),
-                             static_cast<unsigned>(constView(owner).ids().length()),
-                             static_cast<unsigned>(constView(owner).names().length()));
+            const auto owner = static_cast<std::uint16_t>(ownerChunk);
+            if (!moveToLod(view, chunk, s, 1u, owner)) {
+                std::fprintf(
+                    stderr,
+                    "REHOME %s: move refused for ordinal %u (chunk %u -> %u; src ids/names %u/%u, dst ids/names %u/%u)\n",
+                    table,
+                    pid.ordinal(),
+                    chunk,
+                    owner,
+                    static_cast<unsigned>(constView(chunk).ids().length()),
+                    static_cast<unsigned>(constView(chunk).names().length()),
+                    static_cast<unsigned>(constView(owner).ids().length()),
+                    static_cast<unsigned>(constView(owner).names().length()));
                 ++outcome.refused;
                 continue;
             }
@@ -774,58 +809,6 @@ impl::String controlNameOf(const TControls& controls, n2io::PersistentId control
                                                                : impl::makeString("", 0u, alloc);
 }
 
-// Per control a stored ML scatter names, the LODs those scatters are active
-// at, the scatters of the chunk of no LOD aside.
-using ScatterLods = pma::UnorderedMap<n2io::PersistentId, pma::Vector<n2io::UnitId>>;
-
-ScatterLods scatterLodsByOutput(const dna3::Fragment& cfrag, std::uint16_t numLODs, const pma::PolyAllocator<char>& alloc) {
-    auto lods = impl::makeHashed<ScatterLods>(alloc);
-    const auto listings = readFormatLODSets(cfrag, Format::DNA, alloc);
-    const ChunkLODs chunks{cfrag, dna3::units::mlControlScatter, alloc};
-    for (n2io::UnitId chunk = 0u; chunk < chunks.length(); ++chunk) {
-        if (chunks.ownerOf(chunk) >= numLODs) {
-            continue;
-        }
-        const auto scatters = cfrag.mlControlScatters(chunk).controlScatters();
-        for (n2io::LengthType i = 0; i < scatters.length(); ++i) {
-            const auto listing = listings.find(scatters[i].mlOperationId());
-            const auto active = listing != listings.end()
-                                    ? listing->second
-                                    : activityOf(cfrag, dna3::units::mlOperationIdTable, chunk, numLODs, alloc);
-            const auto outputs = scatters[i].outputMLControlIds();
-            for (n2io::LengthType k = 0; k < outputs.length(); ++k) {
-                const auto fresh = impl::makeVec<n2io::UnitId>(alloc);
-                auto& set = lods.emplace(outputs[k], fresh).first->second;
-                set.insert(set.end(), active.begin(), active.end());
-            }
-        }
-    }
-    return lods;
-}
-
-// True when the scatters of the PSD control `control` compute it at other
-// LODs with the control in chunk `a` than in chunk `b`.
-bool scatterLodsDiffer(const dna3::Fragment& cfrag,
-                       const ScatterLods& lods,
-                       n2io::PersistentId control,
-                       n2io::UnitId a,
-                       n2io::UnitId b,
-                       std::uint16_t numLODs,
-                       const pma::PolyAllocator<char>& alloc) {
-    const auto scatterLods = lods.find(control);
-    if (scatterLods == lods.end()) {
-        return false;
-    }
-    const auto atA = activityOf(cfrag, dna3::units::psdControlIdTable, a, numLODs, alloc);
-    const auto atB = activityOf(cfrag, dna3::units::psdControlIdTable, b, numLODs, alloc);
-    for (const auto lod : scatterLods->second) {
-        if (std::binary_search(atA.begin(), atA.end(), lod) != std::binary_search(atB.begin(), atB.end(), lod)) {
-            return true;
-        }
-    }
-    return false;
-}
-
 // A PSD control bound for chunk `owner` from slot `slot` of chunk `chunk`.
 struct PSDControlMove {
     n2io::PersistentId control;
@@ -834,46 +817,31 @@ struct PSDControlMove {
     std::uint16_t owner;
 };
 
-// The PSD controls `targets` - control to chunk - places elsewhere than
-// they sit, chunk by chunk and highest slots first: moved in that order, no
-// move shifts a pending slot.
+// The PSD controls `targets` - control to LOD - places elsewhere than the
+// chunk stating LODs 0 to that LOD, chunk by chunk and highest slots first:
+// moved in that order, no move shifts a pending slot.
 pma::Vector<PSDControlMove> psdControlMovesOf(const dna3::Fragment& cfrag,
                                               const pma::UnorderedMap<n2io::PersistentId, std::uint16_t>& targets,
                                               const pma::PolyAllocator<char>& alloc) {
     auto moves = impl::makeVec<PSDControlMove>(alloc);
+    const ChunkLODs psdChunks{cfrag, dna3::units::psdControlIdTable, alloc};
     const std::uint32_t chunks = chunkSpanOf(cfrag);
     for (std::uint32_t chunkAt = 0; chunkAt < chunks; ++chunkAt) {
-        const auto L = static_cast<std::uint16_t>(chunkAt);
-        const auto ids = cfrag.psdControls(L).ids();
+        const auto chunk = static_cast<std::uint16_t>(chunkAt);
+        const auto ids = cfrag.psdControls(chunk).ids();
         for (n2io::LengthType s = ids.length(); s-- > 0u;) {
             const auto target = targets.find(ids[s]);
-            if (!isNull(ids[s]) && target != targets.end() && target->second != L) {
-                moves.push_back(PSDControlMove{ids[s], L, s, target->second});
+            if (isNull(ids[s]) || target == targets.end()) {
+                continue;
+            }
+            const n2io::UnitId owner = psdChunks.ownerChunkOf(target->second);
+            assert(owner != ChunkLODs::kNoChunk && "psdControlMovesOf: its callers are gated on everyLODHasOwnerChunk");
+            if (owner != chunk) {
+                moves.push_back(PSDControlMove{ids[s], chunk, s, static_cast<std::uint16_t>(owner)});
             }
         }
     }
     return moves;
-}
-
-// The move of lowest control ordinal after which the stored ML scatters
-// compute its control at other LODs than before it; a null control when
-// none.
-PSDControlMove scatterDisagreementOf(const dna3::Fragment& cfrag,
-                                     const pma::Vector<PSDControlMove>& moves,
-                                     std::uint16_t numLODs,
-                                     const pma::PolyAllocator<char>& alloc) {
-    PSDControlMove disagreeing{n2io::PersistentId{}, 0u, 0u, 0u};
-    if (moves.empty()) {
-        return disagreeing;
-    }
-    const auto scatterLods = scatterLodsByOutput(cfrag, numLODs, alloc);
-    for (const auto& move : moves) {
-        if (scatterLodsDiffer(cfrag, scatterLods, move.control, move.chunk, move.owner, numLODs, alloc) &&
-            (isNull(disagreeing.control) || move.control.ordinal() < disagreeing.control.ordinal())) {
-            disagreeing = move;
-        }
-    }
-    return disagreeing;
 }
 
 // Makes `moves`, counted in `moved`: adjacent source slots bound for one
@@ -895,14 +863,14 @@ bool movePSDControls(dna3::Fragment& fragment,
         }
         const n2io::LengthType low = moves[j - 1u].slot;
         const n2io::LengthType block = j - i;
-        const auto psdControlsAt = [&fragment](std::uint16_t L) { return fragment.psdControls(L); };
+        const auto psdControlsAt = [&fragment](std::uint16_t at) { return fragment.psdControls(at); };
         if (!shapePSDInputsColumns(fragment.psdControls(owner), cfrag.psdControls(owner), alloc) ||
             !shapePSDInputsColumns(fragment.psdControls(chunk), cfrag.psdControls(chunk), alloc)) {
             return false;
         }
         if (!moveToLod(psdControlsAt, chunk, low, block, owner)) {
             std::fprintf(stderr,
-                         "%s: moving %u PSD control(s) (LOD %u -> %u) refused; the import refuses\n",
+                         "%s: moving %u PSD control(s) (chunk %u -> %u) refused; the import refuses\n",
                          importer,
                          static_cast<unsigned>(block),
                          chunk,
@@ -927,6 +895,7 @@ pma::UnorderedMap<n2io::PersistentId, std::uint16_t> rdfListedPSDControls(const 
     }
     const auto rdfLODSets = readFormatLODSets(cfrag, Format::RDF, alloc);
     const auto slots = objectSlots(cfrag, dna3::objects::PSDControl, alloc);
+    const ChunkLODs psdChunks{cfrag, dna3::units::psdControlIdTable, alloc};
     for (std::size_t i = 0; i < recorded.size(); ++i) {
         const auto listed = rdfLODSets.find(recorded[i]);
         if (listed != rdfLODSets.end()) {
@@ -940,10 +909,9 @@ pma::UnorderedMap<n2io::PersistentId, std::uint16_t> rdfListedPSDControls(const 
         if (at == slots.end()) {
             continue;
         }
-        // Chunk c below numLODs states LODs 0 to c: its last LOD is c.
-        if (at->second.unit < numLODs) {
-            const std::uint16_t chunk = static_cast<std::uint16_t>(at->second.unit);
-            held.emplace(recorded[i], chunk);
+        const std::uint16_t lod = psdChunks.ownerOf(at->second.unit);
+        if (lod < numLODs) {
+            held.emplace(recorded[i], lod);
         }
     }
     return held;
@@ -951,26 +919,19 @@ pma::UnorderedMap<n2io::PersistentId, std::uint16_t> rdfListedPSDControls(const 
 
 bool placeRDFListedPSDControls(dna3::Fragment& fragment,
                                const pma::UnorderedMap<n2io::PersistentId, std::uint16_t>& listed,
-                               std::uint16_t numLODs,
                                const char* importer,
                                const pma::PolyAllocator<char>& alloc) {
     if (listed.empty()) {
         return true;
     }
     const dna3::Fragment& cfrag = fragment;
-    const auto moves = psdControlMovesOf(cfrag, listed, alloc);
-    const auto disagreeing = scatterDisagreementOf(cfrag, moves, numLODs, alloc);
-    if (!isNull(disagreeing.control)) {
+    if (!ChunkLODs{cfrag, dna3::units::psdControlIdTable, alloc}.everyLODHasOwnerChunk()) {
         std::fprintf(stderr,
-                     "%s: merge aborted - RDF lists the net of PSD control %u down to LOD %u and DNA's data places the "
-                     "control in chunk %u, where its ML scatters compute it at other LODs; the pair is not a lossless "
-                     "match\n",
-                     importer,
-                     disagreeing.control.ordinal(),
-                     static_cast<unsigned>(disagreeing.owner),
-                     static_cast<unsigned>(disagreeing.chunk));
+                     "%s: a LOD has no chunk stating LODs 0 to it for the PSD controls RDF lists; the import refuses\n",
+                     importer);
         return false;
     }
+    const auto moves = psdControlMovesOf(cfrag, listed, alloc);
     std::uint32_t moved = 0u;
     return movePSDControls(fragment, moves, importer, alloc, moved);
 }
@@ -984,12 +945,20 @@ RehomeOutcome rehomeToCanonicalOwners(dna3::Fragment& fragment, Format importer,
         return std::min<std::uint32_t>(stored, numberedUnitIdSpan(cfrag, importer, type));
     };
     const auto numLODs = resolveNumLODs(cfrag);
+    RehomeOutcome outcome;
+    // The descriptor states one set per chunk for every table: a control read
+    // at a LOD no chunk states LODs 0 to has no chunk to be placed in.
+    const ChunkLODs psdChunks{cfrag, dna3::units::psdControlIdTable, alloc};
+    if (!psdChunks.everyLODHasOwnerChunk()) {
+        std::fprintf(stderr, "REHOME: a LOD has no chunk stating LODs 0 to it; the pass refuses, nothing moved\n");
+        ++outcome.refused;
+        return outcome;
+    }
     const auto listed = rdfListedPSDControls(cfrag, numLODs, alloc);
     const bool held = !formatAuthored(cfrag, Format::DNA);
     const auto unnumbered = unnumberedObjects(cfrag, importer, kGUIToRawControlTypes, alloc);
     const auto activity = deriveControlActivity(cfrag, numLODs, listed, held, unnumbered, alloc);
 
-    RehomeOutcome outcome;
     // Where a DNA's consumers and RDF's listing place each listed control.
     auto owners = impl::makeHashed<pma::UnorderedMap<n2io::PersistentId, std::uint16_t>>(alloc);
     if (!held && !listed.empty()) {
@@ -997,27 +966,16 @@ RehomeOutcome rehomeToCanonicalOwners(dna3::Fragment& fragment, Format importer,
             const std::uint16_t owner = activity.ownerOf(it->first);
             owners.emplace(it->first, owner);
         }
-        const auto disagreeing = scatterDisagreementOf(cfrag, psdControlMovesOf(cfrag, owners, alloc), numLODs, alloc);
-        if (!isNull(disagreeing.control)) {
-            std::fprintf(stderr,
-                         "rehomeToCanonicalOwners: merge aborted - RDF lists the net of PSD control %u down to LOD %u and a "
-                         "consumer reads the control in chunk %u, where its ML scatters compute it at other LODs than in "
-                         "chunk %u; the pair is not a lossless match\n",
-                         disagreeing.control.ordinal(),
-                         static_cast<unsigned>(listed.find(disagreeing.control)->second),
-                         static_cast<unsigned>(disagreeing.owner),
-                         static_cast<unsigned>(disagreeing.chunk));
-            ++outcome.refused;
-            return outcome;
-        }
     }
     auto add = [&outcome](const RehomeOutcome& part) {
         outcome.moved += part.moved;
         outcome.refused += part.refused;
     };
+    const ChunkLODs rawChunks{cfrag, dna3::units::rawControlIdTable, alloc};
     add(rehomeTable(
         "rawControls",
         chunksOf(dna3::objects::RawControl),
+        rawChunks,
         activity,
         nullptr,
         [&](std::uint16_t L) { return fragment.rawControls(L); },
@@ -1025,6 +983,7 @@ RehomeOutcome rehomeToCanonicalOwners(dna3::Fragment& fragment, Format importer,
     add(rehomeTable(
         "guiControls",
         chunksOf(dna3::objects::GUIControl),
+        ChunkLODs{cfrag, dna3::units::guiControlIdTable, alloc},
         activity,
         nullptr,
         [&](std::uint16_t L) { return fragment.guiControls(L); },
@@ -1032,6 +991,7 @@ RehomeOutcome rehomeToCanonicalOwners(dna3::Fragment& fragment, Format importer,
     add(rehomeTable(
         "psdControls",
         chunksOf(dna3::objects::PSDControl),
+        psdChunks,
         activity,
         &listed,
         [&](std::uint16_t L) { return fragment.psdControls(L); },
@@ -1039,6 +999,7 @@ RehomeOutcome rehomeToCanonicalOwners(dna3::Fragment& fragment, Format importer,
     add(rehomeTable(
         "mlControls",
         chunksOf(dna3::objects::MLControl),
+        ChunkLODs{cfrag, dna3::units::mlControlIdTable, alloc},
         activity,
         nullptr,
         [&](std::uint16_t L) { return fragment.mlControls(L); },
@@ -1046,6 +1007,7 @@ RehomeOutcome rehomeToCanonicalOwners(dna3::Fragment& fragment, Format importer,
     add(rehomeTable(
         "rbfControls",
         chunksOf(dna3::objects::RBFControl),
+        ChunkLODs{cfrag, dna3::units::rbfControlIdTable, alloc},
         activity,
         nullptr,
         [&](std::uint16_t L) { return fragment.rbfControls(L); },
@@ -1053,6 +1015,7 @@ RehomeOutcome rehomeToCanonicalOwners(dna3::Fragment& fragment, Format importer,
     add(rehomeTable(
         "extensionControls",
         stored,
+        ChunkLODs{cfrag, dna3::units::extensionControlIdTable, alloc},
         activity,
         nullptr,
         [&](std::uint16_t L) { return fragment.extensionControls(L); },
@@ -1060,10 +1023,11 @@ RehomeOutcome rehomeToCanonicalOwners(dna3::Fragment& fragment, Format importer,
     placeGUIToRawEntries(fragment, unnumbered, alloc, outcome);
     for (const auto& lifted : activity.raised) {
         if (outcome.raisedRawControls == 0u) {
+            const std::uint16_t from = lifted.from == Activity::kLifted ? numLODs : static_cast<std::uint16_t>(lifted.from);
             outcome.raisedRawControl = lifted.control;
             outcome.raisedFromNoLOD = lifted.from == Activity::kLifted;
-            outcome.raisedFrom = lifted.from == Activity::kLifted ? activity.noLODChunk : static_cast<std::uint16_t>(lifted.from);
-            outcome.raisedTo = activity.ownerOf(lifted.control);
+            outcome.raisedFrom = static_cast<std::uint16_t>(rawChunks.ownerChunkOf(from));
+            outcome.raisedTo = static_cast<std::uint16_t>(rawChunks.ownerChunkOf(activity.ownerOf(lifted.control)));
         }
         ++outcome.raisedRawControls;
     }
@@ -1078,13 +1042,14 @@ RehomeOutcome rehomeToCanonicalOwners(dna3::Fragment& fragment, Format importer,
                 continue;
             }
             if (rdfLODSets.count(nets[net]) == 0u &&
-                !recordListing(fragment,
-                               Format::RDF,
-                               dna3::units::psdControlIdTable,
-                               owners[nets[net]],
-                               numLODs,
-                               nets[net],
-                               activityOf(cfrag, dna3::units::psdControlIdTable, lists->second, numLODs, alloc))) {
+                !recordListing(
+                    fragment,
+                    Format::RDF,
+                    dna3::units::psdControlIdTable,
+                    psdChunks.ownerChunkOf(owners[nets[net]]),
+                    numLODs,
+                    nets[net],
+                    activityOf(cfrag, dna3::units::psdControlIdTable, psdChunks.ownerChunkOf(lists->second), numLODs, alloc))) {
                 std::fprintf(stderr,
                              "REHOME psdControls: recording RDF's LOD listing of net %u as its control's LOD set refused\n",
                              static_cast<unsigned>(net));
@@ -1094,7 +1059,7 @@ RehomeOutcome rehomeToCanonicalOwners(dna3::Fragment& fragment, Format importer,
             if (outcome.raisedPSDControls == 0u) {
                 outcome.raisedPSDFirstNet = static_cast<std::uint32_t>(net);
                 outcome.raisedPSDFrom = lists->second;
-                outcome.raisedPSDTo = owners[nets[net]];
+                outcome.raisedPSDTo = static_cast<std::uint16_t>(psdChunks.ownerChunkOf(owners[nets[net]]));
             }
             outcome.raisedPSDLastNet = static_cast<std::uint32_t>(net);
             ++outcome.raisedPSDControls;

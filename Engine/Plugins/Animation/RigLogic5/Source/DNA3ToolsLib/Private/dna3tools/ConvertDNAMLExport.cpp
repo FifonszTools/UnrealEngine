@@ -190,7 +190,8 @@ struct NetworkOp {
 // not next: an ordinal is never reassigned or reordered, so a removed op
 // alone leaves a gap between the ops of one network, and the pieces behind
 // a removed piece still continue it. Head and pieces are of one graph, each
-// piece in a chunk no coarser than the op before it, that op in a listed
+// piece in a chunk whose union with the chunk of the op before it is that
+// chunk (ChunkLODs::unionOf, the import's row rule), that op in a listed
 // chunk, the pieces of one input width, activation and activation
 // parameters. The head is the network's BODY where it is the one op the
 // pieces name: it carries no mask, nothing but its pieces names it, its
@@ -198,16 +199,16 @@ struct NetworkOp {
 // layers followed by one layer of the pieces' rows in assignment order. Any
 // other head holds the network's first rows: it has one layer shaped as the
 // pieces', no mask and their dependency list, scatters alone name it, each
-// piece sits in a finer chunk than the op before it, and the legacy
+// piece sits in another chunk than the op before it, and the legacy
 // network's one layer is the head's rows followed by the pieces'. An op stored as a piece that these
 // conditions fail heads a network of its own, which the ops behind it
 // continue under the same conditions: the rows left of a network whose head
 // an edit removed. One ambiguity stands, and only once an edit removed a
 // head: the rows left meet the conditions against the network assigned
 // before theirs where that is a one-layer network of their graph,
-// dependency list and shape ending in a coarser listed chunk, and continue
-// it - nothing stored tells them from its pieces, and their rows compute
-// there what they did.
+// dependency list and shape ending in a listed chunk holding their chunk's
+// LODs, and continue it - nothing stored tells them from its pieces, and
+// their rows compute there what they did.
 struct LegacyNetworks {
     using Layer = n2io::Proxy<const dna3::MLNetworkLayer>;
     using Layers = n2io::Buffer<Layer>;
@@ -320,10 +321,10 @@ LegacyNetworks legacyNetworksOf(const dna3::Fragment& fragment,
     N2IO_IGNORE_USELESS_CAST_PUSH
     LegacyNetworks out{fragment, alloc};
     const ChunkLODs chunks{fragment, dna3::units::mlOperationIdTable, alloc};
-    // A chunk stating a prefix of the LODs: where DNA's listing of an op
-    // stored as a piece is the one its chunk gives.
+    // A chunk the import places an ML row in, below the exported LODs: where
+    // DNA's listing of an op stored as a piece is the one its chunk gives.
     const auto listedChunk = [&chunks, numLODs](n2io::UnitId chunk) {
-        return chunks.isOwnerChunk(chunk) && chunks.ownerOf(chunk) < numLODs;
+        return chunks.isChunkOfItsSet(chunk) && chunks.ownerOf(chunk) < numLODs;
     };
     RowsByPid networkRowByOp{alloc};
     for (std::uint32_t L = 0; L < listedUnitIdSpan(fragment, Format::DNA); ++L) {
@@ -421,7 +422,7 @@ LegacyNetworks legacyNetworksOf(const dna3::Fragment& fragment,
     const auto continues =
         [&](const LegacyNetworks::Network& network, const NetworkOp& before, const NetworkOp& op, bool& body) -> bool {
         const NetworkOp& head = ops[network.head];
-        if (!listedChunk(before.chunk) || chunks.ownerOf(op.chunk) > chunks.ownerOf(before.chunk) ||
+        if (!listedChunk(before.chunk) || chunks.unionOf(op.chunk, before.chunk) != before.chunk ||
             !(graphOf(head) == graphOf(op)) || masked(head) || isNull(head.operation) || isNull(op.operation)) {
             return false;
         }
@@ -438,8 +439,8 @@ LegacyNetworks legacyNetworksOf(const dna3::Fragment& fragment,
                    (network.numPieces == 0u || shapedAlike(out.layersOf(before)[0u], layer));
         }
         const auto headNamed = dependenciesOf(head);
-        if (chunks.ownerOf(op.chunk) == chunks.ownerOf(before.chunk) || headLayers.length() != 1u ||
-            namedByOther.find(head.operation) != namedByOther.end() || headNamed.length() != named.length()) {
+        if (op.chunk == before.chunk || headLayers.length() != 1u || namedByOther.find(head.operation) != namedByOther.end() ||
+            headNamed.length() != named.length()) {
             return false;
         }
         for (n2io::LengthType d = 0; d < named.length(); ++d) {
@@ -1449,6 +1450,9 @@ static bool mlBehaviorToDNA(const dna3::Fragment& fragment,
         return member.type == dna3::MLOperationType::ControlScatter ? controlScatterSourceRow(member.pid)
                                                                     : transformSourceRow(member.pid);
     };
+    // A member's row length, its outputs': the row gate refuses a positions
+    // or attributes column of any other length, so every read behind it
+    // stays within this one length.
     auto memberRowLength = [&](const MLOpRec& member) -> n2io::LengthType {
         return member.type == dna3::MLOperationType::ControlScatter ? controlScatterRow(member.pid).length()
                                                                     : transformJointRow(member.pid).length();
@@ -1462,7 +1466,7 @@ static bool mlBehaviorToDNA(const dna3::Fragment& fragment,
     auto extentOf = [&](const MLOpRec& member) -> Extent {
         Extent extent{kNoRow, 0u};
         const auto sources = memberSourceRow(member);
-        const auto rows = std::min(sources.length(), memberRowLength(member));
+        const auto rows = memberRowLength(member);
         for (n2io::LengthType i = 0; i < rows; ++i) {
             extent.first = std::min(extent.first, sources[i]);
             extent.span = std::max(extent.span, sources[i] + 1u);
@@ -1470,17 +1474,100 @@ static bool mlBehaviorToDNA(const dna3::Fragment& fragment,
         return extent;
     };
 
+    // What a scatter entry writes: a control, or a joint's attribute.
+    struct ScatterOutput {
+        n2io::PersistentId object;
+        dna3::JointAttribute attribute;
+
+        bool operator<(const ScatterOutput& other) const {
+            if (!(object == other.object)) {
+                return impl::pidBefore(object, other.object);
+            }
+            return attribute < other.attribute;
+        }
+    };
+    auto scatterOutputAt = [&](const MLOpRec& rec, n2io::LengthType i) -> ScatterOutput {
+        if (rec.type == dna3::MLOperationType::ControlScatter) {
+            return ScatterOutput{controlScatterRow(rec.pid)[i], dna3::JointAttribute::Invalid};
+        }
+        return ScatterOutput{transformJointRow(rec.pid)[i], entryAt(transformAttrRow(rec.pid), i, dna3::JointAttribute::Invalid)};
+    };
+    auto leftOutOutputs = impl::makeVec<ScatterOutput>(alloc);
+    // Legacy scatter positions index the uint16 runtime buffer, one per
+    // output row: a positions or attributes column not parallel to its
+    // outputs or a position at or beyond 0xFFFF has no legacy shape and
+    // refuses before any scatter is grouped (dna3algo::validate judges the
+    // same rows, and the export's gate refuses them first). A TransformScatter
+    // op's id also holds the ControlScatter row its output list is read from
+    // where the op represents no group: that row is judged the same.
+    auto positionsGate = [&](n2io::PersistentId op, const SourceRow& sources, n2io::LengthType rows) -> bool {
+        if (sources.length() != rows) {
+            std::fprintf(stderr,
+                         "exportDNAStream: scatter op %u carries %u positions for %u outputs; the export refuses\n",
+                         op.ordinal(),
+                         static_cast<unsigned>(sources.length()),
+                         static_cast<unsigned>(rows));
+            return false;
+        }
+        for (n2io::LengthType i = 0; i < rows; ++i) {
+            if (sources[i] != kNoRow && sources[i] >= kMLOutputPositionSpan) {
+                std::fprintf(stderr,
+                             "exportDNAStream: scatter op %u reads position %u, beyond the legacy runtime buffer; "
+                             "the export refuses\n",
+                             op.ordinal(),
+                             static_cast<unsigned>(sources.row[i]));
+                return false;
+            }
+        }
+        return true;
+    };
+    for (std::size_t T = 0; T < graphOps.size(); ++T) {
+        for (const auto& rec : graphOps[T]) {
+            if (!isScatterKind(rec.type)) {
+                continue;
+            }
+            const auto sources = memberSourceRow(rec);
+            const auto rows = memberRowLength(rec);
+            if (!positionsGate(rec.pid, sources, rows)) {
+                return false;
+            }
+            if (rec.type == dna3::MLOperationType::TransformScatter &&
+                !positionsGate(rec.pid, controlScatterSourceRow(rec.pid), controlScatterRow(rec.pid).length())) {
+                return false;
+            }
+            if (rec.type == dna3::MLOperationType::TransformScatter && transformAttrRow(rec.pid).length() != rows) {
+                std::fprintf(stderr,
+                             "exportDNAStream: scatter op %u carries %u attributes for %u outputs; the export "
+                             "refuses\n",
+                             rec.pid.ordinal(),
+                             static_cast<unsigned>(transformAttrRow(rec.pid).length()),
+                             static_cast<unsigned>(rows));
+                return false;
+            }
+            for (n2io::LengthType i = 0; i < rows; ++i) {
+                if (sources[i] != kNoRow) {
+                    continue;
+                }
+                // A null output writes nothing a listed entry could write too.
+                const ScatterOutput output = scatterOutputAt(rec, i);
+                if (!(output.object == n2io::PersistentId{})) {
+                    leftOutOutputs.push_back(output);
+                }
+            }
+        }
+    }
+
     // Scatter groups: the scatter-kind ops of one graph naming the same
-    // ops as the legacy graph reads them, at least one TransformScatter
-    // among them, are ONE legacy scatter over one work buffer (the
-    // TransformScatter ops hold its paired outputs by position, a
-    // ControlScatter twin keeps the controls a consumer references) where
+    // ops as the legacy graph reads them, whatever their kind, are ONE
+    // legacy scatter over one work buffer (TransformScatter ops hold its
+    // paired outputs by position, ControlScatter twins the controls) where
     // their positions follow on from one another - a gap, where another
     // scatter's parameters sit in the network's output vector, closes a group
-    // and opens the next, and a member without a row joins the first. The
-    // first TransformScatter op in id order represents the group in the
-    // derived sets; the other members are folded into it. `groupActive` is
-    // the union of the members' activity.
+    // and opens the next, and a member without a row joins the first. A lone
+    // ControlScatter op is that legacy scatter as it stands and forms no
+    // group. The first TransformScatter op in id order, else the first op,
+    // represents the group in the derived sets; the other members are folded
+    // into it. `groupActive` is the union of the members' activity.
     struct ScatterGroup {
         pma::Vector<const MLOpRec*> members;  // in id order
         pma::Vector<n2io::UnitId> groupActive;
@@ -1531,12 +1618,12 @@ static bool mlBehaviorToDNA(const dna3::Fragment& fragment,
         auto makeGroup = [&](const pma::Vector<const MLOpRec*>& members) {
             const MLOpRec* rep = nullptr;
             for (const auto* member : members) {
-                if (member->type == dna3::MLOperationType::TransformScatter &&
-                    (rep == nullptr || impl::pidBefore(member->pid, rep->pid))) {
+                if (rep == nullptr || (member->type == rep->type ? impl::pidBefore(member->pid, rep->pid)
+                                                                 : member->type == dna3::MLOperationType::TransformScatter)) {
                     rep = member;
                 }
             }
-            if (rep == nullptr) {
+            if (rep == nullptr || (members.size() == 1u && rep->type == dna3::MLOperationType::ControlScatter)) {
                 return;
             }
             ScatterGroup group{alloc};
@@ -1591,15 +1678,52 @@ static bool mlBehaviorToDNA(const dna3::Fragment& fragment,
             auto members = impl::makeVec<const MLOpRec*>(alloc);
             bool spanned = false;
             std::uint32_t groupSpan = 0;
+            // The positions the group's ControlScatter members read. The twins
+            // one legacy scatter splits into read disjoint positions, so a twin
+            // reading one of them belongs to another legacy scatter (scatters
+            // over no network all read their positions from 0).
+            pma::Vector<std::uint8_t> twinRead(alloc);
+            auto readsATwinPosition = [&](const MLOpRec& rec) -> bool {
+                if (rec.type != dna3::MLOperationType::ControlScatter) {
+                    return false;
+                }
+                const auto sources = controlScatterSourceRow(rec.pid);
+                const auto rows = controlScatterRow(rec.pid).length();
+                for (n2io::LengthType i = 0; i < rows; ++i) {
+                    if (sources[i] < twinRead.size() && twinRead[sources[i]] != 0u) {
+                        return true;
+                    }
+                }
+                return false;
+            };
+            auto markTwinPositions = [&](const MLOpRec& rec) {
+                if (rec.type != dna3::MLOperationType::ControlScatter) {
+                    return;
+                }
+                const auto sources = controlScatterSourceRow(rec.pid);
+                const auto rows = controlScatterRow(rec.pid).length();
+                for (n2io::LengthType i = 0; i < rows; ++i) {
+                    if (sources[i] == kNoRow) {
+                        continue;
+                    }
+                    if (sources[i] >= twinRead.size()) {
+                        twinRead.resize(static_cast<std::size_t>(sources[i]) + 1u, std::uint8_t{0});
+                    }
+                    twinRead[sources[i]] = 1u;
+                }
+            };
             for (const auto& member : placed) {
                 if (member.extent.first == kNoRow) {
                     members.push_back(member.rec);
                     continue;
                 }
-                if (spanned && member.extent.first > groupSpan) {
+                if (spanned && (member.extent.first > groupSpan || readsATwinPosition(*member.rec))) {
                     makeGroup(members);
                     members.clear();
+                    twinRead.clear();
+                    groupSpan = 0u;
                 }
+                markTwinPositions(*member.rec);
                 members.push_back(member.rec);
                 spanned = true;
                 groupSpan = std::max(groupSpan, member.extent.span);
@@ -1879,66 +2003,6 @@ static bool mlBehaviorToDNA(const dna3::Fragment& fragment,
         return impl::pidBefore(a, b);
     });
 
-    // What a scatter entry writes: a control, or a joint's attribute.
-    struct ScatterOutput {
-        n2io::PersistentId object;
-        dna3::JointAttribute attribute;
-
-        bool operator<(const ScatterOutput& other) const {
-            if (!(object == other.object)) {
-                return impl::pidBefore(object, other.object);
-            }
-            return attribute < other.attribute;
-        }
-    };
-    auto scatterOutputAt = [&](const MLOpRec& rec, n2io::LengthType i) -> ScatterOutput {
-        if (rec.type == dna3::MLOperationType::ControlScatter) {
-            return ScatterOutput{controlScatterRow(rec.pid)[i], dna3::JointAttribute::Invalid};
-        }
-        return ScatterOutput{transformJointRow(rec.pid)[i], entryAt(transformAttrRow(rec.pid), i, dna3::JointAttribute::Invalid)};
-    };
-    auto leftOutOutputs = impl::makeVec<ScatterOutput>(alloc);
-    // Legacy scatter positions index the uint16 runtime buffer, one per
-    // output row: a row set not parallel to its outputs or a position at or
-    // beyond 0xFFFF has no legacy shape and refuses before any position is
-    // resolved (dna3algo::validate judges the same rows, opt-in; the export
-    // judges them itself).
-    for (std::size_t T = 0; T < graphOps.size(); ++T) {
-        for (const auto& rec : graphOps[T]) {
-            if (!isScatterKind(rec.type)) {
-                continue;
-            }
-            const auto sources = memberSourceRow(rec);
-            const auto rows = memberRowLength(rec);
-            if (sources.length() != rows) {
-                std::fprintf(stderr,
-                             "exportDNAStream: scatter op %u carries %u positions for %u outputs; the export "
-                             "refuses\n",
-                             rec.pid.ordinal(),
-                             static_cast<unsigned>(sources.length()),
-                             static_cast<unsigned>(rows));
-                return false;
-            }
-            for (n2io::LengthType i = 0; i < rows; ++i) {
-                if (sources[i] == kNoRow) {
-                    // A null output writes nothing a listed entry could write too.
-                    const ScatterOutput output = scatterOutputAt(rec, i);
-                    if (!(output.object == n2io::PersistentId{})) {
-                        leftOutOutputs.push_back(output);
-                    }
-                    continue;
-                }
-                if (sources[i] >= kMLOutputPositionSpan) {
-                    std::fprintf(stderr,
-                                 "exportDNAStream: scatter op %u reads position %u, beyond the legacy runtime "
-                                 "buffer; the export refuses\n",
-                                 rec.pid.ordinal(),
-                                 static_cast<unsigned>(sources.row[i]));
-                    return false;
-                }
-            }
-        }
-    }
     // An ML control or a joint attribute no entry of the file writes reads
     // 0.0: what the left-out entry wrote where its input is a null; where it
     // names a control the DNA does not list, whose value the entry wrote, the
@@ -1995,27 +2059,88 @@ static bool mlBehaviorToDNA(const dna3::Fragment& fragment,
         }
     }
 
+    // A member's row: `member` indexes the group's members.
+    struct MemberRow {
+        std::uint32_t member;
+        n2io::LengthType row;
+    };
+    // A group's rows by the legacy position they read, from the group's
+    // `base`: bucket k is `rows[rowStart[k] .. rowStart[k + 1])`, member then
+    // row within it - sized to the group's width and rows, never to members
+    // x width.
+    struct PositionRows {
+        pma::Vector<std::uint32_t> rowStart;
+        pma::Vector<MemberRow> rows;
+
+        explicit PositionRows(const pma::PolyAllocator<char>& alloc) :
+            rowStart{alloc},
+            rows{alloc} {
+        }
+
+        // The first row of bucket k whose member is of `type`; nullptr for none.
+        // `k` is below the group's width, rowStart.size() - 1.
+        const MemberRow* firstAt(std::uint32_t k, const pma::Vector<const MLOpRec*>& members, dna3::MLOperationType type) const {
+            assert(!rowStart.empty() && k < rowStart.size() - 1u && "firstAt reads a bucket past the group's width");
+            for (std::uint32_t r = rowStart[k]; r < rowStart[k + 1u]; ++r) {
+                if (members[rows[r].member]->type == type) {
+                    return &rows[r];
+                }
+            }
+            return nullptr;
+        }
+    };
     // `first` is the lowest position a member reads, `span` one past the
-    // highest; both 0 for a group without a row. The lookups cover the
-    // group's own legacy positions `base` .. `span` alone - sized to its
-    // rows, never to the network's width: `rowBySource[k]` is the member's
-    // row reading position base + k, kNoRow for none.
+    // highest; both 0 for a group without a row.
     struct GroupLayout {
         std::uint32_t first;
         std::uint32_t base;
         std::uint32_t span;
-        pma::Vector<pma::Vector<std::uint32_t>> rowBySource;  // parallel to the group's members
+        PositionRows byPosition;
 
         explicit GroupLayout(const pma::PolyAllocator<char>& alloc) :
             first{0},
             base{0},
             span{0},
-            rowBySource{alloc} {
+            byPosition{alloc} {
         }
 
         std::uint32_t width() const {
             return span > base ? span - base : 0u;
         }
+    };
+    auto positionRowsOf = [&](const ScatterGroup& group, std::uint32_t base, std::uint32_t width) -> PositionRows {
+        PositionRows byPosition{alloc};
+        auto& rowStart = byPosition.rowStart;
+        rowStart.assign(width + 1u, 0u);
+        for (const auto* member : group.members) {
+            const auto sources = memberSourceRow(*member);
+            const auto numRows = memberRowLength(*member);
+            for (n2io::LengthType i = 0; i < numRows; ++i) {
+                if (sources[i] >= base && sources[i] - base < width) {
+                    ++rowStart[sources[i] - base + 1u];
+                }
+            }
+        }
+        for (std::uint32_t k = 0; k < width; ++k) {
+            rowStart[k + 1u] += rowStart[k];
+        }
+        byPosition.rows.resize(rowStart[width], MemberRow{0u, 0u});
+        // Each row lands at its bucket's start, which then advances to the
+        // next bucket's: the starts shift back by one bucket afterwards.
+        for (std::uint32_t m = 0; m < group.members.size(); ++m) {
+            const auto sources = memberSourceRow(*group.members[m]);
+            const auto numRows = memberRowLength(*group.members[m]);
+            for (n2io::LengthType i = 0; i < numRows; ++i) {
+                if (sources[i] >= base && sources[i] - base < width) {
+                    byPosition.rows[rowStart[sources[i] - base]++] = MemberRow{m, i};
+                }
+            }
+        }
+        for (std::uint32_t k = width; k > 0u; --k) {
+            rowStart[k] = rowStart[k - 1u];
+        }
+        rowStart[0] = 0u;
+        return byPosition;
     };
     auto layoutOf = [&](const ScatterGroup& group, std::uint32_t base) -> GroupLayout {
         GroupLayout layout{alloc};
@@ -2029,17 +2154,7 @@ static bool mlBehaviorToDNA(const dna3::Fragment& fragment,
         if (layout.first == kNoRow) {
             layout.first = 0;
         }
-        for (const auto* member : group.members) {
-            pma::Vector<std::uint32_t> byPosition(layout.width(), kNoRow, alloc);
-            const auto sources = memberSourceRow(*member);
-            const auto rows = std::min(sources.length(), memberRowLength(*member));
-            for (n2io::LengthType i = 0; i < rows; ++i) {
-                if (sources[i] >= base && sources[i] < layout.span && byPosition[sources[i] - base] == kNoRow) {
-                    byPosition[sources[i] - base] = static_cast<std::uint32_t>(i);
-                }
-            }
-            layout.rowBySource.push_back(std::move(byPosition));
-        }
+        layout.byPosition = positionRowsOf(group, base, layout.width());
         return layout;
     };
 
@@ -2174,8 +2289,11 @@ static bool mlBehaviorToDNA(const dna3::Fragment& fragment,
     using GroupPositions = pma::Vector<std::uint16_t>;
     auto groupPositions = impl::makeVec<GroupPositions>(alloc);  // parallel to `groups`
     groupPositions.resize(groups.size());
-    auto groupRowBySource = impl::makeVec<pma::Vector<pma::Vector<std::uint32_t>>>(alloc);  // parallel to `groups`
-    groupRowBySource.resize(groups.size());
+    auto groupRowsByPosition = impl::makeVec<PositionRows>(alloc);  // parallel to `groups`
+    groupRowsByPosition.reserve(groups.size());
+    for (std::size_t g = 0; g < groups.size(); ++g) {
+        groupRowsByPosition.emplace_back(alloc);
+    }
     std::size_t freshSlots = 0;
     for (const auto repPid : groupRepsBySet) {
         const auto g = groupOfRep(repPid);
@@ -2235,7 +2353,7 @@ static bool mlBehaviorToDNA(const dna3::Fragment& fragment,
         pma::Vector<std::uint32_t> leftOutRows(alloc);
         for (std::size_t m = 0; anyInputLeftOut && m < group.members.size(); ++m) {
             const auto sources = memberSourceRow(*group.members[m]);
-            const auto rows = std::min(sources.length(), memberRowLength(*group.members[m]));
+            const auto rows = memberRowLength(*group.members[m]);
             for (n2io::LengthType i = 0; i < rows; ++i) {
                 if (sources[i] == kNoRow && group.members[m]->type == dna3::MLOperationType::TransformScatter) {
                     leftOutRows.push_back(sources.row[i]);
@@ -2282,25 +2400,22 @@ static bool mlBehaviorToDNA(const dna3::Fragment& fragment,
                 // the position resolves through rtIdxFromPid below.
                 continue;
             }
-            for (std::size_t m = 0; m < group.members.size(); ++m) {
-                const auto* member = group.members[m];
-                const auto row = layout.rowBySource[m][k];
-                if (member->type != dna3::MLOperationType::TransformScatter || row == kNoRow) {
-                    continue;
-                }
-                for (; nextLeftOutRow < leftOutRows.size() && leftOutRows[nextLeftOutRow] < memberSourceRow(*member).row[row];
+            const MemberRow* first = layout.byPosition.firstAt(k, group.members, dna3::MLOperationType::TransformScatter);
+            if (first != nullptr) {
+                const auto row = first->row;
+                for (; nextLeftOutRow < leftOutRows.size() &&
+                       leftOutRows[nextLeftOutRow] < memberSourceRow(*group.members[first->member]).row[row];
                      ++nextLeftOutRow) {
                     claimNullSlot(false);
                 }
                 std::int32_t slot = claimNullSlot(true);
                 // A slot with no recorded name takes the derived one.
                 if (slot < 0 || slotNames[static_cast<std::size_t>(slot)].empty()) {
-                    const auto& joints = memberJoints[m];
-                    const auto& attrs = memberAttrs[m];
-                    const auto index = row;
-                    const auto nameAt = jointNames.find(joints[index]);
+                    const auto& joints = memberJoints[first->member];
+                    const auto& attrs = memberAttrs[first->member];
+                    const auto nameAt = jointNames.find(joints[row]);
                     const char* jointName = nameAt != jointNames.end() ? nameAt->second.c_str() : "";
-                    const auto name = mlStandInName(jointName, entryAt(attrs, index, dna3::JointAttribute::Invalid), alloc);
+                    const auto name = mlStandInName(jointName, entryAt(attrs, row, dna3::JointAttribute::Invalid), alloc);
                     if (slot < 0) {
                         slot = static_cast<std::int32_t>(slotNames.size());
                         slotNames.push_back(name);
@@ -2310,7 +2425,6 @@ static bool mlBehaviorToDNA(const dna3::Fragment& fragment,
                     }
                 }
                 positions[k] = static_cast<std::uint16_t>(slot);
-                break;
             }
             if (positions[k] == kNoControl) {
                 std::fprintf(stderr,
@@ -2326,7 +2440,7 @@ static bool mlBehaviorToDNA(const dna3::Fragment& fragment,
             claimNullSlot(false);
         }
         groupPositions[g] = std::move(positions);
-        groupRowBySource[g] = std::move(layout.rowBySource);
+        groupRowsByPosition[g] = std::move(layout.byPosition);
     }
     // A ControlScatter op outside any group is a legacy scatter on its own,
     // whose output list is positional: its n rows not left out must read the n
@@ -2460,18 +2574,9 @@ static bool mlBehaviorToDNA(const dna3::Fragment& fragment,
         }
     }
     // The twin's control reading position k of a group, if any.
-    auto twinControlAt = [&](const ScatterGroup& group,
-                             const pma::Vector<pma::Vector<std::uint32_t>>& rowBySource,
-                             std::uint32_t k) -> n2io::PersistentId {
-        for (std::size_t m = 0; m < group.members.size(); ++m) {
-            const auto* member = group.members[m];
-            const auto row = rowBySource[m][k];
-            if (member->type != dna3::MLOperationType::ControlScatter || row == kNoRow) {
-                continue;
-            }
-            return controlScatterRow(member->pid)[row];
-        }
-        return n2io::PersistentId{};
+    auto twinControlAt = [&](const ScatterGroup& group, const PositionRows& byPosition, std::uint32_t k) -> n2io::PersistentId {
+        const MemberRow* twin = byPosition.firstAt(k, group.members, dna3::MLOperationType::ControlScatter);
+        return twin == nullptr ? n2io::PersistentId{} : controlScatterRow(group.members[twin->member]->pid)[twin->row];
     };
     // A group's legacy scatter output list into `out`: runtime-buffer
     // indices by position from the group's offset (a twin control outside
@@ -2490,7 +2595,7 @@ static bool mlBehaviorToDNA(const dna3::Fragment& fragment,
                 out.push_back(static_cast<std::uint16_t>(mlRangeStartRev + positions[k]));
                 continue;
             }
-            const auto rt = rtIdxFromPid(twinControlAt(groups[g], groupRowBySource[g], k));
+            const auto rt = rtIdxFromPid(twinControlAt(groups[g], groupRowsByPosition[g], k));
             if (rt == static_cast<std::uint16_t>(0xFFFFu)) {
                 std::fprintf(stderr,
                              "exportDNAStream: the scatter group of op %u writes position %u to no control the "
@@ -2511,7 +2616,17 @@ static bool mlBehaviorToDNA(const dna3::Fragment& fragment,
         const auto row = controlScatterRow(target);
         const auto sources = controlScatterSourceRow(target);
         const auto entries = std::min(row.length(), sources.length());
-        const auto rows = entries - sources.leftOutEntries();
+        const auto leftOut = sources.leftOutEntries();
+        if (leftOut > entries) {
+            std::fprintf(stderr,
+                         "exportDNAStream: scatter op %u carries %u left-out positions for %u outputs; the export "
+                         "refuses\n",
+                         target.ordinal(),
+                         static_cast<unsigned>(leftOut),
+                         static_cast<unsigned>(entries));
+            return false;
+        }
+        const auto rows = entries - leftOut;
         const std::uint32_t offset = offsetOf(target);
         pma::Vector<n2io::PersistentId> byPosition(static_cast<std::size_t>(rows), n2io::PersistentId{}, alloc);
         for (n2io::LengthType i = 0; i < entries; ++i) {
@@ -2533,6 +2648,10 @@ static bool mlBehaviorToDNA(const dna3::Fragment& fragment,
             out.push_back(rt);
         }
         return true;
+    };
+    // The legacy output list of a scatter op the derived sets emit.
+    auto scatterOutputIndices = [&](n2io::PersistentId pid, pma::Vector<std::uint16_t>& out) -> bool {
+        return groupOfRep(pid) != kNoGroup ? groupOutputIndices(pid, out) : controlScatterOutputIndices(pid, out);
     };
 
     std::size_t numLogicalScatters = groups.size();
@@ -2727,9 +2846,7 @@ static bool mlBehaviorToDNA(const dna3::Fragment& fragment,
         }
         for (std::uint16_t n = 0; n < numNets; ++n) {
             const MLOpRec& rec = *mirrorNets[n].s;
-            const bool listed = groupOfRep(rec.pid) != kNoGroup ? groupOutputIndices(rec.pid, netOutputIndices[n])
-                                                                : controlScatterOutputIndices(rec.pid, netOutputIndices[n]);
-            if (!listed) {
+            if (!scatterOutputIndices(rec.pid, netOutputIndices[n])) {
                 return false;
             }
             // The list may be shorter than the output layer: a trailing
@@ -2936,72 +3053,34 @@ static bool mlBehaviorToDNA(const dna3::Fragment& fragment,
             }
             const auto& positions = groupPositions[g];
             const auto& members = groups[g].members;
-            const auto& rowBySource = groupRowBySource[g];
-            const std::uint32_t base = offsetOf(repPid);
+            const auto& byPosition = groupRowsByPosition[g];
             const std::uint32_t width = static_cast<std::uint32_t>(positions.size());
-            // The group's transform rows by position: bucket k is
-            // `transformRows[rowStart[k] .. rowStart[k + 1])`, member then
-            // row index within it. Sized to the group's rows and width.
-            struct TransformRowRef {
-                std::uint32_t member;
-                n2io::LengthType row;
-            };
-            pma::Vector<std::uint32_t> rowStart(width + 1u, 0u, alloc);
-            for (std::size_t m = 0; m < members.size(); ++m) {
-                const auto* member = members[m];
-                if (member->type != dna3::MLOperationType::TransformScatter) {
-                    continue;
-                }
-                const auto sources = transformSourceRow(member->pid);
-                const auto rows =
-                    std::min(sources.length(),
-                             std::min(transformJointRow(member->pid).length(), transformAttrRow(member->pid).length()));
-                for (n2io::LengthType index = 0; index < rows; ++index) {
-                    if (sources[index] >= base && sources[index] - base < width) {
-                        ++rowStart[sources[index] - base + 1u];
-                    }
-                }
-            }
-            for (std::uint32_t k = 0; k < width; ++k) {
-                rowStart[k + 1u] += rowStart[k];
-            }
-            pma::Vector<TransformRowRef> transformRows(rowStart[width], TransformRowRef{0u, 0u}, alloc);
-            {
-                pma::Vector<std::uint32_t> cursor(rowStart.begin(), rowStart.begin() + static_cast<std::ptrdiff_t>(width), alloc);
-                for (std::size_t m = 0; m < members.size(); ++m) {
-                    const auto* member = members[m];
-                    if (member->type != dna3::MLOperationType::TransformScatter) {
-                        continue;
-                    }
-                    const auto sources = transformSourceRow(member->pid);
-                    const auto rows =
-                        std::min(sources.length(),
-                                 std::min(transformJointRow(member->pid).length(), transformAttrRow(member->pid).length()));
-                    for (n2io::LengthType index = 0; index < rows; ++index) {
-                        if (sources[index] >= base && sources[index] - base < width) {
-                            transformRows[cursor[sources[index] - base]++] =
-                                TransformRowRef{static_cast<std::uint32_t>(m), index};
-                        }
-                    }
-                }
-            }
-            // Pass 0 takes the first row at each position, pass 1 the rest.
+            // Pass 0 takes the first TransformScatter row at each position,
+            // pass 1 the rest.
             for (std::uint32_t pass = 0; pass < 2u && decoded; ++pass) {
                 for (std::uint32_t k = 0; k < width && decoded; ++k) {
-                    const std::uint32_t bucketBegin = rowStart[k] + (pass == 0u ? 0u : 1u);
-                    const std::uint32_t bucketEnd = pass == 0u ? std::min(rowStart[k] + 1u, rowStart[k + 1u]) : rowStart[k + 1u];
+                    const MemberRow* first = byPosition.firstAt(k, members, dna3::MLOperationType::TransformScatter);
+                    if (first == nullptr) {
+                        continue;
+                    }
+                    const auto firstIndex = static_cast<std::uint32_t>(first - byPosition.rows.data());
+                    const std::uint32_t bucketBegin = pass == 0u ? firstIndex : firstIndex + 1u;
+                    const std::uint32_t bucketEnd = pass == 0u ? firstIndex + 1u : byPosition.rowStart[k + 1u];
                     if (bucketBegin >= bucketEnd) {
                         continue;
                     }
                     const std::uint16_t rtIdx = positions[k] != kNoControl
                                                     ? static_cast<std::uint16_t>(mlRangeStartRev + positions[k])
-                                                    : rtIdxFromPid(twinControlAt(groups[g], rowBySource, k));
+                                                    : rtIdxFromPid(twinControlAt(groups[g], byPosition, k));
                     if (rtIdx == static_cast<std::uint16_t>(0xFFFFu)) {
                         continue;
                     }
                     for (std::uint32_t r = bucketBegin; r < bucketEnd; ++r) {
-                        const TransformRowRef ref = transformRows[r];
+                        const MemberRow ref = byPosition.rows[r];
                         const auto* member = members[ref.member];
+                        if (member->type != dna3::MLOperationType::TransformScatter) {
+                            continue;
+                        }
                         const n2io::PersistentId joint = transformJointRow(member->pid)[ref.row];
                         const auto jIt = jointPidToGlobal.find(joint);
                         if (jIt == jointPidToGlobal.end()) {
@@ -3115,7 +3194,7 @@ static bool mlBehaviorToDNA(const dna3::Fragment& fragment,
                         continue;
                     }
                     const auto sources = transformSourceRow(scatterOp.pid);
-                    const auto rows = std::min(sources.length(), transformJointRow(scatterOp.pid).length());
+                    const auto rows = memberRowLength(scatterOp);
                     anyConsumer = true;
                     std::uint32_t needed = 0;
                     for (n2io::LengthType i = 0; i < rows; ++i) {
@@ -3216,20 +3295,10 @@ static bool mlBehaviorToDNA(const dna3::Fragment& fragment,
                         noteGatherInputsLeftOut(rec.pid, inputs);
                         break;
                     }
-                    case dna3::MLOperationType::ControlScatter: {
-                        auto outputs = impl::makeVec<std::uint16_t>(alloc);
-                        if (!controlScatterOutputIndices(rec.pid, outputs)) {
-                            return false;
-                        }
-                        params.reserve(outputs.size());
-                        for (const auto rt : outputs) {
-                            params.push_back(rt);
-                        }
-                        break;
-                    }
+                    case dna3::MLOperationType::ControlScatter:
                     case dna3::MLOperationType::TransformScatter: {
                         auto outputs = impl::makeVec<std::uint16_t>(alloc);
-                        if (!groupOutputIndices(rec.pid, outputs)) {
+                        if (!scatterOutputIndices(rec.pid, outputs)) {
                             return false;
                         }
                         params.reserve(outputs.size());

@@ -134,7 +134,7 @@ void RBFComputeModule::destroyLocalJacobian(LocalJacobian* jacobian, MemoryResou
 // own, off the unit sphere included. A multiplier that is a pose control an earlier solver of the chunk wrote
 // follows that solver's rows, as the value read was the one just written: the step's rows compose only after it; a
 // multiplier no earlier solver of the chunk wrote is a control of the lane, a cycle of solvers through their
-// multipliers being DNA3 validation's (RBFSolverDependencyCycle). A rotation metric over no rotation row measures an
+// multipliers being DNA3 validation's (EvaluationDependencyCycle). A rotation metric over no rotation row measures an
 // empty vector: the solver's weights follow no input and its pose controls' rows over its drivers are zero.
 // Refused, each a shape no rig holds: a solver whose metric's vector is neither its input vector as it is nor empty
 // (Euler-authored rows under a rotation metric, a row that is no rotation beside them) and a quaternion rig's solver

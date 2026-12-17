@@ -417,6 +417,7 @@ struct ReferenceCheckVisitor : n2io::ReferenceVisitor {
     bool placesEntries = false;
     bool ownerCoincides = false;
     bool ownerRequired = false;
+    bool deltaBlocks = false;
     pma::Vector<BoundEntry> boundEntries;
     BoundEntryIndex boundIndex;
 
@@ -432,6 +433,7 @@ struct ReferenceCheckVisitor : n2io::ReferenceVisitor {
         placesEntries = bearing.placesEntries();
         ownerCoincides = bearing.ownerCoincides();
         ownerRequired = bearing.ownerRequired();
+        deltaBlocks = key.type == dna3::units::deltaBlock;
         unit = dna3::unitLabel(key.type, key.version);
         unitId = key.id;
         placement = impl::lodSetOf(frame->sets, impl::partitionedIn(*frame->fragment, key.type), key.id);
@@ -493,16 +495,19 @@ struct ReferenceCheckVisitor : n2io::ReferenceVisitor {
         reporter->report(issue);
     }
 
-    // The unit's own entry alone: a row inside a record or a keyed entry
-    // may stand detached.
+    // The unit's own entry, and a delta block's column - its deltas driven
+    // by no control: a row inside a record or a keyed entry may stand
+    // detached.
     void checkOwnerNull(const n2io::ReferenceMetadata& metadata) const {
         const dna3::PathSubscripts at = dna3::subscriptsOf(metadata.path);
-        if (!ctx->config.selects(IssueType::References) || at.length != 1u) {
+        const bool column = deltaBlocks && at.length == 2u && std::strcmp(metadata.field, "controlIds") == 0;
+        if (!ctx->config.selects(IssueType::References) || (at.length != 1u && !column)) {
             return;
         }
         Issue issue = makeIssue(IssueCode::RequiredReferenceNull, metadata.unitId, metadata.field);
         issue.unit = unit;
         issue.index = at.index;
+        issue.subIndex = column ? at.subIndex : 0u;
         reporter->report(issue);
     }
 

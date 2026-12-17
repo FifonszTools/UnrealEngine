@@ -178,11 +178,81 @@ MeshNumVertices numVerticesOf(const dna::GeometryReader& reader, std::uint16_t m
 // of it that every unit of `fragment` holds.
 MeshNumVertices numVerticesOf(const dna3::Fragment& fragment, n2io::PersistentId mesh);
 
+// The influence cap an import stores of a mesh whose file states `stated`
+// and whose widest vertex holds `widestSpan` influences: the stated cap,
+// raised to the widest span where the file states less (real DNA files do),
+// never lowered. Every import, merge guard and compare of a legacy mesh's
+// cap judges it by this rule alone.
+inline std::uint32_t storedInfluenceCap(std::uint32_t stated, std::uint32_t widestSpan) {
+    return std::max(stated, widestSpan);
+}
+
+// Appends "mesh M N <relation> T" to the mesh list of a report entry.
+inline void tallyMesh(impl::String& tally, std::uint16_t mesh, std::size_t past, const char* relation, std::size_t total) {
+    char entry[64];
+    std::snprintf(entry,
+                  sizeof(entry),
+                  "%smesh %u %zu %s %zu",
+                  tally.empty() ? "" : ", ",
+                  static_cast<unsigned>(mesh),
+                  past,
+                  relation,
+                  total);
+    tally.append(entry);
+}
+
+// The one MeshSkinInfluencesPastMaximum entry naming the `format` file whose
+// stated caps storedInfluenceCap raised, `raised` their tallyMesh list
+// "mesh M S to W" in that file's mesh numbering; none raised records nothing.
+// The step that raises a cap reports it, once a mesh and a file, so the two
+// merge orders of a DNA and its RDF report alike.
+void reportInfluenceCapsRaised(Report& report,
+                               const char* format,
+                               const impl::String& raised,
+                               const pma::PolyAllocator<char>& alloc);
+
+// The most influences one vertex of DNA mesh `mesh` holds, of the vertices
+// below `numVertices` (numVerticesOf's count, past which the import drops a
+// vertex).
+std::uint32_t widestInfluenceSpanOf(const dna::GeometryReader& reader, std::uint16_t mesh, std::uint32_t numVertices);
+
+// The most influences one vertex of `mesh` holds in a skin `fragment` stores.
+std::uint32_t widestInfluenceSpanOf(const dna3::Fragment& fragment, n2io::PersistentId mesh);
+
 // The answer of an import to a step the engine refused: false, reported as
 // "<pass>: <what> refused; the import refuses".
 inline bool passRefused(const char* pass, const char* what) {
     std::fprintf(stderr, "%s: %s refused; the import refuses\n", pass, what);
     return false;
+}
+
+// Sets a GUI-to-raw or animated map entry's band from a legacy file's (from,
+// to), the two swapped where from is past to: both evaluators swap such a
+// band and read nothing else of the entry otherwise. True when it swapped.
+template<class TEntry>
+bool setBand(TEntry* entry, float from, float to) {
+    const bool reversed = from > to;
+    entry->fromValue = reversed ? to : from;
+    entry->toValue = reversed ? from : to;
+    return reversed;
+}
+
+// The one BandsStatedReversed entry for the entries of `table` setBand
+// swapped; none swapped records nothing.
+inline void reportBandsStatedReversed(Report& report, const char* table, const impl::DroppedIndices& swapped) {
+    if (swapped.numIndices == 0u) {
+        return;
+    }
+    char note[200];
+    std::snprintf(note,
+                  sizeof(note),
+                  "%s: entries %zu..%zu (%zu) state a band with from past to; stored with from and to swapped, as both "
+                  "evaluators read them",
+                  table,
+                  swapped.first,
+                  swapped.last,
+                  swapped.numIndices);
+    addNote(report, Report::Code::BandsStatedReversed, note);
 }
 
 dna3::TranslationMeasure translationMeasureToDNA3(dna::TranslationUnit u);
@@ -720,8 +790,8 @@ struct ControlOwnerLods {
     pma::Vector<std::uint16_t> psd;
     pma::Vector<std::uint16_t> ml;
     pma::Vector<std::uint16_t> rbf;
-    // Per runtime-buffer index [raw | psd | ml | rbf], 1 for a control an ML
-    // network or scatter names as an output, listed at a LOD or at none.
+    // Per ML control, 1 for one an ML network or scatter names as an output,
+    // listed at a LOD or at none.
     pma::Vector<std::uint8_t> mlOutput;
 
     explicit ControlOwnerLods(const pma::PolyAllocator<char>& alloc) :
@@ -762,18 +832,89 @@ pma::Vector<std::uint8_t> deadSharedPoseOutputsOf(const dna::Reader& reader,
                                                   Report& report,
                                                   const pma::PolyAllocator<char>& alloc);
 
+// A legacy ML scatter: a network (`net`, `O` its index) where the import
+// builds its scatter groups from the networks, else an ext Scatter op.
+// `network` is its writer: the network it is or its producer MLP reads, a
+// value past the networks for an op no MLP produces. `offset` is its
+// scatterConcatenationOffset (0 for a network). `producedEnd` is one
+// past the last position of the producer's output vector its network
+// writes (no bound for a network or an op no MLP produces): the import's
+// one lookup of an ext op's producer.
+struct LegacyMLScatter {
+    std::uint16_t T;
+    std::uint16_t S;
+    std::uint16_t O;
+    bool net;
+    std::uint32_t network;
+    std::uint32_t offset;
+    std::size_t producedEnd;
+};
+
+// The scatter writing a runtime-buffer index first (1 + its index in the
+// roles' `scatters`; 0: none) and that output's position in it.
+struct LegacyMLScatterOutput {
+    std::uint32_t scatter;
+    std::uint32_t position;
+};
+
+// Which legacy ML controls a scatter writes, an ML joints entry pairs with a
+// joint in range, and a consumer outside the ML layer names (the runtime
+// buffer is [raw | psd | ml | rbf]; `writerOfRt` spans all of it, the other
+// two index the ml range). An ext Scatter op
+// writing an index is its scatter ahead of a network; a scatter writes the
+// parameters its network produces alone. Per ML joints entry,
+// `dropped` marks an entry the import drops and `keptBy` names, for a
+// dropped entry, the first kept entry contesting it (itself otherwise): of
+// the entries whose output is a joint in range, whose input a scatter
+// writes and whose row lands in a chunk, one is dropped where an earlier
+// kept entry of its joint's component group (translation, rotation or
+// scale) - one of another network, or writing the same attribute - has its
+// row in a chunk sharing a LOD with its own (ChunkLODs::coActive over the
+// standard layout the import writes at): two rows active together writing
+// one component. A dropped entry pairs no control. The import computes the
+// roles once and hands them to its gates and passes; the reader compare
+// follows `dropped`.
+struct LegacyMLControlRoles {
+    pma::Vector<LegacyMLScatter> scatters;
+    pma::Vector<LegacyMLScatterOutput> writerOfRt;
+    pma::Vector<std::uint8_t> paired;
+    pma::Vector<std::uint8_t> referenced;
+    pma::Vector<std::uint32_t> keptBy;
+    pma::Vector<std::uint8_t> dropped;
+
+    explicit LegacyMLControlRoles(const pma::PolyAllocator<char>& alloc) :
+        scatters{alloc},
+        writerOfRt{alloc},
+        paired{alloc},
+        referenced{alloc},
+        keptBy{alloc},
+        dropped{alloc} {
+    }
+
+    bool writes(std::size_t rt) const {
+        return rt < writerOfRt.size() && writerOfRt[rt].scatter != 0u;
+    }
+
+    const LegacyMLScatter& writerOf(std::size_t rt) const {
+        return scatters[writerOfRt[rt].scatter - 1u];
+    }
+};
+
+LegacyMLControlRoles legacyMLControlRolesOf(const dna::Reader& reader, const pma::PolyAllocator<char>& alloc);
+
 // Assign every control identity exactly once at its owner LOD, in DNA
 // control-index order so `pid.ordinal() == index`. Must run after
 // dnaDefinitionToDNA3 and before any pass that resolves control indices to PIDs.
 // A control deadSharedPoseOutputsOf empties takes no slot in the tables and
 // a null slot in the DNA RBF control list, so the slots after it keep
-// their DNA index while the behavior passes resolve through it. A control
-// an ML network writes sits at its owner LOD whichever importer assigned
+// their DNA index while the behavior passes resolve through it. An ML
+// control an ML network writes sits at its owner LOD whichever importer assigned
 // it, a paired one moved there: the ML pass and the placement pass read
 // such a control's chunk as the record of its network's row prefix, which
 // the chunk another importer left it in is not. False, reported, when
 // recording an enumeration or such a move refuses.
 bool dnaControlIdentitiesToDNA3(const dna::Reader& reader,
+                                const LegacyMLControlRoles& roles,
                                 const ControlOwnerLods& owners,
                                 const pma::Vector<std::uint8_t>& deadPoseOutputs,
                                 dna3::Fragment& fragment,
@@ -1704,23 +1845,17 @@ bool mlOperationIndexWidthGate(const dna::Reader& reader);
 // control a scatter writes - so a Quaternion-typed module storing no
 // rotation output refuses (a Euler-typed one without rotation outputs is
 // the legacy default and round-trips).
-bool mlJointsRotationTypeGate(const dna::Reader& reader, const pma::PolyAllocator<char>& alloc);
+bool mlJointsRotationTypeGate(const dna::Reader& reader, const LegacyMLControlRoles& roles);
 
-// Judges, before any write, whether every final MLP's per-LOD row prefix
-// keeps each joint's quaternion quad whole: the quad is the rows the
-// Scatter ops depending on one MLP pair, through the ML joints entries the
-// import keeps, to one joint's QuaternionX..W attributes, in the order the
-// legacy evaluator writes them - every Scatter op of a later set depending
-// on the MLP, (set, op) ascending, its parameters appended - judged MLP by
-// MLP, and a prefix that computes some of those rows and not the rest at a
-// LOD the MLP or one of those scatters is listed at states a partial
-// rotation - malformed whether or not the joint is resident there, the
-// prefix alone being judged - so the import refuses, naming the MLP, the
-// joint and the LOD. The legacy evaluator runs an MLP where the MLP's own
-// set lists it, the scatters' listings unread, while the import places a
-// scatter's rows where the scatter is listed, so a LOD either lists at is
-// judged. An Euler-typed module has no quad and is not judged.
-bool mlScatterQuaternionQuadGate(const dna::Reader& reader, const pma::PolyAllocator<char>& alloc);
+// Judges, before any write, whether each joint component the ML joints
+// entries pair a final MLP's outputs to has one writer among the Scatter
+// ops depending on that MLP: two such scatters listed at one LOD writing
+// one joint's translation, rotation or scale are two writers of it, so the
+// import refuses, naming the scatters, the MLP, the joint, the component
+// and the LOD.
+bool mlScattersSharingAComponentGate(const dna::Reader& reader,
+                                     const LegacyMLControlRoles& roles,
+                                     const pma::PolyAllocator<char>& alloc);
 
 // The legacy reader bounds a neutral joint transform by its x array and
 // indexes the y and z arrays unchecked, so no neutral transform is read
@@ -1767,13 +1902,14 @@ inline NeutralJointComponents unequalNeutralJointComponents(const dna::Definitio
 // requires equal joint counts, so importDNABytes's call never refuses; an ML
 // import into a fragment lacking the joint does.
 bool mlJointsPairingGate(const dna::Reader& reader,
+                         const LegacyMLControlRoles& roles,
                          const dna3::Fragment& fragment,
                          std::uint16_t numLODs,
                          const pma::PolyAllocator<char>& alloc);
 
 // Per legacy ML control index: 1 when the control is written by a scatter
 // (a legacy net's outputs or an ext Scatter op's parameters), paired to a
-// joint in range by an ML joints entry, and referenced by nothing else -
+// joint in range by an ML joints entry the import keeps, and referenced by nothing else -
 // no delta group, blend shape / animated map mapping, PSD, RBF pose or
 // gather input, and no ML control the fragment already carries under its
 // name (an import-as-merge consumer). Such a control exists only to carry
@@ -1782,6 +1918,7 @@ bool mlJointsPairingGate(const dna::Reader& reader,
 // slot null in the DNA ML control list - which is how every later pass
 // recognises a fused slot.
 pma::Vector<std::uint8_t> fusedMLControlsOf(const dna::Reader& reader,
+                                            const LegacyMLControlRoles& roles,
                                             const dna3::Fragment& fragment,
                                             const pma::PolyAllocator<char>& alloc);
 
@@ -1943,8 +2080,9 @@ bool firstMLPDependencyOf(const dna::Reader& reader,
 std::uint32_t scatterConcatenationOffset(const dna::Reader& reader, std::uint16_t mlType, std::uint16_t opSet, std::uint16_t op);
 
 // The outputs a Scatter op writes at LOD `lod`: those of its `numOutputs`
-// parameters whose position in the copy the rows read (the last one) the
-// producer's row prefix computes there - every output when the producer
+// parameters whose position in the copy the rows read (the last one, from
+// `offset`, its scatterConcatenationOffset) the producer's row prefix
+// computes there - every output when the producer
 // carries no row counts, or when the scatter has none. A prefix reaching an
 // earlier copy alone makes the evaluator write outputs the rows cannot
 // read from there, so these are not live - keeping the twin from inventing
@@ -1953,29 +2091,29 @@ std::size_t scatterOutputsAtLod(const dna::Reader& reader,
                                 std::uint16_t mlType,
                                 std::uint16_t opSet,
                                 std::uint16_t op,
+                                std::uint32_t offset,
                                 std::uint16_t lod,
                                 std::size_t numOutputs);
 
 // False when mlJointsPairingGate refuses, before any write, when a mesh
-// region's mesh is in no unit, when an operation naming a mesh region is
-// refused its unit, or when the engine refuses an id or a resize of the
-// pass. Under `report`:
+// region's mesh is in no unit, when a network a mesh region names is listed
+// at some LOD and not at the mesh's LOD alone, or when the engine refuses an
+// id or a resize of the pass. Under `report`:
 // a joint pairing whose input no scatter writes and a network no MLP names
 // are dropped, a scatter output naming a control the rig does not carry
 // gets no row, fused controls out of scatter order swap controls on export,
 // a legacy LOD listing disagreeing with joint residency yields to it, an
 // MLP row prefix ending inside the copies of a scatter naming the MLP more
 // than once is dropped, so is what a scatter's MLPs beyond its producer
-// write, and a scatter's outputs past its producer's width have rows no
-// LOD computes; rows placed on a joint the legacy lists at no LOD are kept
+// write, and so are a scatter's outputs past its producer's width; rows placed on a joint the legacy lists at no LOD are kept
 // under one Repair entry per joint, a scatter listed at other LODs than its
 // MLP where the MLP's rows reach its outputs keeps its own listing under
 // one Repair entry per scatter, and an ext op listed at a LOD where no
 // output of it is used is stored and listed where it is used - its listing
 // kept where no LOD of it is - under one Repair entry per op; the pairings
-// writing a joint attribute an earlier pairing writes are all kept under
-// one Contradiction entry.
+// `roles` drops are dropped under one Loss entry.
 bool dnaMLBehaviorToDNA3(const dna::Reader& reader,
+                         const LegacyMLControlRoles& roles,
                          std::uint16_t numLODs,
                          std::uint16_t numMeshes,
                          dna3::Fragment& fragment,

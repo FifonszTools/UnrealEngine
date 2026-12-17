@@ -103,7 +103,8 @@ struct FDNA3IssueStats
 	int32 NumIssues = 0;
 };
 
-// Which step of FDNA3Image::Import refused, in the order Import asks them; None: nothing refused.
+// Which step refused: FDNA3Image::Import's, in the order Import asks them, or the factory's coordinate system
+// conversion ahead of the import as stored; None: nothing refused.
 UENUM(BlueprintType)
 enum class EDNA3ImportRefusal : uint8
 {
@@ -113,9 +114,13 @@ enum class EDNA3ImportRefusal : uint8
 	Structural,
 	// dna3algo::validate reports an Error.
 	Semantic,
+	// The conversion of the taken image into the import options' coordinate system refused: its reload, the
+	// conversion or the save.
+	CoordinateSystem,
 };
 
-// What a validation of an image found: FDNA3Image::Import's, or the tiers a script asks.
+// What a validation of an image found (FDNA3Image::Import's, or the tiers a script asks), or an import's coordinate
+// system conversion refusing.
 USTRUCT(BlueprintType)
 struct FDNA3ImportReport
 {

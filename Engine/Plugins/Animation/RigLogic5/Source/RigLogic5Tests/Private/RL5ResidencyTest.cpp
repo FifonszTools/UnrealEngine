@@ -26,10 +26,12 @@
 #include "CoreMinimal.h"
 #include "AssetCompilingManager.h"
 #include "Async/Async.h"
+#include "Async/Fundamental/Scheduler.h"
 #include "Async/Future.h"
 #include "Async/TaskGraphInterfaces.h"
 #include "Containers/ArrayView.h"
 #include "Engine/Engine.h"
+#include "HAL/Event.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/LowLevelMemTracker.h"
 #include "HAL/PlatformMisc.h"
@@ -49,6 +51,7 @@
 
 #include <dna3/Filters.h>
 #include <dna3/Fragment.h>
+#include <dna3/LODSets.h>
 #include <dna3/Types.h>
 #include <n2io/Image.h>
 #include <n2io/PersistentId.h>
@@ -59,6 +62,7 @@
 #include <riglogic5/modules/GUIToRaw.h>
 #include <riglogic5/modules/Joints.h>
 #include <riglogic5/riglogic/CompiledUnits.h>
+#include <riglogic5/riglogic/Filters.h>
 #include <riglogic5/riglogic/RigLogic.h>
 #include <riglogic5/types/AddressSpace.h>
 #include <riglogic5/types/Status.h>
@@ -103,7 +107,7 @@ namespace UE::RL5Module::ResidencyTests
 				return false;
 			}
 			Held->StartTheRecord();
-			Residency = FRL5Residency::Create(Image.ToSharedRef(), FRL5Configuration::OfPlatform(Composition, nullptr), Policy, Eviction, Representation, TEXT("held"));
+			Residency = FRL5Residency::Create(Image.ToSharedRef(), FRL5Configuration(Composition, nullptr), Policy, Eviction, Representation, TEXT("held"));
 			const IConsoleVariable* Retry = IConsoleManager::Get().FindConsoleVariable(TEXT("a.RigLogic5.ResidencyRetryDelay"));
 			EvictionDelay = EvictionDelayInSeconds();
 			RetryDelay = Retry != nullptr ? Retry->GetFloat() : 0.0;
@@ -148,7 +152,7 @@ namespace UE::RL5Module::ResidencyTests
 
 		bool FetchTheInlineUnits(FAutomationTestBase& Test)
 		{
-			FDNA3FetchLock Locked = Image->TryLockToFetch();
+			FDNA3ImageLock<UE::DNA3Module::FMutableResidency> Locked = Image->TryLockToFetch();
 			return Test.TestTrue(TEXT("the image's inline units arrive ahead of any telling, as its asset hands it out"), UE::RL5Module::Tests::FetchTheInlineUnits(Locked, Held));
 		}
 
@@ -467,7 +471,7 @@ bool FRL5ResidencyAMissAndARefusalOutlastTheEviction::RunTest(const FString& Par
 		Held.Release([NumReads](int32 Read) { return Read + 1 == NumReads ? EStatus::Failed : EStatus::Done; });
 		Fixture.EndFrames(Now);
 		{
-			const FDNA3LockedImage Locked = Fixture.Image->TryLock();
+			const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> Locked = Fixture.Image->TryLock();
 			TestTrue(TEXT("a fetch whose last read failed: the units the reads ahead of it brought are resident past the inline data"), NumReads > 1 && Locked.IsValid() && !HoldsTheInlineUnitsAlone(Locked));
 		}
 		const uint32 NumUnloadsOnTheGameThread = FDNA3ImageTestSeam::GetNumUnloadsOnTheGameThread(*Fixture.Image);
@@ -475,7 +479,7 @@ bool FRL5ResidencyAMissAndARefusalOutlastTheEviction::RunTest(const FString& Par
 		TestTrue(TEXT("no LOD told since: past the eviction delay the frame's end launches a task that unloads alone, the locked image inside it"), bLaunched);
 		const bool bTaken = bLaunched && WaitUntil([&Residency]() { return Residency.IsTaskComplete(); }) && FRL5SharedRigsTestSeam::EndFrame(Residency, Now + DelaySeconds + 0.25) && !Residency.HasTaskInFlight();
 		{
-			const FDNA3LockedImage Behind = Fixture.Image->TryLock();
+			const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> Behind = Fixture.Image->TryLock();
 			TestTrue(TEXT("the frame's end behind the task takes it: those units unloaded, the resident bytes recounted"),
 				bTaken && HoldsTheInlineUnitsAlone(Behind) && Residency.GetResidentSize() == ResidentSizeOf(Behind));
 		}
@@ -675,7 +679,7 @@ bool FRL5ResidencyAComposedCharactersRigStandsBehindEveryUnit::RunTest(const FSt
 			{
 				return false;
 			}
-			TestEqual(TEXT("under the composition: it has the composing asset's LODs"), Rig->GetRigLogic().GetLibraryRig().lods(), FComposedRig::NumLODs);
+			TestEqual(TEXT("under the composition: it has the composing asset's LODs"), static_cast<uint32>(Rig->GetRigLogic().GetLibraryRig().lods().length()), FComposedRig::NumLODs);
 			Evaluated = EvaluatedAtEachLOD(Rig->GetRigLogic());
 			const pma::ScopedPtr<rl5::RigLogic> LibraryRig = CreateLibraryRig(Whole.Image->TryLock(), Whole.Composition, Rig->GetRigLogic());
 			TestTrue(TEXT("it evaluates at each LOD, bit for bit, as the library's own rig under the composition over the whole image"),
@@ -685,7 +689,7 @@ bool FRL5ResidencyAComposedCharactersRigStandsBehindEveryUnit::RunTest(const FSt
 		const bool bUnloadTaken = bUnloadLaunched && FRL5SharedRigsTestSeam::EndFrame(Residency, Now) && !Residency.HasTaskInFlight();
 		bool bUnloaded = false;
 		{
-			const FDNA3LockedImage Behind = Fixture.Image->TryLock();
+			const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> Behind = Fixture.Image->TryLock();
 			bUnloaded = HoldsTheInlineUnitsAlone(Behind) && Residency.GetResidentSize() < WholeSize && Residency.GetResidentSize() == ResidentSizeOf(Behind);
 		}
 		Fixture.Residency->KeepAlive(FRL5MeshLOD{0});
@@ -1415,7 +1419,7 @@ bool FRL5SharedRigCallsFurtherApartStartOver::RunTest(const FString& Parameters)
 	const TSharedPtr<FDNA3Image> Image = Asset->GetImage();
 	const auto LandEveryUnit = [&Image, Held]()
 	{
-		FDNA3FetchLock Locked = Image->TryLockToFetch();
+		FDNA3ImageLock<UE::DNA3Module::FMutableResidency> Locked = Image->TryLockToFetch();
 		const UE::Tasks::FTaskEvent Landed(UE_SOURCE_LOCATION);
 		Locked.ExpectFetch(Landed).Fetch(nullptr, Landed);
 		Held->Release([](int32) { return EStatus::Done; });
@@ -1540,7 +1544,7 @@ namespace UE::RL5Module::ResidencyTests
 				NumResidentBehindTheRig = static_cast<int64>(Fixture.Residency->GetResidentSize());
 				NumBytesUnloadedRecorded = static_cast<int64>(FRL5SharedRigsTestSeam::GetStepRecord(*Fixture.Residency).NumBytesUnloaded);
 				{
-					const FDNA3LockedImage Behind = Fixture.Image->TryLock();
+					const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> Behind = Fixture.Image->TryLock();
 					bUnloaded = bTaken && Fixture.GetRig().Rig.IsValid() && HoldsTheInlineUnitsAlone(Behind)
 						&& NumResidentBehindTheRig == static_cast<int64>(ResidentSizeOf(Behind));
 				}
@@ -1784,7 +1788,7 @@ bool FRL5ResidencyAFetchBringsTheRigsSetAlone::RunTest(const FString& Parameters
 		TArray<uint8> Patched(Bytes);
 		FMemory::Memset(Patched.GetData() + Offset, 0xFF, 8);
 		const TSharedPtr<FDNA3Image> Loaded = FDNA3ImageTestSeam::Load(MoveTemp(Patched)).Image;
-		if (Loaded.IsValid() && Loaded->TryLock().Validate(dna3::ValidationTier::UnitLayout).status == dna3::Status::CorruptUnit)
+		if (Loaded.IsValid() && Loaded->TryLock()->GetDNA().validate(dna3::ValidationTier::UnitLayout).status == dna3::Status::CorruptUnit)
 		{
 			Broken = Loaded;
 		}
@@ -1855,7 +1859,7 @@ bool FRL5ResidencyAFetchBringsTheRigsSetAlone::RunTest(const FString& Parameters
 		{
 			return false;
 		}
-		FDNA3FetchLock Locked = Twin.Image->TryLockToFetch();
+		FDNA3ImageLock<UE::DNA3Module::FMutableResidency> Locked = Twin.Image->TryLockToFetch();
 		const UE::Tasks::FTaskEvent OfEveryUnit(UE_SOURCE_LOCATION);
 		Locked.ExpectFetch(OfEveryUnit).Fetch(nullptr, OfEveryUnit);
 		Twin.Held->Release([](int32) { return EStatus::Done; });
@@ -1880,7 +1884,7 @@ bool FRL5ResidencyAFetchBringsTheRigsSetAlone::RunTest(const FString& Parameters
 		}
 		bool bGeometryArrived = false;
 		{
-			FDNA3FetchLock Locked = Intact.Image->TryLockToFetch();
+			FDNA3ImageLock<UE::DNA3Module::FMutableResidency> Locked = Intact.Image->TryLockToFetch();
 			const UE::Tasks::FTaskEvent OfTheGeometry(UE_SOURCE_LOCATION);
 			Locked.ExpectFetch(OfTheGeometry).Fetch(&OnlyGeometry, OfTheGeometry);
 			Intact.Held->Release([](int32) { return EStatus::Done; });
@@ -1968,7 +1972,7 @@ bool FRL5ResidencyAWholeImagesRigIsMadeOnTheTask::RunTest(const FString& Paramet
 	{
 		return false;
 	}
-	const TSharedRef<FRL5Residency> Residency = FRL5Residency::Create(Authored.Image.ToSharedRef(), FRL5Configuration::OfPlatform(n2io::PersistentId(), nullptr), EDNA3ResidencyPolicy::OnDemand, EDNA3EvictionPolicy::Never, rl5::UnitRepresentation::Compiled, TEXT("whole"));
+	const TSharedRef<FRL5Residency> Residency = FRL5Residency::Create(Authored.Image.ToSharedRef(), FRL5Configuration(n2io::PersistentId(), nullptr), EDNA3ResidencyPolicy::OnDemand, EDNA3EvictionPolicy::Never, rl5::UnitRepresentation::Compiled, TEXT("whole"));
 	TestTrue(TEXT("a whole image with nothing told: no rig"), !Residency->GetRig().Rig.IsValid());
 	Residency->KeepAlive(FRL5MeshLOD{0});
 	const bool bNoRig = !Residency->GetRig().Rig.IsValid();
@@ -2333,7 +2337,7 @@ namespace UE::RL5Module::ResidencyTests
 	}
 
 	// The chunks of the fragments of AssetId whose ids Arrival names (null: none), ascending, each once.
-	inline TArray<n2io::UnitId> NamedChunksOf(const FRL5Arrival* Arrival, uint32 AssetId)
+	inline TArray<n2io::UnitId> NamedChunksOf(const FRL5ResidencyUpdate* Arrival, uint32 AssetId)
 	{
 		TArray<n2io::UnitId> Chunks;
 		if (Arrival == nullptr)
@@ -2354,30 +2358,100 @@ namespace UE::RL5Module::ResidencyTests
 		return Chunks;
 	}
 
-	// Whether the locked image holds, past its inline data, the units of the rig's set DNA3's LOD filter keeps over each
-	// fragment's own LODs from FirstLODOf(its asset, its fragment) to its last, and no other. MAX_uint32: its Singletons.
-	// HeldFirstLODOf set: an arrival into a rig holding the same window from that LOD, unloaded behind its take: of those,
-	// the Partitioned units that window does not keep and the units the names are read from, no Singleton's. Unset: a
-	// first use, or an arrival behind a take that held the unload off.
-	inline bool HoldsTheWindowAlone(const FDNA3LockedImage& LockedImage, TFunctionRef<uint32(uint32 AssetId, uint32 FragmentId)> FirstLODOf, TFunctionRef<TOptional<uint32>(uint32 AssetId, uint32 FragmentId)> HeldFirstLODOf)
+	// Whether a window holds Unit: an inline unit, or one of the rig's set DNA3's LOD filter keeps over its fragment's own
+	// LODs from FirstLOD to its last, or an id table the rig assigns slots from at a chunk its fragment states no LOD at,
+	// which a rig lays out at its coarsest LOD, so every window keeps it. MAX_uint32: its Singletons and those id tables.
+	// HeldFirstLOD set: an arrival into a rig holding the same window from that LOD, unloaded behind its take: of those, the
+	// Partitioned units that window does not keep and the units the names are read from, no Singleton's. Unset: a first
+	// use, or an arrival behind a take that held the unload off.
+	inline bool IsHeldByTheWindow(const FDNA3LockedImage& LockedImage, const FUnitState& Unit, uint32 FirstLOD, TOptional<uint32> HeldFirstLOD)
 	{
 		pma::MemoryResource* Scratch = FDNA3ImageTestSeam::GetMemoryResources()->Get(EDNA3MemoryCategory::Scratch);
-		bool bAlone = LockedImage.IsValid();
-		for (const FUnitState& Unit : UnitsOf(LockedImage))
+		const dna3::Fragment* Fragment = LockedImage.GetDNA().find(Unit.AssetId, Unit.FragmentId);
+		const n2io::UnitRangeQuery Query(Unit.Type, Unit.Version, Unit.Id, Unit.Id, Unit.AssetId, Unit.FragmentId);
+		const dna3::filters::LODFilter Window(FirstLOD, MAX_uint32, nullptr, Scratch);
+		const dna3::filters::LODFilter HeldWindow(HeldFirstLOD.Get(MAX_uint32), MAX_uint32, nullptr, Scratch);
+		const dna3::LODSets Sets = Fragment != nullptr ? dna3::LODSets(Fragment->descriptor()) : dna3::LODSets();
+		dna3::LODSet Set{};
+		Sets.setOf(Unit.Id, &Set);
+		// RigLogic 5's id tables: the twelve its rig assigns slots from.
+		const bool bIdTable = Unit.Type == dna3::units::rawControlIdTable || Unit.Type == dna3::units::guiControlIdTable || Unit.Type == dna3::units::psdControlIdTable
+			|| Unit.Type == dna3::units::mlControlIdTable || Unit.Type == dna3::units::rbfControlIdTable || Unit.Type == dna3::units::extensionControlIdTable
+			|| Unit.Type == dna3::units::jointIdTable || Unit.Type == dna3::units::blendShapeChannelIdTable || Unit.Type == dna3::units::animatedMapIdTable
+			|| Unit.Type == dna3::units::meshRegionIdTable || Unit.Type == dna3::units::meshIdTable || Unit.Type == dna3::units::mlOperationIdTable;
+		const bool bAtTheCoarsest = bIdTable && static_cast<std::size_t>(Unit.Id) < Sets.numChunks() && Set.span.first > Set.span.last;
+		const auto Keeps = [Fragment, &Query, bAtTheCoarsest](const dna3::filters::LODFilter& Filter)
 		{
-			const dna3::Fragment* Fragment = LockedImage.GetDNA().find(Unit.AssetId, Unit.FragmentId);
-			const n2io::UnitRangeQuery Query(Unit.Type, Unit.Version, Unit.Id, Unit.Id, Unit.AssetId, Unit.FragmentId);
-			const dna3::filters::LODFilter Window(FirstLODOf(static_cast<uint32>(Unit.AssetId), static_cast<uint32>(Unit.FragmentId)), MAX_uint32, nullptr, Scratch);
-			const TOptional<uint32> HeldFirstLOD = HeldFirstLODOf(static_cast<uint32>(Unit.AssetId), static_cast<uint32>(Unit.FragmentId));
-			const dna3::filters::LODFilter HeldWindow(HeldFirstLOD.Get(MAX_uint32), MAX_uint32, nullptr, Scratch);
-			// Of the image's stored entry, apart from the declaration the residency's filter is asked under.
-			const n2io::Unit Stored = Fragment != nullptr ? Fragment->unit(Unit.Type, Unit.Id) : n2io::Unit();
-			const bool bSingleton = Stored && (Stored.flags() & n2io::flags::Partitioned) == 0u;
-			const bool bArrives = !HeldFirstLOD.IsSet() || IsReadByTheNames(Unit) || (!bSingleton && dna3::filters::evaluate(&HeldWindow, Fragment, Query) != dna3::filters::Outcome::Kept);
-			const bool bHeld = FDNA3ImageTestSeam::IsInlineUnit(Unit.Type) || (IsOfTheRigsSet(Unit) && dna3::filters::evaluate(&Window, Fragment, Query) == dna3::filters::Outcome::Kept && bArrives);
+			return bAtTheCoarsest || dna3::filters::evaluate(&Filter, Fragment, Query) == dna3::filters::Outcome::Kept;
+		};
+		// Of the image's stored entry, apart from the declaration the residency's filter is asked under.
+		const n2io::Unit Stored = Fragment != nullptr ? Fragment->unit(Unit.Type, Unit.Id) : n2io::Unit();
+		const bool bSingleton = Stored && (Stored.flags() & n2io::flags::Partitioned) == 0u;
+		const bool bArrives = !HeldFirstLOD.IsSet() || IsReadByTheNames(Unit) || (!bSingleton && !Keeps(HeldWindow));
+		return FDNA3ImageTestSeam::IsInlineUnit(Unit.Type) || (IsOfTheRigsSet(Unit) && Keeps(Window) && bArrives);
+	}
+
+	// Whether the locked image holds the units the window of each fragment holds, by FirstLODOf and HeldFirstLODOf of its
+	// asset and fragment, and no other.
+	template <typename TLocked>
+	bool HoldsTheWindowAlone(const TLocked& Locked, TFunctionRef<uint32(uint32 AssetId, uint32 FragmentId)> FirstLODOf, TFunctionRef<TOptional<uint32>(uint32 AssetId, uint32 FragmentId)> HeldFirstLODOf)
+	{
+		const FDNA3LockedImage* LockedImage = LockedImageOf(Locked);
+		if (LockedImage == nullptr)
+		{
+			return false;
+		}
+		bool bAlone = true;
+		for (const FUnitState& Unit : UnitsOf(Locked))
+		{
+			const uint32 AssetId = static_cast<uint32>(Unit.AssetId);
+			const uint32 FragmentId = static_cast<uint32>(Unit.FragmentId);
+			const bool bHeld = IsHeldByTheWindow(*LockedImage, Unit, FirstLODOf(AssetId, FragmentId), HeldFirstLODOf(AssetId, FragmentId));
 			bAlone &= Unit.Status == (bHeld ? n2io::UnitStatus::Ready : n2io::UnitStatus::Unfetched);
 		}
 		return bAlone;
+	}
+
+	// Of each fragment of the locked image, as "fragment F from L": the first of its own LODs 0 to MaxLOD whose window, a
+	// first use's, holds its units alone; "from none" where none does. The figures a failed window expectation states.
+	template <typename TLocked>
+	FString DescribeTheWindowsHeld(const TLocked& Locked, uint32 MaxLOD)
+	{
+		const FDNA3LockedImage* LockedImage = LockedImageOf(Locked);
+		if (LockedImage == nullptr)
+		{
+			return TEXT("no locked image");
+		}
+		const TArray<FUnitState> Units = UnitsOf(Locked);
+		TArray<uint32> FragmentIds;
+		for (const FUnitState& Unit : Units)
+		{
+			FragmentIds.AddUnique(static_cast<uint32>(Unit.FragmentId));
+		}
+		FragmentIds.Sort();
+		FString Described;
+		for (const uint32 FragmentId : FragmentIds)
+		{
+			FString From(TEXT("none"));
+			for (uint32 LOD = 0; LOD <= MaxLOD; ++LOD)
+			{
+				bool bAlone = true;
+				for (const FUnitState& Unit : Units)
+				{
+					if (static_cast<uint32>(Unit.FragmentId) == FragmentId)
+					{
+						bAlone &= Unit.Status == (IsHeldByTheWindow(*LockedImage, Unit, LOD, TOptional<uint32>()) ? n2io::UnitStatus::Ready : n2io::UnitStatus::Unfetched);
+					}
+				}
+				if (bAlone)
+				{
+					From = FString::Printf(TEXT("%u"), LOD);
+					break;
+				}
+			}
+			Described += FString::Printf(TEXT("%sfragment %u from %s"), Described.IsEmpty() ? TEXT("") : TEXT(", "), FragmentId, *From);
+		}
+		return Described;
 	}
 
 	// Whether a read Held holds reaches a unit of the rig's set the window from FirstLOD holds, Bytes the image Held serves:
@@ -2391,13 +2465,13 @@ namespace UE::RL5Module::ResidencyTests
 		{
 			return false;
 		}
-		const FDNA3LockedImage LockedWhole = Whole->TryLock();
+		const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedWhole = Whole->TryLock();
 		bool bReads = false;
 		for (const FUnitExtent& Extent : ExtentsOf(Bytes))
 		{
 			FUnitState Unit;
 			Unit.Type = Extent.Entry.type;
-			bReads |= IsOfTheRigsSet(Unit) && dna3::filters::evaluate(&Window, LockedWhole.GetDNA().find(Extent.Entry.assetId, Extent.Entry.fragmentId), n2io::UnitRangeQuery(Extent.Entry.type, Extent.Entry.version, Extent.Entry.id, Extent.Entry.id, Extent.Entry.assetId, Extent.Entry.fragmentId)) == dna3::filters::Outcome::Kept
+			bReads |= IsOfTheRigsSet(Unit) && dna3::filters::evaluate(&Window, LockedWhole->GetDNA().find(Extent.Entry.assetId, Extent.Entry.fragmentId), n2io::UnitRangeQuery(Extent.Entry.type, Extent.Entry.version, Extent.Entry.id, Extent.Entry.id, Extent.Entry.assetId, Extent.Entry.fragmentId)) == dna3::filters::Outcome::Kept
 				&& Held.HoldsAReadInto(Extent.Offset, static_cast<uint64>(Extent.Entry.size));
 		}
 		return bReads;
@@ -2589,7 +2663,7 @@ namespace UE::RL5Module::ResidencyTests
 	inline TSharedPtr<FRL5RigLogic> CreateWholeRig(const FDNA3Image& Image, n2io::PersistentId Composition = n2io::PersistentId())
 	{
 		FRL5Configuration Configuration;
-		Configuration.FloatingPointType = FRL5Configuration::OfPlatform(n2io::PersistentId(), nullptr).FloatingPointType;
+		Configuration.FloatingPointType = FRL5Configuration(n2io::PersistentId(), nullptr).FloatingPointType;
 		Configuration.Composition = Composition;
 		return ValueOrNull(FRL5RigLogic::Create(Image.TryLock(), Configuration));
 	}
@@ -2597,7 +2671,7 @@ namespace UE::RL5Module::ResidencyTests
 	// The running platform's configuration under Composition as this machine runs it: a dump states a set, never Any.
 	inline FRL5Configuration RunningConfiguration(n2io::PersistentId Composition = n2io::PersistentId())
 	{
-		return FRL5Configuration::OfPlatform(Composition, nullptr).Resolved();
+		return FRL5Configuration(Composition, nullptr).Resolved();
 	}
 
 	// The image a cook writes of Source under Configuration, its compiled units dumped; null, with the refusal added, where
@@ -2741,8 +2815,8 @@ bool FRL5ResidencyAFinerClaimAddsItsLODsToTheSameRig::RunTest(const FString& Par
 	{
 		FRL5RigLogic* const Changed = FRL5SharedRigsTestSeam::GetRigLogic(Residency, On.FrameEnd.GetValue());
 		const pma::ScopedPtr<rl5::Reservation> Reservation = pma::makeScoped<rl5::Reservation>(FDNA3ImageTestSeam::GetMemoryResources()->Get(EDNA3MemoryCategory::Scratch));
-		const FDNA3LockedImage LockedAuthored = On.Authored.Image->TryLock();
-		const dna3::Fragment& Fragment = *LockedAuthored.GetDNA().fragments()[0];
+		const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedAuthored = On.Authored.Image->TryLock();
+		const dna3::Fragment& Fragment = *LockedAuthored->GetDNA().fragments()[0];
 		const rl5::CompilationId GUIToRawId{Fragment.assetId(), Fragment.fragmentId(), 0u, rl5::modules::GUIToRaw::unitType()};
 		TestTrue(TEXT("a reserve naming GUIToRaw's unit type is refused UnknownUnitType, assigning nothing"),
 			Changed != nullptr && Changed->Reserve(Fragment, TConstArrayView<rl5::CompilationId>(&GUIToRawId, 1), Reservation.get()).status == rl5::Status::UnknownUnitType);
@@ -2819,7 +2893,7 @@ bool FRL5ResidencyAnArrivalFetchesItsOwnChunks::RunTest(const FString& Parameter
 	TArray<bool> OfASingleton;
 	TArray<TArray<bool>> KeptFrom;
 	{
-		const FDNA3LockedImage LockedWhole = Authored.Image->TryLock();
+		const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedWhole = Authored.Image->TryLock();
 		for (const FUnitExtent& Extent : Extents)
 		{
 			FUnitState Unit;
@@ -2831,7 +2905,7 @@ bool FRL5ResidencyAnArrivalFetchesItsOwnChunks::RunTest(const FString& Parameter
 			for (uint32 LOD = 0; LOD < NumLODs; ++LOD)
 			{
 				const dna3::filters::LODFilter Window(LOD, MAX_uint32, nullptr, FDNA3ImageTestSeam::GetMemoryResources()->Get(EDNA3MemoryCategory::Scratch));
-				Kept.Add(dna3::filters::evaluate(&Window, LockedWhole.GetDNA().find(Extent.Entry.assetId, Extent.Entry.fragmentId), n2io::UnitRangeQuery(Extent.Entry.type, Extent.Entry.version, Extent.Entry.id, Extent.Entry.id, Extent.Entry.assetId, Extent.Entry.fragmentId)) == dna3::filters::Outcome::Kept);
+				Kept.Add(dna3::filters::evaluate(&Window, LockedWhole->GetDNA().find(Extent.Entry.assetId, Extent.Entry.fragmentId), n2io::UnitRangeQuery(Extent.Entry.type, Extent.Entry.version, Extent.Entry.id, Extent.Entry.id, Extent.Entry.assetId, Extent.Entry.fragmentId)) == dna3::filters::Outcome::Kept);
 			}
 		}
 	}
@@ -3086,7 +3160,7 @@ bool FRL5ResidencyAnImageAndItsRigHoldTheirMemoryResources::RunTest(const FStrin
 	TSharedPtr<FRL5RigLogic> Rig;
 	if (Image.IsValid())
 	{
-		const FDNA3LockedImage Locked = Image->TryLock();
+		const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> Locked = Image->TryLock();
 		Rig = ValueOrNull(FRL5RigLogic::Create(Locked, FRL5Configuration()));
 	}
 	if (!TestTrue(TEXT("the image loads with the test's resources and its rig is made"), Image.IsValid() && Rig.IsValid()))
@@ -4251,7 +4325,7 @@ bool FRL5ResidencyNoUnloadIsMadeOnTheGameThread::RunTest(const FString& Paramete
 	TestNoneOnTheGameThread(*this, TEXT("no unload launched by the first use's take or by the publish's was made on the game thread"), FDNA3ImageTestSeam::GetNumUnloadsOnTheGameThread(*On.Fixture.Image), 0u);
 	bool bCounted = false;
 	{
-		FDNA3FetchLock Locked = On.Fixture.Image->TryLockToFetch();
+		FDNA3ImageLock<UE::DNA3Module::FMutableResidency> Locked = On.Fixture.Image->TryLockToFetch();
 		if (Locked.IsValid())
 		{
 			const uint32 AheadOfTheUnload = FDNA3ImageTestSeam::GetNumUnloadsOnTheGameThread(*On.Fixture.Image);
@@ -4329,7 +4403,7 @@ bool FRL5ResidencyAnEvictedRigEndsOnTheReleasesWorker::RunTest(const FString& Pa
 	TestTrue(TEXT("behind the eviction delay the frame's end evicts the rig, and the release ends it"), bRigEvicted && !Made.IsValid() && !On.Fixture.GetRig().Rig.IsValid());
 	TestNoneOnTheGameThread(*this, TEXT("no rig ended on the game thread"), Record->NumRigsDestroyedOnTheGameThread, 0u);
 	FRL5Configuration Configuration;
-	Configuration.FloatingPointType = FRL5Configuration::OfPlatform(n2io::PersistentId(), nullptr).FloatingPointType;
+	Configuration.FloatingPointType = FRL5Configuration(n2io::PersistentId(), nullptr).FloatingPointType;
 	TSharedPtr<FRL5SharedRig> EndedHere = ValueOrNull(FRL5SharedRig::Create(On.Authored.Image->TryLock(), Configuration, FRL5RigLOD()));
 	const bool bMade = EndedHere.IsValid();
 	const TSharedPtr<const FRL5ReleaseCounts> EndedHereRecord = bMade ? TSharedPtr<const FRL5ReleaseCounts>(FRL5SharedRigsTestSeam::GetTestRecord(*EndedHere)) : nullptr;
@@ -4368,7 +4442,7 @@ bool FRL5ResidencyATaskHoldsTheLockedImageFromTheGateToTheSchedule::RunTest(cons
 		WaitUntil([&Residency]() { return !Residency.HasTaskInFlight() || Residency.IsTaskComplete(); });
 		const bool bMoved = FRL5SharedRigsTestSeam::EndFrame(Residency, On.Now, On.FrameEnd.GetPtrOrNull());
 		bATaskHoldsTheLockedImage &= bMoved && Residency.HasTaskInFlight() && !On.Fixture.Image->TryLock().IsValid();
-		bScheduled = Library.resident(0u);
+		bScheduled = static_cast<bool>(Library.resident(0u));
 	}
 	if (!TestTrue(TEXT("from the gate to the schedule a task holds the locked image, from the issue and at every frame's end, the residency moving at each, and the frame's end that schedules publishes and launches the task that unloads alone, which takes it again"),
 		bIssued && Landed.Num() > 0 && bScheduled && bATaskHoldsTheLockedImage && On.Fixture.GetRig().Rig == On.Shared && On.Shared->GetFirstLOD().Value == 0u))
@@ -4413,15 +4487,15 @@ bool FRL5ResidencyAStalePlanIsLinkedAgainOnTheTask::RunTest(const FString& Param
 	// The other arrival: every unit type the rig has a module for, at the one LOD of a fragment of the same asset the rig
 	// is not made of; a unit type left unreserved there would leave that LOD and every finer one without a plan.
 	const TSharedPtr<FDNA3Image> Other = FDNA3ImageTestSeam::Load(AuthorLODImageBytes(*this, 0u, 2u)).Image;
-	const FDNA3LockedImage LockedOther = Other.IsValid() ? Other->TryLock() : FDNA3LockedImage();
-	if (!TestTrue(TEXT("an image of two fragments the rig is not made of"), Other.IsValid() && LockedOther.GetDNA().fragments().size() == 2u) || !On.LinkTheFinestLOD(*this))
+	const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedOther = Other.IsValid() ? Other->TryLock() : FDNA3ImageLock<UE::DNA3Module::FFixedResidency>();
+	if (!TestTrue(TEXT("an image of two fragments the rig is not made of"), Other.IsValid() && LockedOther->GetDNA().fragments().size() == 2u) || !On.LinkTheFinestLOD(*this))
 	{
 		return false;
 	}
 	FRL5Residency& Residency = *On.Fixture.Residency;
 	const int32 NumFlushes = On.Fixture.Held->NumFlushes;
 	FRL5RigLogic& Rig = FRL5SharedRigsTestSeam::GetRigLogicOf(Residency, On.FrameEnd.GetValue());
-	const dna3::Fragment& Arriving = *LockedOther.GetDNA().fragments()[1];
+	const dna3::Fragment& Arriving = *LockedOther->GetDNA().fragments()[1];
 	TArray<rl5::CompilationId> Ids;
 	for (const rl5::UnitType UnitType : Rig.GetUnitTypes())
 	{
@@ -4498,8 +4572,8 @@ bool FRL5ResidencyARetireBetweenAnAmendAndItsSchedule::RunTest(const FString& Pa
 	FRL5Residency& Residency = *On.Fixture.Residency;
 	const int32 NumFlushes = On.Fixture.Held->NumFlushes;
 	FRL5RigLogic& Rig = FRL5SharedRigsTestSeam::GetRigLogicOf(Residency, On.FrameEnd.GetValue());
-	const FDNA3LockedImage LockedAuthored = On.Authored.Image->TryLock();
-	const dna3::Fragment& Fragment = *LockedAuthored.GetDNA().fragments()[0];
+	const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedAuthored = On.Authored.Image->TryLock();
+	const dna3::Fragment& Fragment = *LockedAuthored->GetDNA().fragments()[0];
 	const rl5::CompilationId JointsAtTheFinest{Fragment.assetId(), Fragment.fragmentId(), 0u, rl5::modules::Joints::unitType()};
 	const uint64 Generation = Rig.GetLibraryRig().generation();
 	const bool bRetired = static_cast<bool>(Rig.Retire(JointsAtTheFinest));
@@ -4556,8 +4630,8 @@ bool FRL5ResidencyAHoldersMappingIsTheSameByEveryPass::RunTest(const FString& Pa
 		// Behind the retire, a holder made while pass Compile is out is listed by pass Link alone.
 		if (bStale)
 		{
-			const FDNA3LockedImage LockedAuthored = On.Authored.Image->TryLock();
-			const dna3::Fragment& Fragment = *LockedAuthored.GetDNA().fragments()[0];
+			const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedAuthored = On.Authored.Image->TryLock();
+			const dna3::Fragment& Fragment = *LockedAuthored->GetDNA().fragments()[0];
 			const rl5::CompilationId JointsAtTheFinest{Fragment.assetId(), Fragment.fragmentId(), 0u, rl5::modules::Joints::unitType()};
 			On.Shared->GetMapping(*Others.Mesh, ERL5NameCheck::Skip);
 			const bool bRetired = static_cast<bool>(FRL5SharedRigsTestSeam::GetRigLogicOf(Residency, On.FrameEnd.GetValue()).Retire(JointsAtTheFinest));
@@ -4769,7 +4843,7 @@ bool FRL5ResidencyARefusedArrivalKeepsTheRig::RunTest(const FString& Parameters)
 	{
 		FUnitState Unit;
 		Unit.Type = Extent.Entry.type;
-		if (!IsOfTheRigsSet(Unit) || dna3::filters::evaluate(&Coarsest, Authored.Image->TryLock().GetDNA().find(Extent.Entry.assetId, Extent.Entry.fragmentId), n2io::UnitRangeQuery(Extent.Entry.type, Extent.Entry.version, Extent.Entry.id, Extent.Entry.id, Extent.Entry.assetId, Extent.Entry.fragmentId)) == dna3::filters::Outcome::Kept)
+		if (!IsOfTheRigsSet(Unit) || dna3::filters::evaluate(&Coarsest, Authored.Image->TryLock()->GetDNA().find(Extent.Entry.assetId, Extent.Entry.fragmentId), n2io::UnitRangeQuery(Extent.Entry.type, Extent.Entry.version, Extent.Entry.id, Extent.Entry.id, Extent.Entry.assetId, Extent.Entry.fragmentId)) == dna3::filters::Outcome::Kept)
 		{
 			continue;
 		}
@@ -4778,7 +4852,7 @@ bool FRL5ResidencyARefusedArrivalKeepsTheRig::RunTest(const FString& Parameters)
 			TArray<uint8> Patched(Bytes);
 			FMemory::Memset(Patched.GetData() + Offset, 0xFF, 8);
 			const TSharedPtr<FDNA3Image> Loaded = FDNA3ImageTestSeam::Load(MoveTemp(Patched)).Image;
-			if (Loaded.IsValid() && Loaded->TryLock().Validate(dna3::ValidationTier::UnitLayout).status == dna3::Status::CorruptUnit)
+			if (Loaded.IsValid() && Loaded->TryLock()->GetDNA().validate(dna3::ValidationTier::UnitLayout).status == dna3::Status::CorruptUnit)
 			{
 				Broken = Loaded;
 			}
@@ -4836,14 +4910,14 @@ bool FRL5ResidencyAShortReadOfAnArrival::RunTest(const FString& Parameters)
 		FUnitState Unit;
 		Unit.Type = Extent.Entry.type;
 		const uint64 Size = static_cast<uint64>(Extent.Entry.size);
-		if (ShortRead.Key != MAX_uint64 || !IsOfTheRigsSet(Unit) || dna3::filters::evaluate(&Coarsest, On.Authored.Image->TryLock().GetDNA().find(Extent.Entry.assetId, Extent.Entry.fragmentId), n2io::UnitRangeQuery(Extent.Entry.type, Extent.Entry.version, Extent.Entry.id, Extent.Entry.id, Extent.Entry.assetId, Extent.Entry.fragmentId)) == dna3::filters::Outcome::Kept)
+		if (ShortRead.Key != MAX_uint64 || !IsOfTheRigsSet(Unit) || dna3::filters::evaluate(&Coarsest, On.Authored.Image->TryLock()->GetDNA().find(Extent.Entry.assetId, Extent.Entry.fragmentId), n2io::UnitRangeQuery(Extent.Entry.type, Extent.Entry.version, Extent.Entry.id, Extent.Entry.id, Extent.Entry.assetId, Extent.Entry.fragmentId)) == dna3::filters::Outcome::Kept)
 		{
 			continue;
 		}
 		TArray<uint8> Patched(Bytes);
 		FMemory::Memset(Patched.GetData() + Extent.Offset + Size / 2u, 0xFF, Size - Size / 2u);
 		const TSharedPtr<FDNA3Image> Loaded = FDNA3ImageTestSeam::Load(MoveTemp(Patched)).Image;
-		if (Loaded.IsValid() && Loaded->TryLock().Validate(dna3::ValidationTier::UnitLayout).status == dna3::Status::CorruptUnit)
+		if (Loaded.IsValid() && Loaded->TryLock()->GetDNA().validate(dna3::ValidationTier::UnitLayout).status == dna3::Status::CorruptUnit)
 		{
 			ShortRead = TPair<uint64, uint64>(Extent.Offset, Size / 2u);
 		}
@@ -4988,7 +5062,8 @@ bool FRL5ResidencyEndedWithPassCompileInFlightEndsItsReservationsAheadOfItsRig::
 
 // Fragments of one asset of unequal LOD counts and one of no LOD count, told the coarsest LOD: each is fetched
 // from the own LOD the rig's last LOD evaluates it at - held to its last - and the one of no LOD count, evaluated at
-// no LOD, whole; the rig is made whole from its last LOD by the library's own answer.
+// no LOD, whole: its joint id table, at the chunk it states no LOD at, which a rig lays out at its coarsest LOD; the
+// rig is made whole from its last LOD by the library's own answer.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5ResidencyUnequalLODCountsAreEachFetchedFromTheirOwnLOD,
 	"RigLogic5.RL5.Residency.FragmentsOfUnequalLODCountsAreEachFetchedFromTheirOwnLODAndOneOfNoLODCountWhole",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -5005,13 +5080,20 @@ bool FRL5ResidencyUnequalLODCountsAreEachFetchedFromTheirOwnLOD::RunTest(const F
 	Fixture.Residency->KeepAlive(FRL5MeshLOD{FRL5Residency::CoarsestLOD});
 	const bool bIssued = FRL5SharedRigsTestSeam::EndFrame(*Fixture.Residency, 100.0) && Fixture.Residency->HasTaskInFlight() && Fixture.Held->NumHeld() > 0;
 	Fixture.Held->Release([](int32) { return EStatus::Done; });
-	TestTrue(TEXT("the coarsest LOD told fetches the fragment of no LOD count whole, the one of 3 LODs from its last, 2, and the one of 4 from 3"),
-		bIssued && Fixture.TaskEnds()
+	const bool bEnded = bIssued && Fixture.TaskEnds();
+	const FString Found = bEnded ? DescribeTheWindowsHeld(FRL5SharedRigsTestSeam::GetLockedOfTheEndedTask(*Fixture.Residency), 3u) : FString(TEXT("no fetch ended"));
+	TestTrue(*FString::Printf(TEXT("the coarsest LOD told fetches the fragment of no LOD count whole, the one of 3 LODs from its last, 2, and the one of 4 from 3 (found: %s)"), *Found),
+		bEnded
 		&& HoldsTheWindowAlone(FRL5SharedRigsTestSeam::GetLockedOfTheEndedTask(*Fixture.Residency), [](uint32, uint32 Fragment) { return Fragment == 0u ? 0u : (Fragment == 1u ? 2u : 3u); }, [](uint32, uint32) { return TOptional<uint32>(); }));
+	TestTrue(TEXT("of the fragment of no LOD count the fetch holds the joint id table at its chunk of no LOD"),
+		bEnded && UnitsOf(FRL5SharedRigsTestSeam::GetLockedOfTheEndedTask(*Fixture.Residency)).ContainsByPredicate([](const FUnitState& Unit)
+		{
+			return static_cast<uint32>(Unit.FragmentId) == 0u && Unit.Type == dna3::units::jointIdTable && Unit.Id == 0u && Unit.Status == n2io::UnitStatus::Ready;
+		}));
 	Fixture.EndFrames(100.0);
 	const TSharedPtr<FRL5SharedRig> Rig = Fixture.GetRig().Rig;
 	TestTrue(TEXT("the rig is made whole from its last LOD, 3, by the library's own answer"),
-		Rig.IsValid() && Rig->GetRigLogic().GetLibraryRig().lods() == 4u && Rig->GetFirstLOD().Value == 3u && Rig->GetRigLogic().GetLibraryRig().resident(3u));
+		Rig.IsValid() && Rig->GetRigLogic().GetLibraryRig().lods().length() == 4u && Rig->GetFirstLOD().Value == 3u && Rig->GetRigLogic().GetLibraryRig().resident(3u));
 	return true;
 }
 
@@ -5101,7 +5183,7 @@ bool FRL5ResidencyAMemberTwoCompositionsPairDifferently::RunTest(const FString& 
 		return false;
 	}
 	FHeldByteSource& Held = *On.Fixture.Held;
-	const TSharedRef<FRL5Residency> Second = FRL5Residency::Create(On.Fixture.Image.ToSharedRef(), FRL5Configuration::OfPlatform(On.Whole.SecondComposition, nullptr), EDNA3ResidencyPolicy::OnDemand, EDNA3EvictionPolicy::Never, rl5::UnitRepresentation::Compiled, TEXT("second"));
+	const TSharedRef<FRL5Residency> Second = FRL5Residency::Create(On.Fixture.Image.ToSharedRef(), FRL5Configuration(On.Whole.SecondComposition, nullptr), EDNA3ResidencyPolicy::OnDemand, EDNA3EvictionPolicy::Never, rl5::UnitRepresentation::Compiled, TEXT("second"));
 	Second->KeepAlive(FRL5MeshLOD{FRL5Residency::CoarsestLOD});
 	const int32 NumFlushes = Held.NumFlushes;
 	const bool bIssued = FRL5SharedRigsTestSeam::EndFrame(*Second, On.Now) && Second->HasTaskInFlight() && Held.NumHeld() > 0 && Held.NumFlushes == NumFlushes + 1;
@@ -5163,9 +5245,9 @@ bool FRL5ResidencyAMemberOfFewerLODsArrivesAtItsPairedLODs::RunTest(const FStrin
 	}
 	const TOptional<FRL5FrameEnd> FrameEnd = FRL5SharedRigsTestSeam::MakeFrameEnd(*Rigs);
 	const TSharedPtr<FRL5RigLogic> Twin = CreateWholeRig(*Dumped, Whole.Composition);
-	const rl5::Stats TwinUnits = Twin.IsValid() ? Twin->GetStats(nullptr) : rl5::Stats{};
+	const rl5::Stats TwinUnits = Twin.IsValid() ? Twin->GetStats() : rl5::Stats{};
 	if (!TestTrue(TEXT("outside every world's tick a frame end is made, and the character created whole from every unit restores some"),
-		FrameEnd.IsSet() && Twin.IsValid() && Twin->GetLibraryRig().lods() == NumLODs && TwinUnits.numRestoredUnits > 0u))
+		FrameEnd.IsSet() && Twin.IsValid() && Twin->GetLibraryRig().lods().length() == NumLODs && TwinUnits.numRestoredUnits > 0u))
 	{
 		return false;
 	}
@@ -5221,7 +5303,7 @@ bool FRL5ResidencyAMemberOfFewerLODsArrivesAtItsPairedLODs::RunTest(const FStrin
 			Told, LOD, LOD, *FString::JoinBy(MemberChunks[Step], TEXT(", "), [](n2io::UnitId Id) { return FString::FromInt(static_cast<int32>(Id)); }),
 			*FString::JoinBy(FirstRead[1], TEXT(", "), [](n2io::UnitId Id) { return FString::FromInt(static_cast<int32>(Id)); }), Step == 0u ? TEXT("") : TEXT(", no Singleton's")),
 			bIssued && FirstRead[0] == ComposingChunks[Step] && FirstRead[1] == MemberChunks[Step] && bReadAgainAreTheNamesUnits && bEachReadOnce && bNoSingletonAtAnArrival);
-		const rl5::Stats Units = Shared.IsValid() ? Shared->GetRigLogic().GetStats(nullptr) : rl5::Stats{};
+		const rl5::Stats Units = Shared.IsValid() ? Shared->GetRigLogic().GetStats() : rl5::Stats{};
 		if (!TestTrue(*FString::Printf(TEXT("behind it the same rig stands at LOD %u by the library's own answer, no turn to Source"), LOD),
 			Shared.IsValid() && Shared->GetFirstLOD().Value == LOD && Shared->GetRigLogic().GetLibraryRig().resident(LOD) && (Step == 0u || Shared == Previous)
 			&& FRL5SharedRigsTestSeam::GetStepRecord(Residency).NumSourceFallbacks == 0u && FRL5SharedRigsTestSeam::GetRepresentation(Residency) == rl5::UnitRepresentation::Compiled))
@@ -5258,7 +5340,7 @@ bool FRL5ResidencyAMemberOfFewerLODsArrivesAtItsPairedLODs::RunTest(const FStrin
 				AreTheSameOutputsByIdAt(Shared->GetRigLogic(), *Twin, Objects, Resident));
 		}
 	}
-	const rl5::Stats Units = Shared->GetRigLogic().GetStats(nullptr);
+	const rl5::Stats Units = Shared->GetRigLogic().GetStats();
 	TestTrue(*FString::Printf(TEXT("behind LOD 0 the rig holds the units and the restored units of the character created whole: %u units, %u restored, %u refused; the twin's %u, %u"),
 		Units.numUnits, Units.numRestoredUnits, Units.numRefusedUnits, TwinUnits.numUnits, TwinUnits.numRestoredUnits),
 		Units.numUnits == TwinUnits.numUnits && Units.numRestoredUnits == TwinUnits.numRestoredUnits && Units.numRefusedUnits == 0u);
@@ -5326,7 +5408,7 @@ bool FRL5ResidencyAMemberOfMoreLODsArrivesAtItsPairedLODsAlone::RunTest(const FS
 		if (Step > 0u)
 		{
 			const bool bEnded = Fixture.TaskEnds();
-			const FRL5Arrival* Arrival = bEnded ? FRL5SharedRigsTestSeam::GetArrivalOfTheEndedTask(Residency) : nullptr;
+			const FRL5ResidencyUpdate* Arrival = bEnded ? FRL5SharedRigsTestSeam::GetArrivalOfTheEndedTask(Residency) : nullptr;
 			const TArray<n2io::UnitId> Named = NamedChunksOf(Arrival, 2u);
 			TArray<n2io::UnitId> Expected;
 			for (n2io::UnitId Chunk = 0; Chunk < 2u * NumMemberLODs; ++Chunk)
@@ -5388,7 +5470,7 @@ bool FRL5ResidencyAFragmentTheCompositionDoesNotNameIsNotTheRigs::RunTest(const 
 		return false;
 	}
 	{
-		const FDNA3LockedImage LockedWhole = WithUnnamed.Image->TryLock();
+		const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedWhole = WithUnnamed.Image->TryLock();
 		FRL5Configuration UnderTheComposition;
 		UnderTheComposition.Composition = WithUnnamed.Composition;
 		const TSharedPtr<FRL5RigLogic> Composed = ValueOrNull(FRL5RigLogic::Create(LockedWhole, UnderTheComposition));
@@ -5403,7 +5485,7 @@ bool FRL5ResidencyAFragmentTheCompositionDoesNotNameIsNotTheRigs::RunTest(const 
 		}
 		const FRL5RigNames Names = FRL5RigNames::Read(LockedWhole, FComposedRig::NumLODs, WithUnnamed.Composition);
 		TestTrue(TEXT("the active meshes are, at every LOD of the character and mesh for mesh, those the library's own rig under the composition evaluates there"),
-			Names.ActiveMeshes == EvaluatedMeshes(*LibraryRig, LockedWhole.GetDNA()));
+			Names.ActiveMeshes == EvaluatedMeshes(*LibraryRig, LockedWhole->GetDNA()));
 		TestTrue(TEXT("the character's two meshes are active at its LOD 0, none at its LOD 1, and the unnamed asset's at neither"),
 			Names.ActiveMeshes.Num() == 2 && Names.ActiveMeshes[0] == TArray<n2io::PersistentId>({WithUnnamed.Rigs[0].MeshId, WithUnnamed.Rigs[1].MeshId}) && Names.ActiveMeshes[1].IsEmpty());
 	}
@@ -5433,7 +5515,7 @@ bool FRL5ResidencyAFragmentTheCompositionDoesNotNameIsNotTheRigs::RunTest(const 
 	Residency.KeepAlive(FRL5MeshLOD{0});
 	FRL5SharedRigsTestSeam::WaitForTheIssue(Residency);
 	Fixture.Held->Release([](int32) { return EStatus::Done; });
-	const FRL5Arrival* Arrival = Fixture.TaskEnds() ? FRL5SharedRigsTestSeam::GetArrivalOfTheEndedTask(Residency) : nullptr;
+	const FRL5ResidencyUpdate* Arrival = Fixture.TaskEnds() ? FRL5SharedRigsTestSeam::GetArrivalOfTheEndedTask(Residency) : nullptr;
 	const TArray<n2io::UnitId> NamedOfTheUnnamed = NamedChunksOf(Arrival, 3u);
 	TestTrue(*FString::Printf(TEXT("the arrival of LOD 0 names units of the character and none of the unnamed asset: named of it {%s}"),
 		*FString::JoinBy(NamedOfTheUnnamed, TEXT(", "), [](n2io::UnitId Id) { return FString::FromInt(static_cast<int32>(Id)); })),
@@ -6202,7 +6284,7 @@ bool FRL5CompiledUnitsTheLayoutGatePassesWithNoExtensionAttached::RunTest(const 
 	}
 	const FCompiledUnits Compiled(Authored.Image->TryLock(), Dumped->TryLock());
 	TestTrue(TEXT("the dump adds one compiled-metadata unit and compiled units"), Compiled.Metadata.Num() == 1 && Compiled.Units.Num() > 0);
-	const dna3::Result Gated = Dumped->TryLock().Validate(dna3::ValidationTier::UnitLayout);
+	const dna3::Result Gated = Dumped->TryLock()->GetDNA().validate(dna3::ValidationTier::UnitLayout);
 	return TestTrue(*FString::Printf(TEXT("the layout gate over every unit passes: %hs"), dna3::statusName(Gated.status)), static_cast<bool>(Gated));
 }
 
@@ -6290,8 +6372,8 @@ bool FRL5CompiledUnitsTheFetchCounts::RunTest(const FString& Parameters)
 	{
 		(TConstArrayView<n2io::UnitType>(TypedTypes).Contains(Unit.Type) ? Typed : Untyped).Add(Unit);
 	}
-	const FDNA3LockedImage Locked = Compiled.Fixture.Image->TryLock();
-	const rl5::Stats Units = Compiled.Shared->GetRigLogic().GetStats(nullptr);
+	const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> Locked = Compiled.Fixture.Image->TryLock();
+	const rl5::Stats Units = Compiled.Shared->GetRigLogic().GetStats();
 	const FRL5Residency::FStepRecord& Asked = FRL5SharedRigsTestSeam::GetStepRecord(*Compiled.Fixture.Residency);
 	TestEqual(TEXT("dumped under another floating point type: the twin's fetches"), Asked.NumFetches, FRL5SharedRigsTestSeam::GetStepRecord(*Source.Fixture.Residency).NumFetches);
 	TestEqual(TEXT("dumped under another floating point type: no turn to Source"), Asked.NumSourceFallbacks, 0u);
@@ -6342,7 +6424,7 @@ bool FRL5CompiledUnitsAnArrivalOfAnotherLayoutIsAdapted::RunTest(const FString& 
 	const FRL5Residency::FStepRecord& Asked = FRL5SharedRigsTestSeam::GetStepRecord(*Compiled.Fixture.Residency);
 	TestTrue(TEXT("the twin's fetches, more than the first use's, and no turn to Source"), Asked.NumFetches > 1u
 		&& Asked.NumFetches == FRL5SharedRigsTestSeam::GetStepRecord(*Source.Fixture.Residency).NumFetches && Asked.NumSourceFallbacks == 0u);
-	const rl5::Stats Units = Compiled.Shared->GetRigLogic().GetStats(nullptr);
+	const rl5::Stats Units = Compiled.Shared->GetRigLogic().GetStats();
 	const uint32 NumJointsUnits = NumUnitsOf(Dumped->TryLock(), {CompiledJointsUnitType(), CompiledJointsSingletonUnitType()});
 	TestTrue(*FString::Printf(TEXT("of %u units %u restored, %u adapted of %u Joints units, %u refused"), Units.numUnits, Units.numRestoredUnits, Units.numAdaptedUnits, NumJointsUnits,
 		Units.numRefusedUnits), Units.numUnits > 0u && Units.numRestoredUnits == Units.numUnits && Units.numRefusedUnits == 0u && NumJointsUnits > 1u
@@ -6567,7 +6649,7 @@ bool FRL5CompiledUnitsTheMetadataSurvivesTheUnload::RunTest(const FString& Param
 		{
 			return false;
 		}
-		const FDNA3LockedImage Locked = Asked.Fixture.Image->TryLock();
+		const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> Locked = Asked.Fixture.Image->TryLock();
 		TestTrue(*FString::Printf(TEXT("%s: the compiled-metadata unit Ready, no compiled unit"), Policy == EDNA3ResidencyPolicy::Eager ? TEXT("eager") : TEXT("on demand")),
 			Compiled.Metadata.Num() == 1 && FCompiledUnits::NumOf(Compiled.Metadata, Locked, n2io::UnitStatus::Ready) == 1 && FCompiledUnits::NumOf(Compiled.Units, Locked, n2io::UnitStatus::Ready) == 0);
 	}
@@ -6631,8 +6713,8 @@ bool FRL5CompiledUnitsTheCookAndTheRuntimeChooseAlike::RunTest(const FString& Pa
 	{
 		return false;
 	}
-	const FRL5Configuration OfRunning = FRL5Configuration::OfPlatform(n2io::PersistentId(), Running);
-	const FRL5Configuration OfNone = FRL5Configuration::OfPlatform(n2io::PersistentId(), nullptr);
+	const FRL5Configuration OfRunning = FRL5Configuration(n2io::PersistentId(), Running);
+	const FRL5Configuration OfNone = FRL5Configuration(n2io::PersistentId(), nullptr);
 	return TestTrue(TEXT("the same floating point type, model and instruction set"), OfRunning.ToCookedConfiguration() == OfNone.ToCookedConfiguration());
 }
 
@@ -6674,8 +6756,8 @@ bool FRL5CompiledUnitsEachCookedJointsLayoutIsTheDumpUnderItsSet::RunTest(const 
 	Settings->JointsLayout = LayoutWas;
 	const auto DumpedUnder = [&Authored, Running](ERL5InstructionSet Set)
 	{
-		FRL5Configuration Named = FRL5Configuration::OfSettings(n2io::PersistentId());
-		Named.FloatingPointType = FRL5Configuration::OfPlatform(n2io::PersistentId(), Running).FloatingPointType;
+		FRL5Configuration Named = FRL5Configuration(n2io::PersistentId());
+		Named.FloatingPointType = FRL5Configuration(n2io::PersistentId(), Running).FloatingPointType;
 		Named.InstructionSet = Set;
 		return FRL5RigLogic::DumpCompiledUnits(Authored.Image->GetBytes(), Named, FDNA3ImageTestSeam::GetMemoryResources()->Get(EDNA3MemoryCategory::Scratch)).Bytes;
 	};
@@ -6735,7 +6817,7 @@ bool FRL5CompiledUnitsAFirstUseTellsTheMetadataChecksFindingOnceAndOverASoundFor
 	{
 		return false;
 	}
-	const FRL5Configuration Asked = FRL5Configuration::OfPlatform(n2io::PersistentId(), nullptr);
+	const FRL5Configuration Asked = FRL5Configuration(n2io::PersistentId(), nullptr);
 	FRL5Configuration Other = Asked;
 	Other.RotationType = Asked.RotationType == ERL5RotationType::Quaternions ? ERL5RotationType::EulerAngles : ERL5RotationType::Quaternions;
 	pma::MemoryResource* const Scratch = FDNA3ImageTestSeam::GetMemoryResources()->Get(EDNA3MemoryCategory::Scratch);
@@ -6756,7 +6838,7 @@ bool FRL5CompiledUnitsAFirstUseTellsTheMetadataChecksFindingOnceAndOverASoundFor
 		Made.bResident = bEnded && Rig.IsValid() && Residency->GetRig().Fetch == ERL5ImageFetch::Resident && static_cast<bool>(Residency->GetRig().Result);
 		if (Rig.IsValid())
 		{
-			Made.Units = Rig->GetRigLogic().GetStats(nullptr);
+			Made.Units = Rig->GetRigLogic().GetStats();
 		}
 		return Made;
 	};
@@ -6948,7 +7030,7 @@ bool FRL5ResidencyTheStatsAreWhatTheCommandPrints::RunTest(const FString& Parame
 		return false;
 	}
 	TestTrue(TEXT("the stats are the residency's state: the LOD told in use, the rig's LODs, nothing in flight"),
-		Stats->MinMeshLODInUse == 0 && Stats->FirstResidentRigLOD == static_cast<int32>(Rig->GetFirstLOD().Value) && Stats->NumRigLODs == static_cast<int32>(Rig->GetRigLogic().GetLibraryRig().lods())
+		Stats->MinMeshLODInUse == 0 && Stats->FirstResidentRigLOD == static_cast<int32>(Rig->GetFirstLOD().Value) && Stats->NumRigLODs == static_cast<int32>(Rig->GetRigLogic().GetLibraryRig().lods().length())
 		&& !Stats->bTaskInFlight && !Stats->bFetchInFlight);
 	FCapturedLines Captured;
 	IConsoleManager::Get().ProcessUserConsoleInput(TEXT("a.RigLogic5.ListResidencies"), Captured, nullptr);
@@ -7502,7 +7584,7 @@ namespace UE::RL5Module::ResidencyTests
 
 // The step record's units and bytes fetched are the reads the byte source was asked for, for a first use, for each
 // arrival behind it, and for a composed character's first use. Holds over the walk of the filter at the issue and over
-// the reads FDNA3FetchLock::Fetch hands back alike: the oracle is the held source's own list of reads.
+// the reads FDNA3ImageLock::Fetch hands back alike: the oracle is the held source's own list of reads.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5ResidencyTheRecordedFetchIsWhatTheSourceWasAsked,
 	"RigLogic5.RL5.Residency.TheUnitsAndBytesRecordedForEachFetchAreTheReadsItsByteSourceWasAskedFor",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -7754,7 +7836,7 @@ bool FRL5ResidencyADamagedArrivalPublishesUnderSource::RunTest(const FString& Pa
 	};
 	const bool bFirstUsed = EndFramesAt(1);
 	const TSharedPtr<FRL5SharedRig> AtLOD1 = Fixture.GetRig().Rig;
-	const rl5::Stats AtTheFirstUse = AtLOD1.IsValid() ? AtLOD1->GetRigLogic().GetStats(nullptr) : rl5::Stats();
+	const rl5::Stats AtTheFirstUse = AtLOD1.IsValid() ? AtLOD1->GetRigLogic().GetStats() : rl5::Stats();
 	if (!TestTrue(*FString::Printf(TEXT("told LOD 1, the rig stands from LOD 1, asked in Compiled, every unit restored: of %u units %u restored"), AtTheFirstUse.numUnits,
 		AtTheFirstUse.numRestoredUnits), bFirstUsed && AtLOD1.IsValid() && AtLOD1->GetFirstLOD().Value == 1u
 		&& FRL5SharedRigsTestSeam::GetRepresentation(Residency) == rl5::UnitRepresentation::Compiled && AtTheFirstUse.numUnits > 0u
@@ -8074,7 +8156,7 @@ namespace UE::RL5Module::ResidencyTests
 	{
 		TSharedPtr<FDNA3ImageBulkData> Layout;
 		{
-			const FDNA3LockedImage LockedWhole = Whole.TryLock();
+			const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> LockedWhole = Whole.TryLock();
 			const TUniquePtr<const n2io::ImageFilter> NoPairs = FRL5ResidencyTask::MakeRigUnits(FDNA3Module::Get().GetImageExtension(), LockedWhole, Configuration, rl5::UnitRepresentation::Source, false);
 			Layout = FDNA3ImageBulkData::Create(Whole, EDNA3CookedContent::Compiled, NoPairs.Get());
 		}
@@ -8091,9 +8173,9 @@ namespace UE::RL5Module::ResidencyTests
 			return nullptr;
 		}
 		const TSharedPtr<FDNA3Image> Image = FDNA3ImageTestSeam::Load(Layout->GetFirstInlineRange(), MakeUnique<FDNA3BulkByteSource>(Layout.ToSharedRef())).Image;
-		FDNA3FetchLock Inline = Image.IsValid() ? Image->TryLockToFetch() : FDNA3FetchLock();
+		FDNA3ImageLock<UE::DNA3Module::FMutableResidency> Inline = Image.IsValid() ? Image->TryLockToFetch() : FDNA3ImageLock<UE::DNA3Module::FMutableResidency>();
 		const bool bTheInlineUnits = FetchTheInlineUnits(Inline);
-		Inline = FDNA3FetchLock();
+		Inline = FDNA3ImageLock<UE::DNA3Module::FMutableResidency>();
 		return Test.TestTrue(TEXT("the layout streams and its inline units land"), bTheInlineUnits) ? Image : nullptr;
 	}
 
@@ -8201,7 +8283,7 @@ namespace UE::RL5Module::ResidencyTests
 		// turn to Source; under Source none restored.
 		bool IsMadeAsAsked() const
 		{
-			const rl5::Stats Units = Shared.IsValid() ? Shared->GetRigLogic().GetStats(nullptr) : rl5::Stats{};
+			const rl5::Stats Units = Shared.IsValid() ? Shared->GetRigLogic().GetStats() : rl5::Stats{};
 			if (Fixture.Representation == rl5::UnitRepresentation::Source)
 			{
 				return Units.numUnits > 0u && Units.numRestoredUnits == 0u;
@@ -8442,6 +8524,117 @@ bool FRL5ResidencyAnArrivalFetchIssuedAgainAsksWhatTheFailedOneAsked::RunTest(co
 	return true;
 }
 
+// The fetch of a finer LOD a residency issues again behind the retry delay, under Compiled, over a rig made from the cooked
+// names record of its one mesh, asks the units the failed fetch asked, unit for unit, and neither asks a mesh channels unit:
+// the names the record maps are not read.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5ResidencyAnArrivalFetchIssuedAgainReadsNoNamesARecordMaps,
+	"RigLogic5.RL5.Residency.AnArrivalsFetchIssuedAgainOverARigARecordMapsAsksTheUnitsTheFailedOneAskedAndNoNames",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FRL5ResidencyAnArrivalFetchIssuedAgainReadsNoNamesARecordMaps::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::ResidencyTests;
+
+	FClaimedMeshRig On;
+	On.Fixture.Representation = rl5::UnitRepresentation::Compiled;
+	On.Rigs = GEngine != nullptr ? GEngine->GetEngineSubsystem<URL5SharedRigs>() : nullptr;
+	// Every object stored at LOD 0, the coarsest LOD holding none: the arrival has units of its own to fetch.
+	if (!TestNotNull(TEXT("the shared rigs"), On.Rigs) || !On.Mesh.BuildMesh(*this, true, 2u, 0u) || !On.Stream(*this, On.Served(*this, On.Mesh.Rig.Image))
+		|| !TestTrue(TEXT("the mesh carries its cooked record"), GiveTheMeshItsCookedRecord(*On.Mesh.Mesh, [](TArrayView<uint8>) {}))
+		|| !TestTrue(TEXT("the first use makes the rig at LOD 1 from the record, reading no names"), On.FirstUse() && On.Shared->GetFirstLOD().Value == 1u && FRL5SharedRigsTestSeam::GetNames(*On.Shared) == nullptr))
+	{
+		return false;
+	}
+	AddExpectedErrorPlain(TEXT("held: the DNA3 asset's image did not arrive: the fetch of a finer LOD's units failed"), EAutomationExpectedErrorFlags::Contains, 1);
+	FRL5Residency& Residency = *On.Fixture.Residency;
+	FHeldByteSource& Held = *On.Fixture.Held;
+	Residency.KeepAlive(FRL5MeshLOD{0});
+	FRL5SharedRigsTestSeam::WaitForTheIssue(Residency);
+	const TArray<bool> Failed = UnitsHeldBy(Held, On.Extents);
+	// A fetch that asks nothing fails nothing: the pin stands on a fetch that asked.
+	if (!TestTrue(TEXT("the arrival's fetch asks a unit"), Failed.Contains(true)))
+	{
+		return false;
+	}
+	Held.Release([](int32) { return EStatus::Failed; });
+	On.EndFrames();
+	TestTrue(TEXT("the arrival's fetch fails: the rig stands from LOD 1"), Failed.Contains(true) && !Residency.HasTaskInFlight() && On.Fixture.GetRig().Rig == On.Shared && On.Shared->GetFirstLOD().Value == 1u);
+	const double Retry = On.Now + On.Fixture.RetryDelay + 1.0;
+	Residency.KeepAlive(FRL5MeshLOD{0});
+	const bool bIssuedAgain = FRL5SharedRigsTestSeam::EndFrame(Residency, Retry, On.FrameEnd.GetPtrOrNull());
+	FRL5SharedRigsTestSeam::WaitForTheIssue(Residency);
+	const TArray<bool> Again = UnitsHeldBy(Held, On.Extents);
+	Held.Release([](int32) { return EStatus::Done; });
+	On.Fixture.EndFrames(Retry, On.FrameEnd.GetPtrOrNull());
+	bool bNoMeshChannelsUnit = true;
+	int32 NumMeshChannelsUnits = 0;
+	for (int32 Index = 0; Index < On.Extents.Num(); ++Index)
+	{
+		const bool bMeshChannels = On.Extents[Index].Entry.type == dna3::units::meshBlendShapeChannelMapping;
+		bNoMeshChannelsUnit &= !bMeshChannels || (!Failed[Index] && !Again[Index]);
+		NumMeshChannelsUnits += bMeshChannels ? 1 : 0;
+	}
+	TestTrue(TEXT("behind the retry delay the fetch issued again asks the units the failed one asked, unit for unit, and neither asks a mesh channels unit, of which the image holds some"),
+		bIssuedAgain && Again == Failed && bNoMeshChannelsUnit && NumMeshChannelsUnits > 0);
+	const FRL5PublishedMapping Recorded = On.Holder();
+	TestTrue(TEXT("landed, LOD 0 arrives into the same rig, reading no names, every unit restored, the holder mapped anew by its record"),
+		On.Fixture.GetRig().Rig == On.Shared && On.Shared->GetFirstLOD().Value == 0u && FRL5SharedRigsTestSeam::GetNames(*On.Shared) == nullptr
+		&& FRL5SharedRigsTestSeam::GetStepRecord(Residency).NumNamesReads == 0u && On.IsMadeAsAsked()
+		&& Recorded.Record.IsSet() && Recorded.Record->HasValue() && IsTheTwinOfCreate(*On.Shared, Recorded));
+	return true;
+}
+
+// The fetch of the names' units a pass Map issues again behind the retry delay, under Compiled, for a mesh bound behind
+// the first use whose record is refused, beside the mesh the rig was made for, mapped by its record, asks the units the
+// failed fetch asked, unit for unit, every one of them a unit the names are read from. A pass Map whose holders' records
+// all map them reads no names and fetches nothing, so it has no fetch to issue again.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5ResidencyAMapPassFetchIssuedAgainAsksWhatTheFailedOneAsked,
+	"RigLogic5.RL5.Residency.AMapPassesNamesFetchIssuedAgainAsksTheUnitsTheFailedOneAskedAndTheMeshARecordMapsKeepsIt",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FRL5ResidencyAMapPassFetchIssuedAgainAsksWhatTheFailedOneAsked::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::ResidencyTests;
+
+	FClaimedMeshRig On;
+	On.Fixture.Representation = rl5::UnitRepresentation::Compiled;
+	FAnimNodeFixture Second;
+	if (!On.Build(*this) || !MakeTheRigBesideARefusedRecord(*this, TEXT("another form"), On, Second, ChangeTheForm)
+		|| !TestTrue(TEXT("the second mesh's holder issues one fetch"), AskTheHolderOfARefusedRecord(On, *Second.Mesh)))
+	{
+		return false;
+	}
+	AddExpectedErrorPlain(TEXT("held: the DNA3 asset's image did not arrive: the fetch of the rig's names' units failed"), EAutomationExpectedErrorFlags::Contains, 1);
+	FRL5Residency& Residency = *On.Fixture.Residency;
+	FHeldByteSource& Held = *On.Fixture.Held;
+	const TArray<bool> Failed = UnitsHeldBy(Held, On.Extents);
+	Held.Release([](int32) { return EStatus::Failed; });
+	On.EndFrames();
+	TestTrue(TEXT("the pass's fetch fails: no names read"), Failed.Contains(true) && !Residency.HasTaskInFlight() && FRL5SharedRigsTestSeam::GetNames(*On.Shared) == nullptr);
+	const double Retry = On.Now + On.Fixture.RetryDelay + 1.0;
+	Residency.KeepAlive(FRL5MeshLOD{FRL5Residency::CoarsestLOD});
+	On.Fixture.EndFrames(Retry, On.FrameEnd.GetPtrOrNull());
+	const bool bIssuedAgain = Residency.HasTaskInFlight() && Held.NumHeld() > 0;
+	const TArray<bool> Again = UnitsHeldBy(Held, On.Extents);
+	Held.Release([](int32) { return EStatus::Done; });
+	On.Fixture.EndFrames(Retry, On.FrameEnd.GetPtrOrNull());
+	bool bTheNamesUnitsAlone = true;
+	bool bAMeshChannelsUnit = false;
+	for (int32 Index = 0; Index < On.Extents.Num(); ++Index)
+	{
+		FUnitState Unit;
+		Unit.Type = On.Extents[Index].Entry.type;
+		bTheNamesUnitsAlone &= !Failed[Index] || IsReadByTheNames(Unit);
+		bAMeshChannelsUnit |= Failed[Index] && Unit.Type == dna3::units::meshBlendShapeChannelMapping;
+	}
+	TestTrue(TEXT("behind the retry delay the fetch issued again asks the units the failed one asked, unit for unit, units the names are read from alone, a mesh channels unit among them"),
+		bIssuedAgain && Again == Failed && bTheNamesUnitsAlone && bAMeshChannelsUnit);
+	const FRL5PublishedMapping Refused = On.Shared->GetMapping(*Second.Mesh, ERL5NameCheck::Skip);
+	const FRL5PublishedMapping Recorded = On.Holder();
+	TestTrue(TEXT("landed, the names map the second mesh, its refusal kept, and the first mesh stays mapped by its record"),
+		FRL5SharedRigsTestSeam::GetNames(*On.Shared) != nullptr && Refused.Record.IsSet() && Refused.Record->HasError() && IsTheTwinOfCreate(*On.Shared, Refused)
+		&& Recorded.Record.IsSet() && Recorded.Record->HasValue() && IsTheTwinOfCreate(*On.Shared, Recorded));
+	return true;
+}
+
 // The mapping a residency publishes from a mesh's cooked record is, table for table, the one Create makes on the same rig
 // from Resolve over the names of the whole image, at the first use's LOD and behind the arrival of LOD 0; the same over a
 // composed character under its LOD map, the names read under its composition.
@@ -8466,7 +8659,7 @@ bool FRL5ResidencyARecordsMappingIsResolves::RunTest(const FString& Parameters)
 		{
 			return false;
 		}
-		const uint32 NumLODs = On.Shared->GetRigLogic().GetLibraryRig().lods();
+		const uint32 NumLODs = static_cast<uint32>(On.Shared->GetRigLogic().GetLibraryRig().lods().length());
 		const FDNA3Image& Whole = *(Of != nullptr ? Of->Image : On.Mesh.Rig.Image);
 		const auto IsResolves = [&On, &Whole]()
 		{
@@ -8565,7 +8758,7 @@ bool FRL5ResidencyAnImageHoldingNoNamesDrivesNoMeshWithoutARecord::RunTest(const
 	{
 		return false;
 	}
-	const FRL5Configuration Configuration = FRL5Configuration::OfPlatform(n2io::PersistentId(), nullptr);
+	const FRL5Configuration Configuration = FRL5Configuration(n2io::PersistentId(), nullptr);
 	const TSharedPtr<FDNA3Image> Image = StreamedWithNoMeshChannelsBytes(*this, *Mesh.Rig.Image, Configuration);
 	const TOptional<FRL5FrameEnd> FrameEnd = FRL5SharedRigsTestSeam::MakeFrameEnd(*Rigs);
 	if (!Image.IsValid() || !TestTrue(TEXT("a frame end is made"), FrameEnd.IsSet()))
@@ -8599,6 +8792,51 @@ bool FRL5ResidencyAnImageHoldingNoNamesDrivesNoMeshWithoutARecord::RunTest(const
 	TestTrue(TEXT("the arrival of LOD 0 publishes, its fetch landed whole: the same rig stands from LOD 0, no names read, the holder still not driven"),
 		Shared.IsValid() && Residency->GetRig().Rig == Shared && Shared->GetFirstLOD().Value == 0u && FRL5SharedRigsTestSeam::GetStepRecord(*Residency).NumNamesReads == 0u
 		&& Shared->GetMapping(*Mesh.Mesh, ERL5NameCheck::Skip).bNoNames && !Shared->GetMapping(*Mesh.Mesh, ERL5NameCheck::Skip).Mapping.IsValid());
+	return true;
+}
+
+// A mesh told again while its first use's task is out is claimed again beside the task's claim, which the take maps: the
+// claim told last holds the last reference to its capture, which ends on the release's worker, never inside the take.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5ResidencyAClaimNoHolderTakesEndsOnTheReleasesWorker,
+	"RigLogic5.RL5.Residency.AMeshToldAgainWhileItsFirstUseIsOutHasItsSecondCaptureEndedOnTheReleasesWorker",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FRL5ResidencyAClaimNoHolderTakesEndsOnTheReleasesWorker::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::ResidencyTests;
+
+	if (LowLevelTasks::FScheduler::Get().GetNumWorkers() == 0u)
+	{
+		AddWarning(TEXT("skipped: the task scheduler has no worker, so the release's pipe runs the test's hold and every release inline on the thread that launches it"));
+		return true;
+	}
+	FClaimedMeshRig On;
+	if (!On.Build(*this))
+	{
+		return false;
+	}
+	FRL5Residency& Residency = *On.Fixture.Residency;
+	Residency.KeepAlive(FRL5MeshLOD{FRL5Residency::CoarsestLOD}, nullptr, On.Mesh.Mesh.Get());
+	FRL5SharedRigsTestSeam::EndFrame(Residency, On.Now, On.FrameEnd.GetPtrOrNull());
+	FRL5SharedRigsTestSeam::WaitForTheIssue(Residency);
+	Residency.KeepAlive(FRL5MeshLOD{FRL5Residency::CoarsestLOD}, nullptr, On.Mesh.Mesh.Get());
+	const TArray<TWeakPtr<const FRL5MeshCapture>> Claimed = FRL5SharedRigsTestSeam::GetClaimedCaptures(Residency);
+	if (!TestTrue(TEXT("the mesh told again while its first use's task is out is claimed again"), Residency.HasFirstUseInFlight() && Claimed.Num() == 1 && Claimed[0].IsValid()))
+	{
+		return false;
+	}
+	// The release's pipe held by a launch of the test's: whatever the take hands it ends behind the hold.
+	const TSharedRef<FEventRef> Hold = MakeShared<FEventRef>(EEventMode::ManualReset);
+	FRL5Module::GetReleasePipe().Launch(UE_SOURCE_LOCATION, [Hold]() { (*Hold)->Wait(30000u); }, UE::Tasks::ETaskPriority::BackgroundHigh);
+	On.Fixture.Held->Release([](int32) { return EStatus::Done; });
+	On.EndFrames();
+	const bool bRigMade = On.Fixture.GetRig().Rig.IsValid();
+	const bool bEndedInTheTake = !Claimed[0].IsValid();
+	const int32 NumClaimedBehind = FRL5SharedRigsTestSeam::GetClaimedCaptures(Residency).Num();
+	(*Hold)->Trigger();
+	FRL5Residency::WaitForReleases();
+	TestTrue(TEXT("the take makes the rig and keeps no claim"), bRigMade && NumClaimedBehind == 0);
+	TestFalse(TEXT("the second claim's capture does not end inside the take, on the game thread"), bEndedInTheTake);
+	TestFalse(TEXT("it ends on the release's worker"), Claimed[0].IsValid());
 	return true;
 }
 
@@ -8828,7 +9066,7 @@ bool FRL5ResidencyANodeOverAnImageHoldingNoNamesPassesThePoseThrough::RunTest(co
 	{
 		return false;
 	}
-	const TSharedPtr<FDNA3Image> Image = StreamedWithNoMeshChannelsBytes(*this, *Mesh.Rig.Image, FRL5Configuration::OfPlatform(n2io::PersistentId(), nullptr));
+	const TSharedPtr<FDNA3Image> Image = StreamedWithNoMeshChannelsBytes(*this, *Mesh.Rig.Image, FRL5Configuration(n2io::PersistentId(), nullptr));
 	if (!Image.IsValid())
 	{
 		return false;

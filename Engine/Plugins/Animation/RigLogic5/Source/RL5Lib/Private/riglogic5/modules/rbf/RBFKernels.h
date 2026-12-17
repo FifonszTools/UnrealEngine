@@ -67,11 +67,10 @@ struct RBFRotationConversions {
 };
 
 // What one instruction set's TU hands the module for the rig's rotation sequence, chosen with the unit's views:
-// `buildTables` a solver's tables, its lists those `tables` hold, into the unit's `values`; `solve` one lane's solve of the
-// metric's vector `metric`, taken into the metric's form in place, the pose form over the solver's tables (the kernel tests'
-// entry); `evaluateLane` one lane's pass over a span of one LOD's chunks, `chunk` to `last`, through the pose form,
-// `evaluateLanes` the same pass over the `vectorWidth` lanes of one vector of the stores (`lanes`) through the lane
-// form, writing the participating lanes (`states`), `evaluateNarrowLanes` that pass over the `narrowWidth` lanes of the
+// `solve` one lane's solve of the metric's vector `metric`, taken into the metric's form in place, the pose form over the
+// solver's tables (the kernel tests' entry); `evaluateLane` one lane's pass over a span of one LOD's chunks, `chunk` to `last`,
+// through the pose form, `evaluateLanes` the same pass over the `vectorWidth` lanes of one vector of the stores (`lanes`) through
+// the lane form, writing the participating lanes (`states`), `evaluateNarrowLanes` that pass over the `narrowWidth` lanes of the
 // narrow tail vector (the 8-wide one under a 16-wide `vectorWidth`, the wide entry where `narrowWidth` is
 // `vectorWidth`), each pass handed the sequence's conversions over its vector (`conversions` the pose form's wide
 // vector, `laneConversions` the lane vector's, `narrowLaneConversions` the narrow tail's). The lane entries are null
@@ -79,14 +78,6 @@ struct RBFRotationConversions {
 struct RBFKernels {
     Lane vectorWidth;  // 8 on AVX and NEON (two 4-wide registers), 16 on AVX512, 0 on SSE and the scalar set
     Lane narrowWidth;  // 8 on AVX512 and 4 on NEON (the tail), vectorWidth elsewhere, 0 without a lane form
-    void (*buildTables)(RBFSolver* solver,
-                        const RBFCompiledTables& tables,
-                        const EulerConvention& convention,
-                        ConstArrayView<float> targets,
-                        ConstArrayView<float> scales,
-                        bool automaticRadius,
-                        float* values,
-                        RBFTableScratch* scratch);
     float* (
         *solve)(const RBFSolver& solver, const float* values, float* metric, float* weights, float* chords, float* outputWeights);
     void (*evaluateLane)(const RBFComputeUnit& unit,
@@ -130,6 +121,17 @@ struct RBFKernels {
 RBFKernels rbfKernels(const ActiveFeatures& features, tdm::rot_seq sequence);
 
 namespace rbf {
+
+// A solver's tables, its lists those `tables` hold, into the unit's `values`: one routine, the scalar set's, whatever set
+// evaluates, so that a compiled unit's bytes are the same on every set under any floating point model of the build.
+void buildTables(RBFSolver* solver,
+                 const RBFCompiledTables& tables,
+                 const EulerConvention& convention,
+                 ConstArrayView<float> targets,
+                 ConstArrayView<float> scales,
+                 bool automaticRadius,
+                 float* values,
+                 RBFTableScratch* scratch);
 
 // One definition per instruction set in every build, each in its own TU under the Precise floating point region.
 RBFKernels kernelsScalarPrecise(tdm::rot_seq sequence);

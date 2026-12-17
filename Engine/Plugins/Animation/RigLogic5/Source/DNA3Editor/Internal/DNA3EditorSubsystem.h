@@ -40,6 +40,8 @@ public:
 
 	// The one asset Options name (null: the defaults) imported from Filename at DestinationPath/AssetName, as the import
 	// that asks nobody makes it, into the UDNA3Asset already there or a new one; the package is left dirty and unsaved.
+	// The report is the validation of that asset's image as stored, or the coordinate system conversion's refusal, empty
+	// where another step ahead of it refused: an Error in an asset not named refuses nothing.
 	// Completed inside the call.
 	UFUNCTION(meta = (PythonCallable), Category = "RigLogic 5")
 	DNA3EDITOR_API UDNA3AsyncResult* ImportFile(const FString& Filename, const FString& DestinationPath, const FString& AssetName, const UDNA3ImportOptions* Options);

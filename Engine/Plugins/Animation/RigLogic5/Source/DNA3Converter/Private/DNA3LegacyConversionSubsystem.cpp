@@ -38,7 +38,7 @@ namespace UE::DNA3Converter::Private
 	}
 
 	// What a conversion of the preflight would make, or the first check that refused it: ValidationRefused where
-	// the converted image failed its validation, ConversionRefused for any other refusal, NotPermitted where a
+	// the converted image failed its load or structural gates, ConversionRefused for any other refusal, NotPermitted where a
 	// package it would write is outside the writable folders. Never raised.
 	static FDNA3ScriptResult VerdictOf(const FDNA3LegacyPreflight& Checked)
 	{
@@ -129,9 +129,12 @@ UDNA3AsyncResult* UDNA3LegacyConversionSubsystem::ConvertLegacyDNA(UObject* Lega
 	}
 	const TStrongObjectPtr<UDNA3AssetFactory> Factory(UE::DNA3Converter::MakeFactoryAskingNobody());
 	const FDNA3LegacyConversion Conversion = Converter.ConvertAndAttach(Checked, *Factory, &Captured);
+	Result.Report = Conversion.Imported.Report;
 	if (Conversion.Imported.Asset == nullptr)
 	{
-		Result.Status = EDNA3ScriptStatus::ConversionRefused;
+		// The coordinate system conversion is a step of the legacy conversion.
+		const EDNA3ImportRefusal Refusal = Conversion.Imported.Report.Refusal;
+		Result.Status = Refusal == EDNA3ImportRefusal::None || Refusal == EDNA3ImportRefusal::CoordinateSystem ? EDNA3ScriptStatus::ConversionRefused : EDNA3ScriptStatus::ValidationRefused;
 		Result.Message = Captured.Lines.IsEmpty() ? FString::Printf(TEXT("%s was not imported"), *VirtualPathOf(Checked.PackageName)) : Captured.Lines;
 		Pending->Complete(MoveTemp(Result));
 		return Pending;

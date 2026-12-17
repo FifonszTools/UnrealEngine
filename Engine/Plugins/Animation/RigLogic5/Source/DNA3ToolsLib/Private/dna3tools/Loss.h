@@ -156,8 +156,8 @@ private:
     pma::Vector<Held> held_;
 };
 
-// The indices of one kind a conversion drops, tallied for the one Loss
-// entry that names them: how many, the lowest and the highest.
+// The indices of one kind one entry names (those a conversion drops, for
+// a Loss entry): how many, the lowest and the highest.
 struct DroppedIndices {
     std::size_t numIndices = 0;
     std::size_t first = 0;
@@ -174,14 +174,30 @@ struct DroppedIndices {
     }
 };
 
+// What the members a reportUnresolvedMembers entry of `code` drops do.
+inline const char* unresolvedMembersClaim(Report::Code code) {
+    if (code == Report::Code::ReferencesNameNoExportedObject) {
+        return "name no object the export numbers";
+    }
+    if (code == Report::Code::RBFPoseOutputsNameNoRBFControl) {
+        return "name no RBF control";
+    }
+    if (code == Report::Code::MLScatterOutputsNameNoMLControl) {
+        return "name no ML control";
+    }
+    return "resolve to no object the rig carries";
+}
+
 // The one Loss entry for the `members` (a plural noun, e.g. "output
 // joints") of `subject` (e.g. "twist 0") that leave the conversion, `with`
 // naming what leaves beside them ("" or " with their weights"): under
 // MembersResolveToNoRigObject members that resolve to no object the rig
 // carries, under ReferencesNameNoExportedObject members of a written unit
 // naming an object the export's list does not number - the written output
-// holds no index outside its list. None dropped records nothing, and a
-// caller formats its subject only then.
+// holds no index outside its list - and under RBFPoseOutputsNameNoRBFControl
+// and MLScatterOutputsNameNoMLControl a pose's or a scatter's outputs naming
+// a control of another kind than the one it writes. None dropped records
+// nothing, and a caller formats its subject only then.
 inline void reportUnresolvedMembers(Report& report,
                                     const char* subject,
                                     const char* members,
@@ -199,8 +215,7 @@ inline void reportUnresolvedMembers(Report& report,
                   members,
                   dropped.first,
                   dropped.last,
-                  code == Report::Code::ReferencesNameNoExportedObject ? "name no object the export numbers"
-                                                                       : "resolve to no object the rig carries",
+                  unresolvedMembersClaim(code),
                   dropped.numIndices,
                   with);
     addNote(report, code, note);

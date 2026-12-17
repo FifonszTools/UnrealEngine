@@ -81,7 +81,7 @@ struct RBFSource {
 
     Result read(const Fragment& fragment,
                 const ResidentUnits& resident,
-                ConstArrayView<const ComputeUnit*> published,
+                const ModuleUnits& published,
                 n2io::UnitId unit,
                 MemoryResource* memRes);
 };

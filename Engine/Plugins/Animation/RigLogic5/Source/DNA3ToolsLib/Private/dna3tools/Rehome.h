@@ -26,16 +26,16 @@
 // the fragment too: the DNA states no LOD for a PSD control and reads it
 // wherever a stored consumer names it, so the control then takes the
 // coarser of RDF's listing and its coarsest consumer, RDF's listing kept
-// as its RDF LOD set - but where the stored ML scatters would
-// compute a listed control at other LODs in that chunk than where it sits
-// the pass refuses, nothing moved; neither a constraint,
+// as its RDF LOD set; neither a constraint,
 // the net of a PSD control nor a GUI control raises an ML output its row
 // prefix cuts off. A GUI control takes the coarsest unit among the raw
 // controls it drives (the chunk of no LOD only when every one of them is
 // there, unit 0 when it drives none), and the raw controls it drives are
-// raised to that unit: an import's chunk c below the number of LODs states
-// LODs 0 to c, so a control stored coarser is active at a superset of LODs
-// and its consumers stay active. Every GUI-to-raw mapping
+// raised to that unit. A consumer counts as active at the last LOD its
+// chunk's stated set holds (ChunkLODs::ownerOf), never at its unit id, and a
+// control is placed in the chunk stating LODs 0 to the last LOD its
+// consumers give (ChunkLODs::ownerChunkOf), a superset of every consumer's
+// LODs. Every GUI-to-raw mapping
 // entry then moves into the unit holding its raw control (its GUI
 // control's where no unit holds the raw control, unit 0 where none holds
 // either), the entries keeping the order they are read in - unit by unit,
@@ -67,8 +67,8 @@ namespace dna3tools {
 namespace impl {
 
 // `moved` controls reached their canonical chunk; `refused` edits (the
-// raise of a PSD control RDF lists to a chunk where an ML scatter computes
-// it at other LODs, which leaves the fragment as it was, a
+// whole pass over a descriptor where a LOD has no chunk stating LODs 0 to
+// it, which leaves the fragment as it was, a
 // control's move, which leaves the control where it was, the record of
 // RDF's listing of a PSD control about to be raised, which leaves every
 // listed control where it was, or the rewrite or removal of a unit's
@@ -76,9 +76,9 @@ namespace impl {
 // to be discarded or restored) did not happen.
 // Placement is canonical only when refused == 0. `raisedRawControls` raw
 // controls are stored coarser than their own consumers place them, at the
-// chunk of a GUI control driving them; `raisedRawControl` is the first, its
-// consumers' unit `raisedFrom` (the chunk of no LOD's with
-// `raisedFromNoLOD`) and its unit `raisedTo`. `apartEntries` mapping
+// chunk of a GUI control driving them; `raisedRawControl` is the first,
+// `raisedFrom` the chunk stating LODs 0 to the last LOD its consumers give
+// (the chunk of no LOD's with `raisedFromNoLOD`) and `raisedTo` its chunk. `apartEntries` mapping
 // entries name a GUI control and a raw control of different units, a raw
 // control nothing raises keeping its own; the first names
 // `apartGuiControl` of unit `apartGuiUnit` and `apartRawControl` of unit
@@ -154,16 +154,12 @@ pma::UnorderedMap<n2io::PersistentId, std::uint16_t> rdfListedPSDControls(const 
                                                                           const pma::PolyAllocator<char>& alloc);
 
 // Moves each PSD control of `listed` - control to the LOD RDF lists its net
-// down to - that sits elsewhere to that LOD, adjacent slots bound for one
-// LOD as one block. An ML scatter computes an output at the LODs both are
-// active at, so the chunk of a control a scatter names states those LODs:
-// false, reported under `importer`, nothing moved, when the stored scatters
-// compute one of the controls at other LODs there than where it sits -
-// RDF's listing and DNA's networks place it differently, and no rig shows
-// a placement of it correct. False, reported, too when a move refuses.
+// down to - that sits elsewhere than the chunk stating LODs 0 to that LOD
+// there, adjacent slots bound for one chunk as one block; false, reported
+// under `importer`, nothing moved, where a LOD has no such chunk, and
+// when a move refuses.
 bool placeRDFListedPSDControls(dna3::Fragment& fragment,
                                const pma::UnorderedMap<n2io::PersistentId, std::uint16_t>& listed,
-                               std::uint16_t numLODs,
                                const char* importer,
                                const pma::PolyAllocator<char>& alloc);
 

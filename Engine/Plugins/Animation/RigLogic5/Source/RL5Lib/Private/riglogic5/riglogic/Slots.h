@@ -9,6 +9,8 @@
 #include "riglogic5/riglogic/ModuleTable.h"
 #include "riglogic5/riglogic/Modules.h"
 #include "riglogic5/riglogic/RigLogic.h"
+#include "riglogic5/sources/IdTables.h"
+#include "riglogic5/sources/ResidentUnits.h"
 #include "riglogic5/types/AddressSpace.h"
 #include "riglogic5/types/Aliases.h"
 #include "riglogic5/types/TransformLayout.h"
@@ -519,14 +521,14 @@ struct ChunkPorts {
     std::uint16_t numReadsAfter;
     std::uint16_t numWritesAfter;
     std::uint16_t lodsFirst;
-    std::uint16_t lodsEnd;
+    std::uint16_t lodsLast;
     std::uint8_t readPorts;
     std::uint8_t writePorts;
     StorePolicy store;
     ChunkType type;
 
-    LODRange lods() const {
-        return LODRange{lodsFirst, lodsEnd};
+    dna3::LODRange lods() const {
+        return dna3::LODRange{lodsFirst, lodsLast};
     }
 
     std::uint32_t ports() const {
@@ -591,13 +593,15 @@ struct UnitPorts {
 
     // Whether every chunk is configured: a configured one states a LOD (`Ports::configure`).
     bool configured() const {
-        return std::all_of(chunks.begin(), chunks.end(), [](const ChunkPorts& ports) { return ports.lodsFirst < ports.lodsEnd; });
+        return std::all_of(chunks.begin(), chunks.end(), [](const ChunkPorts& ports) {
+            return ports.lodsFirst <= ports.lodsLast;
+        });
     }
 
     // The chunk, made unconfigured where it is the next one; `chunk` is at most one past the last.
     ChunkPorts& chunkAt(std::uint32_t chunk) {
         if (chunk == chunks.size()) {
-            const ChunkConfig config{kNoLOD};
+            const ChunkConfig config{dna3::kNoLOD};
             chunks.push_back(ChunkPorts{static_cast<std::uint32_t>(spans.size()),
                                         static_cast<std::uint32_t>(readsAfter.size()),
                                         static_cast<std::uint32_t>(writesAfter.size()),
@@ -605,7 +609,7 @@ struct UnitPorts {
                                         0u,
                                         0u,
                                         heldLOD(config.lods.first),
-                                        heldLOD(config.lods.end),
+                                        heldLOD(config.lods.last),
                                         0u,
                                         0u,
                                         config.store,
@@ -618,7 +622,7 @@ struct UnitPorts {
         ChunkPorts& ports = chunkAt(chunk);
         ports.size = config.size;
         ports.lodsFirst = heldLOD(config.lods.first);
-        ports.lodsEnd = heldLOD(config.lods.end);
+        ports.lodsLast = heldLOD(config.lods.last);
         ports.store = config.store;
         ports.type = config.type;
     }
@@ -802,27 +806,29 @@ struct UnitPorts {
     }
 };
 
-// What a pending table is read against: the slot bases, the fragment and its resident units.
+// What a pending table is read against: the slot bases, the fragment, its resident units and the LOD map the rig holds of it.
 struct TableListing {
     const Vector<SlotBase>& bases;
     FragmentKey fragment;
     const ResidentUnits& loaded;
+    impl::FragmentLODMap lods;
 
     TableListing& operator=(const TableListing&) = delete;
 };
 
-// Whether `at`'s fragment lists at chunk `chunk`, whose stated set holds a LOD, an id table, loaded or not, that has no
-// slot base among `at`'s bases or whose base's objects are not assigned.
+// Whether `at`'s fragment lists at chunk `chunk`, whose stated set holds a LOD and which the rig holds (layoutLodOf), an id
+// table, loaded or not, that has no slot base among `at`'s bases or whose base's objects are not assigned.
 bool tablePending(const TableListing& at, std::uint32_t chunk);
 
 // One compile's or dump's own state, on its stack so that `Ports::Impl`, on the unit's resource, holds one pointer for
 // it and the unit's resource holds none of it: the reservation's object slots and slot bases as the compile reads them,
 // `ceilings` one past the highest slot the bases reach in each space; `shownPending`, the reservation's, null at a dump,
-// which asks none; `fragment`, `loaded` and `unitId`, the compiled unit's fragment, its resident units and its
-// id, whose chunk's stated set a wait is judged by, read there alone; `committed`, which holds from the ask's `commit`
-// on; `listedStatus`, the status the fragment's listing of the unit's module takes under the rig, Ok at a dump: a
-// restore reads it where its compiled form is adapted; and `source`, a dump's fragment the rig's units were made of,
-// which the fragment written may be a twin of, null in a compile.
+// which asks none; `fragment`, `loaded`, `set` and `lods`, the compiled unit's fragment, its resident units, its chunk's
+// stated set, none for a Singleton unit, and the fragment's LOD map, a compile's reservation's: a wait is decided by them,
+// `lods` read there alone, and the compile is told the span of `set` (`CompilationMetadata::lods`); `committed`, which holds
+// from the ask's `commit` on; `listedStatus`, the status the fragment's listing of the unit's module takes under the rig, Ok
+// at a dump: a restore reads it where its compiled form is adapted; and `source`, a dump's fragment the rig's units were
+// made of, which the fragment written may be a twin of, null in a compile.
 struct CompileFrame {
     const ObjectSlots* slots;
     const Vector<SlotBase>* bases;
@@ -830,7 +836,8 @@ struct CompileFrame {
     const Vector<FragmentKey>* shownPending;
     FragmentKey fragment;
     const ResidentUnits* loaded;
-    std::uint32_t unitId;
+    dna3::LODSet set;
+    impl::FragmentLODMap lods;
     bool committed;
     CompilationStatus listedStatus;
     const Fragment* source;
@@ -839,6 +846,10 @@ struct CompileFrame {
     // listed in `shownPending`, or is `fragment` itself, pending (`tablePending` over `bases`, the state
     // the reserve read) at a chunk whose stated set holds every LOD the unit's chunk states.
     bool awaits(FragmentKey of) const;
+
+    // Whether a table of `fragment` at chunk `chunk` with no slot base makes the compiled unit wait, never where `loaded` is
+    // null: the rig holds the chunk (layoutLodOf), so the table is laid out once reserved; one it never lays out is refused.
+    bool awaitsTable(std::uint32_t chunk) const;
 };
 
 // `frame` is null where neither a compile nor a dump made the ports, which then declare nothing; `resolved` holds the declaration
@@ -913,7 +924,7 @@ struct CompiledUnit {
 // the unit, as the reservation's entry told the compile; `unit` holds the unit a compile answering Ok made, none where the module
 // left none or the id was refused; `representation` and `status` are what the compile states of it
 // (`Compilation::representation`, `Compilation::status`); `singletonLacks` whether the module refused the chunk's compile from
-// source stating that its unit at kSingletonUnitId lacks what the chunk names (`ComputeModule::compile`).
+// source stating that its module's Singleton unit lacks what the chunk names (`ComputeModule::compile`).
 struct CompilationEntry {
     CompilationId identity;
     Result result;
@@ -935,16 +946,23 @@ struct CompilationEntry {
 };
 
 // `reserved` names the tables of the rig whose compile filled it, null while it holds none; `entries` holds one entry an id
-// of that compile's call, in its order. An amend empties it and keeps its capacity.
+// of that compile's call, in its order. An amend empties it and keeps its capacity. `forced`: the ids `force` named, each
+// once, kept for its life.
 struct Compilation::Impl {
     MemoryResource* memRes;
     const SlotTables* reserved;
     Vector<CompilationEntry> entries;
+    Vector<CompilationId> forced;
 
     explicit Impl(MemoryResource* memRes_) :
         memRes{memRes_},
         reserved{nullptr},
-        entries{memRes_} {
+        entries{memRes_},
+        forced{memRes_} {
+    }
+
+    bool forces(CompilationId id) const {
+        return std::find(forced.begin(), forced.end(), id) != forced.end();
     }
 
     ~Impl() {
@@ -959,33 +977,40 @@ struct Compilation::Impl {
     Impl& operator=(const Impl&) = delete;
 };
 
-// The rig's published units of one fragment, at [module * (span + 1) + unitId], a module's unit at kSingletonUnitId at
-// unitId `span`, null where it holds none; `representations` parallels `units`: what the compilation that made each unit
+// The rig's published units of one fragment, at [module * (span + 1) + chunk], a module's Singleton unit at column
+// `span`, null where it holds none; `representations` parallels `units`: what the compilation that made each unit
 // stated of it (`CompilationEntry::representation`), Source where it holds none.
 struct PublishedUnits {
     ConstArrayView<const ComputeUnit*> units;
     ConstArrayView<UnitRepresentation> representations;
     std::uint32_t span;
 
-    // Those of module `moduleIndex`, by unit id, then its unit at kSingletonUnitId (CompileContext's row); empty for a
-    // module past the snapshot.
-    ConstArrayView<const ComputeUnit*> of(std::uint32_t moduleIndex) const {
-        const std::size_t width = std::size_t{span} + 1u;
-        const std::size_t first = static_cast<std::size_t>(moduleIndex) * width;
-        return ((first + width) <= units.size()) ? ConstArrayView<const ComputeUnit*>{units.data() + first, width}
-                                                 : ConstArrayView<const ComputeUnit*>{};
+    // Those of module `moduleIndex`, `instance` (CompileContext's); none for a module past the snapshot.
+    ModuleUnits of(std::uint32_t moduleIndex, const ModuleInstance& instance) const {
+        const std::size_t at = (static_cast<std::size_t>(moduleIndex) + 1u) * (std::size_t{span} + 1u) - 1u;
+        const bool held = holds(moduleIndex);
+        return ModuleUnits{instance.unitType,
+                           instance.singletonUnitType,
+                           chunksOf(moduleIndex),
+                           held ? units[at] : nullptr,
+                           (held && (at < representations.size())) ? representations[at] : UnitRepresentation::Source};
     }
 
-    // The representation of module `moduleIndex`'s unit at kSingletonUnitId (CompileContext's); Source for a module past
-    // the snapshot.
-    UnitRepresentation singletonRepresentation(std::uint32_t moduleIndex) const {
-        const std::size_t at = (static_cast<std::size_t>(moduleIndex) + 1u) * (std::size_t{span} + 1u) - 1u;
-        return (at < representations.size()) ? representations[at] : UnitRepresentation::Source;
+private:
+    ConstArrayView<const ComputeUnit*> chunksOf(std::uint32_t moduleIndex) const {
+        const std::size_t first = static_cast<std::size_t>(moduleIndex) * (std::size_t{span} + 1u);
+        return holds(moduleIndex) ? ConstArrayView<const ComputeUnit*>{units.data() + first, span}
+                                  : ConstArrayView<const ComputeUnit*>{};
+    }
+
+    bool holds(std::uint32_t moduleIndex) const {
+        const std::size_t width = std::size_t{span} + 1u;
+        return ((static_cast<std::size_t>(moduleIndex) * width) + width) <= units.size();
     }
 };
 
-// The picture a reserve takes of the rig's published units of one fragment, and a compile call writes its units at
-// kSingletonUnitId into, laid as PublishedUnits lays them.
+// The picture a reserve takes of the rig's published units of one fragment, and a compile call writes its Singleton
+// units into, laid as PublishedUnits lays them.
 struct PublishedPicture {
     Vector<const ComputeUnit*> units;
     Vector<UnitRepresentation> representations;
@@ -1013,10 +1038,10 @@ struct PublishedPicture {
     }
 };
 
-// What a reserve found of one id it was handed: `metadata` is what its compile is told of the rig's LODs it serves;
-// `listed` whether an amend lists the unit: its chunk's set holds a LOD and the unit does not stand Absent.
+// What a reserve found of one id it was handed: `numLODs`, its compile's `CompilationMetadata::numLODs`; `listed` whether an
+// amend lists the unit: its chunk's set holds a LOD and the unit does not stand Absent.
 struct ReservedUnit {
-    CompilationMetadata metadata;
+    std::uint32_t numLODs;
     bool listed;
 };
 
@@ -1028,8 +1053,10 @@ struct ReservedUnit {
 // tables every compile of the reservation resolves against. `published` holds, as PublishedUnits lays them, the rig's
 // published units of the fragment at the reserve, null where it held none: the picture a compile call starts from.
 // `publishedSpan` covers every chunk id a unit of the fragment can be published at: the chunks its stated sets name at the
-// reserve. `fragmentIndex` is the rig's entry the opening is counted at; a reservation is open while `rig` is not null. Only
-// a reserve and `discard` write any of it, so compiles over one reservation share no byte they write.
+// reserve. `lods` is the LOD map the rig held of the fragment at the reserve, the one a compile of it reads: no reserve into
+// another reservation, which may run beside that compile, writes it, and the member cells it points at are written by the
+// create alone. `fragmentIndex` is the rig's entry the opening is counted at; a reservation is open while `rig` is not null.
+// Only a reserve and `discard` write any of it, so compiles over one reservation share no byte they write.
 struct Reservation::Impl {
     MemoryResource* memRes;
     RigLogic::Impl* rig;
@@ -1041,6 +1068,7 @@ struct Reservation::Impl {
     Vector<ReservedUnit> units;
     PublishedPicture published;
     std::uint32_t publishedSpan;
+    impl::FragmentLODMap lods;
     std::uint32_t fragmentIndex;
 
     explicit Impl(MemoryResource* memRes_) :
@@ -1054,6 +1082,7 @@ struct Reservation::Impl {
         units{memRes_},
         published{memRes_},
         publishedSpan{},
+        lods{},
         fragmentIndex{} {
     }
 

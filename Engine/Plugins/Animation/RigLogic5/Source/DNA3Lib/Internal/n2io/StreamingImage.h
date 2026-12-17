@@ -456,7 +456,9 @@ public:
         };
         const auto& sharedIndices = indexTableOf(sharedManifest)->indices;
         const auto ownLength = static_cast<std::size_t>(std::count_if(sharedIndices.begin(), sharedIndices.end(), ofPartition));
-        const auto entriesStart = static_cast<std::size_t>(aligned<SizeType>(sizeOf<TImageSchema>(), N2IO_DEFAULT_ALIGNMENT));
+        N2IO_IGNORE_USELESS_CAST_PUSH
+        const auto entriesStart = static_cast<std::size_t>(impl::kManifestPrefixSize);
+        N2IO_IGNORE_USELESS_CAST_POP
         if (entriesStart + ownLength * sizeof(Index) > manifest.max_size()) {
             return refuse();
         }

@@ -412,10 +412,10 @@ FDNA3ImportResult FDNA3LegacyDNAConverter::Convert(const FDNA3LegacyPreflight& C
 	}
 	else if (Checked.Source.Image.IsValid())
 	{
-		const FDNA3LockedImage Locked = Checked.Source.Image->TryLock();
-		if (FragmentsOf(Locked.GetDNA()).Num() > 0)
+		const FDNA3ImageLock<UE::DNA3Module::FFixedResidency> Locked = Checked.Source.Image->TryLock();
+		if (FragmentsOf(Locked->GetDNA()).Num() > 0)
 		{
-			Options->CoordinateSystem = SystemOf(*FragmentsOf(Locked.GetDNA())[0]);
+			Options->CoordinateSystem = SystemOf(*FragmentsOf(Locked->GetDNA())[0]);
 		}
 	}
 	// The asset's package is made, or taken up again, only for an import that goes ahead; one this conversion
