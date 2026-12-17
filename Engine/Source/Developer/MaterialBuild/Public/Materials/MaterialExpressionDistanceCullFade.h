@@ -13,7 +13,7 @@
 #include "MaterialExpressionDistanceCullFade.generated.h"
 
 #if WITH_EDITOR
-UCLASS(collapsecategories, hidecategories=Object)
+UCLASS(collapsecategories, hidecategories=Object, MinimalAPI, Partial, ScriptPackage=Engine)
 class UMaterialExpressionDistanceCullFade : public UMaterialExpressionExternalCodeBase
 {
 	GENERATED_BODY()
@@ -22,7 +22,6 @@ public:
 
 	//~ Begin UMaterialExpression Interface
 	virtual void Build(FMaterialEmitter& Emitter) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 
 	//~ End UMaterialExpression Interface

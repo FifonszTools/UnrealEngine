@@ -13,20 +13,27 @@
 #include "Materials/MaterialExpressionAdd.h"
 #include "Materials/MaterialExpressionAtmosphericFogColor.h"
 #include "Materials/MaterialExpressionCameraPositionWS.h"
+#include "Materials/MaterialExpressionCloudLayer.h"
 #include "Materials/MaterialExpressionComponentMask.h"
 #include "Materials/MaterialExpressionConstant.h"
 #include "Materials/MaterialExpressionConstant2Vector.h"
 #include "Materials/MaterialExpressionConstant3Vector.h"
+#include "Materials/MaterialExpressionDepthOfFieldFunction.h"
 #include "Materials/MaterialExpressionDeterminantSign.h"
+#include "Materials/MaterialExpressionDistanceCullFade.h"
 #include "Materials/MaterialExpressionEyeAdaptation.h"
 #include "Materials/MaterialExpressionEyeAdaptationInverse.h"
 #include "Materials/MaterialExpressionLightVector.h"
+#include "Materials/MaterialExpressionLightmapUVs.h"
 #include "Materials/MaterialExpressionLocalPosition.h"
 #include "Materials/MaterialExpressionMainDirectionalLight.h"
+#include "Materials/MaterialExpressionMapARPassthroughCameraUV.h"
 #include "Materials/MaterialExpressionMultiply.h"
 #include "Materials/MaterialExpressionObjectPositionWS.h"
 #include "Materials/MaterialExpressionPixelDepth.h"
 #include "Materials/MaterialExpressionPixelNormalWS.h"
+#include "Materials/MaterialExpressionPostVolumeUserFlagTest.h"
+#include "Materials/MaterialExpressionPrecomputedAOMask.h"
 #include "Materials/MaterialExpressionReflectionVectorWS.h"
 #include "Materials/MaterialExpressionSceneTexelSize.h"
 #include "Materials/MaterialExpressionScreenPosition.h"
@@ -37,6 +44,7 @@
 #include "Materials/MaterialExpressionTwoSidedSign.h"
 #include "Materials/MaterialExpressionViewProperty.h"
 #include "Materials/MaterialExpressionViewSize.h"
+#include "Materials/MaterialExpressionVolumetricAdvancedMaterialInput.h"
 #include "Materials/MaterialExpressionWorldPosition.h"
 #include "Materials/Translation/MaterialTranslator.h"
 #include "MaterialShared.h"
@@ -673,6 +681,144 @@ bool FMaterialTranslationLegacyBatch3LightTest::RunTest(const FString& Parameter
 		return Sample;
 	});
 	UTEST_TRUE(TEXT("SkyLightEnvMapSample passes the connected roughness as the second argument"), CallLine(RoughEnvMapSource, TEXT("MaterialExpressionSkyLightEnvMapSample")).Contains(TEXT("(MaterialFloat3(0.00000000f,0.00000000f,1.00000000f), 0.75000000f)")));
+
+	return true;
+}
+
+// The legacy translator runs the Compile of the effect expressions, which moved to translation partials. An expression left out of
+// the translation, or compiled to another HLSL function, drops its code from the source.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialTranslationLegacyBatch3EffectTest,
+	"System.Engine.Materials.Translation.Legacy.Batch3EffectExpressions",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FMaterialTranslationLegacyBatch3EffectTest::RunTest(const FString& Parameters)
+{
+	using namespace MaterialTranslationLegacyBatch3Tests;
+
+	// The expected local names and DERIV_BASE_VALUE wrappers below are the ones of the analytic derivative translation, so pin it.
+	IConsoleVariable* AnalyticDeriv = IConsoleManager::Get().FindConsoleVariable(TEXT("r.MaterialEditor.AnalyticDeriv"));
+	UTEST_NOT_NULL(TEXT("The analytic derivative console variable exists"), AnalyticDeriv);
+	const int32 PreviousAnalyticDeriv = AnalyticDeriv->GetInt();
+	ON_SCOPE_EXIT { AnalyticDeriv->SetWithCurrentPriority(PreviousAnalyticDeriv); };
+	AnalyticDeriv->SetWithCurrentPriority(1);
+	UTEST_EQUAL(TEXT("The analytic derivative setting took effect"), AnalyticDeriv->GetInt(), 1);
+
+	// The lightmap UVs and the AO mask only compile for shader platforms with the SM5 feature level or above.
+	const bool bSupportsSM5Inputs = GetMaxSupportedFeatureLevel(GMaxRHIShaderPlatform) >= ERHIFeatureLevel::SM5;
+
+	const auto TranslateOutput = [this](TFunctionRef<UMaterialExpression*(UMaterial&)> AddExpressionToTest, int32 OutputIndex)
+	{
+		const TStrongObjectPtr<UMaterial> Material = NewLegacyMaterial();
+		if (UMaterialExpression* Expression = AddExpressionToTest(*Material))
+		{
+			Material->GetEditorOnlyData()->Roughness.Connect(0, AddComponent(*Material, Expression, 0, OutputIndex));
+		}
+		return TranslateLegacy(*this, *Material);
+	};
+	const FString EmptySource = TranslateOutput([](UMaterial&) -> UMaterialExpression* { return nullptr; }, 0);
+	UTEST_FALSE(TEXT("The legacy translation of the empty material produced source"), EmptySource.IsEmpty());
+
+	// The first line of the source, without its indentation, that assigns a local from a call of the function, or an empty string. The
+	// template names the functions too, in their definitions, so only the assignments in the body count.
+	const auto CallLine = [](const FString& Source, const FString& Function)
+	{
+		TArray<FString> Lines;
+		Source.ParseIntoArrayLines(Lines);
+		for (const FString& Line : Lines)
+		{
+			const FString Trimmed = Line.TrimStartAndEnd();
+			if (Trimmed.StartsWith(TEXT("MaterialFloat")) && Trimmed.Contains(TEXT(" = ") + Function + TEXT("(")))
+			{
+				return Trimmed;
+			}
+		}
+		return FString();
+	};
+	const auto HasLine = [](const FString& Source, const FString& Expected)
+	{
+		TArray<FString> Lines;
+		Source.ParseIntoArrayLines(Lines);
+		for (const FString& Line : Lines)
+		{
+			if (Line.TrimStartAndEnd() == Expected)
+			{
+				return true;
+			}
+		}
+		return false;
+	};
+
+	// The depth of field function reads the pixel depth without a depth input, and passes the function value.
+	const FString DepthOfFieldSource = TranslateOutput([](UMaterial& Material) -> UMaterialExpression* { return AddExpression<UMaterialExpressionDepthOfFieldFunction>(Material); }, 0);
+	UTEST_TRUE(TEXT("DepthOfFieldFunction reads the pixel depth without a depth input"), HasLine(DepthOfFieldSource, TEXT("MaterialFloat Local1 = GetPixelDepth(Parameters);")));
+	UTEST_EQUAL(TEXT("DepthOfFieldFunction passes the pixel depth and the function value"), CallLine(DepthOfFieldSource, TEXT("MaterialExpressionDepthOfFieldFunction")), FString(TEXT("MaterialFloat Local2 = MaterialExpressionDepthOfFieldFunction(DERIV_BASE_VALUE(Local1), 0);")));
+	const FString ConnectedDepthSource = TranslateOutput([](UMaterial& Material) -> UMaterialExpression*
+	{
+		UMaterialExpressionDepthOfFieldFunction* DepthOfField = AddExpression<UMaterialExpressionDepthOfFieldFunction>(Material);
+		UMaterialExpressionConstant* Depth = AddExpression<UMaterialExpressionConstant>(Material);
+		Depth->R = 0.25f;
+		DepthOfField->Depth.Connect(0, Depth);
+		DepthOfField->FunctionValue = TDOF_FarMask;
+		return DepthOfField;
+	}, 0);
+	UTEST_EQUAL(TEXT("DepthOfFieldFunction passes the connected depth and the function value"), CallLine(ConnectedDepthSource, TEXT("MaterialExpressionDepthOfFieldFunction")), FString(TEXT("MaterialFloat Local1 = MaterialExpressionDepthOfFieldFunction(0.25000000f, 2);")));
+	UTEST_FALSE(TEXT("DepthOfFieldFunction with a connected depth does not read the pixel depth"), HasLine(ConnectedDepthSource, TEXT("MaterialFloat Local1 = GetPixelDepth(Parameters);")));
+
+	UTEST_TRUE(TEXT("DistanceCullFade reads the distance cull fade"), HasLine(TranslateOutput([](UMaterial& Material) -> UMaterialExpression* { return AddExpression<UMaterialExpressionDistanceCullFade>(Material); }, 0), TEXT("PixelMaterialInputs.Roughness = GetDistanceCullFade().r;")));
+
+	// The constant bit index is used only when no bit index is connected.
+	UTEST_EQUAL(TEXT("PostVolumeUserFlagTest passes the constant bit index"), CallLine(TranslateOutput([](UMaterial& Material) -> UMaterialExpression*
+	{
+		UMaterialExpressionPostVolumeUserFlagTest* Flag = AddExpression<UMaterialExpressionPostVolumeUserFlagTest>(Material);
+		Flag->ConstBitIndex = 5;
+		return Flag;
+	}, 0), TEXT("PostVolumeUserFlagTest")), FString(TEXT("MaterialFloat Local1 = PostVolumeUserFlagTest(5.00000000f);")));
+	UTEST_EQUAL(TEXT("PostVolumeUserFlagTest passes the connected bit index"), CallLine(TranslateOutput([](UMaterial& Material) -> UMaterialExpression*
+	{
+		UMaterialExpressionPostVolumeUserFlagTest* Flag = AddExpression<UMaterialExpressionPostVolumeUserFlagTest>(Material);
+		Flag->ConstBitIndex = 5;
+		UMaterialExpressionConstant* BitIndex = AddExpression<UMaterialExpressionConstant>(Material);
+		BitIndex->R = 2.0f;
+		Flag->BitIndex.Connect(0, BitIndex);
+		return Flag;
+	}, 0), TEXT("PostVolumeUserFlagTest")), FString(TEXT("MaterialFloat Local1 = PostVolumeUserFlagTest(2.00000000f);")));
+
+	const FString MapARSource = TranslateOutput([](UMaterial& Material) -> UMaterialExpression*
+	{
+		UMaterialExpressionMapARPassthroughCameraUV* Map = AddExpression<UMaterialExpressionMapARPassthroughCameraUV>(Material);
+		UMaterialExpressionConstant* Coordinates = AddExpression<UMaterialExpressionConstant>(Material);
+		Coordinates->R = 0.25f;
+		Map->Coordinates.Connect(0, Coordinates);
+		return Map;
+	}, 0);
+	UTEST_TRUE(TEXT("MapARPassthroughCameraUV interpolates the camera UVs by the coordinates"), HasLine(MapARSource, TEXT("MaterialFloat4 Local1 = lerp(ResolvedView.XRPassthroughCameraUVs[0],ResolvedView.XRPassthroughCameraUVs[1],0.25000000f.r);")));
+
+	if (bSupportsSM5Inputs)
+	{
+	UTEST_TRUE(TEXT("LightmapUVs reads the lightmap UVs"), HasLine(TranslateOutput([](UMaterial& Material) -> UMaterialExpression* { return AddExpression<UMaterialExpressionLightmapUVs>(Material); }, 0), TEXT("MaterialFloat2 Local1 = GetLightmapUVs(Parameters);")));
+	UTEST_TRUE(TEXT("PrecomputedAOMask reads the AO material mask"), HasLine(TranslateOutput([](UMaterial& Material) -> UMaterialExpression* { return AddExpression<UMaterialExpressionPrecomputedAOMask>(Material); }, 0), TEXT("MaterialFloat Local1 = Parameters.AOMaterialMask;")));
+	}
+	else
+	{
+		AddInfo(TEXT("The shader platform is below SM5, so the LightmapUVs and PrecomputedAOMask translations are not checked."));
+	}
+
+	// Each output of the cloud sample reads another attribute.
+	const TCHAR* CloudCalls[] =
+	{
+		TEXT("MaterialExpressionCloudSampleAltitude"),
+		TEXT("MaterialExpressionCloudSampleAltitudeInLayer"),
+		TEXT("MaterialExpressionCloudSampleNormAltitudeInLayer"),
+		TEXT("MaterialExpressionVolumeSampleShadowSampleDistance"),
+	};
+	for (int32 OutputIndex = 0; OutputIndex < UE_ARRAY_COUNT(CloudCalls); ++OutputIndex)
+	{
+		const FString CloudSource = TranslateOutput([](UMaterial& Material) -> UMaterialExpression* { return AddExpression<UMaterialExpressionCloudSampleAttribute>(Material); }, OutputIndex);
+		UTEST_EQUAL(*FString::Printf(TEXT("CloudSampleAttribute output %d reads its attribute"), OutputIndex), CallLine(CloudSource, CloudCalls[OutputIndex]), FString::Printf(TEXT("MaterialFloat Local1 = %s(Parameters);"), CloudCalls[OutputIndex]));
+	}
+
+	// The two outputs of the volumetric input are the same density, as float3 and as float4.
+	UTEST_EQUAL(TEXT("VolumetricAdvancedMaterialInput output 0 reads the density as float3"), CallLine(TranslateOutput([](UMaterial& Material) -> UMaterialExpression* { return AddExpression<UMaterialExpressionVolumetricAdvancedMaterialInput>(Material); }, 0), TEXT("MaterialExpressionVolumeSampleConservativeDensity")), FString(TEXT("MaterialFloat3 Local1 = MaterialExpressionVolumeSampleConservativeDensity(Parameters).xyz;")));
+	UTEST_EQUAL(TEXT("VolumetricAdvancedMaterialInput output 1 reads the density as float4"), CallLine(TranslateOutput([](UMaterial& Material) -> UMaterialExpression* { return AddExpression<UMaterialExpressionVolumetricAdvancedMaterialInput>(Material); }, 1), TEXT("MaterialExpressionVolumeSampleConservativeDensity")), FString(TEXT("MaterialFloat4 Local1 = MaterialExpressionVolumeSampleConservativeDensity(Parameters);")));
 
 	return true;
 }

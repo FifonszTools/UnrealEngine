@@ -49,7 +49,6 @@
 #include "Materials/MaterialExpressionChannelMaskParameter.h"
 #include "Materials/MaterialExpressionClamp.h"
 #include "Materials/MaterialExpressionClip.h"
-#include "Materials/MaterialExpressionCloudLayer.h"
 #include "Materials/MaterialExpressionCollectionParameter.h"
 #include "Materials/MaterialExpressionCollectionTransform.h"
 #include "Materials/MaterialExpressionColorRamp.h"
@@ -75,7 +74,6 @@
 #include "Materials/MaterialExpressionDeriveNormalZ.h"
 #include "Materials/MaterialExpressionDesaturation.h"
 #include "Materials/MaterialExpressionDistance.h"
-#include "Materials/MaterialExpressionDistanceCullFade.h"
 #include "Materials/MaterialExpressionDistanceFieldApproxAO.h"
 #include "Materials/MaterialExpressionDistanceFieldGradient.h"
 #include "Materials/MaterialExpressionDistanceFieldsRenderingSwitch.h"
@@ -102,10 +100,8 @@
 #include "Materials/MaterialExpressionInverseLinearInterpolate.h"
 #include "Materials/MaterialExpressionIsOrthographic.h"
 #include "Materials/MaterialExpressionLength.h"
-#include "Materials/MaterialExpressionLightmapUVs.h"
 #include "Materials/MaterialExpressionLinearInterpolate.h"
 #include "Materials/MaterialExpressionLocalPosition.h"
-#include "Materials/MaterialExpressionMapARPassthroughCameraUV.h"
 #include "Materials/MaterialExpressionMaterialAttributeLayers.h"
 #include "Materials/MaterialExpressionMaterialCache.h"
 #include "Materials/MaterialExpressionMaterialCacheFieldParameter.h"
@@ -146,7 +142,6 @@
 #include "Materials/MaterialExpressionPixelDepth.h"
 #include "Materials/MaterialExpressionPixelNormalWS.h"
 #include "Materials/MaterialExpressionPower.h"
-#include "Materials/MaterialExpressionPrecomputedAOMask.h"
 #include "Materials/MaterialExpressionPreSkinnedLocalBounds.h"
 #include "Materials/MaterialExpressionPreSkinnedNormal.h"
 #include "Materials/MaterialExpressionPreSkinnedPosition.h"
@@ -202,7 +197,6 @@
 #include "Materials/MaterialExpressionVertexInterpolator.h"
 #include "Materials/MaterialExpressionVertexNormalWS.h"
 #include "Materials/MaterialExpressionVertexTangentWS.h"
-#include "Materials/MaterialExpressionVolumetricAdvancedMaterialInput.h"
 #include "Materials/MaterialExpressionWorldPosition.h"
 #include "Materials/MaterialExpressionFloatToUInt.h"
 #include "Materials/MaterialExternalCodeRegistry.h"
@@ -215,7 +209,6 @@
 #include "Materials/MaterialExpressionAggregate.h"
 #include "Materials/MaterialSharedPrivate.h"
 #include "Materials/MaterialExpressionOutlineLerp.h"
-#include "Materials/MaterialExpressionPostVolumeUserFlagTest.h"
 #include "Materials/MaterialExpressionSubstrate.h"
 #include "Materials/Translation/VirtualTextureTranslation.h"
 #include "Materials/Translation/MaterialEmitter.h"
@@ -2561,13 +2554,6 @@ void UMaterialExpressionHairColor::Build(FMaterialEmitter& Em)
 	Em.Output(0, Em.HairColor(MelaninValue, RednessValue, DyeColorValue));
 }
 
-void UMaterialExpressionMapARPassthroughCameraUV::Build(FMaterialEmitter& Em)
-{
-	FValueRef UV = Em.Input(&Coordinates);
-	UE_MIR_CHECK(Em, UV);
-	Em.Output(0, Em.MapARPassthroughCameraUV(UV));
-}
-
 void UMaterialExpressionOutlineLerp::Build(FMaterialEmitter& Em)
 {
 	FString Error;
@@ -2634,41 +2620,9 @@ void UMaterialExpressionDecalMipmapLevel::Build(FMaterialEmitter& Em)
 	BuildExternalCode(Em, { TextureSizeValue });
 }
 
-void UMaterialExpressionDepthOfFieldFunction::Build(FMaterialEmitter& Em)
-{
-	FValueRef DepthValue = Em.CastToFloat(Em.TryInput(&Depth), 1);
-
-	// Compatibility mode: like legacy, only a disconnected depth uses the pixel depth.
-	if (!DepthValue && !Em.IsValueMissing(&Depth, DepthValue))
-	{
-		DepthValue = Em.Builtin(MaterialBuiltins::PixelDepth);
-	}
-
-	UE_MIR_CHECK(Em, DepthValue);
-	BuildExternalCode(Em, { DepthValue, Em.ConstantInt((MIR::TInteger)FunctionValue) });
-}
-
-void UMaterialExpressionDistanceCullFade::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.DistanceCullFade());
-}
-
 void UMaterialExpressionPathTracingBufferTexture::Build(FMaterialEmitter& Em)
 {
 	Em.OutputsWithComponentMask(MaterialTranslation::EmitPathTracingBufferTextureSample(Em, PathTracingBufferTextureId, Em.TryInput(&Coordinates)));
-}
-
-void UMaterialExpressionPostVolumeUserFlagTest::Build(FMaterialEmitter& Em)
-{
-	FValueRef BitIndexValue = Em.TryInput(&BitIndex); 
-
-	// Compatibility mode: like legacy, only a disconnected bit index uses the constant.
-	if (!BitIndexValue && !Em.IsValueMissing(&BitIndex, BitIndexValue))
-	{
-		BitIndexValue = Em.ConstantInt(ConstBitIndex);
-	}
-
-	Em.Output(0, Em.PostVolumeUserFlagTest(BitIndexValue));
 }
 
 void UMaterialExpressionPreSkinnedLocalBounds::Build(FMaterialEmitter& Em)

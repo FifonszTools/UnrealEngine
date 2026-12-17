@@ -11,7 +11,7 @@
 #include "MaterialExpressionVolumetricAdvancedMaterialInput.generated.h"
 
 #if WITH_EDITOR
-UCLASS()
+UCLASS(MinimalAPI, ScriptPackage=Engine)
 class UMaterialExpressionVolumetricAdvancedMaterialInput : public UMaterialExpressionExternalCodeBase
 {
 	GENERATED_UCLASS_BODY()
@@ -22,7 +22,7 @@ class UMaterialExpressionVolumetricAdvancedMaterialInput : public UMaterialExpre
 };
 
 // Removed in UE 6.0
-UCLASS(Experimental, Hidden, Deprecated, meta = (DeprecationMessage = "VolumetricCloudEmptySpaceSkippingInput has been removed"))
+UCLASS(Experimental, Hidden, Deprecated, ScriptPackage=Engine, meta = (DeprecationMessage = "VolumetricCloudEmptySpaceSkippingInput has been removed"))
 class UDEPRECATED_MaterialExpressionVolumetricCloudEmptySpaceSkippingInput : public UMaterialExpressionExternalCodeBase
 {
 	GENERATED_UCLASS_BODY()

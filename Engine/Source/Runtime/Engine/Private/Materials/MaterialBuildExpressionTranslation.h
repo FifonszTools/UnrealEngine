@@ -392,6 +392,54 @@ struct FMaterialExpressionLightVectorTranslation : public FMaterialExpressionTra
 	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
 };
 
+UPARTIAL(UMaterialExpressionDepthOfFieldFunction)
+struct FMaterialExpressionDepthOfFieldFunctionTranslation : public FMaterialExpressionTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
+UPARTIAL(UMaterialExpressionDistanceCullFade)
+struct FMaterialExpressionDistanceCullFadeTranslation : public FMaterialExpressionTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
+UPARTIAL(UMaterialExpressionPostVolumeUserFlagTest)
+struct FMaterialExpressionPostVolumeUserFlagTestTranslation : public FMaterialExpressionTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
+UPARTIAL(UMaterialExpressionMapARPassthroughCameraUV)
+struct FMaterialExpressionMapARPassthroughCameraUVTranslation : public FMaterialExpressionTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
+UPARTIAL(UMaterialExpressionLightmapUVs)
+struct FMaterialExpressionLightmapUVsTranslation : public FMaterialExpressionTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
+UPARTIAL(UMaterialExpressionPrecomputedAOMask)
+struct FMaterialExpressionPrecomputedAOMaskTranslation : public FMaterialExpressionTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
 UPARTIAL(UMaterialExpressionAtmosphericFogColor)
 struct FMaterialExpressionAtmosphericFogColorTranslation : public FMaterialExpressionTranslation
 {

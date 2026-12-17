@@ -101,6 +101,7 @@
 #include "Materials/MaterialExpressionCeil.h"
 #include "Materials/MaterialExpressionClamp.h"
 #include "Materials/MaterialExpressionClip.h"
+#include "Materials/MaterialExpressionCloudLayer.h"
 #include "Materials/MaterialExpressionComment.h"
 #include "Materials/MaterialExpressionComponentMask.h"
 #include "Materials/MaterialExpressionConstant.h"
@@ -114,7 +115,9 @@
 #include "Materials/MaterialExpressionDDX.h"
 #include "Materials/MaterialExpressionDDY.h"
 #include "Materials/MaterialExpressionDeltaTime.h"
+#include "Materials/MaterialExpressionDepthOfFieldFunction.h"
 #include "Materials/MaterialExpressionDistance.h"
+#include "Materials/MaterialExpressionDistanceCullFade.h"
 #include "Materials/MaterialExpressionDivide.h"
 #include "Materials/MaterialExpressionDotProduct.h"
 #include "Materials/MaterialExpressionExponential.h"
@@ -137,6 +140,7 @@
 #include "Materials/MaterialExpressionIsOrthographic.h"
 #include "Materials/MaterialExpressionLength.h"
 #include "Materials/MaterialExpressionLightVector.h"
+#include "Materials/MaterialExpressionLightmapUVs.h"
 #include "Materials/MaterialExpressionLightmassReplace.h"
 #include "Materials/MaterialExpressionLinearInterpolate.h"
 #include "Materials/MaterialExpressionLocalPosition.h"
@@ -146,6 +150,7 @@
 #include "Materials/MaterialExpressionLoop.h"
 #include "Materials/MaterialExpressionMainDirectionalLight.h"
 #include "Materials/MaterialExpressionMakeMaterialAttributes.h"
+#include "Materials/MaterialExpressionMapARPassthroughCameraUV.h"
 #include "Materials/MaterialExpressionMaterialFunctionCall.h"
 #include "Materials/MaterialExpressionMaterialProxyReplace.h"
 #include "Materials/MaterialExpressionMax.h"
@@ -161,7 +166,9 @@
 #include "Materials/MaterialExpressionParameter.h"
 #include "Materials/MaterialExpressionPixelDepth.h"
 #include "Materials/MaterialExpressionPixelNormalWS.h"
+#include "Materials/MaterialExpressionPostVolumeUserFlagTest.h"
 #include "Materials/MaterialExpressionPower.h"
+#include "Materials/MaterialExpressionPrecomputedAOMask.h"
 #include "Materials/MaterialExpressionReflectionVectorWS.h"
 #include "Materials/MaterialExpressionReroute.h"
 #include "Materials/MaterialExpressionRerouteBase.h"
@@ -205,6 +212,7 @@
 #include "Materials/MaterialExpressionVectorParameter.h"
 #include "Materials/MaterialExpressionViewProperty.h"
 #include "Materials/MaterialExpressionViewSize.h"
+#include "Materials/MaterialExpressionVolumetricAdvancedMaterialInput.h"
 #include "Materials/MaterialExpressionWorldPosition.h"
 #include "Materials/MaterialFunctionEditorOnlyData.h"
 #include "Materials/Translation/MaterialEmitter.h"
@@ -225,12 +233,9 @@
 #include "Materials/MaterialExpressionDecalLifetimeOpacity.h"
 #include "Materials/MaterialExpressionDecalMipmapLevel.h"
 #include "Materials/MaterialExpressionDepthFade.h"
-#include "Materials/MaterialExpressionDepthOfFieldFunction.h"
-#include "Materials/MaterialExpressionDistanceCullFade.h"
 #include "Materials/MaterialExpressionDistanceFieldsRenderingSwitch.h"
 #include "Materials/MaterialExpressionDynamicParameter.h"
 #include "Materials/MaterialExpressionPrimitiveData.h"
-#include "Materials/MaterialExpressionCloudLayer.h"
 #include "Materials/MaterialExpressionFontSignedDistance.h"
 #include "Materials/MaterialExpressionFontSample.h"
 #include "Materials/MaterialExpressionFontSampleParameter.h"
@@ -238,11 +243,9 @@
 #include "Materials/MaterialExpressionGetMaterialAttributes.h"
 #include "Materials/MaterialExpressionHairAttributes.h"
 #include "Materials/MaterialExpressionHairColor.h"
-#include "Materials/MaterialExpressionLightmapUVs.h"
 #include "Materials/MaterialExpressionMeshPaintTextureCoordinateIndex.h"
 #include "Materials/MaterialExpressionMeshPaintTextureObject.h"
 #include "Materials/MaterialExpressionMeshPaintTextureReplace.h"
-#include "Materials/MaterialExpressionPrecomputedAOMask.h"
 #include "Materials/MaterialExpressionMaterialCache.h"
 #include "Materials/MaterialExpressionMaterialCacheFieldParameter.h"
 #include "Materials/MaterialExpressionNeuralPostProcessNode.h"
@@ -269,7 +272,6 @@
 #include "Materials/MaterialExpressionPerInstanceFadeAmount.h"
 #include "Materials/MaterialExpressionPerInstanceRandom.h"
 #include "Materials/MaterialExpressionPerInstanceCustomData.h"
-#include "Materials/MaterialExpressionPostVolumeUserFlagTest.h"
 #include "Materials/MaterialExpressionPreSkinnedNormal.h"
 #include "Materials/MaterialExpressionPreSkinnedPosition.h"
 #include "Materials/MaterialExpressionRuntimeVirtualTextureCustomData.h"
@@ -295,12 +297,10 @@
 #include "Materials/MaterialExpressionVertexColor.h"
 #include "Materials/MaterialExpressionVertexNormalWS.h"
 #include "Materials/MaterialExpressionVertexTangentWS.h"
-#include "Materials/MaterialExpressionVolumetricAdvancedMaterialInput.h"
 #include "Materials/MaterialExpressionDistanceToNearestSurface.h"
 #include "Materials/MaterialExpressionDistanceFieldGradient.h"
 #include "Materials/MaterialExpressionDistanceFieldApproxAO.h"
 #include "Materials/MaterialExpressionCurveAtlasRowParameter.h"
-#include "Materials/MaterialExpressionMapARPassthroughCameraUV.h"
 #include "Materials/MaterialExpressionSubstrate.h"
 #include "Materials/MaterialExpressionSamplePhysicsField.h"
 #include "Materials/MaterialExpressionSparseVolumeTextureBase.h"
@@ -7791,14 +7791,9 @@ void UMaterialExpressionPreSkinnedLocalBounds::GetExpressionToolTip(TArray<FStri
 // UMaterialExpressionDistanceCullFade
 ///////////////////////////////////////////////////////////////////////////////
 #if WITH_EDITOR
-int32 UMaterialExpressionDistanceCullFade::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionDistanceCullFadeTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	return Compiler->DistanceCullFade();
-}
-
-void UMaterialExpressionDistanceCullFade::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Distance Cull Fade"));
 }
 #endif // WITH_EDITOR
 
@@ -10040,49 +10035,17 @@ bool UMaterialExpressionCollectionTransform::MatchesSearchQuery(const TCHAR* Sea
 //
 //	UMaterialExpressionLightmapUVs
 //
-UMaterialExpressionLightmapUVs::UMaterialExpressionLightmapUVs(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
-{
-	bShowOutputNameOnPin = true;
-	bHidePreviewWindow = true;
-
-	Outputs.Reset();
-	Outputs.Add(FExpressionOutput(TEXT(""), 1, 1, 1, 0, 0));
-}
-
-int32 UMaterialExpressionLightmapUVs::Compile( FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionLightmapUVsTranslation::Compile( FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	return Compiler->LightmapUVs();
-}
-
-	
-void UMaterialExpressionLightmapUVs::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("LightmapUVs"));
 }
 
 //
 //	UMaterialExpressionAOMaterialMask
 //
-UMaterialExpressionPrecomputedAOMask::UMaterialExpressionPrecomputedAOMask(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
-{
-	bShowOutputNameOnPin = true;
-	bHidePreviewWindow = true;
-
-	Outputs.Reset();
-	Outputs.Add(FExpressionOutput(TEXT("")));
-}
-
-int32 UMaterialExpressionPrecomputedAOMask::Compile( FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionPrecomputedAOMaskTranslation::Compile( FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	return Compiler->PrecomputedAOMask();
-}
-
-	
-void UMaterialExpressionPrecomputedAOMask::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("PrecomputedAOMask"));
 }
 #endif // WITH_EDITOR
 
@@ -12187,20 +12150,15 @@ int32 UMaterialExpressionSphericalParticleOpacity::Compile(class FMaterialCompil
 ///////////////////////////////////////////////////////////////////////////////
 // UMaterialExpressionDepthOfFieldFunction
 ///////////////////////////////////////////////////////////////////////////////
-UMaterialExpressionDepthOfFieldFunction::UMaterialExpressionDepthOfFieldFunction(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
+int32 FMaterialExpressionDepthOfFieldFunctionTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	bCollapsed = false;
-}
-
-int32 UMaterialExpressionDepthOfFieldFunction::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
-{
+	UMaterialExpressionDepthOfFieldFunction& DepthOfFieldFunction = GetOwner();
 	int32 DepthInput;
 
-	if(Depth.GetTracedInput().Expression)
+	if(DepthOfFieldFunction.Depth.GetTracedInput().Expression)
 	{
 		// using the input allows more custom behavior
-		DepthInput = Depth.Compile(Compiler);
+		DepthInput = DepthOfFieldFunction.Depth.Compile(Compiler);
 	}
 	else
 	{
@@ -12213,35 +12171,24 @@ int32 UMaterialExpressionDepthOfFieldFunction::Compile(class FMaterialCompiler* 
 		return INDEX_NONE;
 	}
 
-	return Compiler->DepthOfFieldFunction(DepthInput, FunctionValue);
-}
-
-
-void UMaterialExpressionDepthOfFieldFunction::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(FString("DepthOfFieldFunction"));
+	return Compiler->DepthOfFieldFunction(DepthInput, DepthOfFieldFunction.FunctionValue);
 }
 
 ///////////////////////////////////////////////////////////////////////////////
 // UMaterialExpressionPostVolumeUserFlagTest
 ///////////////////////////////////////////////////////////////////////////////
-UMaterialExpressionPostVolumeUserFlagTest::UMaterialExpressionPostVolumeUserFlagTest(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
+int32 FMaterialExpressionPostVolumeUserFlagTestTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	bCollapsed = true;
-}
-
-int32 UMaterialExpressionPostVolumeUserFlagTest::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
-{
+	UMaterialExpressionPostVolumeUserFlagTest& PostVolumeUserFlagTest = GetOwner();
 	int32 BitIndexCompiled;
 
-	if (BitIndex.GetTracedInput().Expression)
+	if (PostVolumeUserFlagTest.BitIndex.GetTracedInput().Expression)
 	{
-		BitIndexCompiled = BitIndex.Compile(Compiler);
+		BitIndexCompiled = PostVolumeUserFlagTest.BitIndex.Compile(Compiler);
 	}
 	else
 	{
-		BitIndexCompiled = Compiler->Constant((float)ConstBitIndex);
+		BitIndexCompiled = Compiler->Constant((float)PostVolumeUserFlagTest.ConstBitIndex);
 	}
 
 	if (BitIndexCompiled == INDEX_NONE)
@@ -13357,22 +13304,18 @@ void UMaterialExpressionHairColor::GetCaption(TArray<FString>& OutCaptions) cons
 //  UMaterialExpressionARPassthroughCameraUVs
 //
 #if WITH_EDITOR
-int32 UMaterialExpressionMapARPassthroughCameraUV::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionMapARPassthroughCameraUVTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	if (!Coordinates.GetTracedInput().Expression)
+	UMaterialExpressionMapARPassthroughCameraUV& MapARPassthroughCameraUV = GetOwner();
+	if (!MapARPassthroughCameraUV.Coordinates.GetTracedInput().Expression)
 	{
-		return UE::Materials::CompilerError(*this, Compiler, TEXT("UV input missing"));
+		return UE::Materials::CompilerError(MapARPassthroughCameraUV, Compiler, TEXT("UV input missing"));
 	}
 	else
 	{
-		int32 Index = Coordinates.Compile(Compiler);
+		int32 Index = MapARPassthroughCameraUV.Coordinates.Compile(Compiler);
 		return Compiler->MapARPassthroughCameraUV(Index);
 	}
-}
-
-void UMaterialExpressionMapARPassthroughCameraUV::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Map AR Passthrough Camera UVs"));
 }
 //
 //	UMaterialExpressionShadingModel
@@ -13473,36 +13416,6 @@ int32 FMaterialExpressionVolumetricAdvancedMaterialOutputTranslation::Compile(cl
 // UMaterialExpressionVolumetricAdvancedMaterialInput
 ///////////////////////////////////////////////////////////////////////////////
 
-UMaterialExpressionVolumetricAdvancedMaterialInput::UMaterialExpressionVolumetricAdvancedMaterialInput(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
-{
-	bShowOutputNameOnPin = true;
-
-	Outputs.Reset();
-	Outputs.Add(FExpressionOutput(TEXT("ConservativeDensity as Float3")));
-	Outputs.Add(FExpressionOutput(TEXT("ConservativeDensity as Float4")));
-}
-
-void UMaterialExpressionVolumetricAdvancedMaterialInput::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Volumetric Advanced Input"));
-}
-
-
-///////////////////////////////////////////////////////////////////////////////
-// UMaterialExpressionVolumetricCloudEmptySpaceSkippingOutput
-///////////////////////////////////////////////////////////////////////////////
-
-///////////////////////////////////////////////////////////////////////////////
-// UMaterialExpressionVolumetricCloudEmptySpaceSkippingInput
-///////////////////////////////////////////////////////////////////////////////
-
-UDEPRECATED_MaterialExpressionVolumetricCloudEmptySpaceSkippingInput::UDEPRECATED_MaterialExpressionVolumetricCloudEmptySpaceSkippingInput(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
-{
-	Outputs.Reset();
-}
-
 
 ///////////////////////////////////////////////////////////////////////////////
 // UMaterialExpressionReflectionCapturePassSwitch
@@ -13531,28 +13444,6 @@ int32 FMaterialExpressionReflectionCapturePassSwitchTranslation::Compile(class F
 ///////////////////////////////////////////////////////////////////////////////
 // UMaterialExpressionCloudSampleAttribute
 ///////////////////////////////////////////////////////////////////////////////
-
-UMaterialExpressionCloudSampleAttribute::UMaterialExpressionCloudSampleAttribute(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
-{
-	bShowOutputNameOnPin = true;
-
-	Outputs.Reset();
-	Outputs.Add(FExpressionOutput(TEXT("Altitude")));
-	Outputs.Add(FExpressionOutput(TEXT("AltitudeInLayer")));
-	Outputs.Add(FExpressionOutput(TEXT("NormAltitudeInLayer")));
-	Outputs.Add(FExpressionOutput(TEXT("ShadowSampleDistance")));
-}
-
-void UMaterialExpressionCloudSampleAttribute::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Cloud Sample Attributes"));
-}
-
-void UMaterialExpressionCloudSampleAttribute::GetExpressionToolTip(TArray<FString>& OutToolTip)
-{
-	ConvertToMultilineToolTip(TEXT("Cloud sample attributes.\n- Altitude is the sample atlitude relative to the planet ground (centimeters).\n- AltitudeInLayer is the sample atlitude relative to the cloud layer bottom altitude (centimeters).\n- NormAltitudeInLayer is the normalised sample altitude within the cloud layer (0=bottom, 1=top).\n- ShadowSampleDistance is 0.0 if the sample is used to trace the cloud in view (primary view ray sample). If it is used to trace volumetric shadows, then it is greater than 0.0 and it represents the shadow sample distance in centimeter from the primary view ray sample (during secondary ray marching or Beer shadow map generation): This can help tweaking the shadow strength, skip some code using dynamic branching or sample texture lower mipmaps."), 80, OutToolTip);
-}
 
 
 /////////////////////////// THIN TRANSLUCENT
