@@ -1,4 +1,5 @@
 # Copyright Epic Games, Inc. All Rights Reserved.
+# Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 # Checks how VerseCLR runs Verse functions from the command line, on a BPVM build of VerseCLR.
 # Usage: python RunTests.py [--exe=<path to VerseCLR exe>]
