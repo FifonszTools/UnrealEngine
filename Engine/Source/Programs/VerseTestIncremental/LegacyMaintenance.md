@@ -7,7 +7,7 @@ This host has two copies of mainline code that mainline keeps changing:
 | `Private/Compiler/Legacy/` | `Engine/Source/Runtime/VerseCompiler/{Private,Public}/uLang/`, and `VerseProgramHostServices` for `HostServices/` | Namespace `VerseLegacy`, includes of `Compiler/Legacy/...`, no export macros. A `.cpp` is named `Legacy<Name>.cpp`; headers keep their names. |
 | `Private/TestScript/LegacyVerseTestScriptCmd.cpp` | `Engine/Plugins/Tests/VerseTestScript/Source/VerseTestScriptCore/Private/VerseTestScriptCore.cpp` | The same, plus everything that needs code generation, the Verse runtime or the engine is inside `#if VERSE_TEST_SCRIPT_RUNTIME`, which is 0. |
 
-State on 2026-12-16: both copies are level with mainline at CL 61747225. The runner copy is written from `VerseTestScriptCore.cpp`, where mainline moved the runner (CL 61341466); `VerseTestScriptCmd/Private` has the program's `main` alone. `test` passes 975 files with 0 errors.
+State on 2026-12-17: both copies are level with mainline at CL 61772030. The runner copy is written from `VerseTestScriptCore.cpp`, where mainline moved the runner (CL 61341466); `VerseTestScriptCmd/Private` has the program's `main` alone. `test` passes 976 files with 0 errors.
 
 A third kind of copy is not handled by either script: the code that has been converted to `VerseInc`, in `Private/Compiler/Ast/` (`AstName`, `Attributable`, `Desugarer`, `Expression`, `UnknownType`, from the mainline files of those names). After a sync, read what mainline changed in those files and carry it over by hand:
 

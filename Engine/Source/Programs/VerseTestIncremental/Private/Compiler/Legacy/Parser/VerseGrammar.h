@@ -3598,7 +3598,7 @@ private:
 	}
 
 	ResultOf<SNothing> PostfixBinaryOperator(const SToken PostfixToken,
-		SExpr& Target)
+		SExpr& Target, uint32_t& ChainDepth)
 	{
 		// Mul     := Prefix  { Space ('*' | '/' | '&'       ) Scan  Prefix  }
 		// Add     := Mul     { Space ('+' | '-'             ) Scan  Mul     }
@@ -3610,6 +3610,15 @@ private:
 		// Scan  Choose  } Eq      := NotEq   { Space ('='                   ) Scan
 		// NotEq   } And     := Not     { Space ("and" Key             ) Scan  And }
 		// Or      := And     { Space ("or"  Key             ) Scan  Or      }
+
+		// Each operator in a chain nests the left operand one level deeper without recursing, so count it here.
+		// ExprDepth itself is left alone: the right operand is a direct child of this operator.
+		++ChainDepth;
+		if ((ExprDepth + ChainDepth) > VERSE_MAX_EXPR_DEPTH)
+		{
+			return S99();
+		}
+
 		Target.MarkupTag = u8"";
 		EatToken();
 		CaptureType Leading;
@@ -3783,6 +3792,8 @@ private:
 		ErrorType (CParser::* /*OnTokenError*/)(SText) = &CParser::S71,
 		ErrorType (CParser::* /*OnPrecError*/)(SText, SText) = &CParser::S60)
 	{
+		// Binary operators applied to Target so far, counted by PostfixBinaryOperator.
+		uint32_t ChainDepth = 0;
 		while (!Target.Finished)
 		{
 			SCursor PostfixStart = Cursor;
@@ -3805,21 +3816,21 @@ private:
 				{
 					if (Cursor[1] == '&')
 						return S62();
-					ULANG_GRAMMAR_RUN(PostfixBinaryOperator(PostfixToken, Target));
+					ULANG_GRAMMAR_RUN(PostfixBinaryOperator(PostfixToken, Target, ChainDepth));
 					continue;
 				}
 				case SToken(u8"|"):
 				{
 					if (Cursor[1] == '|')
 						return S62();
-					ULANG_GRAMMAR_RUN(PostfixBinaryOperator(PostfixToken, Target));
+					ULANG_GRAMMAR_RUN(PostfixBinaryOperator(PostfixToken, Target, ChainDepth));
 					continue;
 				}
 				case SToken(u8">"):
 				{
 					if (Target.MarkupStart)
 						goto markup_postfix;
-					ULANG_GRAMMAR_RUN(PostfixBinaryOperator(PostfixToken, Target));
+					ULANG_GRAMMAR_RUN(PostfixBinaryOperator(PostfixToken, Target, ChainDepth));
 					continue;
 				}
 				case SToken(u8"*"):
@@ -3836,7 +3847,7 @@ private:
 				case SToken(u8"and"):
 				case SToken(u8"or"):
 				{
-					ULANG_GRAMMAR_RUN(PostfixBinaryOperator(PostfixToken, Target));
+					ULANG_GRAMMAR_RUN(PostfixBinaryOperator(PostfixToken, Target, ChainDepth));
 					continue;
 				}
 				case SToken(u8"^"):
