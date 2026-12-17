@@ -5,6 +5,8 @@
 
 #include "CoreMinimal.h"
 
+#define UE_API RENDERCORE_API
+
 namespace EMaterialQualityLevel { enum Type : uint8; }
 
 /**
@@ -38,9 +40,9 @@ struct FCachedSystemScalabilityCVars
 		return FieldOfViewMaxAngleScale;
 	}
 
-	RENDERCORE_API FCachedSystemScalabilityCVars();
+	UE_API FCachedSystemScalabilityCVars();
 
-	RENDERCORE_API bool operator==(const FCachedSystemScalabilityCVars& Other) const;
+	UE_API bool operator==(const FCachedSystemScalabilityCVars& Other) const;
 
 protected:
 	// This isn't public as it's only used to detect the change. Use ComputeAnisotropyRT()
@@ -55,4 +57,12 @@ protected:
 	friend void ScalabilityCVarsSinkCallback();
 };
 
-RENDERCORE_API const FCachedSystemScalabilityCVars& GetCachedScalabilityCVars();
+UE_API const FCachedSystemScalabilityCVars& GetCachedScalabilityCVars();
+
+/**
+ * True once the scalability settings sink has filled the cache. A process that never applies scalability settings,
+ * such as one without Engine, never fills it, and GetCachedScalabilityCVars() asserts there.
+ */
+UE_API bool AreCachedScalabilityCVarsInitialized();
+
+#undef UE_API

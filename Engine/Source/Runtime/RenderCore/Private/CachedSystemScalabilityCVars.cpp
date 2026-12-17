@@ -13,6 +13,11 @@ const FCachedSystemScalabilityCVars& GetCachedScalabilityCVars()
 	return GCachedScalabilityCVars;
 }
 
+bool AreCachedScalabilityCVarsInitialized()
+{
+	return GCachedScalabilityCVars.bInitialized;
+}
+
 FCachedSystemScalabilityCVars& GetMutableCachedScalabilityCVars()
 {
 	return GCachedScalabilityCVars;

@@ -50,7 +50,6 @@
 #include "ShaderCompiler.h"
 #include "SparseVolumeTexture/SparseVolumeTexture.h"
 #include "TextureResource.h"
-#include "UnrealEngine.h"
 #include "UObject/UObjectIterator.h"
 
 #if WITH_ODSC
@@ -205,12 +204,6 @@ static struct FEngineMaterialHost final : IMaterialHost
 	virtual bool IsEngineInitialized() override
 	{
 		return GEngine != nullptr;
-	}
-
-	virtual EMaterialQualityLevel::Type GetCachedMaterialQualityLevel() override
-	{
-		check(GetCachedScalabilityCVars().bInitialized);
-		return GetCachedScalabilityCVars().MaterialQualityLevel;
 	}
 
 	virtual void OnAllMaterialRenderStateInvalidated() override

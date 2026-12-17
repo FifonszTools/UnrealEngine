@@ -52,7 +52,6 @@ static struct FDefaultMaterialHost final : IMaterialHost
 	virtual void FreeMaterialCachePrimitiveTagOffset(uint32) override {}
 
 	virtual bool IsEngineInitialized() override { return false; }
-	virtual EMaterialQualityLevel::Type GetCachedMaterialQualityLevel() override { return EMaterialQualityLevel::High; }
 	virtual void OnAllMaterialRenderStateInvalidated() override {}
 
 	virtual IAllocatedVirtualTexture* AllocateVirtualTexture(FRHICommandListBase&, const FAllocatedVTDescription&) override { return nullptr; }

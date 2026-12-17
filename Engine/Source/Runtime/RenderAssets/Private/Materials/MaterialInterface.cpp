@@ -9,6 +9,7 @@
 
 #include "Async/UniqueLock.h"
 #include "AutoRTFM.h"
+#include "CachedSystemScalabilityCVars.h"
 #include "Cooker/CookCommandLine.h"
 #include "DataDrivenShaderPlatformInfo.h"
 #include "Engine/AssetUserData.h"
@@ -21,7 +22,6 @@
 #include "MaterialShared.h"
 #include "Materials/IMaterialBuildHost.h"
 #include "Materials/IMaterialEditorOnlyDataHost.h"
-#include "Materials/IMaterialHost.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInterfaceExtension.h"
 #include "Materials/MaterialRenderProxy.h"
@@ -164,7 +164,12 @@ bool IsCompatibleWithHairStrands(EShaderPlatform Platform, const FMaterialShader
 EMaterialQualityLevel::Type GetCurrentMaterialQualityLevelChecked()
 {
 	checkf(!IsRunningCookCommandlet(), TEXT("Calling GetCurrentMaterialQualityLevelChecked while inside a cook commandlet is not correct, as it will return the cookers MaterialQualityLevel and not the MaterialQualityLevel you are cooking for"));
-	return UE::Materials::GetMaterialHost().GetCachedMaterialQualityLevel();
+	return GetCachedMaterialQualityLevel();
+}
+
+EMaterialQualityLevel::Type GetCachedMaterialQualityLevel()
+{
+	return AreCachedScalabilityCVarsInitialized() ? GetCachedScalabilityCVars().MaterialQualityLevel : EMaterialQualityLevel::High;
 }
 
 static EMaterialGetParameterValueFlags MakeParameterValueFlags(bool bOveriddenOnly)

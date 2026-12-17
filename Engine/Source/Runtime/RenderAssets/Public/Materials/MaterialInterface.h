@@ -198,6 +198,12 @@ enum EMaterialUsage : int
 
 UE_API EMaterialQualityLevel::Type GetCurrentMaterialQualityLevelChecked();
 
+/**
+ * The material quality level whose shader maps materials render with: the cached r.MaterialQualityLevel once scalability settings
+ * are applied, High (that console variable's default) in a process that never applies them, such as one without Engine.
+ */
+UE_API EMaterialQualityLevel::Type GetCachedMaterialQualityLevel();
+
 /** 
  *	UMaterial interface settings for Lightmass
  */

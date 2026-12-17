@@ -12,7 +12,6 @@
 #include "Engine/Texture2D.h"
 #include "MaterialCacheDefinitions.h"
 #include "MaterialCachedData.h"
-#include "MaterialQualityLevel.h"
 #include "MaterialShared.h"
 #include "Materials/IMaterialBuildHost.h"
 #include "Materials/IMaterialCompileHost.h"
@@ -88,7 +87,6 @@ TEST_CASE("RenderAssets::MaterialHostDefaults::The hosts without Engine answer n
 
 		// The engine state of a process that has none.
 		CHECK_FALSE(Host.IsEngineInitialized());
-		CHECK(Host.GetCachedMaterialQualityLevel() == EMaterialQualityLevel::High);
 		Host.OnAllMaterialRenderStateInvalidated();
 
 		// Without Engine the extension partial keeps its defaults: no render trace outputs and no extension overrides.

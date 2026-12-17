@@ -35,8 +35,6 @@ class UMaterialInterface;
 class UObject;
 class UTexture;
 
-namespace EMaterialQualityLevel { enum Type : uint8; }
-
 namespace UE::MaterialInstance
 {
 	struct FRenderProxyDependencyContext;
@@ -76,7 +74,6 @@ public:
 
 	// 2. Engine Runtime State & Scene/Component Integration
 	virtual bool IsEngineInitialized() = 0;
-	virtual EMaterialQualityLevel::Type GetCachedMaterialQualityLevel() = 0;
 	/** Every material render state is stale, e.g. after a global material setting changed. */
 	virtual void OnAllMaterialRenderStateInvalidated() = 0;
 

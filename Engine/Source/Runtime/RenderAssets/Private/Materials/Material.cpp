@@ -803,7 +803,7 @@ void ProcessSerializedInlineShaderMaps(UMaterialInterface* Owner, TArray<FMateri
 		bDiscardUnusedQualityLevels = false;
 	}
 #endif
-	const EMaterialQualityLevel::Type ActiveQualityLevel = UE::Materials::GetMaterialHost().GetCachedMaterialQualityLevel();
+	const EMaterialQualityLevel::Type ActiveQualityLevel = GetCachedMaterialQualityLevel();
 
 	for (int32 ResourceIndex = 0; ResourceIndex < LoadedResources.Num(); ResourceIndex++)
 	{
@@ -1231,7 +1231,7 @@ void UMaterial::FinishCacheUniformExpressions() const
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 void UMaterial::LogMaterialsAndTextures(FOutputDevice& Ar, int32 Indent) const
 {
-	const EMaterialQualityLevel::Type QualityLevel = UE::Materials::GetMaterialHost().GetCachedMaterialQualityLevel();
+	const EMaterialQualityLevel::Type QualityLevel = GetCachedMaterialQualityLevel();
 	const ERHIFeatureLevel::Type FeatureLevel = GMaxRHIFeatureLevel;
 
 	Ar.Logf(TEXT("%sMaterial: %s"), FCString::Tab(Indent), *GetName());
@@ -1939,7 +1939,7 @@ void UMaterial::BeginCacheResourceShadersForRendering(bool bRegenerateId, EMater
 		CachedForceRecompileTextureIdsHash = GetForceRecompileTextureIdsHash();
 #endif
 
-		const EMaterialQualityLevel::Type ActiveQualityLevel = UE::Materials::GetMaterialHost().GetCachedMaterialQualityLevel();
+		const EMaterialQualityLevel::Type ActiveQualityLevel = GetCachedMaterialQualityLevel();
 		uint32 FeatureLevelsToCompile = GetFeatureLevelsToCompileForRendering();
 
 		TArray<FMaterialResource*> ResourcesToCache;
@@ -2227,7 +2227,7 @@ void UMaterial::CacheGivenTypesForCooking(EShaderPlatform ShaderPlatform, ERHIFe
 
 	if (QualityLevel == EMaterialQualityLevel::Num)
 	{
-		QualityLevel = UE::Materials::GetMaterialHost().GetCachedMaterialQualityLevel();
+		QualityLevel = GetCachedMaterialQualityLevel();
 	}
 
 	FMaterialResource* CurrentResource = FindOrCreateMaterialResource(MaterialResources, this, nullptr, ShaderPlatform, QualityLevel);
@@ -2247,7 +2247,7 @@ bool UMaterial::IsComplete() const
 	bool bComplete = true;
 	if (FApp::CanEverRender())
 	{
-		const EMaterialQualityLevel::Type ActiveQualityLevel = UE::Materials::GetMaterialHost().GetCachedMaterialQualityLevel();
+		const EMaterialQualityLevel::Type ActiveQualityLevel = GetCachedMaterialQualityLevel();
 		uint32 FeatureLevelsToCompile = GetFeatureLevelsToCompileForRendering();
 
 		while (FeatureLevelsToCompile != 0)
@@ -2279,7 +2279,7 @@ bool UMaterial::IsCompiling() const
 	bool bIsCompiling = false;
 	if (FApp::CanEverRender())
 	{
-		const EMaterialQualityLevel::Type ActiveQualityLevel = UE::Materials::GetMaterialHost().GetCachedMaterialQualityLevel();
+		const EMaterialQualityLevel::Type ActiveQualityLevel = GetCachedMaterialQualityLevel();
 		uint32 FeatureLevelsToCompile = GetFeatureLevelsToCompileForRendering();
 
 		while (FeatureLevelsToCompile != 0)
@@ -2311,7 +2311,7 @@ FGraphEventArray UMaterial::PrecachePSOs(const FPSOPrecacheVertexFactoryDataList
 	FGraphEventArray GraphEvents;
 	if (FApp::CanEverRender() && MaterialResources.Num() > 0 && (PipelineStateCache::IsPSOPrecachingEnabled() || IsPSOShaderPreloadingEnabled()) && UMaterialInterface::IsDefaultMaterialInitialized())
 	{
-		EMaterialQualityLevel::Type ActiveQualityLevel = UE::Materials::GetMaterialHost().GetCachedMaterialQualityLevel();
+		EMaterialQualityLevel::Type ActiveQualityLevel = GetCachedMaterialQualityLevel();
 		uint32 FeatureLevelsToCompile = GetFeatureLevelsToCompileForRendering();
 		while (FeatureLevelsToCompile != 0)
 		{
@@ -2375,7 +2375,7 @@ FMaterialResource* UMaterial::GetMaterialResource(EShaderPlatform InShaderPlatfo
 {
 	if (QualityLevel == EMaterialQualityLevel::Num)
 	{
-		QualityLevel = UE::Materials::GetMaterialHost().GetCachedMaterialQualityLevel();
+		QualityLevel = GetCachedMaterialQualityLevel();
 	}
 	return FindMaterialResource(MaterialResources, InShaderPlatform, QualityLevel, true);
 }
@@ -2384,7 +2384,7 @@ const FMaterialResource* UMaterial::GetMaterialResource(EShaderPlatform InShader
 {
 	if (QualityLevel == EMaterialQualityLevel::Num)
 	{
-		QualityLevel = UE::Materials::GetMaterialHost().GetCachedMaterialQualityLevel();
+		QualityLevel = GetCachedMaterialQualityLevel();
 	}
 	return FindMaterialResource(MaterialResources, InShaderPlatform, QualityLevel, true);
 }
