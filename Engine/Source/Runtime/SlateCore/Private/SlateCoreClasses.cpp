@@ -57,7 +57,8 @@ FAutoConsoleVariableRef CVarSlateEnableRightToLeftFlowFixes(
 );
 
 
-bool GSlateEnableGlobalInvalidation = false;
+// The editor and standalone programs do not support global invalidation yet.
+bool GSlateEnableGlobalInvalidation = !WITH_EDITOR && !IS_PROGRAM;
 static FAutoConsoleVariableRef CVarSlateNewUpdateMethod(
 	TEXT("Slate.EnableGlobalInvalidation"), 
 	GSlateEnableGlobalInvalidation, 
