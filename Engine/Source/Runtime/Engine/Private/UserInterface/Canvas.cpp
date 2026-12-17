@@ -866,7 +866,10 @@ void FCanvas::Flush_RenderThread(FRDGBuilder& GraphBuilder, bool bForce)
 	}
 
 	// Update the font cache with new text before elements are drawn
-	FEngineFontServices::Get().UpdateCache();
+	if (FEngineFontServices::IsInitialized())
+	{
+		FEngineFontServices::Get().UpdateCache();
+	}
 
 	// FCanvasSortElement compare class
 	struct FCompareFCanvasSortElement

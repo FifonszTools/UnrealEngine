@@ -948,7 +948,7 @@ namespace UE::CanvasItem::Private
 		ValidatedFrameSerial = GStatsHUDTextReserve.FrameSerial;
 		bUsable = false;
 
-		const TSharedPtr<FSlateFontCache> CurrentFontCache = FEngineFontServices::Get().GetFontCache();
+		const TSharedPtr<FSlateFontCache> CurrentFontCache = FEngineFontServices::IsInitialized() ? FEngineFontServices::Get().GetFontCache() : nullptr;
 		if (!CurrentFontCache.IsValid())
 		{
 			FontCacheGeneration = 0;
@@ -1431,9 +1431,15 @@ FVector2D FCanvasSimpleTextItem::GetTextSizeInternal(FStringView Text, float DPI
 
 	case EFontCacheType::Runtime:
 		{
-			const FSlateFontInfo LegacyFontInfo = (SlateFontInfo.IsSet()) ? SlateFontInfo.GetValue() : Font->GetLegacySlateFontInfo();
-			const TSharedRef<FSlateFontMeasure> FontMeasure = FSlateApplication::Get().GetRenderer()->GetFontMeasureService();
-			MeasuredTextSize = FVector2D(FontMeasure->Measure(Text, LegacyFontInfo, DPIScale)) * Scale;
+			if (FSlateApplication::IsInitialized())
+			{
+				if (const FSlateRenderer* Renderer = FSlateApplication::Get().GetRenderer())
+				{
+					const FSlateFontInfo LegacyFontInfo = (SlateFontInfo.IsSet()) ? SlateFontInfo.GetValue() : Font->GetLegacySlateFontInfo();
+					const TSharedRef<FSlateFontMeasure> FontMeasure = Renderer->GetFontMeasureService();
+					MeasuredTextSize = FVector2D(FontMeasure->Measure(Text, LegacyFontInfo, DPIScale)) * Scale;
+				}
+			}
 		}
 		break;
 
@@ -1636,7 +1642,7 @@ void FCanvasSimpleTextItem::DrawStringInternal_RuntimeCache(FCanvas* InCanvas, F
 	}
 #endif
 
-	TSharedPtr<FSlateFontCache> FontCache = FEngineFontServices::Get().GetFontCache();
+	TSharedPtr<FSlateFontCache> FontCache = FEngineFontServices::IsInitialized() ? FEngineFontServices::Get().GetFontCache() : nullptr;
 	if( !FontCache.IsValid() )
 	{
 		return;
@@ -1841,7 +1847,7 @@ void FCanvasShapedTextItem::DrawStringInternal(FCanvas* InCanvas, const FVector2
 {
 	DrawnSize = FVector2D::ZeroVector;
 
-	TSharedPtr<FSlateFontCache> FontCache = FEngineFontServices::Get().GetFontCache();
+	TSharedPtr<FSlateFontCache> FontCache = FEngineFontServices::IsInitialized() ? FEngineFontServices::Get().GetFontCache() : nullptr;
 	if( !FontCache.IsValid() )
 	{
 		return;

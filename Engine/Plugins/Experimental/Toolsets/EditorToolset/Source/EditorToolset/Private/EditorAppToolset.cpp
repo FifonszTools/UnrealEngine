@@ -1726,6 +1726,15 @@ FToolsetImage UEditorAppToolset::CaptureEditorImage()
 		return FToolsetImage{};
 	}
 
+	// Headless hosts and commandlets never initialize Slate, so there are no editor windows to screenshot.
+	if (!FSlateApplication::IsInitialized())
+	{
+		UKismetSystemLibrary::RaiseScriptError(TEXT(
+			"CaptureEditorImage requires an initialized Slate UI, and this process has not initialized Slate (for example, a headless host or commandlet). "
+			"Use SceneCaptureToolset.Capture (or another offscreen capture tool) to render the level instead."));
+		return FToolsetImage{};
+	}
+
 	RedrawVisibleEditorViewports();
 
 	// Capture every visible Slate window (main window, asset editors, detached panels, etc.)
