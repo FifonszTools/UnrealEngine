@@ -107,7 +107,7 @@ namespace UE::Interchange::PresetAsset
 		}
 
 		{
-			IDetailPropertyRow& PropertyRow = CategoryBuilder.AddProperty(GET_MEMBER_NAME_CHECKED(UInterchangeImportPresetAsset, TranslatorClassPath));
+			IDetailPropertyRow& PropertyRow = CategoryBuilder.AddProperty(GET_MEMBER_NAME_CHECKED(UInterchangeImportPresetAsset, TranslatorSoftClassPath));
 			PropertyRow.ShowPropertyButtons(false);
 			PropertyRow.IsEnabled(true);
 
@@ -137,7 +137,7 @@ namespace UE::Interchange::PresetAsset
 				[
 					SNew(STextBlock)
 					.IsEnabled(false)
-					.Text(FText::FromString(ImportPreset->TranslatorClassPath.GetAssetPathString()))
+					.Text(FText::FromString(ImportPreset->TranslatorSoftClassPath.GetAssetPathString()))
 				]
 			];
 		}
@@ -149,12 +149,12 @@ namespace UE::Interchange::PresetAsset
 		{
 			static FText NoTranslatorSettingsText(LOCTEXT("ImportPresetCustomization_TranslatorSettingsClassText", "Null pointer or unset by default"));
 
-			IDetailPropertyRow& PropertyRow = CategoryBuilder.AddProperty(GET_MEMBER_NAME_CHECKED(UInterchangeImportPresetAsset, TranslatorSettingsClassPath));
+			IDetailPropertyRow& PropertyRow = CategoryBuilder.AddProperty(GET_MEMBER_NAME_CHECKED(UInterchangeImportPresetAsset, TranslatorSettingsSoftClassPath));
 			PropertyRow.ShowPropertyButtons(false);
 			PropertyRow.IsEnabled(true);
 
-			const bool bHasSettingClass = ImportPreset->TranslatorSettingsClassPath.IsValid();
-			const FText TranslatorSettingsClassText = bHasSettingClass ? FText::FromString(ImportPreset->TranslatorSettingsClassPath.GetAssetPathString()) : NoTranslatorSettingsText;
+			const bool bHasSettingClass = ImportPreset->TranslatorSettingsSoftClassPath.IsValid();
+			const FText TranslatorSettingsClassText = bHasSettingClass ? FText::FromString(ImportPreset->TranslatorSettingsSoftClassPath.GetAssetPathString()) : NoTranslatorSettingsText;
 
 
 			TSharedRef<SWidget> EditTranslationButton = PropertyCustomizationHelpers::MakeEditButton(FSimpleDelegate::CreateLambda([this]() -> void

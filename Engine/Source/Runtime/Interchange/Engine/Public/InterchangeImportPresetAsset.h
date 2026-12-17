@@ -231,7 +231,7 @@ public:
 
 	const FSoftClassPath& GetTranslatorClassPath() const
 	{
-		return TranslatorClassPath;
+		return TranslatorSoftClassPath;
 	}
 
 	/**
@@ -247,7 +247,7 @@ public:
 
 	const FSoftClassPath& GetTranslatorSettingsClass() const
 	{
-		return TranslatorSettingsClassPath;
+		return TranslatorSettingsSoftClassPath;
 	}
 
 	const UInterchangeTranslatorSettings* GetTranslatorSettings() const
@@ -275,7 +275,7 @@ public:
 	{
 		if (IsEditable())
 		{
-			const int32 PipelineCount = ImportPipelineClassPaths.Num();
+			const int32 PipelineCount = ImportPipelineSoftClassPaths.Num();
 			return PipelineCount;
 		}
 
@@ -284,13 +284,13 @@ public:
 
 	const TArray<FSoftClassPath>& GetPipelineObjectClasses() const
 	{
-		return  ImportPipelineClassPaths;
+		return  ImportPipelineSoftClassPaths;
 	}
 
 	const FSoftClassPath& GetPipelineObjectClassFromIndex(int32 Index) const
 	{
 		static FSoftClassPath UndefinedClass;
-		return  IsEditable() && ImportPipelineClassPaths.IsValidIndex(Index) ? ImportPipelineClassPaths[Index] : UndefinedClass;
+		return  IsEditable() && ImportPipelineSoftClassPaths.IsValidIndex(Index) ? ImportPipelineSoftClassPaths[Index] : UndefinedClass;
 	}
 
 	const UObject* GetPipelineObjectFromIndex(int32 Index) const
@@ -317,10 +317,10 @@ public:
 	UE_API bool GetBuildSettings(UClass* ObjectClass, FInstancedStruct& OutBuildSettings) const;
 	UE_API bool SetBuildSettings(UClass* ObjectClass, const FInstancedStruct& InBuildSettings);
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ImportPresetAsset", meta = (DisplayBefore = "TranslatorClassPath"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ImportPresetAsset", meta = (DisplayBefore = "TranslatorSoftClassPath"))
 	FName DisplayName = NAME_None;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ImportPresetAsset", meta = (DisplayAfter = "TranslatorSettingsClassPath"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ImportPresetAsset", meta = (DisplayAfter = "TranslatorSettingsSoftClassPath"))
 	EImportPresetType ImportType = EImportPresetType::AssetImport;
 
 	UPROPERTY(VisibleAnywhere, Category = "ImportPresetAsset", NoClear, meta = (EditCondition = "false"))
@@ -351,7 +351,7 @@ private:
 
 #if WITH_EDITOR
 	/**
-	 * Reorders ImportPipelineClassPaths and CachedPipelines to follow the order of ImportPipelines.
+	 * Reorders ImportPipelineSoftClassPaths, ImportPipelineClassPathStrings and CachedPipelines to follow the order of ImportPipelines.
 	 * Entries are matched by pipeline object identity against ImportPipelinesBeforeEdit, because
 	 * several pipeline objects can share the same class (e.g. Python pipelines).
 	 * Leaves all arrays untouched and logs a warning if an entry cannot be matched.
@@ -379,23 +379,55 @@ private:
 	 */
 	void ConvertLegacyBuildSettings();
 
+	/**
+	 * Fills the transient FSoftClassPath properties from the persistent FString ones.
+	 * Assets saved before the FString properties existed are migrated from the deprecated FSoftClassPath properties.
+	 */
+	void ResolveSoftClassPathsFromStrings();
+
+	/** Writes the transient FSoftClassPath properties into the persistent FString ones. */
+	void StoreSoftClassPathsAsStrings();
+
 	bool CheckPipelineCacheValidity() const
 	{
-		const int32 PipelineCount = ImportPipelineClassPaths.Num();
+		const int32 PipelineCount = ImportPipelineSoftClassPaths.Num();
 		return CachedPipelines.Num() == PipelineCount && ImportPipelines.Num() == PipelineCount;
 	}
 
 private:
 	friend class UInterchangePresetProjectSettings;
 
-	UPROPERTY(VisibleAnywhere, Category = "ImportPresetAsset", NoClear, meta = (EditCondition = "false"))
-	FSoftClassPath TranslatorClassPath;
+	/** Deprecated persistent class paths. They are only read on load, to be migrated to the FString properties below. */
+	UPROPERTY(meta = (DeprecatedProperty, DeprecationMessage = "Use TranslatorClassPathString instead."))
+	FSoftClassPath TranslatorClassPath_DEPRECATED;
 
-	UPROPERTY(VisibleAnywhere, DisplayName = "Translator Settings", Category = "ImportPresetAsset", meta = (DisplayAfter = "TranslatorAssetType"))
-	FSoftClassPath TranslatorSettingsClassPath;
+	UPROPERTY(meta = (DeprecatedProperty, DeprecationMessage = "Use TranslatorSettingsClassPathString instead."))
+	FSoftClassPath TranslatorSettingsClassPath_DEPRECATED;
 
-	UPROPERTY(VisibleAnywhere, DisplayName = "Translator Pipelines", Category = "ImportPresetAsset", meta = (EditCondition = "false", EditConditionHides))
-	TArray<FSoftClassPath> ImportPipelineClassPaths;
+	UPROPERTY(meta = (DeprecatedProperty, DeprecationMessage = "Use ImportPipelineClassPathStrings instead."))
+	TArray<FSoftClassPath> ImportPipelineClassPaths_DEPRECATED;
+
+	/** Persistent class paths. Converted to the transient FSoftClassPath properties below in PostLoad, and back in PreSave. */
+	UPROPERTY()
+	FString TranslatorClassPathString;
+
+	UPROPERTY()
+	FString TranslatorSettingsClassPathString;
+
+	UPROPERTY()
+	TArray<FString> ImportPipelineClassPathStrings;
+
+	/** Transient in-memory translator's class path. All the logic uses this property. */
+	UPROPERTY(VisibleAnywhere, Category = "ImportPresetAsset", Transient, NoClear, meta = (EditCondition = "false"))
+	FSoftClassPath TranslatorSoftClassPath;
+
+	/** Transient in-memory translator settings' class path. All the logic uses this property. */
+	UPROPERTY(VisibleAnywhere, DisplayName = "Translator Settings", Category = "ImportPresetAsset", Transient, meta = (DisplayAfter = "TranslatorAssetType"))
+	FSoftClassPath TranslatorSettingsSoftClassPath;
+
+	/** Transient in-memory pipelines' class paths. All the logic uses this property. */
+	UPROPERTY(VisibleAnywhere, DisplayName = "Translator Pipelines", Category = "ImportPresetAsset", Transient, meta = (EditCondition = "false", EditConditionHides))
+	TArray<FSoftClassPath> ImportPipelineSoftClassPaths;
 
 	/** Transient in-memory translator's class */
 	UPROPERTY(VisibleAnywhere, Category = "ImportPresetAsset", Transient, meta = (EditCondition = "false", EditConditionHides))

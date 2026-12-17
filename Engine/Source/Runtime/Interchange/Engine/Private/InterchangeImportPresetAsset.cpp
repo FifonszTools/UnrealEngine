@@ -113,9 +113,9 @@ void UInterchangeImportPresetAsset::GetAssetRegistryTags(FAssetRegistryTagsConte
 {
 	using namespace UE::Interchange::PresetAsset;
 
-	if (TranslatorClassPath.IsValid())
+	if (TranslatorSoftClassPath.IsValid())
 	{
-		Context.AddTag(FAssetRegistryTag(FRegistryTags::TranslatorClassTag, TranslatorClassPath.ToString(), FAssetRegistryTag::TT_Hidden));
+		Context.AddTag(FAssetRegistryTag(FRegistryTags::TranslatorClassTag, TranslatorSoftClassPath.ToString(), FAssetRegistryTag::TT_Hidden));
 		Context.AddTag(FAssetRegistryTag(FRegistryTags::DisplayNameTag, DisplayName.ToString(), FAssetRegistryTag::TT_Alphabetical));
 		Context.AddTag(FAssetRegistryTag(FRegistryTags::ImportTypeTag, FString::FromInt(static_cast<int32>(ImportType)), FAssetRegistryTag::TT_Hidden));
 		Context.AddTag(FAssetRegistryTag(FRegistryTags::AssetTypeTag, FString::FromInt(static_cast<int32>(TranslatorAssetType)), FAssetRegistryTag::TT_Hidden));
@@ -147,7 +147,7 @@ bool UInterchangeImportPresetAsset::DeepCopy(const UInterchangeImportPresetAsset
 		return false;
 	}
 
-	if (TranslatorClass || TranslatorSettings || !ImportPipelineClassPaths.IsEmpty() || !BuildSettings.IsEmpty())
+	if (TranslatorClass || TranslatorSettings || !ImportPipelineSoftClassPaths.IsEmpty() || !BuildSettings.IsEmpty())
 	{
 		UE_LOGF(LogInterchangeEngine, Warning, "UInterchangeImportPresetAsset : Failed because this is not a newly created asset");
 		return false;
@@ -192,7 +192,7 @@ bool UInterchangeImportPresetAsset::HasTranslatorClassSet() const
 {
 	static const FSoftClassPath TranslatorBaseClassPath = FSoftClassPath::GetOrCreateIDForClass(UInterchangeTranslatorBase::StaticClass());
 
-	return TranslatorClassPath.IsValid() && TranslatorClassPath != TranslatorBaseClassPath;
+	return TranslatorSoftClassPath.IsValid() && TranslatorSoftClassPath != TranslatorBaseClassPath;
 }
 
 bool UInterchangeImportPresetAsset::SetTranslatorClass(TSubclassOf<UInterchangeTranslatorBase> InTranslatorClass)
@@ -206,7 +206,7 @@ bool UInterchangeImportPresetAsset::SetTranslatorClass(TSubclassOf<UInterchangeT
 	if (InTranslatorClass)
 	{
 		TranslatorClass = InTranslatorClass;
-		TranslatorClassPath = FSoftClassPath::GetOrCreateIDForClass(TranslatorClass);
+		TranslatorSoftClassPath = FSoftClassPath::GetOrCreateIDForClass(TranslatorClass);
 
 		TranslatorSettings = nullptr;
 		if (!TranslatorClass->HasAnyClassFlags(CLASS_Abstract))
@@ -222,7 +222,7 @@ bool UInterchangeImportPresetAsset::SetTranslatorClass(TSubclassOf<UInterchangeT
 				TranslatorSettings = DuplicateObject<UInterchangeTranslatorSettings>(TempTranslator->GetSettings(), this);
 			}
 
-			TranslatorSettingsClassPath = TranslatorSettings ? FSoftClassPath::GetOrCreateIDForClass(TranslatorSettings->GetClass()) : FSoftClassPath();
+			TranslatorSettingsSoftClassPath = TranslatorSettings ? FSoftClassPath::GetOrCreateIDForClass(TranslatorSettings->GetClass()) : FSoftClassPath();
 
 			TempTranslator->MarkAsGarbage();
 		}
@@ -245,7 +245,7 @@ bool UInterchangeImportPresetAsset::SetTranslatorSettings(const UInterchangeTran
 
 	if (InTranslatorSettings && !TranslatorClass->HasAnyClassFlags(CLASS_Abstract))
 	{
-		UClass* TranslatorSettingsClass = PresetAsset::LoadClass<UInterchangeTranslatorSettings>(TranslatorSettingsClassPath);
+		UClass* TranslatorSettingsClass = PresetAsset::LoadClass<UInterchangeTranslatorSettings>(TranslatorSettingsSoftClassPath);
 		if (TranslatorSettingsClass && TranslatorSettingsClass == InTranslatorSettings->GetClass())
 		{
 			TranslatorSettings = DuplicateObject<UInterchangeTranslatorSettings>(InTranslatorSettings, this);
@@ -322,7 +322,7 @@ int32 UInterchangeImportPresetAsset::AddPipelineObject(const UObject* InPipeline
 		FString CachedPipeline;
 		if (UObject* PipelineObject = PresetAsset::DuplicatePipelineObject(this, InPipelineObject, PipelineClassPath, CachedPipeline))
 		{
-			const int32 Index = ImportPipelineClassPaths.Add(MoveTemp(PipelineClassPath));
+			const int32 Index = ImportPipelineSoftClassPaths.Add(MoveTemp(PipelineClassPath));
 			ImportPipelines.Add(PipelineObject);
 			if (!bWasLoaded)
 			{
@@ -361,7 +361,7 @@ bool UInterchangeImportPresetAsset::InsertPipelineObjectAt(int32 PipelineIndex, 
 
 	IS_EDITABLE("InsertPipelineObjectAt")
 
-	if (!ImportPipelineClassPaths.IsValidIndex(PipelineIndex))
+	if (!ImportPipelineSoftClassPaths.IsValidIndex(PipelineIndex))
 	{
 		UE_LOGF(LogInterchangeEngine, Warning, "InsertPipelineObjectAt: Failed because index to insert at, %d, is invalid", PipelineIndex);
 		return false;
@@ -379,7 +379,7 @@ bool UInterchangeImportPresetAsset::InsertPipelineObjectAt(int32 PipelineIndex, 
 		FString CachedPipeline;
 		if (UObject* PipelineObject = PresetAsset::DuplicatePipelineObject(this, InPipelineObject, PipelineClassPath, CachedPipeline))
 		{
-			ImportPipelineClassPaths.Insert(MoveTemp(PipelineClassPath), PipelineIndex);
+			ImportPipelineSoftClassPaths.Insert(MoveTemp(PipelineClassPath), PipelineIndex);
 			ImportPipelines.Insert(PipelineObject, PipelineIndex);
 			if (!bWasLoaded)
 			{
@@ -403,7 +403,7 @@ bool UInterchangeImportPresetAsset::ReplacePipelineObjectAt(int32 PipelineIndex,
 
 	IS_EDITABLE("ReplacePipelineObjectAt")
 
-	if (!ImportPipelineClassPaths.IsValidIndex(PipelineIndex))
+	if (!ImportPipelineSoftClassPaths.IsValidIndex(PipelineIndex))
 	{
 		UE_LOGF(LogInterchangeEngine, Warning, "ReplacePipelineObjectAt: Failed because index is not valid");
 		return false;
@@ -448,7 +448,7 @@ bool UInterchangeImportPresetAsset::ReplacePipelineObjectAt(int32 PipelineIndex,
 	if (UObject* PipelineObject = PresetAsset::DuplicatePipelineObject(this, InPipelineObject, PipelineClassPath, CachedPipeline))
 	{
 		UObject* OldPipelineObject = ImportPipelines[PipelineIndex];
-		ImportPipelineClassPaths[PipelineIndex] = MoveTemp(PipelineClassPath);
+		ImportPipelineSoftClassPaths[PipelineIndex] = MoveTemp(PipelineClassPath);
 		ImportPipelines[PipelineIndex] = PipelineObject;
 		if (!bWasLoaded)
 		{
@@ -473,11 +473,11 @@ bool UInterchangeImportPresetAsset::RemovePipelineObject(int32 PipelineIndex)
 
 	IS_EDITABLE("RemovePipelineObject")
 
-	if (ImportPipelineClassPaths.IsValidIndex(PipelineIndex))
+	if (ImportPipelineSoftClassPaths.IsValidIndex(PipelineIndex))
 	{
 		TObjectPtr<UObject> PipelineToRemove = ImportPipelines[PipelineIndex];
 
-		ImportPipelineClassPaths.RemoveAt(PipelineIndex);
+		ImportPipelineSoftClassPaths.RemoveAt(PipelineIndex);
 		ImportPipelines.RemoveAt(PipelineIndex);
 		CachedPipelines.RemoveAt(PipelineIndex);
 
@@ -502,7 +502,7 @@ bool UInterchangeImportPresetAsset::RemoveAllPipelineObjects()
 		PresetAsset::DiscardPipelineObject(PipelineToRemove.Get());
 	}
 
-	ImportPipelineClassPaths.Empty();
+	ImportPipelineSoftClassPaths.Empty();
 	ImportPipelines.Empty();
 	CachedPipelines.Empty();
 
@@ -538,12 +538,59 @@ void UInterchangeImportPresetAsset::PostLoad()
 		return;
 	}
 
+	ResolveSoftClassPathsFromStrings();
+
 	ConvertLegacyBuildSettings();
 
 	InitializeBuildSettings();
 
 	bWasLoaded = true;
 	LoadedStatus = ELoadedStatus::NotLoaded;
+}
+
+void UInterchangeImportPresetAsset::ResolveSoftClassPathsFromStrings()
+{
+	// Assets saved before the FString properties existed only have the deprecated FSoftClassPath ones.
+	// The migrated values are written back as strings on the next save. Deprecated properties are never saved, so they need no clearing.
+	if (TranslatorClassPathString.IsEmpty() && TranslatorClassPath_DEPRECATED.IsValid())
+	{
+		TranslatorClassPathString = TranslatorClassPath_DEPRECATED.ToString();
+	}
+
+	if (TranslatorSettingsClassPathString.IsEmpty() && TranslatorSettingsClassPath_DEPRECATED.IsValid())
+	{
+		TranslatorSettingsClassPathString = TranslatorSettingsClassPath_DEPRECATED.ToString();
+	}
+
+	if (ImportPipelineClassPathStrings.IsEmpty() && !ImportPipelineClassPaths_DEPRECATED.IsEmpty())
+	{
+		ImportPipelineClassPathStrings.Reserve(ImportPipelineClassPaths_DEPRECATED.Num());
+		for (const FSoftClassPath& DeprecatedClassPath : ImportPipelineClassPaths_DEPRECATED)
+		{
+			ImportPipelineClassPathStrings.Add(DeprecatedClassPath.ToString());
+		}
+	}
+
+	TranslatorSoftClassPath = FSoftClassPath(TranslatorClassPathString);
+	TranslatorSettingsSoftClassPath = FSoftClassPath(TranslatorSettingsClassPathString);
+
+	ImportPipelineSoftClassPaths.Reset(ImportPipelineClassPathStrings.Num());
+	for (const FString& PipelineClassPathString : ImportPipelineClassPathStrings)
+	{
+		ImportPipelineSoftClassPaths.Add(FSoftClassPath(PipelineClassPathString));
+	}
+}
+
+void UInterchangeImportPresetAsset::StoreSoftClassPathsAsStrings()
+{
+	TranslatorClassPathString = TranslatorSoftClassPath.ToString();
+	TranslatorSettingsClassPathString = TranslatorSettingsSoftClassPath.ToString();
+
+	ImportPipelineClassPathStrings.Reset(ImportPipelineSoftClassPaths.Num());
+	for (const FSoftClassPath& PipelineClassPath : ImportPipelineSoftClassPaths)
+	{
+		ImportPipelineClassPathStrings.Add(PipelineClassPath.ToString());
+	}
 }
 
 void UInterchangeImportPresetAsset::ProcessCaches()
@@ -557,7 +604,7 @@ void UInterchangeImportPresetAsset::ProcessCaches()
 
 	LoadedStatus = PresetAsset::ELoadedStatus::CachesProcessed;
 
-	TranslatorClass = PresetAsset::LoadClass<UInterchangeTranslatorBase>(TranslatorClassPath);
+	TranslatorClass = PresetAsset::LoadClass<UInterchangeTranslatorBase>(TranslatorSoftClassPath);
 	if (!TranslatorClass)
 	{
 		return;
@@ -565,9 +612,9 @@ void UInterchangeImportPresetAsset::ProcessCaches()
 	LoadedStatus |= PresetAsset::ELoadedStatus::TranslatorClassValid;
 
 	TranslatorSettings = nullptr;
-	if (TranslatorSettingsClassPath.IsValid())
+	if (TranslatorSettingsSoftClassPath.IsValid())
 	{
-		if (UClass* TranslatorSettingsClass = PresetAsset::LoadClass<UInterchangeTranslatorSettings>(TranslatorSettingsClassPath))
+		if (UClass* TranslatorSettingsClass = PresetAsset::LoadClass<UInterchangeTranslatorSettings>(TranslatorSettingsSoftClassPath))
 		{
 			LoadedStatus |= PresetAsset::ELoadedStatus::TranslatorSettingsClassValid;
 			TranslatorSettings = NewObject<UInterchangeTranslatorSettings>(this, TranslatorSettingsClass);
@@ -575,18 +622,18 @@ void UInterchangeImportPresetAsset::ProcessCaches()
 		}
 		else
 		{
-			TranslatorSettingsClassPath = FSoftClassPath();
+			TranslatorSettingsSoftClassPath = FSoftClassPath();
 
 			UInterchangeTranslatorBase* TempTranslator = NewObject<UInterchangeTranslatorBase>(GetTransientPackageAsObject(), TranslatorClass);
 
 			if (UInterchangeTranslatorSettings* TempTranslatorSettings = TempTranslator->GetSettings())
 			{
 				TranslatorSettings = DuplicateObject<UInterchangeTranslatorSettings>(TempTranslatorSettings, this);
-				TranslatorSettingsClassPath = FSoftClassPath::GetOrCreateIDForClass(TranslatorSettings->GetClass());
+				TranslatorSettingsSoftClassPath = FSoftClassPath::GetOrCreateIDForClass(TranslatorSettings->GetClass());
 			}
 			else
 			{
-				TranslatorSettingsClassPath = FSoftClassPath();
+				TranslatorSettingsSoftClassPath = FSoftClassPath();
 			}
 
 			LoadedStatus |= PresetAsset::ELoadedStatus::TranslatorSettingsClassValid;
@@ -612,10 +659,10 @@ void UInterchangeImportPresetAsset::ProcessCaches()
 void UInterchangeImportPresetAsset::InitializeBuildSettings()
 {
 	// TranslatorAssetType is only set by SetTranslatorClass, which does not run on load, so a loaded asset
-	// can still have it as None. Derive it from the (reliably serialized) TranslatorClassPath in that case.
-	if (TranslatorAssetType == EInterchangeTranslatorAssetType::None && TranslatorClassPath.IsValid())
+	// can still have it as None. Derive it from the (reliably serialized) TranslatorClassPathString, resolved to TranslatorSoftClassPath, in that case.
+	if (TranslatorAssetType == EInterchangeTranslatorAssetType::None && TranslatorSoftClassPath.IsValid())
 	{
-		if (UClass* ResolvedTranslatorClass = UE::Interchange::PresetAsset::LoadClass<UInterchangeTranslatorBase>(TranslatorClassPath))
+		if (UClass* ResolvedTranslatorClass = UE::Interchange::PresetAsset::LoadClass<UInterchangeTranslatorBase>(TranslatorSoftClassPath))
 		{
 			if (!ResolvedTranslatorClass->HasAnyClassFlags(CLASS_Abstract))
 			{
@@ -671,6 +718,7 @@ void UInterchangeImportPresetAsset::PreSave(FObjectPreSaveContext SaveContext)
 		return;
 	}
 
+	StoreSoftClassPathsAsStrings();
 	CacheTranslatorSettings();
 	CachePipelineObjects();
 }
@@ -728,12 +776,13 @@ void UInterchangeImportPresetAsset::ReorderCachesToMatchImportPipelines()
 			return;
 		}
 
-		ReorderedClassPaths.Add(ImportPipelineClassPaths[PreviousIndex]);
+		ReorderedClassPaths.Add(ImportPipelineSoftClassPaths[PreviousIndex]);
 		ReorderedCachedPipelines.Add(CachedPipelines[PreviousIndex]);
 	}
 
-	ImportPipelineClassPaths = MoveTemp(ReorderedClassPaths);
+	ImportPipelineSoftClassPaths = MoveTemp(ReorderedClassPaths);
 	CachedPipelines = MoveTemp(ReorderedCachedPipelines);
+	StoreSoftClassPathsAsStrings();
 }
 #endif
 
@@ -778,7 +827,7 @@ void UInterchangeImportPresetAsset::CachePipelineObjects()
 {
 	using namespace UE::Interchange;
 
-	const int32 PipelineCount = ImportPipelineClassPaths.Num();
+	const int32 PipelineCount = ImportPipelineSoftClassPaths.Num();
 
 	// Return if count of pipeline object's classes differ from count of cached Json string
 	if (!ensure(CachedPipelines.Num() == PipelineCount))
@@ -802,7 +851,7 @@ void UInterchangeImportPresetAsset::CachePipelineObjects()
 
 	for (int32 Index = 0; Index < PipelineCount; ++Index)
 	{
-		if (!PresetAsset::LoadClass<UObject>(ImportPipelineClassPaths[Index]))
+		if (!PresetAsset::LoadClass<UObject>(ImportPipelineSoftClassPaths[Index]))
 		{
 			continue;
 		}
@@ -821,7 +870,7 @@ void UInterchangeImportPresetAsset::LoadPipelinesFromCache()
 	using namespace UE::Interchange::PresetAsset;
 
 	const int32 PipelineCount = CachedPipelines.Num();
-	if (ImportPipelineClassPaths.Num() != PipelineCount)
+	if (ImportPipelineSoftClassPaths.Num() != PipelineCount)
 	{
 		UE_LOGF(LogInterchangeEngine, Warning, "Mismatching number of pipeline object classes and objects");
 		return;
@@ -834,19 +883,19 @@ void UInterchangeImportPresetAsset::LoadPipelinesFromCache()
 	for (int32 Index = 0; Index < PipelineCount; ++Index)
 	{
 		// Check whether the class has been redirected or not
-		FCoreRedirectObjectName RedirectedClassName = FCoreRedirects::GetRedirectedName(ECoreRedirectFlags::Type_Class, FCoreRedirectObjectName(ImportPipelineClassPaths[Index]));
+		FCoreRedirectObjectName RedirectedClassName = FCoreRedirects::GetRedirectedName(ECoreRedirectFlags::Type_Class, FCoreRedirectObjectName(ImportPipelineSoftClassPaths[Index]));
 		if (RedirectedClassName.IsValid())
 		{
-			ImportPipelineClassPaths[Index] = RedirectedClassName.ToString();
+			ImportPipelineSoftClassPaths[Index] = RedirectedClassName.ToString();
 		}
 
-		UClass* PipelineClass = FInterchangePipelineUtilities::GetPipelineClassFromPath(ImportPipelineClassPaths[Index]);
+		UClass* PipelineClass = FInterchangePipelineUtilities::GetPipelineClassFromPath(ImportPipelineSoftClassPaths[Index]);
 		if (!PipelineClass)
 		{
 			bAllPipelineClassesValid = false;
 			// Skip this entry as the pipeline's class is not part of the current project
 			// It is assumed that the pipeline cache is valid
-			UE_LOGF(LogInterchangeEngine, Warning, "%ls class cannot be loaded", *ImportPipelineClassPaths[Index].GetAssetPathString());
+			UE_LOGF(LogInterchangeEngine, Warning, "%ls class cannot be loaded", *ImportPipelineSoftClassPaths[Index].GetAssetPathString());
 			continue;
 		}
 
@@ -857,7 +906,7 @@ void UInterchangeImportPresetAsset::LoadPipelinesFromCache()
 			FObjectDuplicationParameters DupParams = InitStaticDuplicateObjectParams(PipelineClass->GetDefaultObject(), this);
 			ImportPipelines[Index] = StaticDuplicateObjectEx(DupParams);
 			
-			UE_LOGF(LogInterchangeEngine, Warning, "Cache for %ls class was empty. Duplicated the class's CDO.", *ImportPipelineClassPaths[Index].GetAssetPathString());
+			UE_LOGF(LogInterchangeEngine, Warning, "Cache for %ls class was empty. Duplicated the class's CDO.", *ImportPipelineSoftClassPaths[Index].GetAssetPathString());
 		}
 		else
 		{
