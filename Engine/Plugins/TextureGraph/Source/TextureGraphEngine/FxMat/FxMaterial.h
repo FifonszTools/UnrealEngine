@@ -301,7 +301,7 @@ public:
 
 		TShaderRef<CmpSH_Type> CSH = TShaderMapRef<CmpSH_Type>(GetGlobalShaderMap(GMaxRHIShaderPlatform), PermutationDomain);
 		FString CSHHashStr = CSH->GetHash().ToString();
-		CHashPtr CSHHash = std::make_shared<CHash>(DataUtil::Hash((uint8*)&CSHHashStr.GetCharArray(), CSHHashStr.Len() * sizeof(TCHAR)), true);
+		CHashPtr CSHHash = std::make_shared<CHash>(DataUtil::Hash((uint8*)CSHHashStr.GetCharArray().GetData(), CSHHashStr.Len() * sizeof(TCHAR)), true);
 		HashValue = CSHHash;
 	}
 

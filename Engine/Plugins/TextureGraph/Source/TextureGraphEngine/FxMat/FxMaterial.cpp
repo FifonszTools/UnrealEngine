@@ -24,8 +24,8 @@ FxMaterial::FxMaterial(TShaderRef<VSH_Base> VSH, TShaderRef<FSH_Base> FSH)
 	FString VSHHashStr = VSH->GetHash().ToString();
 	FString FSHHashStr = FSH->GetHash().ToString();
 
-	CHashPtr VSHHash = std::make_shared<CHash>(DataUtil::Hash((uint8*)&VSHHashStr.GetCharArray(), VSHHashStr.Len() * sizeof(TCHAR)), true);
-	CHashPtr FSHHash = std::make_shared<CHash>(DataUtil::Hash((uint8*)&FSHHashStr.GetCharArray(), FSHHashStr.Len() * sizeof(TCHAR)), true);
+	CHashPtr VSHHash = std::make_shared<CHash>(DataUtil::Hash((uint8*)VSHHashStr.GetCharArray().GetData(), VSHHashStr.Len() * sizeof(TCHAR)), true);
+	CHashPtr FSHHash = std::make_shared<CHash>(DataUtil::Hash((uint8*)FSHHashStr.GetCharArray().GetData(), FSHHashStr.Len() * sizeof(TCHAR)), true);
 	CHashPtrVec Hashes = { VSHHash, FSHHash };
 	HashValue = CHash::ConstructFromSources(Hashes);
 }
@@ -34,15 +34,15 @@ FxMaterial::FxMaterial(TShaderRef<VSH_Base> VSH)
 {
 	FString VSHHashStr = VSH->GetHash().ToString();
 
-	CHashPtr VSHHash = std::make_shared<CHash>(DataUtil::Hash((uint8*)&VSHHashStr.GetCharArray(), VSHHashStr.Len() * sizeof(TCHAR)), true);
+	CHashPtr VSHHash = std::make_shared<CHash>(DataUtil::Hash((uint8*)VSHHashStr.GetCharArray().GetData(), VSHHashStr.Len() * sizeof(TCHAR)), true);
 	CHashPtrVec Hashes = { VSHHash };
 	HashValue = CHash::ConstructFromSources(Hashes);
 }
 
 FxMaterial::FxMaterial(FString VSHHashStr, FString FSHHashStr)
 {
-	CHashPtr VSHHash = std::make_shared<CHash>(DataUtil::Hash((uint8*)&VSHHashStr.GetCharArray(), VSHHashStr.Len() * sizeof(TCHAR)), true);
-	CHashPtr FSHHash = std::make_shared<CHash>(DataUtil::Hash((uint8*)&FSHHashStr.GetCharArray(), FSHHashStr.Len() * sizeof(TCHAR)), true);
+	CHashPtr VSHHash = std::make_shared<CHash>(DataUtil::Hash((uint8*)VSHHashStr.GetCharArray().GetData(), VSHHashStr.Len() * sizeof(TCHAR)), true);
+	CHashPtr FSHHash = std::make_shared<CHash>(DataUtil::Hash((uint8*)FSHHashStr.GetCharArray().GetData(), FSHHashStr.Len() * sizeof(TCHAR)), true);
 	CHashPtrVec Hashes = { VSHHash, FSHHash };
 	HashValue = CHash::ConstructFromSources(Hashes);
 }
