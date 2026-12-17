@@ -634,7 +634,7 @@ float UpdateProbeSkyVisibilityHistory(float SkyVisibility, uint2 FinalAtlasCoord
 
 uint2 GetProbeTexelCoordFromDirection(float3 Direction)
 {
-	return min(uint2(InverseEquiAreaSphericalMapping(Direction, false) * RadianceProbeResolution), RadianceProbeResolution - 1);
+	return min(uint2(InverseEquiAreaSphericalMapping(Direction) * RadianceProbeResolution), RadianceProbeResolution - 1);
 }
 
 bool IsVisibleFromProbe(float3 ProbeToPosition, uint2 ProbeAtlasBaseCoord)
