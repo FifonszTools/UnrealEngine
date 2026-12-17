@@ -363,7 +363,7 @@ bool UPlayerInput::InputKey(const FInputKeyEventArgs& Params)
 			TestEventEdges(KeyState, KeyState.Value.X);
 
 			// accumulate deltas until processed next
-			KeyState.SampleCountAccumulator += Params.NumSamples;
+			KeyState.AccumulateSampleCount(Params.NumSamples);
 			KeyState.RawValueAccumulator.X += Params.AmountDepressed;
 		}
 
@@ -400,7 +400,7 @@ bool UPlayerInput::InputKey(const FInputKeyEventArgs& Params)
 				checkf(false, TEXT("Key %s has paired axis key %s but no valid paired axis!"), *Params.Key.GetFName().ToString(), *Params.Key.GetPairedAxisKey().GetFName().ToString());
 			}
 
-			PairedKeyState.SampleCountAccumulator = FMath::Max(PairedKeyState.SampleCountAccumulator, KeyState.SampleCountAccumulator);	// Take max count of each contributing axis.
+			PairedKeyState.SetSampleCount(FMath::Max(PairedKeyState.GetSampleCount(), KeyState.GetSampleCount()));	// Take max count of each contributing axis.
 
 			// TODO: Will trigger multiple times for the paired axis key. Not desirable.
 			TestEventEdges(PairedKeyState, PairedKeyState.Value.Size());
@@ -463,7 +463,7 @@ bool UPlayerInput::InputKey(const FInputKeyEventArgs& Params)
 			KeyState.RawValueAccumulator.X = Params.AmountDepressed;
 			KeyState.EventAccumulator[IE_Pressed].Add(++EventCount);
 			KeyState.LastUpDownTransitionTime = WorldRealTimeSeconds;
-			KeyState.SampleCountAccumulator++;
+			KeyState.AccumulateSampleCount();
 
 			// We can assume that if we are getting a "Repeat event" that this key was already down the previous frame and it is down this frame
 			KeyState.bDown = true;
@@ -499,7 +499,7 @@ bool UPlayerInput::InputKey(const FInputKeyEventArgs& Params)
 			KeyState.EventAccumulator[IE_DoubleClick].Add(++EventCount);
 			break;
 		}
-		KeyState.SampleCountAccumulator++;
+		KeyState.AccumulateSampleCount();
 
 		// We have now processed this key's state, so we can clear its "just flushed" flag and treat it normally
 		KeyState.bWasJustFlushed = false;
@@ -614,7 +614,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 
 	// accumulate deltas until processed next
-	KeyState.SampleCountAccumulator++;
+	KeyState.AccumulateSampleCount();
 	KeyState.RawValueAccumulator = KeyState.Value = KeyState.RawValue = FVector(TouchLocation.X, TouchLocation.Y, 0);
 
 	// We have now processed this touch's state, so we can clear its "just flushed" flag and treat it normally.
@@ -654,7 +654,7 @@ bool UPlayerInput::InputMotion(
 		FKeyState& KeyState = KeyStateMap.FindOrAdd(Key);
 		KeyState.RawValueAccumulator += Value;
 		KeyState.EventAccumulator[IE_Repeat].Add(++EventCount);
-		KeyState.SampleCountAccumulator++;
+		KeyState.AccumulateSampleCount();
 		OnDirectInputSample(Key, DeviceId, Value.IsZero(), /*bAccumulate=*/true);
 	};
 
@@ -721,7 +721,7 @@ bool UPlayerInput::InputGesture(const FInputKeyEventArgs& Params)
 		KeyState.RawValueAccumulator.Y += Params.AmountDepressed2D.Y;
 		KeyState.Value.X = KeyState.RawValue.X = KeyState.RawValueAccumulator.X;
 		KeyState.Value.Y = KeyState.RawValue.Y = KeyState.RawValueAccumulator.Y;
-		++KeyState.SampleCountAccumulator;
+		KeyState.AccumulateSampleCount();
 	}
 	else
 	{
@@ -1427,7 +1427,7 @@ void UPlayerInput::EvaluateKeyMapState(const float DeltaTime, const bool bGamePa
 			}
 		}
 
-		if ( (KeyState->SampleCountAccumulator > 0) || Key.ShouldUpdateAxisWithoutSamples() || Key.ShouldZeroAxisWithoutSamples() )
+		if ( (KeyState->GetSampleCount() > 0) || Key.ShouldUpdateAxisWithoutSamples() || Key.ShouldZeroAxisWithoutSamples() )
 		{
 			if (KeyState->PairSampledAxes)
 			{
@@ -1449,7 +1449,7 @@ void UPlayerInput::EvaluateKeyMapState(const float DeltaTime, const bool bGamePa
 			// if we had no samples, we'll assume the state hasn't changed
 			// except for some axes, where no samples means the mouse stopped moving
 			// gesture axes only zero: a paused pinch is still held, so reporting a release would be a lie
-			if (KeyState->SampleCountAccumulator == 0 && !Key.ShouldZeroAxisWithoutSamples())
+			if (KeyState->GetSampleCount() == 0 && !Key.ShouldZeroAxisWithoutSamples())
 			{
 				KeyState->EventCounts[IE_Released].Add(++EventCount);
 				if (!bKeyHasEvents)
@@ -1468,8 +1468,15 @@ void UPlayerInput::EvaluateKeyMapState(const float DeltaTime, const bool bGamePa
 		 	if ( SmoothedMouse[0] != 0 )
 		 	{
 		 		// not first non-zero
+		 		const int32 FrameSamples = KeyState->GetSampleCount();
+		 		while (MouseSamples > 0 && MouseSamples > TNumericLimits<int32>::Max() - FrameSamples)
+		 		{
+		 			// Rescale both accumulators to prevent signed int32 overflow while preserving MouseSamplingTime.
+		 			MouseSamplingTotal *= 0.5f;
+		 			MouseSamples /= 2;
+		 		}
 		 		MouseSamplingTotal += UE_REAL_TO_FLOAT(FApp::GetDeltaTime());
-		 		MouseSamples += KeyState->SampleCountAccumulator;
+		 		MouseSamples += FrameSamples;
 		 	}
 		}
 
@@ -1478,7 +1485,7 @@ void UPlayerInput::EvaluateKeyMapState(const float DeltaTime, const bool bGamePa
 
 		// reset the accumulators
 		KeyState->RawValueAccumulator = FVector(0.f, 0.f, 0.f);
-		KeyState->SampleCountAccumulator = 0;
+		KeyState->ResetSampleCount();
 		KeyState->PairSampledAxes = 0;
 	}
 
@@ -2016,7 +2023,7 @@ void UPlayerInput::DiscardPlayerInput()
 	{
 		FKeyState& KeyState = It.Value();
 		KeyState.RawValueAccumulator = FVector(0.f,0.f,0.f);
-		KeyState.SampleCountAccumulator = 0;
+		KeyState.ResetSampleCount();
 		KeyState.PairSampledAxes = 0;
 		for (uint8 EventIndex = 0; EventIndex < IE_MAX; ++EventIndex)
 		{
@@ -2053,6 +2060,14 @@ void UPlayerInput::ClearSmoothing()
 
 
 float UPlayerInput::SmoothMouse(float aMouse, uint8& SampleCount, int32 Index)
+{
+	int32 SampleCountInt = static_cast<int32>(SampleCount);
+	const float Result = SmoothMouseAxis(aMouse, SampleCountInt, Index);
+	SampleCount = static_cast<uint8>(FMath::Clamp<int32>(SampleCountInt, 0, TNumericLimits<uint8>::Max()));
+	return Result;
+}
+
+float UPlayerInput::SmoothMouseAxis(float aMouse, int32& SampleCount, int32 Index)
 {
 	check(Index >= 0);
 	check(Index < UE_ARRAY_COUNT(ZeroTime));
@@ -2098,16 +2113,13 @@ float UPlayerInput::SmoothMouse(float aMouse, uint8& SampleCount, int32 Index)
 			ZeroTime[Index] = 0;
 			if (SmoothedMouse[Index] != 0)
 			{
-				// SampleCount may be zero because the Mouse keys are flagged as UpdateAxisWithoutSamples, which means
-				// we will process them even if they do not have any samples.
-				//
-				// For that reason, in order to guard against divide by zero errors, we will just use 1 sample count when
-				// calculating any smoothing if there aren't any this frame.
-				const uint8 NonZeroSampleCount = FMath::Max<uint8>(1, SampleCount);
+				// SampleCount should always be > 0 when aMouse != 0 (zero-sample frames from UpdateAxisWithoutSamples
+				// have aMouse == 0 and take the branch above). Guard against divide-by-zero if a caller ever passes 0.
+				const int32 NonZeroSampleCount = FMath::Max<int32>(1, SampleCount);
 				ensureMsgf(SampleCount > 0, TEXT("The sample count was zero when smoothing the mouse. A value of 1 will be used in its place"));
 			
 				// this isn't the first tick with non-zero mouse movement
-				if ( DeltaTime < MouseSamplingTime * (SampleCount + 1) )
+				if ( DeltaTime < MouseSamplingTime * (static_cast<double>(SampleCount) + 1.0) )
 				{
 					// smooth mouse movement so samples/tick is constant
 					aMouse = aMouse * DeltaTime / (MouseSamplingTime * NonZeroSampleCount);
@@ -2116,11 +2128,11 @@ float UPlayerInput::SmoothMouse(float aMouse, uint8& SampleCount, int32 Index)
 				{
 					// fewer samples, so going slow
 					// use number of samples we should have had for sample count
-					SampleCount = (uint8)(DeltaTime / MouseSamplingTime);
+					SampleCount = static_cast<int32>(FMath::Clamp<double>(static_cast<double>(DeltaTime) / MouseSamplingTime, 0.0, static_cast<double>(TNumericLimits<int32>::Max())));
 				}
 			}
 			
-			if (SampleCount == 0)
+			if (SampleCount <= 0)
 			{
 				SmoothedMouse[Index] = 0;
 			}
@@ -2531,7 +2543,10 @@ float UPlayerInput::MassageAxisInput(FKey Key, float RawValue)
 			FKeyState* const KeyState = KeyStateMap.Find(Key);
 			if (KeyState)
 			{
-				NewVal = SmoothMouse( NewVal, KeyState->SampleCountAccumulator, (Key == EKeys::MouseX ? 0 : 1) );
+				// SmoothMouseAxis writes the sample count back through its reference, so store the result on the key state.
+				int32 SampleCount = KeyState->GetSampleCount();
+				NewVal = SmoothMouseAxis( NewVal, SampleCount, (Key == EKeys::MouseX ? 0 : 1) );
+				KeyState->SetSampleCount(SampleCount);
 			}
 		}
 

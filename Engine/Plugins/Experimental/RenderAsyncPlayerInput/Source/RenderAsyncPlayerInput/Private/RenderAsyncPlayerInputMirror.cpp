@@ -88,7 +88,7 @@ const UClass* URenderAsyncPlayerInputMirror::FindClassNotEvaluatedOffGameThread(
 	return nullptr;
 }
 
-float URenderAsyncPlayerInputMirror::SmoothMouse(float aMouse, uint8& SampleCount, int32 Index)
+float URenderAsyncPlayerInputMirror::SmoothMouseAxis(float aMouse, int32& SampleCount, int32 Index)
 {
 	// Smoothing spreads counts over the game frame's time (FApp::GetDeltaTime), which is neither this thread's nor the
 	// span of one of its evaluations.

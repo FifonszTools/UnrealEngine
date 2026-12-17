@@ -227,7 +227,7 @@ namespace PlayCheckDriveKeyTest
 				}
 				KeyState->RawValue.X = Sample;
 				KeyState->RawValueAccumulator = FVector::ZeroVector;
-				KeyState->SampleCountAccumulator = 0;
+				KeyState->ResetSampleCount();
 			}
 			View.Pitch = FMath::Clamp(FRotator::NormalizeAxis(View.Pitch), -89.0, 89.0);
 			ViewComponent->SetWorldRotation(View);
@@ -298,7 +298,7 @@ bool FPlayCheckDriveKeyCancelDefersReleaseTest::RunTest(const FString& Parameter
 	const FKeyState* const HeldMouseState = Controller.PlayerInput->GetKeyState(EKeys::MouseX);
 	if (TestNotNull(TEXT("MouseX has key state"), HeldMouseState))
 	{
-		TestEqual(TEXT("only the held sample is queued: a zero now would be summed with it"), static_cast<int32>(HeldMouseState->SampleCountAccumulator), 1);
+		TestEqual(TEXT("only the held sample is queued: a zero now would be summed with it"), static_cast<int32>(HeldMouseState->GetSampleCount()), 1);
 	}
 
 	Manager.Shutdown();
@@ -307,7 +307,7 @@ bool FPlayCheckDriveKeyCancelDefersReleaseTest::RunTest(const FString& Parameter
 	const FKeyState* const ReleasedMouseState = Controller.PlayerInput->GetKeyState(EKeys::MouseX);
 	if (TestNotNull(TEXT("MouseX still has key state"), ReleasedMouseState))
 	{
-		TestEqual(TEXT("the axis gets its zero sample"), static_cast<int32>(ReleasedMouseState->SampleCountAccumulator), 2);
+		TestEqual(TEXT("the axis gets its zero sample"), static_cast<int32>(ReleasedMouseState->GetSampleCount()), 2);
 		TestEqual(TEXT("the zero sample adds nothing"), ReleasedMouseState->RawValueAccumulator.X, 2.5);
 	}
 	return true;
@@ -453,7 +453,7 @@ bool FPlayCheckDriveHeldAxisKeyHandOverTest::RunTest(const FString& Parameters)
 	const FKeyState* const QueuedState = Controller.PlayerInput->GetKeyState(EKeys::MouseX);
 	if (TestNotNull(TEXT("MouseX has key state"), QueuedState))
 	{
-		TestEqual(TEXT("the sample the first drive queued is not summed with a second"), static_cast<int32>(QueuedState->SampleCountAccumulator), 1);
+		TestEqual(TEXT("the sample the first drive queued is not summed with a second"), static_cast<int32>(QueuedState->GetSampleCount()), 1);
 		TestEqual(TEXT("it carries the first drive's value"), QueuedState->RawValueAccumulator.X, 2.5);
 	}
 	const FWatchedDrive Handed = WatchNow(Manager, FirstDrive);
@@ -482,7 +482,7 @@ bool FPlayCheckDriveHeldAxisKeyHandOverTest::RunTest(const FString& Parameters)
 	const FKeyState* const FollowedState = Controller.PlayerInput->GetKeyState(EKeys::MouseX);
 	if (TestNotNull(TEXT("MouseX still has key state"), FollowedState))
 	{
-		TestEqual(TEXT("the new drive's own sample follows, for the tick after"), static_cast<int32>(FollowedState->SampleCountAccumulator), 2);
+		TestEqual(TEXT("the new drive's own sample follows, for the tick after"), static_cast<int32>(FollowedState->GetSampleCount()), 2);
 		TestEqual(TEXT("at its own value"), FollowedState->RawValueAccumulator.X, 1.5);
 	}
 	TestFalse(TEXT("the new drive runs through its second tick"), TickAndWatch(Manager, SecondDrive).bFinished);
@@ -610,7 +610,7 @@ bool FPlayCheckDriveCancelAfterHandOverTest::RunTest(const FString& Parameters)
 	const FKeyState* const QueuedState = Controller.PlayerInput->GetKeyState(EKeys::MouseX);
 	if (TestNotNull(TEXT("MouseX has key state"), QueuedState))
 	{
-		TestEqual(TEXT("only the first drive's sample is queued: a zero now would be summed with it"), static_cast<int32>(QueuedState->SampleCountAccumulator), 1);
+		TestEqual(TEXT("only the first drive's sample is queued: a zero now would be summed with it"), static_cast<int32>(QueuedState->GetSampleCount()), 1);
 	}
 
 	FPlayCheckPlayer Player;
@@ -634,7 +634,7 @@ bool FPlayCheckDriveCancelAfterHandOverTest::RunTest(const FString& Parameters)
 	const FKeyState* const ReleasedState = Controller.PlayerInput->GetKeyState(EKeys::MouseX);
 	if (TestNotNull(TEXT("MouseX still has key state"), ReleasedState))
 	{
-		TestEqual(TEXT("the axis gets its zero sample"), static_cast<int32>(ReleasedState->SampleCountAccumulator), 2);
+		TestEqual(TEXT("the axis gets its zero sample"), static_cast<int32>(ReleasedState->GetSampleCount()), 2);
 		TestEqual(TEXT("the zero sample adds nothing"), ReleasedState->RawValueAccumulator.X, 2.5);
 	}
 	return true;

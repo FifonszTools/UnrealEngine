@@ -45,7 +45,7 @@ public:
 	static const UClass* FindClassNotEvaluatedOffGameThread(TConstArrayView<TObjectPtr<UInputTrigger>> Triggers, TConstArrayView<TObjectPtr<UInputModifier>> Modifiers);
 
 	//~ Begin UPlayerInput interface
-	virtual float SmoothMouse(float aMouse, uint8& SampleCount, int32 Index) override;
+	virtual float SmoothMouseAxis(float aMouse, int32& SampleCount, int32 Index) override;
 	//~ End UPlayerInput interface
 
 	//~ Begin IEnhancedPlayerInputAsyncMirror interface

@@ -60,6 +60,7 @@ struct FKeyState
 	uint8 bCmdPressedAtLastPressEvent:1;
 
 	/** How many samples contributed to RawValueAccumulator. Used for smoothing operations, e.g. mouse */
+	UE_DEPRECATED(6.0, "Direct access to SampleCountAccumulator is deprecated. Use GetSampleCount(), AccumulateSampleCount(), SetSampleCount(), or ResetSampleCount() instead.")
 	uint8 SampleCountAccumulator;
 
 	/** How many of each event type had been received when input was last processed. */
@@ -71,6 +72,7 @@ struct FKeyState
 	/** Used to accumulate input values during the frame and flushed after processing. */
 	FVector RawValueAccumulator;
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	FKeyState()
 		: RawValue(0.f, 0.f, 0.f)
 		, Value(0.f, 0.f, 0.f)
@@ -87,6 +89,51 @@ struct FKeyState
 		, bCmdPressedAtLastPressEvent(false)
 		, SampleCountAccumulator(0)
 		, RawValueAccumulator(0.f, 0.f, 0.f)
+		, SampleCount(0)
 	{
 	}
+
+	FKeyState(const FKeyState&) = default;
+	FKeyState(FKeyState&&) = default;
+	FKeyState& operator=(const FKeyState&) = default;
+	FKeyState& operator=(FKeyState&&) = default;
+
+	/** Returns the number of samples that contributed to RawValueAccumulator this frame. */
+	int32 GetSampleCount() const
+	{
+		return SampleCount;
+	}
+
+	/** Sets the accumulated sample count directly (e.g. for paired-axis sync or serialization). */
+	void SetSampleCount(const int32 InSampleCount)
+	{
+		SampleCount = FMath::Max(0, InSampleCount);
+		SampleCountAccumulator = static_cast<uint8>(FMath::Min<int32>(SampleCount, TNumericLimits<uint8>::Max()));
+	}
+
+	/** Resets the accumulated sample count to 0. */
+	void ResetSampleCount()
+	{
+		SampleCount = 0;
+		SampleCountAccumulator = 0;
+	}
+
+	/**
+	 * Accumulates sample counts for this frame without uint8 wrap-around or 255-sample truncation,
+	 * saturating at int32 max. Also keeps the deprecated uint8 SampleCountAccumulator mirrored (clamped to 255).
+	 */
+	void AccumulateSampleCount(const int32 NumSamples = 1)
+	{
+		if (NumSamples > 0)
+		{
+			const int64 TotalSamples = static_cast<int64>(SampleCount) + static_cast<int64>(NumSamples);
+			SampleCount = static_cast<int32>(FMath::Min<int64>(TotalSamples, TNumericLimits<int32>::Max()));
+			SampleCountAccumulator = static_cast<uint8>(FMath::Min<int32>(SampleCount, TNumericLimits<uint8>::Max()));
+		}
+	}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+private:
+	/** Exact count of samples that contributed to RawValueAccumulator this frame (replaces uint8 SampleCountAccumulator). */
+	int32 SampleCount;
 };

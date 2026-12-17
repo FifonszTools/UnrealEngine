@@ -2335,7 +2335,7 @@ void UEnhancedPlayerInput::FlushPressedKeys()
 		{
 			FKeyState& KeyState = KeyStatePair.Value;
 			KeyState.RawValueAccumulator = FVector::ZeroVector;
-			KeyState.SampleCountAccumulator = 0;
+			KeyState.ResetSampleCount();
 			for (TArray<uint32>& Events : KeyState.EventAccumulator)
 			{
 				Events.Reset();

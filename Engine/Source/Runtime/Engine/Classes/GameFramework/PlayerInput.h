@@ -777,7 +777,17 @@ public:
 	 * @param: Index is 0 for X axis, 1 for Y axis
 	 * @return the smoothed mouse axis movement
 	 */
+	UE_DEPRECATED(6.0, "Use SmoothMouseAxis instead. It takes the sample count as int32, so counts above 255 do not wrap.")
 	ENGINE_API virtual float SmoothMouse(float aMouse, uint8& SampleCount, int32 Index);
+
+	/**
+	 * Smooth mouse movement, because mouse sampling doesn't match up with tick time.
+	 * @param aMouse is the mouse axis movement received from the platform
+	 * @param SampleCount is the number of mouse samples received this frame
+	 * @param Index is 0 for X axis, 1 for Y axis
+	 * @return the smoothed mouse axis movement
+	 */
+	ENGINE_API virtual float SmoothMouseAxis(float aMouse, int32& SampleCount, int32 Index);
 
 	/**
 	 * Draw important PlayerInput variables on canvas.  HUD will call DisplayDebug() on the current ViewTarget when the ShowDebug exec is used
