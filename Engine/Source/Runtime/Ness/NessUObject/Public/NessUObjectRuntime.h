@@ -108,7 +108,6 @@ private:
 
 UE_API bool AreGUELocksBypassed();
 UE_API bool IsGUELockHeld();
-UE_API bool IsGUEWriteLockHeld();
 
 struct FDefaultRuntime
 {

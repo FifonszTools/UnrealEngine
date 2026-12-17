@@ -512,11 +512,6 @@ bool IsGUELockHeld()
 	return TlsGUELock != EGUELock::None;
 }
 
-bool IsGUEWriteLockHeld()
-{
-	return TlsGUELock == EGUELock::Write;
-}
-
 FBindContext FDefaultRuntime::MakeBindContext(const FCustomBindings& Customs)
 {
 	NESS_ASSERT_READING();
