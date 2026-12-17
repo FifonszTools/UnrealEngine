@@ -71,6 +71,22 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Media|Output")
 	UE_API virtual bool Validate(FString& OutFailureReason) const;
 
+	/**
+	 * Validates the media output settings as Validate does, and raises a script error with the reason if they are not valid.
+	 * For scripts: Python does not get the reason from Validate.
+	 */
+	UFUNCTION(meta = (PythonCallable), Category = "Media|Output")
+	UE_API void RaiseIfInvalid() const;
+
+	/**
+	 * The size of the buffer this output captures, for example to size a render target before a capture exists.
+	 *
+	 * @return The size, or unset if the output takes the size of what it captures.
+	 * @see GetRequestedSize
+	 */
+	UFUNCTION(meta = (PythonCallable, ScriptName = "GetRequestedSize"), Category = "Media|Output")
+	UE_API TOptional<FIntPoint> GetFixedRequestedSize() const;
+
 public:
 
 	static UE_API const FIntPoint RequestCaptureSourceSize;
@@ -86,6 +102,7 @@ public:
 	 * The pixel format of the buffer we wish to capture.
 	 * Some conversion are available. See EMediaCaptureConversionOperation
 	 */
+	UFUNCTION(meta = (PythonCallable), Category = "Media|Output")
 	virtual EPixelFormat GetRequestedPixelFormat() const PURE_VIRTUAL(UMediaOutput::GetRequestedPixelFormat, return EPixelFormat::PF_Unknown; );
 
 	/**

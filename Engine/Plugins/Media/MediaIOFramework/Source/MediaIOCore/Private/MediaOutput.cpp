@@ -3,6 +3,7 @@
 
 #include "MediaOutput.h"
 
+#include "Kismet/KismetSystemLibrary.h"
 #include "MediaCapture.h"
 #include "MediaIOCoreModule.h"
 
@@ -56,6 +57,22 @@ bool UMediaOutput::Validate(FString& OutFailureReason) const
 	}
 
 	return true;
+}
+
+void UMediaOutput::RaiseIfInvalid() const
+{
+	FString FailureReason;
+	if (!Validate(FailureReason))
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("Media output %s is not valid: %s"), *GetPathName(),
+			FailureReason.IsEmpty() ? TEXT("no reason was given.") : *FailureReason));
+	}
+}
+
+TOptional<FIntPoint> UMediaOutput::GetFixedRequestedSize() const
+{
+	const FIntPoint RequestedSize = GetRequestedSize();
+	return RequestedSize != RequestCaptureSourceSize ? TOptional<FIntPoint>(RequestedSize) : TOptional<FIntPoint>();
 }
 
 #if WITH_EDITOR

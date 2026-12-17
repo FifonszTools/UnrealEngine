@@ -33,11 +33,12 @@ bool FMediaCaptureHelper::AreInputsValid(const UE::MediaCaptureData::FCaptureFra
 		const bool bIsCompressedFormat = IsDXTCBlockCompressedTextureFormat(Args.GetFormat());
 		if (!bIsCompressedFormat && (!UMediaCapture::GetSupportedRgbaSwizzleFormats().Contains(Args.GetFormat()) || !Args.MediaCapture->DesiredCaptureOptions.bConvertToDesiredPixelFormat))
 		{
-			UE_LOGF(LogMediaIOCore, Error, "The capture will stop for '%ls'. The Source pixel format doesn't match with the user requested pixel format. %lsRequested: %ls Source: %ls"
-				, *Args.MediaCapture->MediaOutputName
+			const FString Reason = FString::Printf(TEXT("The Source pixel format doesn't match with the user requested pixel format. %sRequested: %s Source: %s")
 				, (UMediaCapture::GetSupportedRgbaSwizzleFormats().Contains(Args.GetFormat()) && !Args.MediaCapture->DesiredCaptureOptions.bConvertToDesiredPixelFormat) ? TEXT("Please enable \"Convert To Desired Pixel Format\" option in Media Capture settings. ") : TEXT("")
 				, GetPixelFormatString(Args.MediaCapture->GetDesiredPixelFormat())
 				, GetPixelFormatString(Args.GetFormat()));
+			UE_LOGF(LogMediaIOCore, Error, "The capture will stop for '%ls'. %ls", *Args.MediaCapture->MediaOutputName, *Reason);
+			Args.MediaCapture->ReportCaptureError(EMediaErrorCode::InvalidSettings, Reason);
 
 			return false;
 		}
@@ -48,8 +49,9 @@ bool FMediaCaptureHelper::AreInputsValid(const UE::MediaCaptureData::FCaptureFra
 	{
 		UE_LOGF(LogMediaIOCore, Error, "The capture will stop for '%ls'. The resize method of ResizeInCapturePass expects GetConversionOperation() to return EMediaCaptureConversionOperation::CUSTOM"
 			, *Args.MediaCapture->MediaOutputName);
+		Args.MediaCapture->ReportCaptureError(EMediaErrorCode::InvalidSettings, TEXT("The resize method Resize In Capture Pass needs a media output that does its own conversion."));
 
-		return false;	
+		return false;
 	}
 
 	if (Args.MediaCapture->DesiredCaptureOptions.ResizeMethod != EMediaCaptureResizeMethod::ResizeInRenderPass && 
@@ -112,10 +114,11 @@ bool FMediaCaptureHelper::AreInputsValid(const UE::MediaCaptureData::FCaptureFra
 			}
 			else
 			{
-				UE_LOGF(LogMediaIOCore, Error, "The capture will stop for '%ls'. The Source size doesn't match with the user requested size. Requested: %d,%d  Source: %d,%d"
-					, *Args.MediaCapture->MediaOutputName
+				const FString Reason = FString::Printf(TEXT("The Source size doesn't match with the user requested size. Requested: %d,%d  Source: %d,%d")
 					, RequestSize.X, RequestSize.Y
 					, Args.GetSizeX(), Args.GetSizeY());
+				UE_LOGF(LogMediaIOCore, Error, "The capture will stop for '%ls'. %ls", *Args.MediaCapture->MediaOutputName, *Reason);
+				Args.MediaCapture->ReportCaptureError(EMediaErrorCode::InvalidSettings, Reason);
 
 				return false;
 			}
@@ -281,11 +284,13 @@ void FMediaCaptureHelper::OnReadbackComplete(UMediaCapture* MediaCapture, TShare
 					SCOPE_CYCLE_COUNTER(STAT_MediaCaptureHelper_RenderThread_RHI_CaptureCallback);
 
 					MediaCapture->OnRHIResourceCaptured_RenderingThread(RHICmdList, ReadyFrame->CaptureBaseData, ReadyFrame->UserData, ReadyFrame->GetTextureResource());
+					MediaCapture->CountCapturedFrame();
 				}
 				else
 				{
 					TRACE_CPUPROFILER_EVENT_SCOPE(UMediaCapture::RHIResourceCaptured);
 					MediaCapture->OnRHIResourceCaptured_RenderingThread(RHICmdList, ReadyFrame->CaptureBaseData, ReadyFrame->UserData, ReadyFrame->GetBufferResource());
+					MediaCapture->CountCapturedFrame();
 				}
 			}
 			else
@@ -304,6 +309,7 @@ void FMediaCaptureHelper::OnReadbackComplete(UMediaCapture* MediaCapture, TShare
 						TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(*FString::Printf(TEXT("MediaCapture Output Frame %d"), ReadyFrame->GetId() % 10));
 						SCOPE_CYCLE_COUNTER(STAT_MediaCaptureHelper_AnyThread_LockResource)
 							MediaCapture->OnFrameCaptured_RenderingThread(ReadyFrame->CaptureBaseData, ReadyFrame->UserData, ColorDataBuffer, MediaCapture->DesiredOutputSize.X, MediaCapture->DesiredOutputSize.Y, RowStride);
+							MediaCapture->CountCapturedFrame();
 					}
 
 					ReadyFrame->Unlock();
@@ -322,11 +328,13 @@ void FMediaCaptureHelper::OnReadbackComplete(UMediaCapture* MediaCapture, TShare
 					SCOPE_CYCLE_COUNTER(STAT_MediaCaptureHelper_RenderThread_RHI_CaptureCallback)
 
 					MediaCapture->OnRHIResourceCaptured_AnyThread(ReadyFrame->CaptureBaseData, ReadyFrame->UserData, ReadyFrame->GetTextureResource());
+					MediaCapture->CountCapturedFrame();
 				}
 				else
 				{
 					TRACE_CPUPROFILER_EVENT_SCOPE(UMediaCapture::RHIResourceCaptured);
 					MediaCapture->OnRHIResourceCaptured_AnyThread(ReadyFrame->CaptureBaseData, ReadyFrame->UserData, ReadyFrame->GetBufferResource());
+					MediaCapture->CountCapturedFrame();
 				}
 			}
 			else
@@ -351,6 +359,7 @@ void FMediaCaptureHelper::OnReadbackComplete(UMediaCapture* MediaCapture, TShare
 						ResourceData.Height = MediaCapture->DesiredOutputSize.Y;
 						ResourceData.BytesPerRow = RowStride;
 						MediaCapture->OnFrameCaptured_AnyThread(ReadyFrame->CaptureBaseData, ReadyFrame->UserData, MoveTemp(ResourceData));
+						MediaCapture->CountCapturedFrame();
 					}
 
 					ReadyFrame->Unlock_Unsafe();

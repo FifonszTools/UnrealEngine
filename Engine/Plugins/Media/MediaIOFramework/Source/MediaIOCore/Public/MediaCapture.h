@@ -9,7 +9,9 @@
 #include "AudioDeviceHandle.h"
 #include "Containers/SpscQueue.h"
 #include "HAL/CriticalSection.h"
+#include "MediaErrorInfo.h"
 #include "MediaOutput.h"
+#include "MediaPlayerPlaybackInfo.h"
 #include "Misc/Timecode.h"
 #include "OpenColorIOColorSpace.h"
 #include "OpenColorIORendering.h"
@@ -35,6 +37,7 @@ class FRHICommandListImmediate;
 class FRHIGPUTextureReadback;
 class FRHIGPUBufferReadback;
 class FRDGBuilder;
+class UAsyncFunctionResultVoid;
 class UMediaCapture;
 class SWindow;
 class ISlateViewportProvider;
@@ -58,6 +61,7 @@ namespace UE::MediaCaptureData
 namespace UE::MediaCapture::Private
 {
 	class FCaptureSource;
+	struct FRunState;
 }
 
 namespace UE::MediaCapture
@@ -297,6 +301,28 @@ struct FMediaCaptureTransform
 };
 
 
+/** Frame counts of a media capture since it was last started. */
+USTRUCT(meta = (PythonType))
+struct FMediaCaptureStats
+{
+	GENERATED_BODY()
+
+	/** Frames given to the output. */
+	UPROPERTY(meta = (PythonReadOnly))
+	int64 NumCapturedFrames = 0;
+
+	/**
+	 * Frames lost because the capture could not keep up: no capture buffer was free, with the Skip overrun action, or the
+	 * frame's game thread data was missing.
+	 */
+	UPROPERTY(meta = (PythonReadOnly))
+	int64 NumDroppedFrames = 0;
+
+	/** Frames left out on purpose: the editor was running expensive tasks, the output was not ready, or it declined the frame. */
+	UPROPERTY(meta = (PythonReadOnly))
+	int64 NumSkippedFrames = 0;
+};
+
 /** Delegate signatures */
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FMediaCaptureStateChangedSignature);
 DECLARE_MULTICAST_DELEGATE(FMediaCaptureStateChangedSignatureNative);
@@ -365,7 +391,45 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Media|Output")
 	UE_API bool CaptureMediaTexture(UMediaTexture* InMediaTexture, FMediaCaptureOptions CaptureOptions, float Rotation, const FVector2f& Scale);
-	
+
+	/**
+	 * Starts capturing the active scene viewport, like CaptureActiveSceneViewport, and completes once the capture is capturing.
+	 * Raises a script error with the reason if the capture cannot start, for example when the media output is not valid.
+	 *
+	 * @param InCaptureOptions The capture options.
+	 * @return Completes when the state is Capturing. Fails if the capture stops before that, with a summary and then each error
+	 *   reported for the capture on its own line, or if it is stopped or started again first. Null when a script error is raised.
+	 * @see CaptureActiveSceneViewport, GetCaptureErrors
+	 */
+	UFUNCTION(meta = (PythonCallable), Category = "Media|Output")
+	UE_API UAsyncFunctionResultVoid* CaptureActiveSceneViewportAsync(const FMediaCaptureOptions& InCaptureOptions);
+
+	/**
+	 * Starts capturing a TextureRenderTarget2D, like CaptureTextureRenderTarget2D, and completes once the capture is capturing.
+	 * Raises and fails as CaptureActiveSceneViewportAsync does.
+	 *
+	 * @param InRenderTarget The render target to capture.
+	 * @param InCaptureOptions The capture options.
+	 * @return Completes when the state is Capturing. Null when a script error is raised.
+	 * @see CaptureTextureRenderTarget2D, CaptureActiveSceneViewportAsync
+	 */
+	UFUNCTION(meta = (PythonCallable), Category = "Media|Output")
+	UE_API UAsyncFunctionResultVoid* CaptureTextureRenderTarget2DAsync(UTextureRenderTarget2D* InRenderTarget, const FMediaCaptureOptions& InCaptureOptions);
+
+	/**
+	 * Starts capturing a MediaTexture, like CaptureMediaTexture, and completes once the capture is capturing.
+	 * Raises and fails as CaptureActiveSceneViewportAsync does.
+	 *
+	 * @param InMediaTexture The media texture to capture.
+	 * @param InCaptureOptions The capture options.
+	 * @param InRotation Rotation of the texture, as for CaptureMediaTexture.
+	 * @param InScale Scale of the texture, as for CaptureMediaTexture.
+	 * @return Completes when the state is Capturing. Null when a script error is raised.
+	 * @see CaptureMediaTexture, CaptureActiveSceneViewportAsync
+	 */
+	UFUNCTION(meta = (PythonCallable), Category = "Media|Output")
+	UE_API UAsyncFunctionResultVoid* CaptureMediaTextureAsync(UMediaTexture* InMediaTexture, const FMediaCaptureOptions& InCaptureOptions, float InRotation, const FVector2f& InScale);
+
 	/**
 	 * Update the current capture with a SceneViewport.
 	 * If the SceneViewport is destroyed, the capture will stop.
@@ -413,6 +477,47 @@ public:
 	/** Get the current state of the capture. */
 	UFUNCTION(BlueprintCallable, Category = "Media|Output")
 	virtual EMediaCaptureState GetState() const { return MediaState; }
+
+	/**
+	 * Get the errors reported for the capture started most recently, from its start until the next start: why it could not
+	 * start, and why it stopped by itself. Stopping the capture keeps them. Their player name and URL are not set.
+	 *
+	 * @return The errors, oldest first; empty if there are none.
+	 * @see GetState, CaptureActiveSceneViewportAsync
+	 */
+	UFUNCTION(meta = (PythonCallable), Category = "Media|Output")
+	UE_API TArray<FMediaErrorInfo> GetCaptureErrors() const;
+
+	/**
+	 * Get the frame counts of the capture started most recently. Stopping the capture keeps them; the next start resets them.
+	 *
+	 * @see GetCaptureInfo
+	 */
+	UFUNCTION(meta = (PythonCallable), Category = "Media|Output")
+	UE_API FMediaCaptureStats GetCaptureStats() const;
+
+	/**
+	 * Get human readable diagnostics about the capture: a section common to all captures, followed by the sections the
+	 * implementation adds. The values are text to read, and their format can change; use GetCaptureStats, GetState and
+	 * GetCaptureErrors for values to compute with.
+	 *
+	 * @see GetCaptureStats
+	 */
+	UFUNCTION(meta = (PythonCallable), Category = "Media|Output")
+	UE_API TArray<FMediaPlaybackInfoSection> GetCaptureInfo() const;
+
+	/**
+	 * Get every capture that is not stopped, whoever started it.
+	 *
+	 * @return The captures that are preparing, capturing, stopping or in error.
+	 * @see GetState, GetMediaOutput
+	 */
+	UFUNCTION(meta = (PythonCallable), Category = "Media|Output")
+	static UE_API TArray<UMediaCapture*> GetActiveCaptures();
+
+	/** Get the media output this capture sends to. */
+	UFUNCTION(meta = (PythonCallable), Category = "Media|Output")
+	UMediaOutput* GetMediaOutput() const { return MediaOutput; }
 
 	/** Set the media output. Can only be set when the capture is stopped. */
 	UFUNCTION(BlueprintCallable, Category = "Media|Output")
@@ -703,6 +808,25 @@ protected:
 	UE_API TSharedPtr<FSceneViewport> GetCapturingSceneViewport() const;
 	UE_API FString GetCaptureSourceType() const;
 	UE_API void SetState(EMediaCaptureState InNewState);
+
+	/**
+	 * Records why the capture cannot start or cannot continue, for GetCaptureErrors and the awaitable starts. Implementations
+	 * call it before the state change or the failed start it explains, ValidateMediaOutput included, and log as they see fit.
+	 * A start that fails without a reported error only says that no reason was given. Can be called from any thread.
+	 *
+	 * @param InCode What kind of problem it is.
+	 * @param InMessage What went wrong, in English.
+	 */
+	UE_API void ReportCaptureError(EMediaErrorCode InCode, const FString& InMessage) const;
+
+	/**
+	 * Adds the implementation's sections to GetCaptureInfo, after the common one. Called on the game thread.
+	 *
+	 * @param OutSections The sections to add to.
+	 */
+	virtual void GetCaptureInfoSections(TArray<FMediaPlaybackInfoSection>& OutSections) const
+	{
+	}
 	UE_API void RestartCapture();
 	EMediaCaptureConversionOperation GetConversionOperation() const { return ConversionOperation; }
 
@@ -787,6 +911,22 @@ private:
 
 	/** Cleanup config and resources after StopCaptureImpl is invoked. */
 	void PostCaptureCleanup();
+
+	/** Forgets the errors of the previous capture and fails an awaitable start still waiting for it. Every start begins with it. */
+	void BeginCaptureStart();
+
+	/**
+	 * Common end of the awaitable starts.
+	 *
+	 * @param bInStarted What the start returned.
+	 * @return The result to complete once the capture is capturing; null, after raising a script error, if the start failed.
+	 */
+	UAsyncFunctionResultVoid* WaitForCaptureStart(bool bInStarted);
+
+	/** Count a frame for GetCaptureStats. Can be called from any thread. */
+	void CountCapturedFrame();
+	void CountDroppedFrame();
+	void CountSkippedFrame();
 
 protected:
 
@@ -876,6 +1016,12 @@ private:
 
 	/** Array of sync handlers (fence) to sync when captured buffer is completed */
 	TArray<TSharedPtr<FMediaCaptureSyncData>> SyncHandlers;
+
+	/**
+	 * What scripts read about the capture started most recently: its errors, its frame counts, the awaitable start waiting for it. Defined in the cpp so that it can change without changing this class.
+	 * Declared before the watcher thread, which counts frames in it, so that it is destroyed after that thread has ended.
+	 */
+	TPimplPtr<UE::MediaCapture::Private::FRunState> RunState;
 
 	/** Watcher thread looking after end of capturing frames */
 	TPimplPtr<UE::MediaCaptureData::FSyncPointWatcher> SyncPointWatcher;

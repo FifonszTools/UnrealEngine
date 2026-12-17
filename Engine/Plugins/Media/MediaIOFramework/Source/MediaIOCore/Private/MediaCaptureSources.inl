@@ -22,14 +22,14 @@
 
 namespace UE::MediaCapture::Private
 {
-	bool ValidateSize(const FIntPoint TargetSize, const FIntPoint& DesiredSize, const FMediaCaptureOptions& CaptureOptions, const bool bCurrentlyCapturing)
+	/** The checks below return false, with the reason in OutFailureReason, when what is captured does not fit the media output. */
+	bool ValidateSize(const FIntPoint TargetSize, const FIntPoint& DesiredSize, const FMediaCaptureOptions& CaptureOptions, FString& OutFailureReason)
 	{
 		if (CaptureOptions.Crop == EMediaCaptureCroppingType::None)
 		{
 			if (DesiredSize.X != TargetSize.X || DesiredSize.Y != TargetSize.Y)
 			{
-				UE_LOGF(LogMediaIOCore, Error, "Can not %ls the capture. The Render Target size doesn't match with the requested size. SceneViewport: %d,%d  MediaOutput: %d,%d"
-					, bCurrentlyCapturing ? TEXT("continue") : TEXT("start")
+				OutFailureReason = FString::Printf(TEXT("The Render Target size doesn't match with the requested size. SceneViewport: %d,%d  MediaOutput: %d,%d")
 					, TargetSize.X, TargetSize.Y
 					, DesiredSize.X, DesiredSize.Y);
 				return false;
@@ -42,9 +42,8 @@ namespace UE::MediaCapture::Private
 			{
 				if (CaptureOptions.CustomCapturePoint.X < 0 || CaptureOptions.CustomCapturePoint.Y < 0)
 				{
-					UE_LOGF(LogMediaIOCore, Error, "Can not %ls the capture. The start capture point is negatif. Start Point: %d,%d"
-						, bCurrentlyCapturing ? TEXT("continue") : TEXT("start")
-						, StartCapturePoint.X, StartCapturePoint.Y);
+					OutFailureReason = FString::Printf(TEXT("The start capture point is negatif. Start Point: %d,%d")
+						, CaptureOptions.CustomCapturePoint.X, CaptureOptions.CustomCapturePoint.Y);
 					return false;
 				}
 				StartCapturePoint = CaptureOptions.CustomCapturePoint;
@@ -52,8 +51,7 @@ namespace UE::MediaCapture::Private
 
 			if (DesiredSize.X + StartCapturePoint.X > TargetSize.X || DesiredSize.Y + StartCapturePoint.Y > TargetSize.Y)
 			{
-				UE_LOGF(LogMediaIOCore, Error, "Can not %ls the capture. The Render Target size is too small for the requested cropping options. SceneViewport: %d,%d  MediaOutput: %d,%d Start Point: %d,%d"
-					, bCurrentlyCapturing ? TEXT("continue") : TEXT("start")
+				OutFailureReason = FString::Printf(TEXT("The Render Target size is too small for the requested cropping options. SceneViewport: %d,%d  MediaOutput: %d,%d Start Point: %d,%d")
 					, TargetSize.X, TargetSize.Y
 					, DesiredSize.X, DesiredSize.Y
 					, StartCapturePoint.X, StartCapturePoint.Y);
@@ -64,17 +62,16 @@ namespace UE::MediaCapture::Private
 		return true;
 	}
 
-	bool ValidateSceneViewport(const TSharedPtr<FSceneViewport>& SceneViewport, const FMediaCaptureOptions& CaptureOptions, const FIntPoint& DesiredSize, const EPixelFormat DesiredPixelFormat, const bool bCurrentlyCapturing)
+	bool ValidateSceneViewport(const TSharedPtr<FSceneViewport>& SceneViewport, const FMediaCaptureOptions& CaptureOptions, const FIntPoint& DesiredSize, const EPixelFormat DesiredPixelFormat, FString& OutFailureReason)
 	{
 		if (!SceneViewport.IsValid())
 		{
-			UE_LOGF(LogMediaIOCore, Error, "Can not %ls the capture. The Scene Viewport is invalid."
-				, bCurrentlyCapturing ? TEXT("continue") : TEXT("start"));
+			OutFailureReason = TEXT("The Scene Viewport is invalid.");
 			return false;
 		}
 
 		const FIntPoint SceneViewportSize = SceneViewport->GetRenderTargetTextureSizeXY();
-		if (CaptureOptions.ResizeMethod != EMediaCaptureResizeMethod::ResizeInRenderPass && !ValidateSize(SceneViewportSize, DesiredSize, CaptureOptions, bCurrentlyCapturing))
+		if (CaptureOptions.ResizeMethod != EMediaCaptureResizeMethod::ResizeInRenderPass && !ValidateSize(SceneViewportSize, DesiredSize, CaptureOptions, OutFailureReason))
 		{
 			return false;
 		}
@@ -85,9 +82,8 @@ namespace UE::MediaCapture::Private
 		{
 			if (!UMediaCapture::GetSupportedRgbaSwizzleFormats().Contains(SceneTargetFormat) || !CaptureOptions.bConvertToDesiredPixelFormat)
 			{
-				UE_LOGF(LogMediaIOCore, Error, "Can not %ls the capture. The Render Target pixel format doesn't match with the requested pixel format. %lsRenderTarget: %ls MediaOutput: %ls"
-					, bCurrentlyCapturing ? TEXT("continue") : TEXT("start")
-					, (UMediaCapture::GetSupportedRgbaSwizzleFormats().Contains(SceneTargetFormat) && !CaptureOptions.bConvertToDesiredPixelFormat) ? TEXT("Please enable \"Convert To Desired Pixel Format\" option in Media Capture settings") : TEXT("")
+				OutFailureReason = FString::Printf(TEXT("The Render Target pixel format doesn't match with the requested pixel format. %sRenderTarget: %s MediaOutput: %s")
+					, (UMediaCapture::GetSupportedRgbaSwizzleFormats().Contains(SceneTargetFormat) && !CaptureOptions.bConvertToDesiredPixelFormat) ? TEXT("Please enable \"Convert To Desired Pixel Format\" option in Media Capture settings. ") : TEXT("")
 					, GetPixelFormatString(SceneTargetFormat)
 					, GetPixelFormatString(DesiredPixelFormat));
 				return false;
@@ -103,16 +99,15 @@ namespace UE::MediaCapture::Private
 		return true;
 	}
 	
-	bool ValidateTextureRenderTarget2D(const UTextureRenderTarget2D* InRenderTarget2D, const FMediaCaptureOptions& CaptureOptions, const FIntPoint& DesiredSize, const EPixelFormat DesiredPixelFormat, const bool bCurrentlyCapturing)
+	bool ValidateTextureRenderTarget2D(const UTextureRenderTarget2D* InRenderTarget2D, const FMediaCaptureOptions& CaptureOptions, const FIntPoint& DesiredSize, const EPixelFormat DesiredPixelFormat, FString& OutFailureReason)
 	{
 		if (InRenderTarget2D == nullptr)
 		{
-			UE_LOGF(LogMediaIOCore, Error, "Couldn't %ls the capture. The Render Target is invalid."
-				, bCurrentlyCapturing ? TEXT("continue") : TEXT("start"));
+			OutFailureReason = TEXT("The Render Target is invalid.");
 			return false;
 		}
 
-		if (CaptureOptions.ResizeMethod != EMediaCaptureResizeMethod::ResizeInRenderPass && !ValidateSize(FIntPoint(InRenderTarget2D->SizeX, InRenderTarget2D->SizeY), DesiredSize, CaptureOptions, bCurrentlyCapturing))
+		if (CaptureOptions.ResizeMethod != EMediaCaptureResizeMethod::ResizeInRenderPass && !ValidateSize(FIntPoint(InRenderTarget2D->SizeX, InRenderTarget2D->SizeY), DesiredSize, CaptureOptions, OutFailureReason))
 		{
 			return false;
 		}
@@ -121,8 +116,7 @@ namespace UE::MediaCapture::Private
 		{
 			if (!UMediaCapture::GetSupportedRgbaSwizzleFormats().Contains(InRenderTarget2D->GetFormat()) || !CaptureOptions.bConvertToDesiredPixelFormat)
 			{
-				UE_LOGF(LogMediaIOCore, Error, "Can not %ls the capture. The Render Target pixel format doesn't match with the requested pixel format. %lsRenderTarget: %ls MediaOutput: %ls"
-					, bCurrentlyCapturing ? TEXT("continue") : TEXT("start")
+				OutFailureReason = FString::Printf(TEXT("The Render Target pixel format doesn't match with the requested pixel format. %sRenderTarget: %s MediaOutput: %s")
 					, (UMediaCapture::GetSupportedRgbaSwizzleFormats().Contains(InRenderTarget2D->GetFormat()) && !CaptureOptions.bConvertToDesiredPixelFormat) ? TEXT("Please enable \"Convert To Desired Pixel Format\" option in Media Capture settings. ") : TEXT("")
 					, GetPixelFormatString(InRenderTarget2D->GetFormat())
 					, GetPixelFormatString(DesiredPixelFormat));
@@ -139,16 +133,15 @@ namespace UE::MediaCapture::Private
 		return true;
 	}
 
-	bool ValidateMediaTexture(const UMediaTexture* InMediaTexture, const FMediaCaptureOptions& CaptureOptions, const FIntPoint& TransformedMediaTextureSize, const FIntPoint& DesiredSize, const EPixelFormat DesiredPixelFormat, const bool bCurrentlyCapturing)
+	bool ValidateMediaTexture(const UMediaTexture* InMediaTexture, const FMediaCaptureOptions& CaptureOptions, const FIntPoint& TransformedMediaTextureSize, const FIntPoint& DesiredSize, const EPixelFormat DesiredPixelFormat, FString& OutFailureReason)
 	{
 		if (InMediaTexture == nullptr)
 		{
-			UE_LOGF(LogMediaIOCore, Error, "Couldn't %ls the capture. The Media Texture is invalid."
-				, bCurrentlyCapturing ? TEXT("continue") : TEXT("start"));
+			OutFailureReason = TEXT("The Media Texture is invalid.");
 			return false;
 		}
 
-		if (CaptureOptions.ResizeMethod != EMediaCaptureResizeMethod::ResizeInRenderPass && !ValidateSize(TransformedMediaTextureSize, DesiredSize, CaptureOptions, bCurrentlyCapturing))
+		if (CaptureOptions.ResizeMethod != EMediaCaptureResizeMethod::ResizeInRenderPass && !ValidateSize(TransformedMediaTextureSize, DesiredSize, CaptureOptions, OutFailureReason))
 		{
 			return false;
 		}
@@ -177,7 +170,8 @@ namespace UE::MediaCapture::Private
 		virtual void ResetSourceBufferSize(bool bFlushRenderingCommands) {}
 		virtual void ApplyShowFlagChanges() {}
 		virtual void RestoreShowFlags() {}
-		virtual bool ValidateSource(const FIntPoint& DesiredSize, const EPixelFormat DesiredPixelFormat, const bool bCurrentlyCapturing) = 0;
+		/** @return Whether the source can be captured at this size and format; if not, OutFailureReason says why. */
+		virtual bool ValidateSource(const FIntPoint& DesiredSize, const EPixelFormat DesiredPixelFormat, FString& OutFailureReason) = 0;
 		virtual bool PostInitialize() = 0;
 		virtual EMediaCaptureSourceType GetSourceType() = 0;
 		virtual FIntPoint GetSize() = 0;
@@ -316,16 +310,20 @@ namespace UE::MediaCapture::Private
 			}
 		}
 
-		virtual bool ValidateSource(const FIntPoint& InDesiredSize, const EPixelFormat InDesiredPixelFormat, const bool bInCurrentlyCapturing) override
+		virtual bool ValidateSource(const FIntPoint& InDesiredSize, const EPixelFormat InDesiredPixelFormat, FString& OutFailureReason) override
 		{
 			bool bResult = false;
 			if (TSharedPtr<FSceneViewport> SceneViewport = WeakViewport.Pin())
 			{
-				bResult = ValidateSceneViewport(SceneViewport, CaptureOptions, InDesiredSize, InDesiredPixelFormat, bInCurrentlyCapturing);
+				bResult = ValidateSceneViewport(SceneViewport, CaptureOptions, InDesiredSize, InDesiredPixelFormat, OutFailureReason);
 				if (!bResult)
 				{
 					MediaCapture->ResetFixedViewportSize(SceneViewport, false);
 				}
+			}
+			else
+			{
+				OutFailureReason = TEXT("The Scene Viewport is invalid.");
 			}
 
 			return bResult;
@@ -426,7 +424,7 @@ namespace UE::MediaCapture::Private
 			return ResourceDescription.ResourceSize;
 		}
 
-		virtual bool ValidateSource(const FIntPoint& DesiredSize, const EPixelFormat DesiredPixelFormat, const bool bCurrentlyCapturing) override
+		virtual bool ValidateSource(const FIntPoint& DesiredSize, const EPixelFormat DesiredPixelFormat, FString& OutFailureReason) override
 		{
 			return true;
 		}
@@ -463,9 +461,9 @@ namespace UE::MediaCapture::Private
 			}
 		}
 		
-		virtual bool ValidateSource(const FIntPoint& InDesiredSize, const EPixelFormat InDesiredPixelFormat, const bool bInCurrentlyCapturing) override
+		virtual bool ValidateSource(const FIntPoint& InDesiredSize, const EPixelFormat InDesiredPixelFormat, FString& OutFailureReason) override
 		{
-			return ValidateTextureRenderTarget2D(RenderTarget.Get(), CaptureOptions, InDesiredSize, InDesiredPixelFormat, bInCurrentlyCapturing);
+			return ValidateTextureRenderTarget2D(RenderTarget.Get(), CaptureOptions, InDesiredSize, InDesiredPixelFormat, OutFailureReason);
 		}
 
 		virtual bool PostInitialize() override
@@ -575,9 +573,9 @@ namespace UE::MediaCapture::Private
 				InScale.Y * SinAngle, InScale.Y * CosAngle);
 		}
 
-		virtual bool ValidateSource(const FIntPoint& DesiredSize, const EPixelFormat DesiredPixelFormat, const bool bCurrentlyCapturing) override
+		virtual bool ValidateSource(const FIntPoint& DesiredSize, const EPixelFormat DesiredPixelFormat, FString& OutFailureReason) override
 		{
-			return ValidateMediaTexture(MediaTexture.Get(), CaptureOptions, GetSize(), DesiredSize, DesiredPixelFormat, bCurrentlyCapturing);
+			return ValidateMediaTexture(MediaTexture.Get(), CaptureOptions, GetSize(), DesiredSize, DesiredPixelFormat, OutFailureReason);
 		}
 		
 		virtual bool PostInitialize() override

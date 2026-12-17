@@ -75,6 +75,7 @@ void UFileMediaCapture::OnFrameCaptured_RenderingThread(const FCaptureBaseData& 
 	IImageWriteQueueModule* ImageWriteQueueModule = FModuleManager::Get().GetModulePtr<IImageWriteQueueModule>("ImageWriteQueue");
 	if (ImageWriteQueueModule == nullptr)
 	{
+		ReportCaptureError(EMediaErrorCode::MissingRuntime, TEXT("The ImageWriteQueue module is not loaded."));
 		SetState(EMediaCaptureState::Error);
 		return;
 	}
@@ -82,6 +83,7 @@ void UFileMediaCapture::OnFrameCaptured_RenderingThread(const FCaptureBaseData& 
 	IImageWrapperModule* ImageModulePtr = FModuleManager::Get().GetModulePtr<IImageWrapperModule>("ImageWrapper");
 	if (ImageModulePtr == nullptr)
 	{
+		ReportCaptureError(EMediaErrorCode::MissingRuntime, TEXT("The ImageWrapper module is not loaded."));
 		SetState(EMediaCaptureState::Error);
 		return;
 	}
@@ -100,6 +102,7 @@ void UFileMediaCapture::OnFrameCaptured_RenderingThread(const FCaptureBaseData& 
 		if ((BytesPerRow != 0) && (BytesPerRow != (Width * 4)))
 		{
 			UE_LOGF(LogMediaIOCore, Error, "File media capture only supports tightly packed rows. Expected stride: %d. Received stride: %d. It might also mean that output resolution is too small.", Width * 4, BytesPerRow);
+			ReportCaptureError(EMediaErrorCode::Unknown, FString::Printf(TEXT("File media capture only supports tightly packed rows. Expected stride: %d. Received stride: %d. The output resolution may be too small."), Width * 4, BytesPerRow));
 			SetState(EMediaCaptureState::Error);
 			return;
 		}
@@ -114,6 +117,7 @@ void UFileMediaCapture::OnFrameCaptured_RenderingThread(const FCaptureBaseData& 
 		if ((BytesPerRow != 0) && (BytesPerRow != (Width * 8)))
 		{
 			UE_LOGF(LogMediaIOCore, Error, "File media capture only supports tightly packed rows. Expected stride: %d. Received stride: %d. It might also mean that output resolution is too small.", Width * 8, BytesPerRow);
+			ReportCaptureError(EMediaErrorCode::Unknown, FString::Printf(TEXT("File media capture only supports tightly packed rows. Expected stride: %d. Received stride: %d. The output resolution may be too small."), Width * 8, BytesPerRow));
 			SetState(EMediaCaptureState::Error);
 			return;
 		}

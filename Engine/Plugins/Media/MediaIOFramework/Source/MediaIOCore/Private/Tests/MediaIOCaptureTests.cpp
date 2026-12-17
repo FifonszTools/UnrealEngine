@@ -14,6 +14,21 @@
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MediaIOCaptureTestTypes)
 
+const TCHAR* const UMediaIOTestCapture::DeviceBusyMessage = TEXT("The test device is busy.");
+
+void UMediaIOTestCapture::FinishPreparing(bool bInSucceeded)
+{
+	if (bInSucceeded)
+	{
+		SetState(EMediaCaptureState::Capturing);
+	}
+	else
+	{
+		ReportCaptureError(EMediaErrorCode::DeviceUnavailable, DeviceBusyMessage);
+		SetState(EMediaCaptureState::Error);
+	}
+}
+
 void UMediaIOTestCapture::FinishStopping()
 {
 	if (PendingStop.IsSet())
@@ -36,6 +51,28 @@ TFuture<void> UMediaIOTestCapture::StopCapture_Future()
 	FinishStopping();
 	PendingStop.Emplace();
 	return PendingStop->GetFuture();
+}
+
+void UMediaIOTestCapture::GetCaptureInfoSections(TArray<FMediaPlaybackInfoSection>& OutSections) const
+{
+	OutSections.Emplace_GetRef(TEXT("Test device")).AddRow(TEXT("Port"), TEXT("1"));
+}
+
+bool UMediaIOTestCapture::InitializeCapture()
+{
+	switch (StartBehavior)
+	{
+	case EMediaIOTestCaptureStart::Preparing:
+		return true;
+	case EMediaIOTestCaptureStart::Capturing:
+		SetState(EMediaCaptureState::Capturing);
+		return true;
+	case EMediaIOTestCaptureStart::FailWithError:
+		ReportCaptureError(EMediaErrorCode::DeviceUnavailable, DeviceBusyMessage);
+		return false;
+	default:
+		return false;
+	}
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -82,7 +119,7 @@ namespace UE::MediaIOTests::Capture
 			Options.bSkipFrameWhenRunningExpensiveTasks = false;
 
 			const bool bStarted = Capture->CaptureTextureRenderTarget2D(RenderTarget.Get(), Options);
-			Capture->FinishPreparing();
+			Capture->FinishPreparing(true);
 			Deadline = FPlatformTime::Seconds() + 5.0;
 			return bStarted;
 		}
