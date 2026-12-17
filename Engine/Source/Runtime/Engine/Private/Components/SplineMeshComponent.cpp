@@ -7,6 +7,7 @@
 #include "Engine/CollisionProfile.h"
 #include "Materials/MaterialInterface.h"
 #include "SceneView.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshResources.h"
 #include "MeshDrawShaderBindings.h"
 #include "SplineMeshSceneProxy.h"
@@ -676,7 +677,7 @@ void USplineMeshComponent::CollectPSOPrecacheData(const FPSOPrecacheParams& Base
 	}
 
 	const FVertexFactoryType* VertexFactoryType = &FSplineMeshVertexFactory::StaticType;
-	int32 LightMapCoordinateIndex = GetStaticMesh()->GetLightMapCoordinateIndex();
+	int32 LightMapCoordinateIndex = GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex();
 
 	auto SMC_GetElements = [LightMapCoordinateIndex, &LODData = this->LODData](const FStaticMeshLODResources& LODRenderData, int32 LODIndex, bool bSupportsManualVertexFetch, FVertexDeclarationElementList& Elements)
 	{
@@ -738,7 +739,7 @@ void USplineMeshComponent::UpdateBounds()
 
 	if (const UStaticMesh* Mesh = GetStaticMesh())
 	{
-		if (const UNavCollisionBase* NavCollision = Mesh->GetNavCollision())
+		if (const UNavCollisionBase* NavCollision = Mesh->GetPartial<FStaticMeshEngineData>().GetNavCollision())
 		{
 			// Match condition in DoCustomNavigableGeometryExport
 			const FBox NavCollisionBounds = NavCollision->GetBounds();
@@ -862,7 +863,7 @@ bool USplineMeshComponent::GetPhysicsTriMeshData(struct FTriMeshCollisionData* C
 {
 	if (GetStaticMesh())
 	{
-		GetStaticMesh()->GetPhysicsTriMeshData(CollisionData, InUseAllTriData);
+		GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetPhysicsTriMeshData(CollisionData, InUseAllTriData);
 
 		FVector3f Mask = FVector3f(1, 1, 1);
 		GetAxisValueRef(Mask, ForwardAxis) = 0;
@@ -884,7 +885,7 @@ bool USplineMeshComponent::ContainsPhysicsTriMeshData(bool InUseAllTriData) cons
 {
 	if (GetStaticMesh())
 	{
-		return GetStaticMesh()->ContainsPhysicsTriMeshData(InUseAllTriData);
+		return GetStaticMesh()->GetPartial<FStaticMeshEngineData>().ContainsPhysicsTriMeshData(InUseAllTriData);
 	}
 
 	return false;
@@ -894,7 +895,7 @@ bool USplineMeshComponent::GetTriMeshSizeEstimates(struct FTriMeshCollisionDataE
 {
 	if (GetStaticMesh())
 	{
-		return GetStaticMesh()->GetTriMeshSizeEstimates(OutTriMeshEstimates, bInUseAllTriData);
+		return GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetTriMeshSizeEstimates(OutTriMeshEstimates, bInUseAllTriData);
 	}
 
 	return false;
@@ -916,7 +917,7 @@ void USplineMeshComponent::GetMeshId(FString& OutMeshId) const
 	// First get the base mesh id from the static mesh
 	if (GetStaticMesh())
 	{
-		GetStaticMesh()->GetMeshId(OutMeshId);
+		GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetMeshId(OutMeshId);
 	}
 
 	// new method: Same guid as the base mesh but with a unique DDC-id based on the spline params.
@@ -975,7 +976,7 @@ void USplineMeshComponent::OnCreatePhysicsState()
 #endif
 
 	// With editor code we can recreate the collision if the mesh changes
-	const FGuid MeshBodySetupGuid = (GetStaticMesh() != nullptr ? GetStaticMesh()->GetBodySetup()->BodySetupGuid : FGuid());
+	const FGuid MeshBodySetupGuid = (GetStaticMesh() != nullptr ? GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetBodySetup()->BodySetupGuid : FGuid());
 	if (CachedMeshBodySetupGuid != MeshBodySetupGuid)
 	{
 		RecreateCollision();
@@ -1007,9 +1008,9 @@ bool USplineMeshComponent::DoCustomNavigableGeometryExport(FNavigableGeometryExp
 	// the NavCollision is supposed to be faster than exporting the regular collision,
 	// but I'm not sure that's true here, as the regular collision is pre-distorted to the spline
 
-	if (GetStaticMesh() != nullptr && GetStaticMesh()->GetNavCollision() != nullptr)
+	if (GetStaticMesh() != nullptr && GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetNavCollision() != nullptr)
 	{
-		const UNavCollisionBase* NavCollision = GetStaticMesh()->GetNavCollision();
+		const UNavCollisionBase* NavCollision = GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetNavCollision();
 
 		if (ensure(!NavCollision->IsDynamicObstacle()))
 		{
@@ -1068,7 +1069,7 @@ void USplineMeshComponent::RecreateCollision()
 	{
 		if (BodySetup == nullptr)
 		{
-			BodySetup = DuplicateObject<UBodySetup>(GetStaticMesh()->GetBodySetup(), this);
+			BodySetup = DuplicateObject<UBodySetup>(GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetBodySetup(), this);
 			BodySetup->SetFlags(RF_Transactional);
 			BodySetup->InvalidatePhysicsData();
 		}
@@ -1077,11 +1078,11 @@ void USplineMeshComponent::RecreateCollision()
 			const bool bDirtyPackage = false;
 			BodySetup->Modify(bDirtyPackage);
 			BodySetup->InvalidatePhysicsData();
-			BodySetup->CopyBodyPropertiesFrom(GetStaticMesh()->GetBodySetup());
-			BodySetup->CollisionTraceFlag = GetStaticMesh()->GetBodySetup()->CollisionTraceFlag;
+			BodySetup->CopyBodyPropertiesFrom(GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetBodySetup());
+			BodySetup->CollisionTraceFlag = GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetBodySetup()->CollisionTraceFlag;
 		}
-		BodySetup->BodySetupGuid = GetStaticMesh()->GetBodySetup()->BodySetupGuid;
-		CachedMeshBodySetupGuid = GetStaticMesh()->GetBodySetup()->BodySetupGuid;
+		BodySetup->BodySetupGuid = GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetBodySetup()->BodySetupGuid;
+		CachedMeshBodySetupGuid = GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetBodySetup()->BodySetupGuid;
 
 		BodySetup->bNeverNeedsCookedCollisionData = bNeverNeedsCookedCollisionData;
 

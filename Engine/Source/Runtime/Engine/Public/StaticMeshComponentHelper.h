@@ -8,6 +8,7 @@
 #include "AI/Navigation/NavCollisionBase.h"
 #include "AI/NavigationSystemHelpers.h"
 #include "MeshComponentHelper.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshResources.h"
 #include "StaticMeshSceneProxy.h"
 #include "NaniteVertexFactory.h"
@@ -361,7 +362,7 @@ void FStaticMeshComponentHelper::CollectPSOPrecacheData(const T& Component, cons
 		return;
 	}
 
-	int32 LightMapCoordinateIndex = Component.GetStaticMesh()->GetLightMapCoordinateIndex();
+	int32 LightMapCoordinateIndex = Component.GetStaticMesh()->template GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex();
 
 	auto SMC_GetElements = [LightMapCoordinateIndex, &LODData = Component.LODData](const FStaticMeshLODResources& LODRenderData, int32 LODIndex, bool bSupportsManualVertexFetch, FVertexDeclarationElementList& Elements)
 	{
@@ -412,7 +413,7 @@ bool FStaticMeshComponentHelper::IsNavigationRelevant(const T& Component)
 	if (const UStaticMesh* Mesh = Component.GetStaticMesh())
 	{
 		// Pending compilation, update to the navigation system will be done once compilation finishes.
-		return !Mesh->IsCompiling() && Mesh->IsNavigationRelevant() && Component.Super::IsNavigationRelevant();
+		return !Mesh->IsCompiling() && Mesh->GetPartial<FStaticMeshEngineData>().IsNavigationRelevant() && Component.Super::IsNavigationRelevant();
 	}
 	return false;
 }
@@ -427,7 +428,7 @@ FBox FStaticMeshComponentHelper::GetNavigationBounds(const T& Component)
 		if (!Mesh->IsCompiling())
 #endif // WITH_EDITOR
 		{
-			return Mesh->GetNavigationBounds(Component.GetComponentTransform());
+			return Mesh->GetPartial<FStaticMeshEngineData>().GetNavigationBounds(Component.GetComponentTransform());
 		}
 	}
 
@@ -453,7 +454,7 @@ void FStaticMeshComponentHelper::GetNavigationData(const T& Component, FNavigati
 			if (!Mesh->IsCompiling())
 #endif // WITH_EDITOR
 			{
-				UNavCollisionBase* NavCollision = Mesh->GetNavCollision();
+				UNavCollisionBase* NavCollision = Mesh->GetPartial<FStaticMeshEngineData>().GetNavCollision();
 				const bool bIsObstacle = NavCollision && Component.ShouldExportAsObstacle(*NavCollision);
 				const bool bAssetHasSurfaceArea = NavCollision && NavCollision->HasSurfaceAreaClass();
 				bool bComponentHasOverride = false;
@@ -533,7 +534,7 @@ bool FStaticMeshComponentHelper::DoCustomNavigableGeometryExport(const T& Compon
 		{
 			if (ensureMsgf(!Mesh->IsCompiling(), TEXT("Component %s is not considered relevant to navigation until associated mesh is compiled."), *UObjectHelper::GetFullNameIfAvailable(Component)))
 			{
-				if (const UNavCollisionBase* NavCollision = Mesh->GetNavCollision())
+				if (const UNavCollisionBase* NavCollision = Mesh->GetPartial<FStaticMeshEngineData>().GetNavCollision())
 				{
 					if (Component.ShouldExportAsObstacle(*NavCollision))
 					{

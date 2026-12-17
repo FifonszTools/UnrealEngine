@@ -4,6 +4,7 @@
 #include "Chaos/TriangleMeshImplicitObject.h"
 #include "Engine/StaticMesh.h"
 #include "PhysicsEngine/BodySetup.h"
+#include "StaticMeshEngineData.h"
 #include "UObject/UObjectIterator.h"
 
 class FOutputDevice;
@@ -56,7 +57,7 @@ void CheckChaosMeshCollision(FOutputDevice& Ar)
 {
 	for (UStaticMesh* MeshAsset : TObjectRange<UStaticMesh>())
 	{
-		if (UBodySetup* BodySetup = MeshAsset->GetBodySetup())
+		if (UBodySetup* BodySetup = MeshAsset->GetPartial<FStaticMeshEngineData>().GetBodySetup())
 		{
 			for (const Chaos::FTriangleMeshImplicitObjectPtr& TriMesh : BodySetup->TriMeshGeometries)
 			{

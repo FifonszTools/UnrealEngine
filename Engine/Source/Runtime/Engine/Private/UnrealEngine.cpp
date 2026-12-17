@@ -35,6 +35,7 @@ UnrealEngine.cpp: Implements the UEngine class and helpers.
 #include "HAL/PlatformFile.h"
 #include "Misc/OutputDeviceFile.h"
 #include "Math/ColorList.h"
+#include "StaticMeshEngineData.h"
 #include "Stats/StatsData.h"
 #include "Stats/StatsFile.h"
 #include "Stats/StatsMisc.h"
@@ -7331,9 +7332,9 @@ bool UEngine::HandleListStaticMeshesCommand(const TCHAR* Cmd, FOutputDevice& Ar)
 #endif
 
 		int32 CollisionShapeCount = 0;
-		if (Mesh->GetBodySetup())
+		if (Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup())
 		{
-			CollisionShapeCount = Mesh->GetBodySetup()->AggGeom.GetElementCount();
+			CollisionShapeCount = Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom.GetElementCount();
 		}
 
 		int32 VertexCountTotal = 0;
@@ -7361,9 +7362,9 @@ bool UEngine::HandleListStaticMeshesCommand(const TCHAR* Cmd, FOutputDevice& Ar)
 		ResidentResKBExc = (ResourceSizeExc.GetTotalMemoryBytes() - EvictedResourceSize.GetTotalMemoryBytes() + 512) / 1024;
 
 		int32 VertexCountCollision = 0;
-		if(Mesh->GetBodySetup())
+		if(Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup())
 		{
-			for (auto& TriMesh : Mesh->GetBodySetup()->TriMeshGeometries)
+			for (auto& TriMesh : Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->TriMeshGeometries)
 			{
 				VertexCountCollision += TriMesh->Particles().Size();
 			}

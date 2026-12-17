@@ -18,6 +18,7 @@
 #include "PhysicsEngine/BodyInstance.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "PhysicsEngine/PhysicsBodyInstanceOwnerInterface.h"
+#include "StaticMeshEngineData.h"
 #include "VisualLogger/VisualLogger.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MassPhysicsProcessors)
@@ -404,7 +405,7 @@ void UMassPhysicsBodyInstancesBatchInitializer::Execute(FMassEntityManager& Enti
 				Results.Init(EMassPhysicsBodyInstanceInitializationResult::Skipped, NumBodies);
 
 				const UStaticMesh* Mesh = RequestFragment.StaticMesh.Get();
-				UBodySetup* BodySetup = Mesh != nullptr ? Mesh->GetBodySetup() : nullptr;
+				UBodySetup* BodySetup = Mesh != nullptr ? Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup() : nullptr;
 				FPhysScene* PhysScene = GetWorld()->GetPhysicsScene();
 				if (BodySetup == nullptr) // -BH
 				{

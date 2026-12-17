@@ -12,6 +12,7 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshSourceData.h"
 #include "NaniteDefinitions.h"
+#include "StaticMeshEngineData.h"
 #include "UObject/Package.h"
 #include "PSOPrecacheParams.h"
 #include "RenderUtils.h"
@@ -292,7 +293,7 @@ FGraphEventRef ULandscapeNaniteComponent::InitializeForLandscapeAsync(ALandscape
 
 			// ExportToRawMeshDataCopy places Lightmap UVs in coord 2
 			const int32 LightmapUVCoordIndex = 2;
-			AsyncBuildData->NaniteStaticMesh->SetLightMapCoordinateIndex(LightmapUVCoordIndex);
+			AsyncBuildData->NaniteStaticMesh->GetPartial<FStaticMeshEngineData>().SetLightMapCoordinateIndex(LightmapUVCoordIndex);
 
 			// create a hash key for the DDC cache of the landscape static mesh export
 			FString ExportDDCKey;
@@ -388,7 +389,7 @@ FGraphEventRef ULandscapeNaniteComponent::InitializeForLandscapeAsync(ALandscape
 				ProxyLightmapRes = (ProxyQuadsX > ProxyQuadsY ? ProxyQuadsX : ProxyQuadsY) * LightMapRes;
 			}
 
-			AsyncBuildData->NaniteStaticMesh->SetLightMapResolution(ProxyLightmapRes);
+			AsyncBuildData->NaniteStaticMesh->GetPartial<FStaticMeshEngineData>().SetLightMapResolution(ProxyLightmapRes);
 
 			const bool bUseNaniteExportCache = (UE::Landscape::NaniteExportCacheMaxQuadCount < 0) || (ProxyQuadCount <= UE::Landscape::NaniteExportCacheMaxQuadCount);
 
@@ -548,7 +549,7 @@ FGraphEventRef ULandscapeNaniteComponent::InitializeForLandscapeAsync(ALandscape
 
 				// this is as horror as we have to mark all the objects created in the background thread as not async 
 				AsyncBuildData->NaniteStaticMesh->ClearInternalFlags(EInternalObjectFlags::Async);
-				AsyncBuildData->NaniteStaticMesh->GetAssetImportData()->ClearInternalFlags(EInternalObjectFlags::Async);
+				AsyncBuildData->NaniteStaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData()->ClearInternalFlags(EInternalObjectFlags::Async);
 
 				AsyncBuildData->NaniteStaticMesh->GetHiResSourceModel().StaticMeshDescriptionBulkData->ClearInternalFlags(EInternalObjectFlags::Async);
 				AsyncBuildData->NaniteStaticMesh->GetHiResSourceModel().StaticMeshDescriptionBulkData->CreateMeshDescription()->ClearInternalFlags(EInternalObjectFlags::Async);
@@ -626,7 +627,7 @@ FGraphEventRef ULandscapeNaniteComponent::InitializeForLandscapeAsync(ALandscape
 				++ComponentIndex;
 			}
 			
-			AsyncBuildData->NaniteStaticMesh->MarkAsNotHavingNavigationData();
+			AsyncBuildData->NaniteStaticMesh->GetPartial<FStaticMeshEngineData>().MarkAsNotHavingNavigationData();
 
 			AsyncBuildData->TimeStamp_StaticMeshBatchBuildStart = FPlatformTime::Seconds();
 			UStaticMesh::FBuildParameters BuildParameters;

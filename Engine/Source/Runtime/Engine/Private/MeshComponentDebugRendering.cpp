@@ -27,6 +27,7 @@
 #include "ShowFlags.h"
 #include "SceneView.h"
 #include "InstanceDataSceneProxy.h"
+#include "StaticMeshEngineData.h"
 
 static TAutoConsoleVariable<int32> CVarCollisionDebugDrawMaxInstancesPerComponent(
 	TEXT("r.CollisionDebugDraw.MaxInstancesPerComponent"),
@@ -325,10 +326,10 @@ void DrawStaticMeshCollision(const FStaticMeshCollisionContext& Ctx, FGetCollisi
 						ViewIndex,
 						Collector);
 
-					if (Ctx.StaticMesh && Ctx.StaticMesh->GetNavCollision() && Ctx.StaticMesh->GetNavCollision()->IsDynamicObstacle())
+					if (Ctx.StaticMesh && Ctx.StaticMesh->GetPartial<FStaticMeshEngineData>().GetNavCollision() && Ctx.StaticMesh->GetPartial<FStaticMeshEngineData>().GetNavCollision()->IsDynamicObstacle())
 					{
 						const FColor NavSelectedColor = GetSelectionColor(NavCollisionColor, bProxyIsSelected, bIsHovered).ToFColor(true);
-						Ctx.StaticMesh->GetNavCollision()->DrawSimpleGeom(Collector.GetPDI(ViewIndex), GeomTransform, NavSelectedColor);
+						Ctx.StaticMesh->GetPartial<FStaticMeshEngineData>().GetNavCollision()->DrawSimpleGeom(Collector.GetPDI(ViewIndex), GeomTransform, NavSelectedColor);
 					}
 				});
 		}

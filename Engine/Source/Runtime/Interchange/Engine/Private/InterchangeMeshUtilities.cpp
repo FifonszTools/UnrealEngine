@@ -27,6 +27,7 @@
 #include "Misc/ScopedSlowTask.h"
 #include "SkeletalMeshAttributes.h"
 #include "StaticMeshAttributes.h"
+#include "StaticMeshEngineData.h"
 #include "StructUtils/InstancedStruct.h"
 #include "UObject/Class.h"
 #include "UObject/Object.h"
@@ -333,7 +334,7 @@ TFuture<bool> UInterchangeMeshUtilities::InternalImportCustomLod(TSharedPtr<TPro
 	}
 	else if (StaticMesh)
 	{
-		SourceImportData = StaticMesh->GetAssetImportData();
+		SourceImportData = StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData();
 		InterchangeAssetImportData = Cast<UInterchangeAssetImportData>(SourceImportData);
 		if (StaticMesh->GetNumSourceModels() > LodIndex)
 		{
@@ -458,7 +459,7 @@ TFuture<bool> UInterchangeMeshUtilities::InternalImportCustomLod(TSharedPtr<TPro
 					{
 						SourceStaticMesh->RemoveSourceModel(LODIndex);
 					}
-					Promise->SetValue(StaticMesh->SetCustomLOD(SourceStaticMesh, LodIndex, SourceDataFilename));
+					Promise->SetValue(StaticMesh->GetPartial<FStaticMeshEngineData>().SetCustomLOD(SourceStaticMesh, LodIndex, SourceDataFilename));
 				}
 				else
 				{

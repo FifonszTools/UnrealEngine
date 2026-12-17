@@ -14,6 +14,7 @@
 #include "ProfilingDebugging/CookStats.h"
 #include "Interfaces/ITargetPlatform.h"
 #include "CoreGlobals.h"
+#include "StaticMeshEngineData.h"
 
 #if WITH_EDITORONLY_DATA
 #include "DerivedDataCache.h"
@@ -265,9 +266,9 @@ void UNavCollision::GatherCollision()
 	ClearCollision();
 
 	UStaticMesh* StaticMeshOuter = Cast<UStaticMesh>(GetOuter());
-	if (bGatherConvexGeometry && StaticMeshOuter && StaticMeshOuter->GetBodySetup())
+	if (bGatherConvexGeometry && StaticMeshOuter && StaticMeshOuter->GetPartial<FStaticMeshEngineData>().GetBodySetup())
 	{
-		NavigationHelper::GatherCollision(StaticMeshOuter->GetBodySetup(), this);
+		NavigationHelper::GatherCollision(StaticMeshOuter->GetPartial<FStaticMeshEngineData>().GetBodySetup(), this);
 	}
 
 	FKAggregateGeom SimpleGeom;
@@ -584,7 +585,7 @@ void UNavCollision::PostLoad()
 		// called by UStaticMesh::CreateNavCollision at the end of UStaticMesh's PostLoad.
 		if (StaticMeshOuter != nullptr && !StaticMeshOuter->IsCompiling())
 		{
-			Setup(StaticMeshOuter->GetBodySetup());
+			Setup(StaticMeshOuter->GetPartial<FStaticMeshEngineData>().GetBodySetup());
 		}
 	}
 }

@@ -6,6 +6,7 @@
 #include "Engine/World.h"
 #include "Engine/StaticMesh.h"
 #include "EngineUtils.h"
+#include "StaticMeshEngineData.h"
 #include "WorldPartition/HLOD/HLODRuntimeSubsystem.h"
 #include "Components/PrimitiveComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
@@ -498,7 +499,7 @@ namespace UE::WorldPartitionHLOD::Private
 				if (StaticMesh != nullptr)
 				{
 					SectionWithCollisionCount = StaticMesh->GetNumSectionsWithCollision();
-					if (const UBodySetup* BodySetup = StaticMesh->GetBodySetup())
+					if (const UBodySetup* BodySetup = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup())
 					{
 						CollisionPrimitiveCount = BodySetup->AggGeom.GetElementCount();
 					}
@@ -1292,9 +1293,9 @@ TArray<UObject*> AWorldPartitionHLOD::ExportHLODAssets(const FExportHLODAssetsPa
 		}
 
 		// Offset collision data
-		if (NewMesh->GetBodySetup())
+		if (NewMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup())
 		{
-			UBodySetup* Body = NewMesh->GetBodySetup();
+			UBodySetup* Body = NewMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 
 			for (FKConvexElem& Convex : Body->AggGeom.ConvexElems)
 			{

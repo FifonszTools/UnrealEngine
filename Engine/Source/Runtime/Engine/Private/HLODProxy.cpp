@@ -30,6 +30,7 @@
 #include "StaticMeshComponentLODInfo.h"
 #include "LevelUtils.h"
 #include "Engine/LevelStreaming.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshResources.h"
 #include "UObject/ObjectSaveContext.h"
 
@@ -395,15 +396,15 @@ uint32 UHLODProxy::GetCRC(UStaticMesh* InStaticMesh, uint32 InCRC, bool bInConsi
 	FString DerivedDataKey = InStaticMesh->GetRenderData() ? InStaticMesh->GetPartial<FStaticMeshBuildEvents>().GetRenderDataDerivedDataKey() : InStaticMesh->GetPathName();
 	Ar << DerivedDataKey;
 
-	int32 LightMapCoordinateIndex = InStaticMesh->GetLightMapCoordinateIndex();
+	int32 LightMapCoordinateIndex = InStaticMesh->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex();
 	Ar << LightMapCoordinateIndex;
 
 	if (bInConsiderPhysicData)
 	{
-		if (UBodySetup* BodySetup = InStaticMesh->GetBodySetup())
+		if (UBodySetup* BodySetup = InStaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup())
 		{
 			// Incorporate physics data
-			Ar << InStaticMesh->GetBodySetup()->BodySetupGuid;
+			Ar << InStaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->BodySetupGuid;
 		}
 	}
 

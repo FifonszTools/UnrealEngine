@@ -7,6 +7,7 @@
 #include "PhysicsEngine/BodySetup.h"
 #include "SceneInterface.h"
 #include "StaticMeshComponentHelper.h"
+#include "StaticMeshEngineData.h"
 
 FStaticMeshSceneProxyDesc::FStaticMeshSceneProxyDesc()
 {
@@ -217,7 +218,7 @@ UBodySetup* FStaticMeshSceneProxyDesc::GetBodySetup() const
 
 	if (GetStaticMesh())
 	{
-		return GetStaticMesh()->GetBodySetup();
+		return GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 	}
 
 	return nullptr;

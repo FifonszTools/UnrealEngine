@@ -54,6 +54,7 @@
 #include "PhysicsProxy/GeometryCollectionPhysicsProxy.h"
 #include "PhysicsSettingsCore.h"
 #include "PhysicsSolver.h"
+#include "StaticMeshEngineData.h"
 #include "UObject/FortniteValkyrieBranchObjectVersion.h"
 #include "Chaos/PBDRigidClusteringAlgo.h"
 
@@ -1579,7 +1580,7 @@ bool UGeometryCollectionComponent::DoCustomNavigableGeometryExport(FNavigableGeo
 
 				if (!Scale3D.IsZero())
 				{
-					if (const UNavCollisionBase* NavCollision = ProxyMesh->GetNavCollision())
+					if (const UNavCollisionBase* NavCollision = ProxyMesh->GetPartial<FStaticMeshEngineData>().GetNavCollision())
 					{
 						if (NavCollision->IsDynamicObstacle())
 						{
@@ -4163,7 +4164,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			const TObjectPtr<UStaticMesh>& ProxyMesh = RestCollection->RootProxyData.ProxyMeshes[MeshIdx];
 			if (const UStaticMesh* StaticMesh = ProxyMesh.Get())
 			{
-				if (UBodySetup* BodySetup = ProxyMesh->GetBodySetup())
+				if (UBodySetup* BodySetup = ProxyMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup())
 				{
 					FBodyCollisionData BodyCollisionData;
 					BodyInstance.BuildBodyFilterData(BodyCollisionData.CollisionFilterData);
@@ -4194,7 +4195,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		{
 			if (const UStaticMesh* StaticMesh = ProxyMesh.Get())
 			{
-				if (UBodySetup* BodySetup = ProxyMesh->GetBodySetup())
+				if (UBodySetup* BodySetup = ProxyMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup())
 				{
 					// We have at least one valid mesh, so set the callback in case we are asked to use SM collision for traces
 					PhysicsProxy->SetCreateTraceCollisionGeometryCallback(CreateTraceCollisionFromStaticMeshGeometry);

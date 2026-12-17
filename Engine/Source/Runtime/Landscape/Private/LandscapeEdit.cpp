@@ -12,6 +12,7 @@ LandscapeEdit.cpp: Landscape editing
 #include "Misc/Paths.h"
 #include "Misc/FeedbackContext.h"
 #include "Modules/ModuleManager.h"
+#include "StaticMeshEngineData.h"
 #include "UObject/UObjectIterator.h"
 #include "UObject/Package.h"
 #include "Misc/PackageName.h"
@@ -4112,8 +4113,8 @@ TSharedRef<UE::Landscape::Nanite::FAsyncBuildData> ALandscapeProxy::MakeAsyncNan
 		// block, bNeverNeedsCookedCollisionData), so deferring it to an async callback made the saved bytes of
 		// cook-generated packages containing this mesh depend on whether the save ran before or after the
 		// callback.
-		AsyncBuildData->NaniteStaticMesh->CreateBodySetup();
-		if (UBodySetup* NaniteBodySetup = AsyncBuildData->NaniteStaticMesh->GetBodySetup())
+		AsyncBuildData->NaniteStaticMesh->GetPartial<FStaticMeshEngineData>().CreateBodySetup();
+		if (UBodySetup* NaniteBodySetup = AsyncBuildData->NaniteStaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup())
 		{
 			NaniteBodySetup->DefaultInstance.SetCollisionProfileName(UCollisionProfile::NoCollision_ProfileName);
 			NaniteBodySetup->CollisionTraceFlag = CTF_UseSimpleAsComplex;

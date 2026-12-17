@@ -10,6 +10,7 @@
 #include "Misc/ConfigCacheIni.h"
 #include "RenderUtils.h"
 #include "StaticMeshComponentLODInfo.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshResources.h"
 #include "LightMap.h"
 #include "Engine/MapBuildDataRegistry.h"
@@ -361,8 +362,8 @@ void UStaticMeshComponent::GetStaticLightingInfo(FStaticLightingPrimitiveInfo& O
 			// Figure out whether we are storing the lighting/ shadowing information in a texture or vertex buffer.
 			bool bValidTextureMap;
 			if( (BaseLightMapWidth > 0) && (BaseLightMapHeight > 0) 
-				&& GetStaticMesh()->GetLightMapCoordinateIndex() >= 0
-				&& (uint32)GetStaticMesh()->GetLightMapCoordinateIndex() < LODRenderData.VertexBuffers.StaticMeshVertexBuffer.GetNumTexCoords())
+				&& GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex() >= 0
+				&& (uint32)GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex() < LODRenderData.VertexBuffers.StaticMeshVertexBuffer.GetNumTexCoords())
 			{
 				bValidTextureMap = true;
 			}
@@ -389,13 +390,13 @@ void UStaticMeshComponent::GetStaticLightingInfo(FStaticLightingPrimitiveInfo& O
 				if (GetLightmapType() == ELightmapType::ForceVolumetric)
 				{
 					OutPrimitiveInfo.Mappings.Add(new FStaticLightingGlobalVolumeMapping(
-						StaticLightingMesh,this,LightMapWidth,LightMapHeight, GetStaticMesh()->GetLightMapCoordinateIndex()));
+						StaticLightingMesh,this,LightMapWidth,LightMapHeight, GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex()));
 				}
 				else
 				{
 					// Create a static lighting texture mapping for the LOD.
 					OutPrimitiveInfo.Mappings.Add(new FStaticMeshStaticLightingTextureMapping(
-						this,LODIndex,StaticLightingMesh,LightMapWidth,LightMapHeight, GetStaticMesh()->GetLightMapCoordinateIndex(),true));
+						this,LODIndex,StaticLightingMesh,LightMapWidth,LightMapHeight, GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex(),true));
 				}
 			}
 		}
@@ -448,8 +449,8 @@ ELightMapInteractionType UStaticMeshComponent::GetStaticLightingType() const
 				GetLightMapResolution( LightMapWidth, LightMapHeight );
 
 				if ((LightMapWidth > 0) && (LightMapHeight > 0) &&	
-					(GetStaticMesh()->GetLightMapCoordinateIndex() >= 0) &&
-					((uint32)GetStaticMesh()->GetLightMapCoordinateIndex() < LODRenderData.VertexBuffers.StaticMeshVertexBuffer.GetNumTexCoords())
+					(GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex() >= 0) &&
+					((uint32)GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex() < LODRenderData.VertexBuffers.StaticMeshVertexBuffer.GetNumTexCoords())
 					)
 				{
 					InteractionType = LMIT_Texture;
@@ -552,7 +553,7 @@ bool UStaticMeshComponent::SetStaticLightingMapping(bool bTextureMapping, int32 
 					if (OverriddenLightMapRes == 0)
 					{
 						// See if the static mesh has a valid setting
-						if (GetStaticMesh()->GetLightMapResolution() != 0)
+						if (GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetLightMapResolution() != 0)
 						{
 							// Simply uncheck the override...
 							bOverrideLightMapRes = false;
@@ -575,7 +576,7 @@ bool UStaticMeshComponent::SetStaticLightingMapping(bool bTextureMapping, int32 
 				else
 				{
 					// See if the static mesh has a valid setting
-					if (GetStaticMesh()->GetLightMapResolution() == 0)
+					if (GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetLightMapResolution() == 0)
 					{
 						// See if the static mesh has a valid setting
 						if (OverriddenLightMapRes != 0)
@@ -616,7 +617,7 @@ bool UStaticMeshComponent::SetStaticLightingMapping(bool bTextureMapping, int32 
 				if (OverriddenLightMapRes != 0)
 				{
 					// See if the static mesh has a valid setting
-					if (GetStaticMesh()->GetLightMapResolution() == 0)
+					if (GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetLightMapResolution() == 0)
 					{
 						// Simply uncheck the override...
 						bOverrideLightMapRes = false;
@@ -637,7 +638,7 @@ bool UStaticMeshComponent::SetStaticLightingMapping(bool bTextureMapping, int32 
 			else
 			{
 				// See if the static mesh has a valid setting
-				if (GetStaticMesh()->GetLightMapResolution() != 0)
+				if (GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetLightMapResolution() != 0)
 				{
 					// Set it to the default value from the ini
 					OverriddenLightMapRes = 0;

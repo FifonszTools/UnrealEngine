@@ -22,6 +22,7 @@
 #include "Mesh/MassEngineMeshFragments.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "Physics/MassEnginePhysicsFragments.h"
+#include "StaticMeshEngineData.h"
 #include "UObject/Object.h"
 
 namespace UE::Mass::Navigation
@@ -46,7 +47,7 @@ namespace UE::Mass::Navigation
 		// The mesh-space box of one instance: the navigation collision bounds when valid, the render bounds otherwise.
 		static FBox GetInstanceNavigationBounds(const UStaticMesh& StaticMesh)
 		{
-			const UNavCollisionBase* NavCollision = StaticMesh.GetNavCollision();
+			const UNavCollisionBase* NavCollision = StaticMesh.GetPartial<FStaticMeshEngineData>().GetNavCollision();
 			const FBox NavBounds = NavCollision ? NavCollision->GetBounds() : FBox();
 			return NavBounds.IsValid ? NavBounds : StaticMesh.GetBounds().GetBox();
 		}
@@ -282,7 +283,7 @@ namespace UE::Mass::Navigation
 
 		// The mesh must be compiled and carry navigation data.
 		const UStaticMesh* Mesh = MeshFragment.Mesh.Get();
-		return Mesh != nullptr && !Mesh->IsCompiling() && Mesh->IsNavigationRelevant();
+		return Mesh != nullptr && !Mesh->IsCompiling() && Mesh->GetPartial<FStaticMeshEngineData>().IsNavigationRelevant();
 	}
 
 	void ConfigureNavigationElement(FMassEntityManager& EntityManager, const FMassStaticMeshFragment& MeshFragment
@@ -297,7 +298,7 @@ namespace UE::Mass::Navigation
 		{
 			return;
 		}
-		OutElement.SetBodySetup(StaticMesh->GetBodySetup());
+		OutElement.SetBodySetup(StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup());
 		// The generator runs CustomGeometryExportDelegate only on an element declaring custom geometry.
 		OutElement.SetGeometryExportType(EHasCustomNavigableGeometry::Yes);
 
@@ -308,14 +309,14 @@ namespace UE::Mass::Navigation
 		// The delegates below therefore never wait on the mesh, but they read these sub-objects, which a rebuild updates in place.
 		// In the editor they skip them while the mesh compiles, and the end of an asynchronous rebuild registers the element again.
 		// A synchronous rebuild raises no such event, so the element keeps its pre-build bounds until a navigation signal registers it again.
-		const TWeakObjectPtr<UNavCollisionBase> WeakNavCollision(StaticMesh->GetNavCollision());
-		const TWeakObjectPtr<UBodySetup> WeakBodySetup(StaticMesh->GetBodySetup());
+		const TWeakObjectPtr<UNavCollisionBase> WeakNavCollision(StaticMesh->GetPartial<FStaticMeshEngineData>().GetNavCollision());
+		const TWeakObjectPtr<UBodySetup> WeakBodySetup(StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup());
 		// The garbage collector does not see the copy of Parameters the delegates hold, so the override class is held weakly too.
 		const TWeakObjectPtr<UClass> WeakOverrideAreaClass(Parameters.GetOverrideNavAreaClass().Get());
 
 		if (GroupInstances == nullptr)
 		{
-			OutElement.SetBounds(StaticMesh->GetNavigationBounds(Transform));
+			OutElement.SetBounds(StaticMesh->GetPartial<FStaticMeshEngineData>().GetNavigationBounds(Transform));
 
 			OutElement.NavigationDataExportDelegate.BindWeakLambda(Owner,
 				[Parameters, WeakStaticMesh, WeakNavCollision, WeakOverrideAreaClass](const FNavigationElement& Element, FNavigationRelevantData& OutNavigationRelevantData)

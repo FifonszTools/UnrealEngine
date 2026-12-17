@@ -12,6 +12,7 @@
 #include "ShowFlags/VisualizeShowFlags.h"
 #include "ShowFlags/EditorShowFlags.h"
 #include "Materials/MaterialInterfaceEngineData.h"
+#include "StaticMeshEngineData.h"
 #include "Tasks/Task.h"
 #include "BodySetupEnums.h"
 #include "EngineStats.h"
@@ -583,7 +584,7 @@ void FStaticMeshSceneProxy::SetEvaluateWorldPositionOffsetInRayTracing(FRHIComma
 
 int32 FStaticMeshSceneProxy::GetLightMapCoordinateIndex() const
 {
-	const int32 LightMapCoordinateIndex = StaticMesh != nullptr ? StaticMesh->GetLightMapCoordinateIndex() : INDEX_NONE;
+	const int32 LightMapCoordinateIndex = StaticMesh != nullptr ? StaticMesh->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex() : INDEX_NONE;
 	return LightMapCoordinateIndex;
 }
 

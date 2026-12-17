@@ -40,6 +40,7 @@
 #include "PrimitiveSceneInfo.h"
 #include "SceneInterface.h"
 #include "StaticMeshComponentLODInfo.h"
+#include "StaticMeshEngineData.h"
 #include "Stats/StatsTrace.h"
 #include "SkinningDefinitions.h"
 #include "SkinningCacheRayTracingInstances.h"
@@ -2079,7 +2080,7 @@ bool FSceneProxy::HasDistanceFieldRepresentation() const
 
 int32 FSceneProxy::GetLightMapCoordinateIndex() const
 {
-	const int32 LightMapCoordinateIndex = StaticMesh != nullptr ? StaticMesh->GetLightMapCoordinateIndex() : INDEX_NONE;
+	const int32 LightMapCoordinateIndex = StaticMesh != nullptr ? StaticMesh->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex() : INDEX_NONE;
 	return LightMapCoordinateIndex;
 }
 

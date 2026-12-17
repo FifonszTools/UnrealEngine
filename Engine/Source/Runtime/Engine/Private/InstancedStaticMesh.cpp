@@ -9,6 +9,7 @@
 #include "ShowFlags/PrimitiveShowFlags.h"
 #include "ShowFlags/VisualizeShowFlags.h"
 #include "ShowFlags/EditorShowFlags.h"
+#include "StaticMeshEngineData.h"
 #include "Tasks/Task.h"
 #include "Elements/SMInstance/SMInstanceElementId.h"
 #include "InstanceData/InstanceDataHelpers.h"
@@ -645,7 +646,7 @@ IMPLEMENT_VERTEX_FACTORY_TYPE(FInstancedStaticMeshVertexFactory,"/Engine/Private
 
 FInstancedStaticMeshRenderData::FInstancedStaticMeshRenderData(const FInstancedStaticMeshSceneProxyDesc* InDesc, ERHIFeatureLevel::Type InFeatureLevel)
 	: Component(Cast<UInstancedStaticMeshComponent>(InDesc->Component))
-	, LightMapCoordinateIndex(InDesc->GetStaticMesh()->GetLightMapCoordinateIndex())
+	, LightMapCoordinateIndex(InDesc->GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex())
 	, LODModels(InDesc->GetStaticMesh()->GetRenderData()->LODResources)
 	, FeatureLevel(InFeatureLevel)
 {
@@ -2953,7 +2954,7 @@ void UInstancedStaticMeshComponent::GetStaticLightingInfo(FStaticLightingPrimiti
 				auto* StaticLightingMesh = new FStaticLightingMesh_InstancedStaticMesh(this, LODIndex, InstanceIndex, InRelevantLights);
 				OutPrimitiveInfo.Meshes.Add(StaticLightingMesh);
 
-				auto* InstancedMapping = new FStaticLightingTextureMapping_InstancedStaticMesh(this, LODIndex, InstanceIndex, StaticLightingMesh, LightMapWidth, LightMapHeight, GetStaticMesh()->GetLightMapCoordinateIndex(), true);
+				auto* InstancedMapping = new FStaticLightingTextureMapping_InstancedStaticMesh(this, LODIndex, InstanceIndex, StaticLightingMesh, LightMapWidth, LightMapHeight, GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex(), true);
 				OutPrimitiveInfo.Mappings.Add(InstancedMapping);
 
 				CachedMappings[LODIndex * PerInstanceSMData.Num() + InstanceIndex].Mapping = InstancedMapping;

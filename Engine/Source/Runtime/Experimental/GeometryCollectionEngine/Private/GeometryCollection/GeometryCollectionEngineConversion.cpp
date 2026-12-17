@@ -41,6 +41,7 @@
 #include "ReferenceSkeleton.h"
 #include "SkeletalMeshAttributes.h"
 #include "StaticMeshAttributes.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshOperations.h"
 #include "VertexConnectedComponents.h"
 #include "Algo/Count.h"
@@ -776,7 +777,7 @@ bool FGeometryCollectionEngineConversion::AppendStaticMesh(const UStaticMesh* St
 			}
 
 			AppendStaticMeshTask.EnterProgressFrame(1);
-			AppendMeshDescription(MeshDescription, StaticMesh->GetName(), StartMaterialIndex, MeshTransform, GeometryCollection, StaticMesh->GetBodySetup(), bReindexMaterials, bAddInternalMaterials, bSetInternalFromMaterialIndex);
+			AppendMeshDescription(MeshDescription, StaticMesh->GetName(), StartMaterialIndex, MeshTransform, GeometryCollection, StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup(), bReindexMaterials, bAddInternalMaterials, bSetInternalFromMaterialIndex);
 			return true;
 		}
 	}
@@ -1679,7 +1680,7 @@ void FGeometryCollectionEngineConversion::ConvertStaticMeshToGeometryCollection(
 			FGeometryCollectionClusteringUtility::GetRootBones(OutCollectionPtr.Get(), RootBones);
 			if (ensure(RootBones.Num() == 1))
 			{
-				SetExternalCollisions(GetMeshBuildScale3D(*StaticMesh) * MeshTransform.GetScale3D(), StaticMesh->GetBodySetup(), OutCollectionPtr.Get(), RootBones[0]);
+				SetExternalCollisions(GetMeshBuildScale3D(*StaticMesh) * MeshTransform.GetScale3D(), StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup(), OutCollectionPtr.Get(), RootBones[0]);
 			}
 		}
 

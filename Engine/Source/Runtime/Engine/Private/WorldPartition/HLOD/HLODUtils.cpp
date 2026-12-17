@@ -6,12 +6,13 @@
 #include "Engine/CollisionProfile.h"
 #include "Engine/StaticMesh.h"
 #include "PhysicsEngine/BodySetup.h"
+#include "StaticMeshEngineData.h"
 
 namespace UE::Private::HLOD
 {
 	void RemoveCollisionData(UStaticMesh* InStaticMesh)
 	{
-		if (UBodySetup* BodySetup = InStaticMesh->GetBodySetup())
+		if (UBodySetup* BodySetup = InStaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup())
 		{
 			// To ensure a deterministic cook, save the current GUID and restore it below
 			FGuid PreviousBodySetupGuid = BodySetup->BodySetupGuid;

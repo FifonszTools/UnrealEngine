@@ -15,6 +15,7 @@
 #include "Math/NumericLimits.h"
 #include "Math/UnrealMathUtility.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshSceneProxyDesc.h"
 
 namespace UE::MassEngine::Mesh
@@ -277,7 +278,7 @@ namespace UE::MassEngine::Mesh
 		// Zero means no override, which falls back to the mesh resolution as UStaticMeshComponent::GetLightMapResolution does.
 		StaticMeshSceneProxyDesc.StaticLightMapResolution = MeshFragment.StaticLightMapResolution > 0 || StaticMeshSceneProxyDesc.StaticMesh == nullptr
 			? MeshFragment.StaticLightMapResolution
-			: StaticMeshSceneProxyDesc.StaticMesh->GetLightMapResolution();
+			: StaticMeshSceneProxyDesc.StaticMesh->GetPartial<FStaticMeshEngineData>().GetLightMapResolution();
 		StaticMeshSceneProxyDesc.WorldPositionOffsetDisableDistance = MeshFragment.WorldPositionOffsetDisableDistance;
 		StaticMeshSceneProxyDesc.NanitePixelProgrammableDistance = MeshFragment.NanitePixelProgrammableDistance;
 		StaticMeshSceneProxyDesc.bEmissiveLightSource = MeshFragment.EmissiveLightSource;

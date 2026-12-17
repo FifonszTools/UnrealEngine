@@ -13,6 +13,7 @@
 #include "Misc/ConfigCacheIni.h"
 #include "RenderUtils.h"
 #include "RenderingThread.h"
+#include "StaticMeshEngineData.h"
 #include "UObject/ObjectSaveContext.h"
 #include "SceneInterface.h"
 #include "StateStream/StateStreamPrimitiveUtils.h"
@@ -784,7 +785,7 @@ void UStaticMeshComponent::CheckForErrors()
 			->AddToken(FMapErrorToken::Create(FMapErrors::StaticMeshNull));
 	}
 
-	if ( BodyInstance.bSimulatePhysics && GetStaticMesh() != NULL && GetStaticMesh()->GetBodySetup() != NULL && GetStaticMesh()->GetBodySetup()->AggGeom.GetElementCount() == 0)
+	if ( BodyInstance.bSimulatePhysics && GetStaticMesh() != NULL && GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetBodySetup() != NULL && GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom.GetElementCount() == 0)
 	{
 		FMessageLog("MapCheck").Warning()
 			->AddToken(FUObjectToken::Create(this))
@@ -795,7 +796,7 @@ void UStaticMeshComponent::CheckForErrors()
 	if (GetStaticMesh() != NULL && GetCollisionEnabled() != ECollisionEnabled::NoCollision)
 	{
 		int32 NumSectionsWithCollision = GetStaticMesh()->GetNumSectionsWithCollision();
-		int32 NumCollisionPrims = (GetStaticMesh()->GetBodySetup() != nullptr) ? GetStaticMesh()->GetBodySetup()->AggGeom.GetElementCount() : 0;
+		int32 NumCollisionPrims = (GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetBodySetup() != nullptr) ? GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom.GetElementCount() : 0;
 
 		if (NumSectionsWithCollision == 0 && NumCollisionPrims == 0)
 		{
@@ -1535,7 +1536,7 @@ UBodySetup* UStaticMeshComponent::GetBodySetup()
 
 	if (GetStaticMesh())
 	{
-		return GetStaticMesh()->GetBodySetup();
+		return GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 	}
 
 	return nullptr;
@@ -2399,7 +2400,7 @@ UMaterialCacheVirtualTexture* UStaticMeshComponent::GetMaterialCacheVirtualTextu
 
 bool UStaticMeshComponent::SupportsDefaultCollision()
 {
-	return GetStaticMesh() && GetBodySetup() == GetStaticMesh()->GetBodySetup();
+	return GetStaticMesh() && GetBodySetup() == GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 }
 
 // Deprecated in 5.7
@@ -2962,8 +2963,8 @@ bool UStaticMeshComponent::GetLightMapResolution( int32& Width, int32& Height ) 
 		// Use the lightmap resolution defined in the static mesh.
 		else
 		{
-			Width	= GetStaticMesh()->GetLightMapResolution();
-			Height	= GetStaticMesh()->GetLightMapResolution();
+			Width	= GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetLightMapResolution();
+			Height	= GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetLightMapResolution();
 		}
 		bPadded = true;
 	}
@@ -3002,8 +3003,8 @@ void UStaticMeshComponent::GetEstimatedLightMapResolution(int32& Width, int32& H
 		// Use the lightmap resolution defined in the static mesh.
 		if (bUseSourceMesh == true)
 		{
-			Width	= GetStaticMesh()->GetLightMapResolution();
-			Height	= GetStaticMesh()->GetLightMapResolution();
+			Width	= GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetLightMapResolution();
+			Height	= GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetLightMapResolution();
 		}
 
 		// If it was not set by anything, give it a default value...
@@ -3063,14 +3064,14 @@ bool UStaticMeshComponent::HasLightmapTextureCoordinates() const
 {
 	const UStaticMesh* Mesh = GetStaticMesh();
 	if (Mesh != nullptr &&
-		Mesh->GetLightMapCoordinateIndex() >= 0 &&
+		Mesh->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex() >= 0 &&
 		Mesh->GetRenderData() != nullptr &&
 		Mesh->GetRenderData()->LODResources.Num() > 0)
 	{
 		int32 MeshMinLOD = Mesh->GetMinLODIdx();
 		MeshMinLOD = FMath::Min(MeshMinLOD,  Mesh->GetRenderData()->LODResources.Num() - 1);
 		
-		return ((uint32)Mesh->GetLightMapCoordinateIndex() < Mesh->GetRenderData()->LODResources[MeshMinLOD].VertexBuffers.StaticMeshVertexBuffer.GetNumTexCoords());
+		return ((uint32)Mesh->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex() < Mesh->GetRenderData()->LODResources[MeshMinLOD].VertexBuffers.StaticMeshVertexBuffer.GetNumTexCoords());
 	}
 	return false;
 }
@@ -3455,7 +3456,7 @@ bool UStaticMeshComponent::CanRequireGeometryRebuild() const
 #endif // WITH_EDITOR
 
 	// Matches FStaticMeshComponentHelper::DoCustomNavigableGeometryExport, which exports no geometry for obstacles
-	const UNavCollisionBase* const NavCollision = Mesh->GetNavCollision();
+	const UNavCollisionBase* const NavCollision = Mesh->GetPartial<FStaticMeshEngineData>().GetNavCollision();
 	return NavCollision == nullptr || !ShouldExportAsObstacle(*NavCollision);
 }
 

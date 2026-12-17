@@ -11,6 +11,7 @@
 #include "GeometryCollection/GeometryCollectionComponent.h"
 #include "GeometryCollection/GeometryCollectionObject.h"
 #include "Engine/StaticMesh.h"
+#include "StaticMeshEngineData.h"
 #include "VisualLogger/VisualLogger.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(NavModifierComponent)
@@ -172,7 +173,7 @@ void UNavModifierComponent::CalculateBounds() const
 						const TObjectPtr<UStaticMesh>& ProxyMesh = ProxyMeshData.ProxyMeshes[MeshIdx];
     					if (ProxyMesh != nullptr)
     					{
-    						const UBodySetup* Body = ProxyMesh->GetBodySetup();
+    						const UBodySetup* Body = ProxyMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
     						if (Body)
     						{
     							const FTransform& ParentTM = PrimComp->GetComponentTransform();
