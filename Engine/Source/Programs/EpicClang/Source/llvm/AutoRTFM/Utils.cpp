@@ -551,18 +551,13 @@ DenseSet<BasicBlock*> ComputeOpenOnlyBlocks(Function& F, DominatorTree& DT)
         return {};
     }
 
-    // Track the polarity of boolean SSA values derived from closed-context
-    // guard intrinsics: autortfm_is_closed() and
-    // autortfm_is_context_status(autortfm_status_on_track).
-    // ClosedWhenTrue: value is true when in closed context (e.g., autortfm_is_closed() itself).
-    // OpenWhenTrue:   value is true when in open context (e.g., !autortfm_is_closed()).
+    // Track predicates whose result is known in closed code.
+    // ClosedWhenTrue predicates fold to true, so their false branch is open-only.
+    // OpenWhenTrue predicates fold to false, so their true branch is open-only.
     enum class Polarity { ClosedWhenTrue, OpenWhenTrue };
     DenseMap<Value*, Polarity> KnownPredicates;
 
-    // Seed: find all calls to autortfm_is_closed() and
-    // autortfm_is_context_status(autortfm_status_on_track).
-    // Both are constant-folded to true in the closed clone, so the false
-    // branch is dead in closed context and can be treated as open-only.
+    // Seed the analysis with autortfm_is_closed() and constant status queries.
     Function* IsClosedF = F.getParent()->getFunction(ImportedFunctions::Names::IsClosed);
     Function* IsContextStatusF = F.getParent()->getFunction(ImportedFunctions::Names::IsContextStatus);
     if (!IsClosedF && !IsContextStatusF)
@@ -602,16 +597,15 @@ DenseSet<BasicBlock*> ComputeOpenOnlyBlocks(Function& F, DominatorTree& DT)
                 }
                 else if (IsContextStatusF && CB->getCalledFunction() == IsContextStatusF)
                 {
-                    // Only autortfm_is_context_status(autortfm_status_on_track)
-                    // is constant-folded to true in the closed clone.
-                    if (auto* Arg = dyn_cast<ConstantInt>(CB->getArgOperand(0));
-                        Arg && Arg->equalsInt(autortfm_status_on_track))
+                    if (auto* Arg = dyn_cast<ConstantInt>(CB->getArgOperand(0)))
                     {
                         if (IsInNonEnableRegion(I))
                         {
                             continue;
                         }
-                        KnownPredicates[CB] = Polarity::ClosedWhenTrue;
+                        KnownPredicates[CB] = Arg->equalsInt(autortfm_status_on_track)
+                            ? Polarity::ClosedWhenTrue
+                            : Polarity::OpenWhenTrue;
                         Worklist.push_back(CB);
                     }
                 }

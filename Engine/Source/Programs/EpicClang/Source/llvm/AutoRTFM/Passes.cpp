@@ -4491,23 +4491,20 @@ struct AutoRTFMInstrumentationPassImpl final
                     continue;
                 }
 
-                // We can only constant fold autortfm_is_context_status(autortfm_status_on_track)
-                // into true.
-                if (auto *Constant = dyn_cast_or_null<ConstantInt>(CI->getOperand(0));
-                    !Constant || !Constant->equalsInt(autortfm_status_on_track))
-                {
-                    continue;
-                }
-
+                // Closed code runs only while the context status is autortfm_status_on_track.
+                // Both context-status folds rely on this invariant.
                 ToReplace.push_back(CI);
                 FunctionsToFurtherOptimize.insert(Parent);
             }
 
-            Constant* const True = Constant::getAllOnesValue(Ty.Int1);
-
             for (CallBase* const CI : ToReplace)
             {
-                CI->replaceAllUsesWith(True);
+                IRBuilder<> Builder(CI);
+                Value* const Status = CI->getArgOperand(0);
+                Check(Status->getType()->isIntegerTy());
+                Constant* const OnTrack = ConstantInt::get(Status->getType(), autortfm_status_on_track);
+                Value* const Result = Builder.CreateICmpEQ(Status, OnTrack);
+                CI->replaceAllUsesWith(Result);
                 CI->eraseFromParent();
             }
         }
