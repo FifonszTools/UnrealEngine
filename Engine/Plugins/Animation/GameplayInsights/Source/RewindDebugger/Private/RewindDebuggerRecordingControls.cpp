@@ -82,6 +82,11 @@ FDebuggerRecordingControls::FDebuggerRecordingControls(const FName& InStatusBarI
 	}
 }
 
+FDebuggerRecordingControls::~FDebuggerRecordingControls()
+{
+	Deinitialize();
+}
+
 bool FDebuggerRecordingControls::IsRecordingLocalSession() const
 {
 	using namespace UE::TraceBasedDebuggers;
@@ -411,7 +416,10 @@ void FDebuggerRecordingControls::CloseSessionByRemoteSessionIDInternal(const FGu
 	}
 
 #if UE_WITH_TRACE_BASED_DEBUGGERS_ANALYSIS
-	FRewindDebugger::Instance()->ClearAnalysisSessionLinkedToRemoteSessionID(InSessionId);
+	if (FRewindDebugger* DebuggerInstance = FRewindDebugger::Instance())
+	{
+		DebuggerInstance->ClearAnalysisSessionLinkedToRemoteSessionID(InSessionId);
+	}
 #endif
 }
 

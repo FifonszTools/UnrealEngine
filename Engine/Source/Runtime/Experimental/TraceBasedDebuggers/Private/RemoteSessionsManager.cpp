@@ -208,6 +208,11 @@ TSharedPtr<FMessageEndpoint> FRemoteSessionsManager::CreateEndPoint(const TShare
 
 void FRemoteSessionsManager::ReInitializeMessagingSystem(const TSharedPtr<IMessageBus>& InMessageBus)
 {
+	if (!bInitialized.load(std::memory_order_acquire))
+	{
+		return;
+	}
+
 	ShutdownMessagingSystem();
 	InitializeMessagingSystem(InMessageBus);
 }
@@ -253,9 +258,9 @@ void FRemoteSessionsManager::InitializeMessagingSystem(const TSharedPtr<IMessage
 	}
 
 	MessageBusPtr = InMessageBus;
-	MessageEndpoint = CreateEndPoint(InMessageBus.ToSharedRef());
+	TSharedPtr<FMessageEndpoint> NewEndpoint = CreateEndPoint(InMessageBus.ToSharedRef());
 
-	if (!MessageEndpoint)
+	if (!NewEndpoint)
 	{
 		return;
 	}
@@ -263,52 +268,65 @@ void FRemoteSessionsManager::InitializeMessagingSystem(const TSharedPtr<IMessage
 	// Subscribe built-in message types
 	if (IsController())
 	{
-		MessageEndpoint->Subscribe<FSessionPong>();
-		MessageEndpoint->Subscribe<FRecordingStatusMessage>();
-		MessageEndpoint->Subscribe<FFullSessionInfoResponseMessage>();
-		MessageEndpoint->Subscribe<FTraceConnectionDetailsMessage>();
+		NewEndpoint->Subscribe<FSessionPong>();
+		NewEndpoint->Subscribe<FRecordingStatusMessage>();
+		NewEndpoint->Subscribe<FFullSessionInfoResponseMessage>();
+		NewEndpoint->Subscribe<FTraceConnectionDetailsMessage>();
 	}
 
-	MessageEndpoint->Subscribe<FSessionPing>();
-	MessageEndpoint->Subscribe<FFullSessionInfoRequestMessage>();
+	NewEndpoint->Subscribe<FSessionPing>();
+	NewEndpoint->Subscribe<FFullSessionInfoRequestMessage>();
 
 	// Allow external owner to subscribe
 	for (const TSharedRef<IRemoteSessionsHandler>& Handler : Handlers)
 	{
-		Handler->OnSubscribingMessageTypes(AsShared(), *MessageEndpoint);
+		Handler->OnSubscribingMessageTypes(AsShared(), *NewEndpoint);
 	}
 
-	if (bInitialized)
+	if (bInitialized.load(std::memory_order_acquire))
 	{
-		MessageEndpoint->Enable();
+		NewEndpoint->Enable();
 	}
 	else
 	{
-		MessageEndpoint->Disable();
+		NewEndpoint->Disable();
+	}
+
+	{
+		UE::TUniqueLock Lock(MessageEndpointMutex);
+		MessageEndpoint = NewEndpoint;
 	}
 
 	// Notify external bridge subscribers about the current message types
 	BroadcastSupportedMessageTypes();
 
 	// Notify that messaging initialization is done
-	MessagingInitializedDelegate.Broadcast(InMessageBus, MessageEndpoint);
+	MessagingInitializedDelegate.Broadcast(InMessageBus, NewEndpoint);
 }
 
 void FRemoteSessionsManager::ShutdownMessagingSystem()
 {
-	if (MessageEndpoint)
+	TSharedPtr<FMessageEndpoint> EndpointToRelease;
+	{
+		UE::TUniqueLock Lock(MessageEndpointMutex);
+		EndpointToRelease = MoveTemp(MessageEndpoint);
+	}
+
+	if (EndpointToRelease)
 	{
 		// Unsubscribe from all message types (i.e. no delegate required)
-		MessageEndpoint->Unsubscribe();
+		EndpointToRelease->Unsubscribe();
 
 		if (const TSharedPtr MessageBus = MessageBusPtr.Pin())
 		{
-			MessageBus->Unregister(MessageEndpoint->GetAddress());
+			MessageBus->Unregister(EndpointToRelease->GetAddress());
 		}
+
+		// ClearHandlers() under HandlersCS blocks any already-queued dispatch without mutating FMessageEndpoint::Enabled across threads.
+		FMessageEndpoint::SafeRelease(EndpointToRelease);
 	}
 
 	MessageBusPtr.Reset();
-	MessageEndpoint = nullptr;
 }
 
 void FRemoteSessionsManager::AddWrapperSessions()
@@ -337,17 +355,24 @@ void FRemoteSessionsManager::Initialize()
 
 	AddWrapperSessions();
 
-	if (MessageEndpoint)
 	{
-		MessageEndpoint->Enable();
-	}
+		UE::TUniqueLock Lock(MessageEndpointMutex);
+		if (MessageEndpoint)
+		{
+			MessageEndpoint->Enable();
+		}
 
-	bInitialized = true;
+		bInitialized.store(true, std::memory_order_release);
+	}
 }
 
 void FRemoteSessionsManager::OnEnginePreExit()
 {
-	FCoreDelegates::OnEnginePreExit.RemoveAll(this);
+	// Notify listeners while messaging is still live so in-flight recording starts can send stop commands before Shutdown().
+	PreShutdownDelegate.Broadcast();
+
+	// Shut down discovery and messaging before draining so later ticks, messages, or handler unregisters cannot repopulate ActiveSessionsById.
+	Shutdown();
 
 	// Release the session objects while the UScriptStructs behind their FInstancedStruct payloads are still alive:
 	// AppPreExit's final purge frees those structs before the bridges unregister at UnloadModulesAtShutdown.
@@ -356,10 +381,14 @@ void FRemoteSessionsManager::OnEnginePreExit()
 
 void FRemoteSessionsManager::Shutdown()
 {
-	bInitialized = false;
+	{
+		UE::TUniqueLock Lock(MessageEndpointMutex);
+		bInitialized.store(false, std::memory_order_release);
+	}
 	ShutdownMessagingSystem();
 
 	FCoreDelegates::OnEnginePreExit.RemoveAll(this);
+	PreShutdownDelegate.Clear();
 
 	if (TickHandle.IsValid())
 	{
@@ -406,6 +435,11 @@ void FRemoteSessionsManager::EnumerateMessageTypes(const FVisitorFunction& InVis
 
 void FRemoteSessionsManager::StartSessionDiscovery(const FGuid& InDebuggerGuid)
 {
+	if (!bInitialized.load(std::memory_order_acquire))
+	{
+		return;
+	}
+
 	if (ActiveDebuggersUsingSessionDiscovery.IsEmpty())
 	{
 		ensureMsgf(!TickHandle.IsValid(), TEXT("Tick handle should never be valid when a debugger starts sessions discovery"));
@@ -427,7 +461,8 @@ void FRemoteSessionsManager::StopSessionDiscovery(const FGuid& InDebuggerGuid)
 		// Tick handle should be valid when removing the last debugger requesting sessions discovery,
 		// but during shutdown it is possible that the CoreTicker gets reset before StopSessionDiscovery gets called.
 		// In that case (i.e., engine shutdown), we don't have anything to do.
-		if (!IsEngineExitRequested()
+		if (bInitialized.load(std::memory_order_acquire)
+			&& !IsEngineExitRequested()
 			&& ensureMsgf(TickHandle.IsValid(), TEXT("Tick handle should be valid when removing the last debugger requesting sessions discovery")))
 		{
 			RemoveExpiredSessions(ERemoveSessionOptions::ForceRemoveAll);

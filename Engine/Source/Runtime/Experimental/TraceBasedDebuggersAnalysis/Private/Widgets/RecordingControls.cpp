@@ -28,6 +28,52 @@
 namespace UE::TraceBasedDebuggers
 {
 
+namespace Private
+{
+
+void CompleteConnectionAttemptNotification(const TSharedPtr<SNotificationItem>& InNotification, const ELiveConnectionAttemptResult Result)
+{
+	if (!InNotification)
+	{
+		return;
+	}
+
+	switch (Result)
+	{
+	case ELiveConnectionAttemptResult::Success:
+	{
+		InNotification->SetText(LOCTEXT("SessionConnectionSuccess", "Connected!"));
+		InNotification->SetSubText(FText::GetEmpty());
+		InNotification->SetCompletionState(SNotificationItem::ECompletionState::CS_Success);
+		break;
+	}
+	case ELiveConnectionAttemptResult::Canceled:
+	{
+		InNotification->SetText(LOCTEXT("SessionConnectionCanceledText", "Connection Attempt Canceled"));
+		InNotification->SetCompletionState(SNotificationItem::ECompletionState::CS_None);
+		break;
+	}
+	case ELiveConnectionAttemptResult::Failed:
+	{
+		InNotification->SetText(LOCTEXT("SessionConnectionFailedText", "Failed to connect"));
+		InNotification->SetSubText(LOCTEXT("SessionConnectionFailedSubText", "See the logs for more details..."));
+		InNotification->SetCompletionState(SNotificationItem::ECompletionState::CS_Fail);
+		break;
+	}
+	default:
+	{
+		InNotification->SetText(LOCTEXT("SessionConnectionUnknownText", "Something went wrong..."));
+		InNotification->SetSubText(LOCTEXT("SessionConnectionUnknownTextSubText", "See the logs for more details..."));
+		InNotification->SetCompletionState(SNotificationItem::ECompletionState::CS_Fail);
+		break;
+	}
+	}
+
+	InNotification->ExpireAndFadeout();
+}
+
+} // namespace Private
+
 const FName FRecordingControls::BaseRecordingOptionsMenuName = "TraceBasedDebuggers.RecordingOptions";
 
 FRecordingControls::FRecordingControls(const FName InStatusBarId
@@ -47,7 +93,9 @@ FRecordingControls::FRecordingControls(const FName InStatusBarId
 
 FRecordingControls::~FRecordingControls()
 {
-	Deinitialize();
+	// Derived overrides are destroyed here, so base teardown invokes NotifyAbandoned(nullptr) to reset ReadyState if an attempt is in flight.
+	// Timers, notifications, and manager delegates are still cleaned up normally.
+	DeinitializeInternal(/*bAllowVirtualCallbacks=*/false);
 }
 
 void FRecordingControls::Initialize()
@@ -63,6 +111,7 @@ void FRecordingControls::Initialize()
 		RemoteSessionManager->OnSessionRecordingStopped().AddSP(this, &FRecordingControls::HandleRecordingStop);
 		RemoteSessionManager->OnSessionExpired().AddSP(this, &FRecordingControls::CancelInFlightConnectionAttempt);
 		RemoteSessionManager->OnSessionsUpdated().AddSP(this, &FRecordingControls::HandleRemoteSessionsUpdated);
+		RemoteSessionManager->OnPreShutdown().AddSP(this, &FRecordingControls::Deinitialize);
 	}
 
 	bInitialized = true;
@@ -70,20 +119,41 @@ void FRecordingControls::Initialize()
 
 void FRecordingControls::Deinitialize()
 {
-	if (!bInitialized)
+	DeinitializeInternal(/*bAllowVirtualCallbacks=*/true);
+}
+
+void FRecordingControls::DeinitializeInternal(const bool bAllowVirtualCallbacks)
+{
+	if (bInitialized)
 	{
-		return;
+		if (const TSharedPtr<FRemoteSessionsManager> RemoteSessionManager = RemoteSessionManagerWeakPtr.Pin())
+		{
+			RemoteSessionManager->OnSessionRecordingStarted().RemoveAll(this);
+			RemoteSessionManager->OnSessionRecordingStopped().RemoveAll(this);
+			RemoteSessionManager->OnSessionExpired().RemoveAll(this);
+			RemoteSessionManager->OnSessionsUpdated().RemoveAll(this);
+			RemoteSessionManager->OnPreShutdown().RemoveAll(this);
+		}
+
+		bInitialized = false;
 	}
 
-	if (const TSharedPtr<FRemoteSessionsManager> RemoteSessionManager = RemoteSessionManagerWeakPtr.Pin())
+	TMap<FGuid, TSharedPtr<FAsyncConnectionAttemptTask>> RequestsToCancel = MoveTemp(InFlightAsyncConnectionRequests);
+	if (!bAllowVirtualCallbacks && !RequestsToCancel.IsEmpty())
 	{
-		RemoteSessionManager->OnSessionRecordingStarted().RemoveAll(this);
-		RemoteSessionManager->OnSessionRecordingStopped().RemoveAll(this);
-		RemoteSessionManager->OnSessionExpired().RemoveAll(this);
-		RemoteSessionManager->OnSessionsUpdated().RemoveAll(this);
+		UE_LOGF_REF(LogCategory, Warning,
+			"[%s] Destroying FRecordingControls with %d in-flight connection attempt(s) without Deinitialize(); derived stop/close overrides cannot run from the base destructor.",
+			__func__, RequestsToCancel.Num());
 	}
 
-	bInitialized = false;
+	FRecordingControls* const LiveOwner = bAllowVirtualCallbacks ? this : nullptr;
+	for (const TPair<FGuid, TSharedPtr<FAsyncConnectionAttemptTask>>& RequestPair : RequestsToCancel)
+	{
+		if (RequestPair.Value)
+		{
+			RequestPair.Value->CancelForDeinitialize(LiveOwner);
+		}
+	}
 }
 
 TSharedRef<SWidget> FRecordingControls::GenerateToggleRecordingStateButton(const FText& StartRecordingTooltip)
@@ -462,8 +532,8 @@ void FRecordingControls::ExecuteAsyncConnectionAttemptTaskWithRetry(
 	FGuid SessionID
 	, const int32 RemainingRetries
 	, const TFunction<bool()>& InRecordingStartAttemptCallback
-	, const TFunction<void()>& InRecordingFailedCallback
-	, const TFunction<void()>& InRecordingAbandonedCallback)
+	, const FConnectionAttemptOwnerCallback& InRecordingFailedCallback
+	, const FConnectionAttemptOwnerCallback& InRecordingAbandonedCallback)
 {
 	const TSharedPtr<FAsyncConnectionAttemptTask> ConnectionAttemptRequest = MakeShared<FAsyncConnectionAttemptTask>(
 		SessionID
@@ -478,24 +548,43 @@ void FRecordingControls::ExecuteAsyncConnectionAttemptTaskWithRetry(
 
 void FRecordingControls::FAsyncConnectionAttemptTask::HandleSuccess()
 {
+	if (!CanExecute())
+	{
+		return;
+	}
+
+	const TSharedRef<FAsyncConnectionAttemptTask> Self = AsShared();
 	State = EState::Success;
 
 	if (const TSharedPtr<FRecordingControls> OwnerPtr = Owner.Pin())
 	{
-		OwnerPtr->HandleConnectionAttemptResult(SessionID, ELiveConnectionAttemptResult::Success, ProgressNotification);
+		OwnerPtr->InFlightAsyncConnectionRequests.Remove(SessionID);
 	}
+
+	Private::CompleteConnectionAttemptNotification(ProgressNotification, ELiveConnectionAttemptResult::Success);
+	ProgressNotification.Reset();
 }
 
 void FRecordingControls::FAsyncConnectionAttemptTask::HandleFailure()
 {
+	if (!CanExecute())
+	{
+		return;
+	}
+
+	const TSharedRef<FAsyncConnectionAttemptTask> Self = AsShared();
 	State = EState::Failed;
 
-	NotifyAbandoned();
-
-	if (const TSharedPtr<FRecordingControls> OwnerPtr = Owner.Pin())
+	const TSharedPtr<FRecordingControls> OwnerPtr = Owner.Pin();
+	if (OwnerPtr)
 	{
-		OwnerPtr->HandleConnectionAttemptResult(SessionID, ELiveConnectionAttemptResult::Failed, ProgressNotification);
+		OwnerPtr->InFlightAsyncConnectionRequests.Remove(SessionID);
 	}
+
+	NotifyAbandoned(OwnerPtr.Get());
+
+	Private::CompleteConnectionAttemptNotification(ProgressNotification, ELiveConnectionAttemptResult::Failed);
+	ProgressNotification.Reset();
 }
 
 bool FRecordingControls::FAsyncConnectionAttemptTask::CanExecute() const
@@ -592,42 +681,65 @@ FRecordingControls::FAsyncConnectionAttemptTask::~FAsyncConnectionAttemptTask()
 void FRecordingControls::FAsyncConnectionAttemptTask::Cancel()
 {
 	constexpr bool bNotifyAbandoned = true;
-	CancelInternal(bNotifyAbandoned);
+	const TSharedPtr<FRecordingControls> OwnerPtr = Owner.Pin();
+	CancelInternal(bNotifyAbandoned, OwnerPtr.Get());
+}
+
+void FRecordingControls::FAsyncConnectionAttemptTask::CancelForDeinitialize(FRecordingControls* const InLiveOwner)
+{
+	constexpr bool bNotifyAbandoned = true;
+	CancelInternal(bNotifyAbandoned, InLiveOwner);
 }
 
 void FRecordingControls::FAsyncConnectionAttemptTask::Supersede()
 {
 	// A newer attempt for the same session owns the target and the editor-side session, so neither callback runs.
 	constexpr bool bNotifyAbandoned = false;
-	CancelInternal(bNotifyAbandoned);
+	const TSharedPtr<FRecordingControls> OwnerPtr = Owner.Pin();
+	CancelInternal(bNotifyAbandoned, OwnerPtr.Get());
 }
 
-void FRecordingControls::FAsyncConnectionAttemptTask::CancelInternal(const bool bNotifyAbandoned)
+void FRecordingControls::FAsyncConnectionAttemptTask::CancelInternal(const bool bNotifyAbandoned, FRecordingControls* const InLiveOwner)
 {
+	if (!CanExecute())
+	{
+		return;
+	}
+
+	const TSharedRef<FAsyncConnectionAttemptTask> Self = AsShared();
 	State = EState::Canceled;
+
+	if (RetryDelegateHandle.IsValid())
+	{
+		FTSTicker::RemoveTicker(RetryDelegateHandle);
+		RetryDelegateHandle.Reset();
+	}
+
+	if (InLiveOwner)
+	{
+		InLiveOwner->InFlightAsyncConnectionRequests.Remove(SessionID);
+	}
 
 	if (bNotifyAbandoned)
 	{
-		NotifyAbandoned();
+		NotifyAbandoned(InLiveOwner);
 	}
 
-	if (const TSharedPtr<FRecordingControls> OwnerPtr = Owner.Pin())
-	{
-		OwnerPtr->HandleConnectionAttemptResult(SessionID, ELiveConnectionAttemptResult::Canceled, ProgressNotification);
-	}
+	Private::CompleteConnectionAttemptNotification(ProgressNotification, ELiveConnectionAttemptResult::Canceled);
+	ProgressNotification.Reset();
 }
 
-void FRecordingControls::FAsyncConnectionAttemptTask::NotifyAbandoned()
+void FRecordingControls::FAsyncConnectionAttemptTask::NotifyAbandoned(FRecordingControls* const InLiveOwner)
 {
 	// The target was told to start, so it must be told to stop before the editor side forgets the session
 	if (RecordingAbandonedCallback)
 	{
-		RecordingAbandonedCallback();
+		RecordingAbandonedCallback(InLiveOwner);
 	}
 
 	if (RecordingFailedCallback)
 	{
-		RecordingFailedCallback();
+		RecordingFailedCallback(InLiveOwner);
 	}
 }
 
@@ -799,20 +911,17 @@ bool FRecordingControls::SetSessionRecordingState(const bool bIsRecording, const
 		// if the map loaded is too complex
 		SessionInfoRef->ReadyState = ERemoteSessionReadyState::Busy;
 
-		const TSharedPtr<FRemoteSessionsManager> RemoteSessionManagerPtr = RemoteSessionManagerWeakPtr.Pin();
-		const TSharedPtr<FSessionInfo> SessionInfoPtr = RemoteSessionManagerPtr ? RemoteSessionManagerPtr->GetSessionInfo(SessionInfoRef->InstanceId).Pin() : nullptr;
+		const TWeakPtr<FSessionInfo> WeakSessionInfo = SessionInfoRef;
 
 		auto RecordingAttemptFailedCallback =
-			[SessionGUID = SessionInfoRef->InstanceId, SessionInfoPtr, WeakThis = AsWeak()]()
+			[SessionGUID = SessionInfoRef->InstanceId, WeakSessionInfo](FRecordingControls* const Controls)
 			{
-				if (!SessionInfoPtr)
+				if (const TSharedPtr<FSessionInfo> SessionInfoPtr = WeakSessionInfo.Pin())
 				{
-					return;
+					SessionInfoPtr->ReadyState = ERemoteSessionReadyState::Ready;
 				}
 
-				SessionInfoPtr->ReadyState = ERemoteSessionReadyState::Ready;
-
-				if (const TSharedPtr<FRecordingControls> Controls = WeakThis.Pin())
+				if (Controls)
 				{
 					Controls->CloseSessionByRemoteSessionIDInternal(SessionGUID);
 				}
@@ -820,9 +929,9 @@ bool FRecordingControls::SetSessionRecordingState(const bool bIsRecording, const
 
 		// Once the start command is out, giving up on the attempt must also stop the target.
 		auto StopTargetCallback =
-			[TargetAddress = SessionInfoRef->Address, WeakThis = AsWeak()]()
+			[TargetAddress = SessionInfoRef->Address](FRecordingControls* const Controls)
 			{
-				if (const TSharedPtr<FRecordingControls> Controls = WeakThis.Pin())
+				if (Controls)
 				{
 					Controls->SendStopRecordingCommandInternal(TargetAddress);
 				}
@@ -848,7 +957,7 @@ bool FRecordingControls::SetSessionRecordingState(const bool bIsRecording, const
 			if (!ConnectToLiveSession_DirectInternal(SessionInfoRef->InstanceId))
 			{
 				UE_LOGF_REF(LogCategory, Error, "[%s] Failed to connect to live session using direct trace mode", __func__);
-				RecordingAttemptFailedCallback();
+				RecordingAttemptFailedCallback(this);
 				return false;
 			}
 
@@ -858,8 +967,9 @@ bool FRecordingControls::SetSessionRecordingState(const bool bIsRecording, const
 
 			SendStartRecordingCommandInternal(SessionInfoRef->Address, MoveTemp(RecordingParams));
 
-			ExecuteAsyncConnectionAttemptTaskWithRetry(SessionInfoRef->InstanceId, RemainingRetries, [SessionInfoPtr]()
+			ExecuteAsyncConnectionAttemptTaskWithRetry(SessionInfoRef->InstanceId, RemainingRetries, [WeakSessionInfo]()
 				{
+					const TSharedPtr<FSessionInfo> SessionInfoPtr = WeakSessionInfo.Pin();
 					if (!SessionInfoPtr)
 					{
 						return false;
@@ -879,7 +989,7 @@ bool FRecordingControls::SetSessionRecordingState(const bool bIsRecording, const
 			if (!ConnectToLiveSession_RelayInternal(SessionInfoRef->InstanceId))
 			{
 				UE_LOGF_REF(LogCategory, Error, "[%s] Failed to connect to live session using relay trace mode", __func__);
-				RecordingAttemptFailedCallback();
+				RecordingAttemptFailedCallback(this);
 				return false;
 			}
 
@@ -887,9 +997,10 @@ bool FRecordingControls::SetSessionRecordingState(const bool bIsRecording, const
 
 			// Once the start recording command is issued, we can try to connect to the created session (if everything went well).
 			// If it didn't go well, this will take care of update the UI to notify the user
-			ExecuteAsyncConnectionAttemptTaskWithRetry(SessionInfoRef->InstanceId, RemainingRetries, 
-			[SessionInfoPtr, SessionInstanceId = SessionInfoRef->InstanceId, RelayTraceDataTransportInstance = TraceRelayTransportInstanceWeakPtr.Pin()]
+			ExecuteAsyncConnectionAttemptTaskWithRetry(SessionInfoRef->InstanceId, RemainingRetries,
+			[WeakSessionInfo, SessionInstanceId = SessionInfoRef->InstanceId, RelayTraceDataTransportInstance = TraceRelayTransportInstanceWeakPtr.Pin()]
 				{
+					const TSharedPtr<FSessionInfo> SessionInfoPtr = WeakSessionInfo.Pin();
 					if (!SessionInfoPtr)
 					{
 						return false;
@@ -941,7 +1052,7 @@ bool FRecordingControls::SetSessionRecordingState(const bool bIsRecording, const
 		}
 
 		UE_LOGF_REF(LogCategory, Error, "[%s] Unsupported transport mode, no recording command issued", __func__);
-		RecordingAttemptFailedCallback();
+		RecordingAttemptFailedCallback(this);
 		return false;
 	}
 	else
@@ -1384,47 +1495,6 @@ void FRecordingControls::UpdateConnectionAttemptNotification(const TSharedPtr<SN
 	if (InNotification)
 	{
 		InNotification->SetSubText(FText::FormatOrdered(LOCTEXT("SessionConnectionAttemptSubText", "Attempts Remaining {0}"), AttemptsRemaining));
-	}
-}
-
-void FRecordingControls::HandleConnectionAttemptResult(const FGuid SessionGUID, const ELiveConnectionAttemptResult Result, const TSharedPtr<SNotificationItem>& InNotification)
-{
-	InFlightAsyncConnectionRequests.Remove(SessionGUID);
-
-	if (InNotification)
-	{
-		switch (Result)
-		{
-		case ELiveConnectionAttemptResult::Success:
-		{
-			InNotification->SetText(LOCTEXT("SessionConnectionSuccess", "Connected!"));
-			InNotification->SetSubText(FText::GetEmpty());
-			InNotification->SetCompletionState(SNotificationItem::ECompletionState::CS_Success);
-			break;
-		}
-		case ELiveConnectionAttemptResult::Canceled:
-		{
-			InNotification->SetText(LOCTEXT("SessionConnectionCanceledText", "Connection Attempt Canceled"));
-			InNotification->SetCompletionState(SNotificationItem::ECompletionState::CS_None);
-			break;
-		}
-		case ELiveConnectionAttemptResult::Failed:
-		{
-			InNotification->SetText(LOCTEXT("SessionConnectionFailedText", "Failed to connect"));
-			InNotification->SetSubText(LOCTEXT("SessionConnectionFailedSubText", "See the logs for more details..."));
-			InNotification->SetCompletionState(SNotificationItem::ECompletionState::CS_Fail);
-			break;
-		}
-		default:
-		{
-			InNotification->SetText(LOCTEXT("SessionConnectionUnknownText", "Something went wrong..."));
-			InNotification->SetSubText(LOCTEXT("SessionConnectionUnknownTextSubText", "See the logs for more details..."));
-			InNotification->SetCompletionState(SNotificationItem::ECompletionState::CS_Fail);
-			break;
-		}
-		}
-
-		InNotification->ExpireAndFadeout();
 	}
 }
 

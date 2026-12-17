@@ -210,6 +210,18 @@ FRewindDebugger::FRewindDebugger()
 
 FRewindDebugger::~FRewindDebugger()
 {
+#if WITH_TRACE_BASED_DEBUGGERS
+	// Deinitialize is idempotent if FRemoteSessionsManager::OnPreShutdown already ran.
+	// Otherwise stop any in-flight target and close its session while this debugger is still intact.
+	if (RecordingControls)
+	{
+		RecordingControls->OnRecordingStarted.Unbind();
+		RecordingControls->OnRecordingStopped.Unbind();
+		RecordingControls->OnSessionSelected.Unbind();
+		RecordingControls->Deinitialize();
+	}
+#endif // WITH_TRACE_BASED_DEBUGGERS
+
 	// The picker would otherwise report back to this instance when the session ends.
 	EndDebugTargetPicking();
 	RestorePIEAfterPicking(/*bCanDefer=*/false);
@@ -237,13 +249,6 @@ FRewindDebugger::~FRewindDebugger()
 	if (const TSharedPtr<UE::TraceBasedDebuggers::FRemoteSessionsManager> RemoteSessionManager = UE::RewindDebugger::FRewindDebuggerEngineEditorBridge::Get().GetSessionsManager())
 	{
 		RemoteSessionManager->StopSessionDiscovery(UE::RewindDebugger::DebuggerGuid);
-	}
-
-	if (RecordingControls)
-	{
-		RecordingControls->OnRecordingStarted.Unbind();
-		RecordingControls->OnRecordingStopped.Unbind();
-		RecordingControls->OnSessionSelected.Unbind();
 	}
 
 	// Close any active analysis sessions
@@ -1618,7 +1623,9 @@ void FRewindDebugger::ClearAnalysisSessionLinkedToRemoteSessionID(const FGuid& I
 			return Descriptor.RemoteSessionID == InRemoteSessionID;
 		}))
 	{
-		ClearAnalysisSession(*ExistingDescriptor);
+		// Copy before ClearAnalysisSession removes the element from ActiveAnalysisDescriptors and compares against it.
+		const FTraceSessionDescriptor DescriptorCopy = *ExistingDescriptor;
+		ClearAnalysisSession(DescriptorCopy);
 	}
 }
 

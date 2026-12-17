@@ -31,6 +31,8 @@ namespace UnrealBuildTool.Rules
 					{
 						"EditorSubsystem",
 						"EditorWidgets",
+						"Messaging",
+						"MessagingCommon",
 						"Slate",
 						"SlateCore",
 						"StatusBar",

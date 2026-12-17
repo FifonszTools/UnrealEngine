@@ -28,11 +28,17 @@ FChaosVDRecordingControls::FChaosVDRecordingControls(const TSharedRef<SChaosVDMa
 #endif
 
 	MainTabWeakPtr = InMainTab;
+	ChaosVDEngineWeakPtr = InMainTab->GetChaosVDEngineInstance();
 	CurrentLoadingMode = EChaosVDLoadRecordedDataMode::SingleSource;
 
 	StartRecordingBrush = FChaosVDStyle::Get().GetBrush("RecordIcon");
 	StopRecordingBrush = FChaosVDStyle::Get().GetBrush("StopIcon");
 	RecordingSessionIcon = FSlateIcon(FChaosVDStyle::GetStyleSetName(), FName("RecordIcon"), FName("RecordIcon"));
+}
+
+FChaosVDRecordingControls::~FChaosVDRecordingControls()
+{
+	Deinitialize();
 }
 
 void FChaosVDRecordingControls::AddToMenuInternal(FToolMenuSection& InSection)
@@ -234,9 +240,9 @@ bool FChaosVDRecordingControls::OnToggleRecordingStateInternal(const TSharedRef<
 
 void FChaosVDRecordingControls::CloseSessionByRemoteSessionIDInternal(const FGuid& InSessionId)
 {
-	if (const TSharedPtr<SChaosVDMainTab> MainTab = MainTabWeakPtr.Pin())
+	if (const TSharedPtr<FChaosVDEngine> ChaosVDEngine = ChaosVDEngineWeakPtr.Pin())
 	{
-		MainTab->GetChaosVDEngineInstance()->CloseSessionByRemoteSessionID(InSessionId);
+		ChaosVDEngine->CloseSessionByRemoteSessionID(InSessionId);
 	}
 }
 

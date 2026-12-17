@@ -20,6 +20,8 @@ struct FDebuggerRecordingControls : TraceBasedDebuggers::FRecordingControls
 		, const FGuid& InDebuggerId
 		, const FLogCategoryBase& InLogCategory);
 
+	virtual ~FDebuggerRecordingControls() override;
+
 	using FRecordingControls::IsRecording;
 	bool IsRecordingLocalSession() const;
 

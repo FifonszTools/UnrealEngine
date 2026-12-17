@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "Async/Mutex.h"
+#include "Async/UniqueLock.h"
 #include "Containers/Ticker.h"
 #include "IMessageContext.h"
 #include "MessageEndpoint.h"
@@ -11,6 +13,7 @@
 #include "Misc/Guid.h"
 #include "Templates/SharedPointer.h"
 #include "TraceDataRelayTransport.h"
+#include <atomic>
 
 #include "RemoteSessionsManager.generated.h"
 
@@ -19,6 +22,10 @@
 class IMessageBridge;
 class IMessageBus;
 class IMessageContext;
+#if WITH_DEV_AUTOMATION_TESTS
+class FRecordingControlsInFlightRetryLifetimeTest;
+class FRemoteSessionsManagerPreExitDrainTest;
+#endif
 
 namespace UE::TraceBasedDebuggers
 {
@@ -150,6 +157,7 @@ struct FRemoteSessionsManager : TSharedFromThis<FRemoteSessionsManager>
 	UE_API FRemoteSessionsManager();
 	UE_API virtual ~FRemoteSessionsManager();
 
+	/** Must not be called from inside an FMessageEndpoint message handler because it invokes ShutdownMessagingSystem(). */
 	UE_API void ReInitializeMessagingSystem(const TSharedPtr<IMessageBus>& InMessageBus);
 
 	FSimpleMulticastDelegate& OnSessionsUpdated()
@@ -166,7 +174,27 @@ struct FRemoteSessionsManager : TSharedFromThis<FRemoteSessionsManager>
 	{
 		return SessionExpiredDelegate;
 	}
+
+	/**
+	 * Broadcast at the start of OnEnginePreExit() while messaging is still live so listeners can send final stop commands before Shutdown().
+	 * Only out-of-process targets receive those commands because Shutdown() releases the local endpoint before GameThread dispatch runs.
+	 */
+	FSimpleMulticastDelegate& OnPreShutdown()
+	{
+		return PreShutdownDelegate;
+	}
+
+	/**
+	 * Registers an external handler and reinitializes the message endpoint when a bus is active.
+	 * Must not be called from inside an FMessageEndpoint message handler.
+	 */
 	UE_API void RegisterExternalHandler(TSharedRef<IRemoteSessionsHandler> Handler);
+
+	/**
+	 * Unregisters an external handler and reinitializes the message endpoint when a bus is active.
+	 * Removing the last handler while UObjects are alive drops tracked sessions via ResetActiveSessions().
+	 * Must not be called from inside an FMessageEndpoint message handler.
+	 */
 	UE_API void UnregisterExternalHandler(TSharedRef<IRemoteSessionsHandler> Handler);
 
 	typedef TFunction<void(const UScriptStruct*)> FVisitorFunction;
@@ -205,13 +233,23 @@ struct FRemoteSessionsManager : TSharedFromThis<FRemoteSessionsManager>
 	template <typename T>
 	void SendCommand(const FMessageAddress& InDestinationAddress, const T& InMessage)
 	{
-		if (!MessageEndpoint)
+		TSharedPtr<FMessageEndpoint> Endpoint;
+		{
+			UE::TUniqueLock Lock(MessageEndpointMutex);
+			if (!bInitialized.load(std::memory_order_acquire))
+			{
+				return;
+			}
+			Endpoint = MessageEndpoint;
+		}
+
+		if (!Endpoint)
 		{
 			UE_LOGF(LogTraceBasedDebuggers, Error, "[%s] Failed to send command | Invalid endpoint.", __FUNCTION__);
 			return;
 		}
 
-		MessageEndpoint->Send(
+		Endpoint->Send(
 			FMessageEndpoint::MakeMessage<T>(InMessage),
 			T::StaticStruct(),
 			EMessageFlags::Reliable,
@@ -260,9 +298,19 @@ struct FRemoteSessionsManager : TSharedFromThis<FRemoteSessionsManager>
 	template <typename T>
 	void PublishMessage(const T& InMessage)
 	{
-		if (ensure(MessageEndpoint))
+		TSharedPtr<FMessageEndpoint> Endpoint;
 		{
-			MessageEndpoint->Publish(FMessageEndpoint::MakeMessage<T>(InMessage), EMessageScope::Network);
+			UE::TUniqueLock Lock(MessageEndpointMutex);
+			if (!bInitialized.load(std::memory_order_acquire))
+			{
+				return;
+			}
+			Endpoint = MessageEndpoint;
+		}
+
+		if (ensure(Endpoint))
+		{
+			Endpoint->Publish(FMessageEndpoint::MakeMessage<T>(InMessage), EMessageScope::Network);
 		}
 	}
 
@@ -310,6 +358,7 @@ struct FRemoteSessionsManager : TSharedFromThis<FRemoteSessionsManager>
 
 	TWeakPtr<FMessageEndpoint> GetMessageBusEndPoint()
 	{
+		UE::TUniqueLock Lock(MessageEndpointMutex);
 		return MessageEndpoint;
 	}
 
@@ -377,6 +426,10 @@ struct FRemoteSessionsManager : TSharedFromThis<FRemoteSessionsManager>
 	}
 
 private:
+#if WITH_DEV_AUTOMATION_TESTS
+	friend class ::FRecordingControlsInFlightRetryLifetimeTest;
+	friend class ::FRemoteSessionsManagerPreExitDrainTest;
+#endif
 	void Initialize();
 	void Shutdown();
 
@@ -392,12 +445,22 @@ private:
 	void ResetActiveSessions();
 
 	/**
-	 * Drains the tracked sessions while the UScriptStructs behind their FInstancedStruct payloads are still alive.
-	 * Bound to FCoreDelegates::OnEnginePreExit: the bridges unregister at UnloadModulesAtShutdown, which runs after AppPreExit's final purge has freed those structs.
+	 * Broadcasts OnPreShutdown() while messaging is still live so controllers can cancel in-flight attempts.
+	 * Then calls Shutdown() (stopping discovery, clearing bInitialized, and releasing MessageEndpoint) before draining tracked sessions.
+	 * Subsequent SendCommand and PublishMessage calls are dropped silently once bInitialized is cleared.
+	 * Bound to FCoreDelegates::OnEnginePreExit because bridges unregister after AppPreExit's final purge frees payload UScriptStructs.
 	 */
+#if WITH_DEV_AUTOMATION_TESTS
+	UE_API
+#endif
 	void OnEnginePreExit();
 
 	void InitializeMessagingSystem(const TSharedPtr<IMessageBus>& InMessageBus);
+
+	/**
+	 * Unsubscribes, unregisters, and releases the active message endpoint.
+	 * Must not be called from inside an FMessageEndpoint message handler; SafeRelease clears handlers while ProcessMessage iterates them.
+	 */
 	void ShutdownMessagingSystem();
 	void BroadcastSupportedMessageTypes();
 
@@ -472,6 +535,12 @@ private:
 	/** Holds a pointer to the message bus. */
 	TWeakPtr<IMessageBus> MessageBusPtr;
 
+	/**
+	 * Synchronizes MessageEndpoint snapshots against InitializeMessagingSystem and ShutdownMessagingSystem.
+	 * Also serializes atomic bInitialized transitions in Initialize() and Shutdown() with those snapshots.
+	 */
+	mutable UE::FMutex MessageEndpointMutex;
+
 	/** Holds the messaging endpoint. */
 	TSharedPtr<FMessageEndpoint> MessageEndpoint;
 
@@ -480,6 +549,7 @@ private:
 	TMap<FGuid, FTraceConnectionDetails> PendingRecordingConnectionDetailsMessages;
 
 	FSimpleMulticastDelegate SessionsUpdatedDelegate;
+	FSimpleMulticastDelegate PreShutdownDelegate;
 	FSessionLifetimeDelegate SessionDiscoveredDelegate;
 	FSessionLifetimeDelegate SessionExpiredDelegate;
 
@@ -495,7 +565,7 @@ private:
 	TSharedPtr<IMessageBridge> CustomMessageBridge;
 	FOnSupportedMessageTypesChanged SupportedMessageTypesChangedDelegate;
 
-	bool bInitialized = false;
+	std::atomic<bool> bInitialized{false};
 };
 
 } // namespace UE::TraceBasedDebuggers

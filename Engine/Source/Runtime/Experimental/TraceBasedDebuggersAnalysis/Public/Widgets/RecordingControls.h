@@ -62,6 +62,12 @@ struct FRecordingControls : TSharedFromThis<FRecordingControls>
 	UE_API virtual ~FRecordingControls();
 
 	UE_API void Initialize();
+
+	/**
+	 * Unbinds manager delegates and cancels in-flight connection attempts (stopping targets and closing editor-side sessions).
+	 * Also runs from FRemoteSessionsManager::OnPreShutdown() during FCoreDelegates::OnEnginePreExit while the owner is still alive.
+	 * Call from the owner or derived destructor so virtual stop/close overrides run before base destruction.
+	 */
 	UE_API void Deinitialize();
 	UE_API void AddToMenu(FName ExistingMenu);
 
@@ -218,13 +224,19 @@ protected:
 
 private:
 
+	/**
+	 * Callback invoked when an in-flight connection attempt is abandoned or fails.
+	 * The FRecordingControls* parameter may be nullptr when invoked after Owner expires or during base-only destructor teardown.
+	 */
+	using FConnectionAttemptOwnerCallback = TFunction<void(FRecordingControls*)>;
+
 	struct FAsyncConnectionAttemptTask : public TSharedFromThis<FAsyncConnectionAttemptTask>
 	{
 		explicit FAsyncConnectionAttemptTask(const FGuid InSessionID
 			, const FLogCategoryBase& LogCategory
 			, const TFunction<bool()>& InRecordingStartAttemptCallback
-			, const TFunction<void()>& InRecordingFailedCallback
-			, const TFunction<void()>& InRecordingAbandonedCallback
+			, const FConnectionAttemptOwnerCallback& InRecordingFailedCallback
+			, const FConnectionAttemptOwnerCallback& InRecordingAbandonedCallback
 			, const TWeakPtr<FRecordingControls>& RequestOwner
 		)
 			: RecordingStartAttemptCallback(InRecordingStartAttemptCallback),
@@ -250,6 +262,9 @@ private:
 		/** Drops the attempt: the abandoned callback stops the target, then the failure callback closes the editor-side session it opened */
 		void Cancel();
 
+		/** Synchronous teardown path used by Deinitialize(); passes InLiveOwner directly when AsWeak() has already expired in a derived destructor. */
+		void CancelForDeinitialize(FRecordingControls* InLiveOwner);
+
 		/**
 		 * Drops the attempt without touching the target or the editor-side session, which a newer attempt for the same session now owns.
 		 * Backstop only: the recording controls reject a start while an attempt is in flight, so a second attempt should never reach this.
@@ -266,13 +281,13 @@ private:
 		bool CanExecute() const;
 
 		void Execute();
-		void CancelInternal(bool bNotifyAbandoned);
-		void NotifyAbandoned();
+		void CancelInternal(bool bNotifyAbandoned, FRecordingControls* InLiveOwner);
+		void NotifyAbandoned(FRecordingControls* InLiveOwner);
 
 		TFunction<bool()> RecordingStartAttemptCallback;
 		TSharedPtr<SNotificationItem> ProgressNotification;
-		const TFunction<void()> RecordingFailedCallback;
-		const TFunction<void()> RecordingAbandonedCallback;
+		const FConnectionAttemptOwnerCallback RecordingFailedCallback;
+		const FConnectionAttemptOwnerCallback RecordingAbandonedCallback;
 		FTSTicker::FDelegateHandle RetryDelegateHandle;
 		TWeakPtr<FRecordingControls> Owner;
 		FGuid SessionID;
@@ -306,8 +321,10 @@ private:
 	void ExecuteAsyncConnectionAttemptTaskWithRetry(FGuid SessionID
 		, int32 RemainingRetries
 		, const TFunction<bool()>& InRecordingStartAttemptCallback
-		, const TFunction<void()>& InRecordingFailedCallback
-		, const TFunction<void()>& InRecordingAbandonedCallback);
+		, const FConnectionAttemptOwnerCallback& InRecordingFailedCallback
+		, const FConnectionAttemptOwnerCallback& InRecordingAbandonedCallback);
+
+	void DeinitializeInternal(bool bAllowVirtualCallbacks);
 
 	static EVisibility IsRecordingToggleButtonVisible();
 
@@ -315,7 +332,6 @@ private:
 
 	static TSharedPtr<SNotificationItem> PushConnectionAttemptNotification(const FNotificationInfo& InNotificationInfo);
 	static void UpdateConnectionAttemptNotification(const TSharedPtr<SNotificationItem>& InNotification, int32 AttemptsRemaining);
-	void HandleConnectionAttemptResult(FGuid SessionGUID, ELiveConnectionAttemptResult Result, const TSharedPtr<SNotificationItem>& InNotification);
 	void CancelInFlightConnectionAttempt(const TSharedPtr<FSessionInfo>& SessionInfo);
 
 	FText GetCurrentSelectedSessionName() const;

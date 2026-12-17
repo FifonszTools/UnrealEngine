@@ -17,6 +17,7 @@ struct FChaosVDOptionalDataChannel;
 
 enum class EChaosVDLoadRecordedDataMode : uint8;
 struct FChaosVDSessionData;
+class FChaosVDEngine;
 class FMenuBuilder;
 class SChaosVDMainTab;
 
@@ -27,6 +28,7 @@ class FChaosVDRecordingControls : public UE::TraceBasedDebuggers::FRecordingCont
 public:
 
 	FChaosVDRecordingControls(const TSharedRef<SChaosVDMainTab>& InMainTab, const TSharedRef<UE::TraceBasedDebuggers::FRemoteSessionsManager>& InRemoteSessionManager);
+	virtual ~FChaosVDRecordingControls() override;
 
 	/** Data channels of the session these controls target (the Data Channels menu), with their enabled state. */
 	TMap<FString, bool> GetDataChannelStates() const;
@@ -96,6 +98,7 @@ protected:
 	bool ToggleMultiSessionSessionRecordingState(const TSharedRef<UE::TraceBasedDebuggers::FMultiSessionInfo>& InSessionInfoRef);
 
 	TWeakPtr<SChaosVDMainTab> MainTabWeakPtr;
+	TWeakPtr<FChaosVDEngine> ChaosVDEngineWeakPtr;
 
 	EChaosVDLoadRecordedDataMode CurrentLoadingMode;
 };
