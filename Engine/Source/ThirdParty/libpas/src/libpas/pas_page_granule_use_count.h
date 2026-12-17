@@ -88,7 +88,7 @@ static PAS_ALWAYS_INLINE void pas_page_granule_use_count_increment(
 
     PAS_ASSERT(use_count != PAS_PAGE_GRANULE_DECOMMITTED);
 
-    *use_count_ptr = use_count;
+    PAS_TSAN_RELAXED_STORE(use_count_ptr, use_count);
 }
 
 static PAS_ALWAYS_INLINE void pas_page_granule_increment_uses_for_range(

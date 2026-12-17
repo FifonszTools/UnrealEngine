@@ -57,7 +57,7 @@ static PAS_ALWAYS_INLINE void pas_page_base_free_granule_uses_in_range_action(
     
     use_count--;
     
-    *use_count_ptr = use_count;
+    PAS_TSAN_RELAXED_STORE(use_count_ptr, use_count);
     
     if (!use_count)
         data->did_find_empty_granule = true;

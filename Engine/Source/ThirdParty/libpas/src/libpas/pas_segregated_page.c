@@ -717,7 +717,7 @@ size_t pas_segregated_page_get_num_committed_granules(pas_segregated_page* page)
     num_granules = page_config.base.page_size / page_config.base.granule_size;
     
     for (granule_index = num_granules; granule_index--;) {
-        if (use_counts[granule_index] != PAS_PAGE_GRANULE_DECOMMITTED)
+        if (PAS_TSAN_RELAXED_LOAD(&use_counts[granule_index]) != PAS_PAGE_GRANULE_DECOMMITTED)
             result++;
     }
     
