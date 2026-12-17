@@ -5,12 +5,12 @@
 
 #include "QueryEngine/NessBlob.h"
 #include "QueryEngine/PackedData.h"
+#include "QueryEngine/QueryHash.h"
 
 #include "Containers/Array.h"
 #include "Containers/UnrealString.h"
 #include "HAL/Platform.h"
 #include "HAL/UnrealMemory.h"
-#include "IO/IoHash.h"
 #include "Memory/MemoryView.h"
 #include "Templates/UnrealTemplate.h"
 
@@ -31,7 +31,7 @@ class TQueryHandleUntyped
 {
 public:
 	/** Zero for a null handle. */
-	FIoHash Identity;
+	FQueryHash Identity;
 
 	/** The same handle, by identity. Reads nothing: the query does not depend on either value. */
 	bool operator==(const TQueryHandleUntyped& Other) const { return Identity == Other.Identity; }
@@ -71,11 +71,11 @@ public:
 	FMemoryView GetBytes() const;
 
 	/** Hash of the value, zero if the handle is empty. Reads the handle, like Get. */
-	FIoHash GetContentHash() const;
+	FQueryHash GetContentHash() const;
 
 private:
 	// Zero for a null handle
-	FIoHash GetMetadataIdentity() const;
+	FQueryHash GetMetadataIdentity() const;
 };
 
 /**
@@ -98,7 +98,7 @@ struct FDataItemType
 	FString (*GetTypeName)();
 
 	// See HashNessSchema, and HashPackedSchema if the type is packed
-	FIoHash (*GetSchemaHash)();
+	FQueryHash (*GetSchemaHash)();
 
 	// Type of the struct's declared base, null if it declares none. A value may be read as its declared bases.
 	const FDataItemType* (*GetBase)();
@@ -168,12 +168,12 @@ inline const FDataItemType TDataItemType = {
 	{
 		if constexpr (CUsesPackedSerializer<T>)
 		{
-			static const FIoHash Hash = HashPackedSchema<T>();
+			static const FQueryHash Hash = HashPackedSchema<T>();
 			return Hash;
 		}
 		else
 		{
-			static const FIoHash Hash = HashNessSchema<T>();
+			static const FQueryHash Hash = HashNessSchema<T>();
 			return Hash;
 		}
 	},

@@ -7,23 +7,23 @@
 #include "QueryEngine/NessCoreBindings.h"
 #include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/QueryContext.h"
+#include "QueryEngine/QueryHash.h"
 
 #include "Containers/Array.h"
-#include "IO/IoHash.h"
 
 #include "uLang/Common/Text/UTF8String.h"
 
 class IQueryFileSystem;
 
 // Hash of the file's bytes, zero if it cannot be opened
-FIoHash HashFile(IQueryFileSystem& FileSystem, const uLang::CUTF8String& Path);
+FQueryHash HashFile(IQueryFileSystem& FileSystem, const uLang::CUTF8String& Path);
 
 // As HashFile.
 // Depends on nothing the session tracks, so the session has to be told when it is out of date.
-void FileHashQuery(IQueryContext& Context, TOutputHandle<FIoHash> OutHandle, uLang::CUTF8String Path);
+void FileHashQuery(IQueryContext& Context, TOutputHandle<FQueryHash> OutHandle, uLang::CUTF8String Path);
 
 // The file's bytes. ExpectedHash is FileHashQuery's output for Path. The output is empty if that hash is zero.
-void ReadFileQuery(IQueryContext& Context, FOutputHandleUntyped OutHandle, uLang::CUTF8String Path, TQueryHandle<FIoHash> ExpectedHash);
+void ReadFileQuery(IQueryContext& Context, FOutputHandleUntyped OutHandle, uLang::CUTF8String Path, TQueryHandle<FQueryHash> ExpectedHash);
 
 struct FDirectoryEntry
 {
@@ -45,11 +45,11 @@ struct FDirectoryListing
 NESS_REFLECT_STRUCT(, FDirectoryListing, void, Entries);
 
 // Hash of the directory's saved FDirectoryListing, zero if it cannot be enumerated
-FIoHash HashDirectory(IQueryFileSystem& FileSystem, const uLang::CUTF8String& Path, bool bRecurse);
+FQueryHash HashDirectory(IQueryFileSystem& FileSystem, const uLang::CUTF8String& Path, bool bRecurse);
 
 // As HashDirectory.
 // Depends on nothing the session tracks, so the session has to be told when it is out of date.
-void DirectoryHashQuery(IQueryContext& Context, TOutputHandle<FIoHash> OutHandle, uLang::CUTF8String Path, bool bRecurse);
+void DirectoryHashQuery(IQueryContext& Context, TOutputHandle<FQueryHash> OutHandle, uLang::CUTF8String Path, bool bRecurse);
 
 // The directory's entries. ExpectedHash is DirectoryHashQuery's output for Path and bRecurse. The output is empty if that hash is zero.
-void DirectoryListingQuery(IQueryContext& Context, TOutputHandle<FDirectoryListing> OutHandle, uLang::CUTF8String Path, bool bRecurse, TQueryHandle<FIoHash> ExpectedHash);
+void DirectoryListingQuery(IQueryContext& Context, TOutputHandle<FDirectoryListing> OutHandle, uLang::CUTF8String Path, bool bRecurse, TQueryHandle<FQueryHash> ExpectedHash);

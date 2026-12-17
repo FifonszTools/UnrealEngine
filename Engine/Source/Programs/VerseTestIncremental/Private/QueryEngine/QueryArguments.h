@@ -104,12 +104,12 @@ struct TQueryArgumentPacker<T>
 {
 	static void Pack(FQueryArgumentWriter& Writer, const T& Value)
 	{
-		Writer.Write(Value.Identity.GetBytes(), sizeof(FIoHash::ByteArray));
+		Writer.Write(Value.Identity.GetBytes(), sizeof(FQueryHash::ByteArray));
 	}
 
 	static void Unpack(FQueryArgumentReader& Reader, T& OutValue)
 	{
-		Reader.Read(OutValue.Identity.GetBytes(), sizeof(FIoHash::ByteArray));
+		Reader.Read(OutValue.Identity.GetBytes(), sizeof(FQueryHash::ByteArray));
 	}
 };
 

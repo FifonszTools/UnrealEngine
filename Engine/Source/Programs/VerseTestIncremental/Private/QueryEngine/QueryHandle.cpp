@@ -12,23 +12,23 @@
 
 IQuerySession* GCurrentQuerySession = nullptr;
 
-FIoHash MakeHandleIdentity(const FIoHash& QueryIdentity, uint32 Index)
+FQueryHash MakeHandleIdentity(const FQueryHash& QueryIdentity, uint32 Index)
 {
-	FIoHashBuilder Builder;
-	Builder.Update(QueryIdentity.GetBytes(), sizeof(FIoHash::ByteArray));
+	FQueryHashBuilder Builder;
+	Builder.Update(QueryIdentity);
 	Builder.Update(&Index, sizeof(Index));
 	return Builder.Finalize();
 }
 
-FIoHash MakeKeyedHandleIdentity(const FIoHash& QueryIdentity, const FIoHash& Key)
+FQueryHash MakeKeyedHandleIdentity(const FQueryHash& QueryIdentity, const FQueryHash& Key)
 {
 	// With the tag it is longer than what MakeHandleIdentity hashes, and differs from what MakeMetadataIdentity does.
 	static const ANSICHAR Tag[] = "Keyed";
 
-	FIoHashBuilder Builder;
-	Builder.Update(QueryIdentity.GetBytes(), sizeof(FIoHash::ByteArray));
+	FQueryHashBuilder Builder;
+	Builder.Update(QueryIdentity);
 	Builder.Update(Tag, sizeof(Tag));
-	Builder.Update(Key.GetBytes(), sizeof(FIoHash::ByteArray));
+	Builder.Update(Key);
 	return Builder.Finalize();
 }
 
@@ -57,7 +57,7 @@ void FHandleKeyHasher::Add(const char* NullTerminatedText)
 	Add(uLang::CUTF8StringView(NullTerminatedText));
 }
 
-FIoHash FHandleKeyHasher::Finalize()
+FQueryHash FHandleKeyHasher::Finalize()
 {
 	return Builder.Finalize();
 }
@@ -79,13 +79,13 @@ void FHandleKeyHasher::AddValue(const void* Data, uint64 Size)
 	Builder.Update(Data, Size);
 }
 
-FIoHash MakeMetadataIdentity(const FIoHash& HandleIdentity)
+FQueryHash MakeMetadataIdentity(const FQueryHash& HandleIdentity)
 {
 	// Longer than what MakeHandleIdentity hashes, so the two never give the same identity.
 	static const ANSICHAR Tag[] = "Metadata";
 
-	FIoHashBuilder Builder;
-	Builder.Update(HandleIdentity.GetBytes(), sizeof(FIoHash::ByteArray));
+	FQueryHashBuilder Builder;
+	Builder.Update(HandleIdentity);
 	Builder.Update(Tag, sizeof(Tag));
 	return Builder.Finalize();
 }
@@ -131,7 +131,7 @@ static FDataItemRead WaitUntilFinalized(const TQueryHandleUntyped& Handle, bool 
 		GCurrentQueryContext->NotifyHandleOpened(Handle.Identity, ReaderType, bReadsContent, Read.ContentHash, Read.Object);
 		if (Read.bForwarded)
 		{
-			for (FIoHash Link = GCurrentQuerySession->GetDataItemForward(Handle.Identity); !Link.IsZero(); Link = GCurrentQuerySession->GetDataItemForward(Link))
+			for (FQueryHash Link = GCurrentQuerySession->GetDataItemForward(Handle.Identity); !Link.IsZero(); Link = GCurrentQuerySession->GetDataItemForward(Link))
 			{
 				GCurrentQueryContext->NotifyHandleOpened(Link, ReaderType, bReadsContent, Read.ContentHash, Read.Object);
 			}
@@ -140,9 +140,9 @@ static FDataItemRead WaitUntilFinalized(const TQueryHandleUntyped& Handle, bool 
 	return Read;
 }
 
-FIoHash TQueryHandleUntyped::GetMetadataIdentity() const
+FQueryHash TQueryHandleUntyped::GetMetadataIdentity() const
 {
-	return Identity.IsZero() ? FIoHash() : MakeMetadataIdentity(Identity);
+	return Identity.IsZero() ? FQueryHash() : MakeMetadataIdentity(Identity);
 }
 
 void TQueryHandleUntyped::Demand() const
@@ -180,7 +180,7 @@ FMemoryView TQueryHandleUntyped::GetBytes() const
 	return GCurrentQuerySession->GetDataItemBytes(Identity);
 }
 
-FIoHash TQueryHandleUntyped::GetContentHash() const
+FQueryHash TQueryHandleUntyped::GetContentHash() const
 {
 	return WaitUntilFinalized(*this, true).ContentHash;
 }

@@ -8,7 +8,6 @@
 #include "Containers/UnrealString.h"
 #include "HAL/Platform.h"
 #include "HAL/UnrealMemory.h"
-#include "IO/IoHash.h"
 #include "Memory/MemoryView.h"
 #include "NessBind.h"
 #include "NessBindCpp.h"
@@ -19,6 +18,7 @@
 #include "NessIndex.h"
 #include "NessRegister.h"
 #include "QueryEngine/NessCoreBindings.h"
+#include "QueryEngine/QueryHash.h"
 #include "NessTypes.h"
 #include "Templates/UnrealTemplate.h"
 #include "UObject/NameTypes.h"
@@ -280,12 +280,12 @@ void BindNessTypeOnce()
 // Hash of what a blob of the struct is written against: the schemas of the struct and of every struct and enum it
 // reaches through its members, as Ness saves them, the names they use as text, and the version each struct declares.
 // A blob loads only while its type has the hash it was saved with.
-FIoHash HashNessSchemaUntyped(Ness::FSplitStructId Id);
+FQueryHash HashNessSchemaUntyped(Ness::FSplitStructId Id);
 
 FString GetNessTypeNameUntyped(Ness::FDeclId Id);
 
 template <typename T>
-FIoHash HashNessSchema()
+FQueryHash HashNessSchema()
 {
 	BindNessTypeOnce<T>();
 	return HashNessSchemaUntyped(Ness::GetStructId<FNessIds, T>());

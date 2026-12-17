@@ -12,7 +12,7 @@
 class FQueryContext final : public IQueryContext
 {
 public:
-	FQueryContext(IQuerySession& InSession, const FIoHash& InQueryIdentity, const FQueryRegistration& InRegistration);
+	FQueryContext(IQuerySession& InSession, const FQueryHash& InQueryIdentity, const FQueryRegistration& InRegistration);
 	FQueryContext(const FQueryContext&) = delete;
 	FQueryContext& operator=(const FQueryContext&) = delete;
 
@@ -20,13 +20,13 @@ public:
 
 	virtual IQuerySession& GetSession() override;
 
-	virtual void NotifyHandleOpened(const FIoHash& Identity, const FDataItemType* ReaderType, bool bReadsContent, const FIoHash& ContentHash, void* Object) override;
-	virtual bool FindOpenedHandle(const FIoHash& Identity, const FDataItemType* ReaderType, bool bReadsContent, FDataItemRead& OutRead) override;
+	virtual void NotifyHandleOpened(const FQueryHash& Identity, const FDataItemType* ReaderType, bool bReadsContent, const FQueryHash& ContentHash, void* Object) override;
+	virtual bool FindOpenedHandle(const FQueryHash& Identity, const FDataItemType* ReaderType, bool bReadsContent, FDataItemRead& OutRead) override;
 
-	virtual void FinalizeHandle(const FIoHash& Identity, TArray64<uint8>&& Saved, const FDataItemType* Type) override;
-	virtual void FinalizeHandleBytes(const FIoHash& Identity, TArray64<uint8>&& Bytes) override;
-	virtual void FinalizeHandleEmpty(const FIoHash& Identity) override;
-	virtual void FinalizeHandleForward(const FIoHash& Identity, const FIoHash& Target) override;
+	virtual void FinalizeHandle(const FQueryHash& Identity, TArray64<uint8>&& Saved, const FDataItemType* Type) override;
+	virtual void FinalizeHandleBytes(const FQueryHash& Identity, TArray64<uint8>&& Bytes) override;
+	virtual void FinalizeHandleEmpty(const FQueryHash& Identity) override;
+	virtual void FinalizeHandleForward(const FQueryHash& Identity, const FQueryHash& Target) override;
 
 	virtual void Suspend(const TQueryHandleUntyped& WaitingOnHandle) override;
 
@@ -34,7 +34,7 @@ public:
 	TArray<FOpenedHandle> OpenedHandles;
 
 	// Where each handle is in OpenedHandles, while the query runs
-	TMap<FIoHash, int32> OpenedHandleIndices;
+	TMap<FQueryHash, int32> OpenedHandleIndices;
 
 	// The value of a handle the query read
 	struct FOpenedValue
@@ -53,24 +53,24 @@ public:
 	TArray<const FDataItemType*> OpenedTypes;
 
 	// Handle the query suspended on, zero if none
-	FIoHash WaitingOnIdentity;
+	FQueryHash WaitingOnIdentity;
 
 	// Handles the query made, in order. The first is its output.
-	TArray<FIoHash> CreatedHandles;
+	TArray<FQueryHash> CreatedHandles;
 
 protected:
 	virtual const void* GetQueryData(const FDataItemType* Type) override;
-	virtual FIoHash CreateHandleIdentity() override;
-	virtual FIoHash CreateKeyedHandleIdentity(const FIoHash& Key) override;
+	virtual FQueryHash CreateHandleIdentity() override;
+	virtual FQueryHash CreateKeyedHandleIdentity(const FQueryHash& Key) override;
 
 private:
 	// Asserts that the handle is one the query produces
-	void CheckProducesHandle(const FIoHash& Identity) const;
+	void CheckProducesHandle(const FQueryHash& Identity) const;
 
 	IQuerySession& Session;
 
 	// Identity of the query that runs in the context
-	const FIoHash QueryIdentity;
+	const FQueryHash QueryIdentity;
 
 	const FQueryRegistration& Registration;
 
@@ -78,5 +78,5 @@ private:
 	uint32 NextHandleIndex = 1;
 
 	// Those of CreatedHandles made with a key
-	TSet<FIoHash> KeyedHandles;
+	TSet<FQueryHash> KeyedHandles;
 };

@@ -3,9 +3,10 @@
 
 #include "QueryEngine/NessBlob.h"
 
+#include "QueryEngine/QueryHash.h"
+
 #include "Containers/Map.h"
 #include "Containers/Set.h"
-#include "IO/IoHash.h"
 #include "Misc/AssertionMacros.h"
 #include "Misc/StringBuilder.h"
 #include "NessBuild.h"
@@ -44,28 +45,28 @@ void BindRegisteredNessTypes()
 	Ness::DrainAndBind(GNessStaticRegistrations);
 }
 
-// FIoHash: one member, a range of the 20 bytes.
-struct FIoHashNessBinding : Ness::ICustomBinding
+// FQueryHash: one member, a range of its bytes.
+struct FQueryHashNessBinding : Ness::ICustomBinding
 {
-	using Type = FIoHash;
+	using Type = FQueryHash;
 	const Ness::FMemberId MemberIds[1];
 
-	static constexpr uint64 NumBytes = sizeof(FIoHash::ByteArray);
+	static constexpr uint64 NumBytes = sizeof(FQueryHash::ByteArray);
 
 	template <class Ids>
-	FIoHashNessBinding(Ness::TCustomSpecifier<Ids, 1>& Spec)
+	FQueryHashNessBinding(Ness::TCustomSpecifier<Ids, 1>& Spec)
 		: MemberIds{Ids::IndexMember("Bytes")}
 	{
 		Spec.Members[0] = Ness::FMemberSpec(Ness::ESizeType::U8, Ness::FMemberSpec(Ness::SpecU8));
 	}
 
-	void Save(Ness::FMemberBuilder& Dst, const FIoHash& Src, const FIoHash* Default, const Ness::FSaveContext& Context) const
+	void Save(Ness::FMemberBuilder& Dst, const FQueryHash& Src, const FQueryHash* Default, const Ness::FSaveContext& Context) const
 	{
 		const uint8* Bytes = Src.GetBytes();
 		Dst.AddRange(MemberIds[0], Ness::BuildLeafRange(Context.Scratch, Ness::ESizeType::U8, Bytes, NumBytes));
 	}
 
-	void Load(FIoHash& Dst, Ness::FStructLoadView Src, Ness::ECustomLoadMethod Method) const
+	void Load(FQueryHash& Dst, Ness::FStructLoadView Src, Ness::ECustomLoadMethod Method) const
 	{
 		const Ness::FLeafRangeLoadView Bytes = Ness::FMemberLoader(Src).GrabRange().AsLeaves();
 		check(Bytes.Num() == NumBytes);
@@ -77,7 +78,7 @@ struct FIoHashNessBinding : Ness::ICustomBinding
 		}
 	}
 
-	static bool Diff(const FIoHash& A, const FIoHash& B, const Ness::FBindContext&) { return A != B; }
+	static bool Diff(const FQueryHash& A, const FQueryHash& B, const Ness::FBindContext&) { return A != B; }
 };
 
 // uLang::CUTF8String: one member, a range of the UTF-8 code units, with no terminator.
@@ -107,7 +108,7 @@ struct FULangStringNessBinding : Ness::ICustomBinding
 
 	static bool Diff(const uLang::CUTF8String& A, const uLang::CUTF8String& B, const Ness::FBindContext&) { return A != B; }
 };
-NESS_BLOB_BIND_CUSTOM_STRUCT(FIoHashNessBinding);
+NESS_BLOB_BIND_CUSTOM_STRUCT(FQueryHashNessBinding);
 NESS_BLOB_BIND_CUSTOM_STRUCT(FULangStringNessBinding);
 
 FString GetNessTypeNameUntyped(Ness::FDeclId Id)
@@ -130,7 +131,7 @@ struct FNessTypeSchemas
 	TArray<uint16> Versions; // Declared version of each struct in Schemas
 
 	// See HashNessSchema
-	FIoHash Hash;
+	FQueryHash Hash;
 
 	// Writes the members of a value
 	TUniquePtr<Ness::FWriter> Writer;
@@ -244,7 +245,7 @@ static const FNessTypeSchemas& GetNessTypeSchemas(Ness::FSplitStructId Id)
 
 	// What a blob of the type would have to carry to be read without this: the names, as text, and the schemas.
 	// The saved schemas leave out the version a struct declares, so that is added.
-	FIoHashBuilder HashBuilder;
+	FQueryHashBuilder HashBuilder;
 	const auto HashSize = [&HashBuilder](int64 Size)
 	{
 		HashBuilder.Update(&Size, sizeof(Size));
@@ -281,7 +282,7 @@ static const FNessTypeSchemas& GetNessTypeSchemas(Ness::FSplitStructId Id)
 	return *TypeSchemas.Add(DeclId, MoveTemp(New));
 }
 
-FIoHash HashNessSchemaUntyped(Ness::FSplitStructId Id)
+FQueryHash HashNessSchemaUntyped(Ness::FSplitStructId Id)
 {
 	return GetNessTypeSchemas(Id).Hash;
 }

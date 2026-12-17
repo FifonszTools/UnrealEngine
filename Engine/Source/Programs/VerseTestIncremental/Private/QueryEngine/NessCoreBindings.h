@@ -7,8 +7,9 @@
 // in NessBlob.cpp, registered with NESS_BLOB_BIND_CUSTOM_STRUCT. Everything else should go through reflection.
 // The binding of handles is here, as it is a template.
 
+#include "QueryEngine/QueryHash.h"
+
 #include "HAL/Platform.h"
-#include "IO/IoHash.h"
 #include "Misc/AssertionMacros.h"
 #include "NessBind.h"
 #include "NessBindTraits.h"
@@ -35,8 +36,8 @@ class TLazyQueryHandle;
 
 namespace Ness
 {
-template <> struct TTypename<FIoHash> { inline static constexpr std::string_view DeclName = "IoHash"; };
-template <> struct TOccupancyOf<FIoHash> : FRequireAll {};
+template <> struct TTypename<FQueryHash> { inline static constexpr std::string_view DeclName = "QueryHash"; };
+template <> struct TOccupancyOf<FQueryHash> : FRequireAll {};
 
 template <> struct TTypename<uLang::CUTF8String> { inline static constexpr std::string_view DeclName = "ULangString"; };
 template <> struct TOccupancyOf<uLang::CUTF8String> : FRequireAll {};
@@ -59,13 +60,13 @@ struct THandleNessBinding : Ness::ICustomBinding
 	void Save(Ness::FMemberBuilder& Dst, const THandle& Src, const THandle* Default, const Ness::FSaveContext& Context) const
 	{
 		const uint8* Bytes = Src.Identity.GetBytes();
-		Dst.AddRange(MemberIds[0], Ness::BuildLeafRange(Context.Scratch, Ness::ESizeType::U8, Bytes, sizeof(FIoHash::ByteArray)));
+		Dst.AddRange(MemberIds[0], Ness::BuildLeafRange(Context.Scratch, Ness::ESizeType::U8, Bytes, sizeof(FQueryHash::ByteArray)));
 	}
 
 	void Load(THandle& Dst, Ness::FStructLoadView Src, Ness::ECustomLoadMethod Method) const
 	{
 		const Ness::FLeafRangeLoadView Bytes = Ness::FMemberLoader(Src).GrabRange().AsLeaves();
-		check(Bytes.Num() == sizeof(FIoHash::ByteArray));
+		check(Bytes.Num() == sizeof(FQueryHash::ByteArray));
 
 		int32 Index = 0;
 		for (const uint8 Byte : Bytes.As<uint8>())

@@ -14,7 +14,7 @@
 
 DEFINE_LOG_CATEGORY_STATIC(LogVerseQueryContext, Display, All);
 
-FQueryContext::FQueryContext(IQuerySession& InSession, const FIoHash& InQueryIdentity, const FQueryRegistration& InRegistration)
+FQueryContext::FQueryContext(IQuerySession& InSession, const FQueryHash& InQueryIdentity, const FQueryRegistration& InRegistration)
 	: Session(InSession)
 	, QueryIdentity(InQueryIdentity)
 	, Registration(InRegistration)
@@ -37,7 +37,7 @@ IQuerySession& FQueryContext::GetSession()
 	return Session;
 }
 
-void FQueryContext::NotifyHandleOpened(const FIoHash& Identity, const FDataItemType* ReaderType, bool bReadsContent, const FIoHash& ContentHash, void* Object)
+void FQueryContext::NotifyHandleOpened(const FQueryHash& Identity, const FDataItemType* ReaderType, bool bReadsContent, const FQueryHash& ContentHash, void* Object)
 {
 	const int32* Index = OpenedHandleIndices.Find(Identity);
 	if (Index == nullptr)
@@ -63,7 +63,7 @@ void FQueryContext::NotifyHandleOpened(const FIoHash& Identity, const FDataItemT
 	}
 }
 
-bool FQueryContext::FindOpenedHandle(const FIoHash& Identity, const FDataItemType* ReaderType, bool bReadsContent, FDataItemRead& OutRead)
+bool FQueryContext::FindOpenedHandle(const FQueryHash& Identity, const FDataItemType* ReaderType, bool bReadsContent, FDataItemRead& OutRead)
 {
 	const int32* Index = OpenedHandleIndices.Find(Identity);
 	if (Index == nullptr)
@@ -86,42 +86,42 @@ bool FQueryContext::FindOpenedHandle(const FIoHash& Identity, const FDataItemTyp
 	return true;
 }
 
-void FQueryContext::FinalizeHandle(const FIoHash& Identity, TArray64<uint8>&& Saved, const FDataItemType* Type)
+void FQueryContext::FinalizeHandle(const FQueryHash& Identity, TArray64<uint8>&& Saved, const FDataItemType* Type)
 {
 	CheckProducesHandle(Identity);
 	Session.FinalizeDataItem(Identity, MoveTemp(Saved), Type);
 }
 
-void FQueryContext::FinalizeHandleBytes(const FIoHash& Identity, TArray64<uint8>&& Bytes)
+void FQueryContext::FinalizeHandleBytes(const FQueryHash& Identity, TArray64<uint8>&& Bytes)
 {
 	CheckProducesHandle(Identity);
 	Session.FinalizeDataItemBytes(Identity, MoveTemp(Bytes));
 }
 
-void FQueryContext::FinalizeHandleEmpty(const FIoHash& Identity)
+void FQueryContext::FinalizeHandleEmpty(const FQueryHash& Identity)
 {
 	CheckProducesHandle(Identity);
 	Session.FinalizeEmptyDataItem(Identity);
 }
 
-void FQueryContext::FinalizeHandleForward(const FIoHash& Identity, const FIoHash& Target)
+void FQueryContext::FinalizeHandleForward(const FQueryHash& Identity, const FQueryHash& Target)
 {
 	CheckProducesHandle(Identity);
 	Session.ForwardDataItem(Identity, Target);
 }
 
-FIoHash FQueryContext::CreateHandleIdentity()
+FQueryHash FQueryContext::CreateHandleIdentity()
 {
-	const FIoHash Identity = MakeHandleIdentity(QueryIdentity, NextHandleIndex);
+	const FQueryHash Identity = MakeHandleIdentity(QueryIdentity, NextHandleIndex);
 	Session.CreateDataItem(Identity, QueryIdentity);
 	++NextHandleIndex;
 	CreatedHandles.Add(Identity);
 	return Identity;
 }
 
-FIoHash FQueryContext::CreateKeyedHandleIdentity(const FIoHash& Key)
+FQueryHash FQueryContext::CreateKeyedHandleIdentity(const FQueryHash& Key)
 {
-	const FIoHash Identity = MakeKeyedHandleIdentity(QueryIdentity, Key);
+	const FQueryHash Identity = MakeKeyedHandleIdentity(QueryIdentity, Key);
 	checkf(!KeyedHandles.Contains(Identity), TEXT("Query %hs made two handles with one key, %s."), Registration.Name, *LexToString(Identity));
 	Session.CreateDataItem(Identity, QueryIdentity);
 	KeyedHandles.Add(Identity);
@@ -129,7 +129,7 @@ FIoHash FQueryContext::CreateKeyedHandleIdentity(const FIoHash& Key)
 	return Identity;
 }
 
-void FQueryContext::CheckProducesHandle(const FIoHash& Identity) const
+void FQueryContext::CheckProducesHandle(const FQueryHash& Identity) const
 {
 	checkf(Session.GetDataItemProducingQuery(Identity) == QueryIdentity, TEXT("Handle %s was finalized or forwarded by a query that does not produce it."), *LexToString(Identity));
 }

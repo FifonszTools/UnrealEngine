@@ -177,12 +177,12 @@ TArray64<uint8> PackDataUntyped(const void* Root, const FPackedType& Type, uint6
 	return FDataPacker().Pack(Root, Type, Count);
 }
 
-FIoHash HashPackedSchemaUntyped(const FIoHash& NessSchemaHash, const FPackedType& Type)
+FQueryHash HashPackedSchemaUntyped(const FQueryHash& NessSchemaHash, const FPackedType& Type)
 {
 	static const ANSICHAR Tag[] = "Packed";
 
-	FIoHashBuilder Builder;
-	Builder.Update(NessSchemaHash.GetBytes(), sizeof(FIoHash::ByteArray));
+	FQueryHashBuilder Builder;
+	Builder.Update(NessSchemaHash);
 	Builder.Update(Tag, sizeof(Tag));
 	const auto HashValue = [&Builder](uint64 Value)
 	{

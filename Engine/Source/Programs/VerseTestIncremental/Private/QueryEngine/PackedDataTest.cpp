@@ -6,13 +6,13 @@
 #include "QueryEngine/PackedData.h"
 #include "QueryEngine/QueryContext.h"
 #include "QueryEngine/QueryHandle.h"
+#include "QueryEngine/QueryHash.h"
 #include "QueryEngine/QueryRegistry.h"
 #include "QueryEngine/QuerySession.h"
 
 #include "Containers/Array.h"
 #include "Containers/ArrayView.h"
 #include "HAL/UnrealMemory.h"
-#include "IO/IoHash.h"
 #include "Misc/CString.h"
 #include "NessCtti.h"
 
@@ -169,7 +169,7 @@ static void FillTestRoot(FPackTestRoot& Root, uint8 Dirt, int32 Slack)
 	Tree.Name = FOffsetString(UTF8TEXTVIEW("tree"));
 	Tree.bFlag = true;
 	Tree.Small = 77;
-	Tree.Handle.Identity = FIoHash::HashBuffer("handle", 6);
+	Tree.Handle.Identity = FQueryHash::HashBuffer("handle", 6);
 
 	ReserveDirty(Tree.Leaves, 3 + Slack, Dirt);
 	Tree.Leaves.Add(MakeTestLeaf(3, 30, UTF8TEXTVIEW("leaf a")));
@@ -242,7 +242,7 @@ struct FPackTestKey
 NESS_REFLECT_STRUCT(, FPackTestKey, void, Kind, Id, Index, Name);
 
 // The hash of a key built in memory that holds Dirt
-static FIoHash HashDirtyTestKey(uint8 Dirt, int32 Index)
+static FQueryHash HashDirtyTestKey(uint8 Dirt, int32 Index)
 {
 	alignas(FPackTestKey) uint8 Memory[sizeof(FPackTestKey)];
 	FMemory::Memset(Memory, Dirt, sizeof(Memory));
@@ -326,7 +326,7 @@ bool RunPackedDataTest(TArray<FString>& OutLines)
 
 	// The schema reaches through the offset types: the root differs from the variant only in a leaf that both reach
 	// through an array of nodes.
-	const FIoHash SchemaHash = TDataItemType<FPackTestRoot>.GetSchemaHash();
+	const FQueryHash SchemaHash = TDataItemType<FPackTestRoot>.GetSchemaHash();
 	Check(!SchemaHash.IsZero() && SchemaHash == HashPackedSchema<FPackTestRoot>(), TEXT("the schema hash is stable"));
 	Check(SchemaHash != HashNessSchema<FPackTestRoot>(), TEXT("the schema hash of a packed type says that it is packed"));
 	Check(HashNessSchema<FPackTestRoot>() != HashNessSchema<FPackTestNode>(), TEXT("different types have different schema hashes"));
@@ -495,7 +495,7 @@ bool RunPackedDataQueryTest(IQuerySession& Session, TArray<FString>& OutLines)
 
 	const FDirtyTestRoot Expected(0xcd, 0);
 	const TArray64<uint8> ExpectedPacked = PackData(*Expected.Root);
-	const FIoHash ExpectedHash = FIoHash::HashBuffer(ExpectedPacked.GetData(), static_cast<uint64>(ExpectedPacked.Num()));
+	const FQueryHash ExpectedHash = FQueryHash::HashBuffer(ExpectedPacked.GetData(), static_cast<uint64>(ExpectedPacked.Num()));
 
 	const FPackTestRoot* FirstRead = nullptr;
 	for (int32 Pass = 0; Pass < 2; ++Pass)

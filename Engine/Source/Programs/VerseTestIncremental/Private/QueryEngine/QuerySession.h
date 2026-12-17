@@ -50,7 +50,7 @@ struct FDataItemRead
 	bool bForwarded = false;
 
 	// Zero if the handle is not finalized, or has no value
-	FIoHash ContentHash;
+	FQueryHash ContentHash;
 
 	// The value, where the read gave the type to read it as. Null if the handle is not finalized, or has no value.
 	void* Object = nullptr;
@@ -58,16 +58,16 @@ struct FDataItemRead
 
 struct FQueryRequest
 {
-	FIoHash BaseIdentity; // corresponds to FQueryRegistration::BaseIdentity
-	FIoHash Identity; // Hash of the BaseIdentity and its input argument values
-	TArray<FIoHash> InputHandleDependencies; // Handles passed as direct arguments, except lazy and null ones. Must all be finalized before the query can start
+	FQueryHash BaseIdentity; // corresponds to FQueryRegistration::BaseIdentity
+	FQueryHash Identity; // Hash of the BaseIdentity and its input argument values
+	TArray<FQueryHash> InputHandleDependencies; // Handles passed as direct arguments, except lazy and null ones. Must all be finalized before the query can start
 	TArray64<uint8> Arguments; // The input arguments, packed (TQueryArgumentPacker)
 };
 
 struct FOpenedHandle
 {
-	FIoHash Identity;
-	FIoHash ContentHash;
+	FQueryHash Identity;
+	FQueryHash ContentHash;
 	bool bDependsOnEmptiness = false; // The query asked whether ContentHash is zero
 	bool bDependsOnContent = false; // The query read the value, or ContentHash itself
 };
@@ -76,18 +76,18 @@ struct FOpenedHandle
 struct FOpenedSchema
 {
 	FString TypeName; // Ness name
-	FIoHash Hash; // See HashNessSchema
+	FQueryHash Hash; // See HashNessSchema
 };
 
 struct FQueryResult
 {
-	TArray<FIoHash> HandleContentHashes; // Of each of FExecutionRecord::CreatedHandles. Zero for a forwarded one.
-	TArray<FIoHash> HandleForwards; // Handle each was forwarded to. Zero if it was finalized.
-	TArray<FIoHash> MetadataContentHashes; // As HandleContentHashes, of the metadata of each handle. Zero for none.
-	TArray<FIoHash> MetadataForwards; // As HandleForwards, of the metadata of each handle
+	TArray<FQueryHash> HandleContentHashes; // Of each of FExecutionRecord::CreatedHandles. Zero for a forwarded one.
+	TArray<FQueryHash> HandleForwards; // Handle each was forwarded to. Zero if it was finalized.
+	TArray<FQueryHash> MetadataContentHashes; // As HandleContentHashes, of the metadata of each handle. Zero for none.
+	TArray<FQueryHash> MetadataForwards; // As HandleForwards, of the metadata of each handle
 	TArray<FOpenedHandle> OpenedHandles;
 	TArray<FOpenedSchema> OpenedSchemas;
-	FIoHash ReuseResult; // FQueryRegistration::GetReuseResult when the query ran
+	FQueryHash ReuseResult; // FQueryRegistration::GetReuseResult when the query ran
 };
 
 struct FExecutionRecord;
@@ -111,7 +111,7 @@ struct FExecutionRecord
 	FQueryResult Result;
 
 	// Handles the last run made, its output first. Kept when the result is not.
-	TArray<FIoHash> CreatedHandles;
+	TArray<FQueryHash> CreatedHandles;
 
 	// One for each of Result.OpenedHandles, in order. Not resized while linked: the links point into it.
 	TArray<FOpenerLink> OpenerLinks;
@@ -131,11 +131,11 @@ struct FExecutionRecord
 // A completed query registered as EQueryValidation::External
 struct FExternalQuery
 {
-	FIoHash Identity;
-	FIoHash BaseIdentity;
+	FQueryHash Identity;
+	FQueryHash BaseIdentity;
 
 	// Of the handle its output is read from
-	FIoHash OutputIdentity;
+	FQueryHash OutputIdentity;
 
 	// Its packed arguments, see UnpackQueryArguments. Lives as long as the session.
 	FMemoryView Arguments;
@@ -189,8 +189,8 @@ public:
 		FQueryArgumentWriter Writer(Query.Arguments);
 		(PackArgument<std::decay_t<TInputs>>(Query, Writer, Forward<TArgs>(Args)), ...);
 
-		FIoHashBuilder IdentityBuilder;
-		IdentityBuilder.Update(Query.BaseIdentity.GetBytes(), sizeof(FIoHash::ByteArray));
+		FQueryHashBuilder IdentityBuilder;
+		IdentityBuilder.Update(Query.BaseIdentity);
 		IdentityBuilder.Update(Query.Arguments.GetData(), static_cast<uint64>(Query.Arguments.Num()));
 		Query.Identity = IdentityBuilder.Finalize();
 
@@ -226,7 +226,7 @@ public:
 	 * ChangedExternalQueries are the identities of the external queries that would not give the output they have.
 	 * The session cannot tell, so the host works them out from GetExternalQueries. The others keep their results.
 	 */
-	virtual void BeginSession(TConstArrayView<FIoHash> ChangedExternalQueries) = 0;
+	virtual void BeginSession(TConstArrayView<FQueryHash> ChangedExternalQueries) = 0;
 
 	/** Every completed external query. */
 	virtual TArray<FExternalQuery> GetExternalQueries() const = 0;
@@ -261,7 +261,7 @@ public:
 
 	virtual IQueryFileSystem& GetFileSystem() = 0;
 
-	virtual EQueryExecutionState GetQueryExecutionState(const FIoHash& QueryIdentity) = 0;
+	virtual EQueryExecutionState GetQueryExecutionState(const FQueryHash& QueryIdentity) = 0;
 
 	/** Totals since the session was created. */
 	virtual FQueryCounters GetQueryCounters() const = 0;
@@ -270,54 +270,54 @@ public:
 	virtual TArray<FNamedQueryCounters> GetQueryCountersByName() const = 0;
 
 	/** A request found a query that was asked for before. */
-	virtual void CountReusedRequest(const FIoHash& QueryIdentity) = 0;
+	virtual void CountReusedRequest(const FQueryHash& QueryIdentity) = 0;
 
 	/**
 	 * Makes a pending slot that the query fills in, and the one of its metadata.
 	 * The slots may be left from an earlier run of the query, pending or orphaned.
 	 */
-	virtual void CreateDataItem(const FIoHash& Identity, const FIoHash& ProducingQuery) = 0;
+	virtual void CreateDataItem(const FQueryHash& Identity, const FQueryHash& ProducingQuery) = 0;
 
 	/** Pending to finalized, with a typed value as Type saves it. The session has no object: a read loads one, unless Type is packed. */
-	virtual void FinalizeDataItem(const FIoHash& Identity, TArray64<uint8>&& Saved, const FDataItemType* Type) = 0;
+	virtual void FinalizeDataItem(const FQueryHash& Identity, TArray64<uint8>&& Saved, const FDataItemType* Type) = 0;
 
 	/** Pending to finalized, with raw bytes. */
-	virtual void FinalizeDataItemBytes(const FIoHash& Identity, TArray64<uint8>&& Bytes) = 0;
+	virtual void FinalizeDataItemBytes(const FQueryHash& Identity, TArray64<uint8>&& Bytes) = 0;
 
 	/** Pending to finalized, with no value. */
-	virtual void FinalizeEmptyDataItem(const FIoHash& Identity) = 0;
+	virtual void FinalizeEmptyDataItem(const FQueryHash& Identity) = 0;
 
 	/**
 	 * Pending to finalized, with a forward: the slot gets no value, and reads of it go to Target. Target may be pending or forwarded itself.
 	 * The accessors below, except the producing query, read the slot at the end of the forwarding chain.
 	 */
-	virtual void ForwardDataItem(const FIoHash& Identity, const FIoHash& Target) = 0;
+	virtual void ForwardDataItem(const FQueryHash& Identity, const FQueryHash& Target) = 0;
 
 	/** The slot this one was forwarded to, zero if it was not forwarded. */
-	virtual FIoHash GetDataItemForward(const FIoHash& Identity) = 0;
+	virtual FQueryHash GetDataItemForward(const FQueryHash& Identity) = 0;
 
 	/**
 	 * The slot is going to be read: the query that fills it in is queued, to run or to be checked, unless it is
 	 * already, and so is the one of each slot it is forwarded to, now or later. Waits for nothing.
 	 */
-	virtual void DemandDataItem(const FIoHash& Identity) = 0;
+	virtual void DemandDataItem(const FQueryHash& Identity) = 0;
 
-	virtual EDataItemState GetDataItemState(const FIoHash& Identity) = 0;
+	virtual EDataItemState GetDataItemState(const FQueryHash& Identity) = 0;
 
 	/** Identity of the query that fills the handle in. */
-	virtual FIoHash GetDataItemProducingQuery(const FIoHash& Identity) = 0;
+	virtual FQueryHash GetDataItemProducingQuery(const FQueryHash& Identity) = 0;
 
 	/**
 	 * What a read of the slot needs, with one lookup of each slot in its forwarding chain.
 	 * ReaderType is the type the value is read as, null to not read it. It must be the type the slot was finalized as, or a declared base of it.
 	 */
-	virtual FDataItemRead ReadDataItem(const FIoHash& Identity, const FDataItemType* ReaderType) = 0;
+	virtual FDataItemRead ReadDataItem(const FQueryHash& Identity, const FDataItemType* ReaderType) = 0;
 
 	/** The slot must be finalized and hold raw bytes, not a typed value. No bytes if it is empty. */
-	virtual FMemoryView GetDataItemBytes(const FIoHash& Identity) = 0;
+	virtual FMemoryView GetDataItemBytes(const FQueryHash& Identity) = 0;
 
 	/** The slot must be finalized. Zero if it is empty. */
-	virtual FIoHash GetDataItemContentHash(const FIoHash& Identity) = 0;
+	virtual FQueryHash GetDataItemContentHash(const FQueryHash& Identity) = 0;
 
 protected:
 	virtual FQueryRegistration& AddQueryRegistration(TUniquePtr<FQueryRegistration>&& Registration) = 0;
@@ -331,7 +331,7 @@ protected:
 
 private:
 	// Identity of the handle a query's output is read from
-	static FIoHash MakeQueryOutputIdentity(const FIoHash& QueryIdentity);
+	static FQueryHash MakeQueryOutputIdentity(const FQueryHash& QueryIdentity);
 
 	// Writes the argument of an input of type TInput, from where the caller has it
 	template <typename TInput, typename TArg>

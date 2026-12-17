@@ -4,13 +4,13 @@
 #pragma once
 
 #include "QueryEngine/Fiber.h"
+#include "QueryEngine/QueryHash.h"
 #include "QueryEngine/QueryList.h"
 #include "QueryEngine/QuerySession.h"
 
 #include "Containers/Array.h"
 #include "Containers/Map.h"
 #include "HAL/Platform.h"
-#include "IO/IoHash.h"
 #include "Templates/UniquePtr.h"
 
 struct FDataItemType;
@@ -20,13 +20,13 @@ class FQueryRegistration;
 // What a turn of a query's fiber came back with
 struct FQueryRunOutcome
 {
-	FIoHash QueryIdentity;
+	FQueryHash QueryIdentity;
 
 	// False if the query suspended on a handle
 	bool bFinished = false;
 
 	// Of a query that finished: the handles it made, in order, its output first
-	TArray<FIoHash> CreatedHandles;
+	TArray<FQueryHash> CreatedHandles;
 
 	// Of a query that finished: the handles it read, each once, in the order it first read them
 	TArray<FOpenedHandle> OpenedHandles;
@@ -53,7 +53,7 @@ public:
 
 	// The handle was finalized or forwarded. The queries that wait on it are ready for a turn, unless it was forwarded
 	// to a handle that is pending, which they then wait on.
-	void NotifyHandleBound(const FIoHash& Identity);
+	void NotifyHandleBound(const FQueryHash& Identity);
 
 	bool HasReadyQuery() const { return !Ready.IsEmpty(); }
 
@@ -64,7 +64,7 @@ public:
 
 private:
 	// The handle at the end of the forwards from the given one
-	FIoHash ResolveForwards(const FIoHash& Identity) const;
+	FQueryHash ResolveForwards(const FQueryHash& Identity) const;
 
 	IQuerySession& Session;
 
@@ -72,12 +72,12 @@ private:
 	FFiberPool FiberPool;
 
 	// By query identity: each query that started and has not finished
-	TMap<FIoHash, TUniquePtr<FExecutingQuery>> Executions;
+	TMap<FQueryHash, TUniquePtr<FExecutingQuery>> Executions;
 
 	TQueryList<FExecutingQuery> Ready;
 
 	// By the identity of a pending handle that no forward leaves: the queries suspended until it is bound
-	TMap<FIoHash, TQueryList<FExecutingQuery>> Waiting;
+	TMap<FQueryHash, TQueryList<FExecutingQuery>> Waiting;
 
 	// Number of executions in the lists of Waiting
 	int32 NumWaiting = 0;

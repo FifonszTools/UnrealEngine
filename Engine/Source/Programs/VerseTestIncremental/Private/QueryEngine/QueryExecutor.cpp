@@ -54,17 +54,17 @@ void FQueryExecutor::Start(const FQueryRequest& Request, const FQueryRegistratio
 	Ready.Add(*Executing);
 }
 
-FIoHash FQueryExecutor::ResolveForwards(const FIoHash& Identity) const
+FQueryHash FQueryExecutor::ResolveForwards(const FQueryHash& Identity) const
 {
-	FIoHash ResolvedHandleIdentity = Identity;
-	for (FIoHash ForwardedTo = Session.GetDataItemForward(ResolvedHandleIdentity); !ForwardedTo.IsZero(); ForwardedTo = Session.GetDataItemForward(ResolvedHandleIdentity))
+	FQueryHash ResolvedHandleIdentity = Identity;
+	for (FQueryHash ForwardedTo = Session.GetDataItemForward(ResolvedHandleIdentity); !ForwardedTo.IsZero(); ForwardedTo = Session.GetDataItemForward(ResolvedHandleIdentity))
 	{
 		ResolvedHandleIdentity = ForwardedTo;
 	}
 	return ResolvedHandleIdentity;
 }
 
-void FQueryExecutor::NotifyHandleBound(const FIoHash& Identity)
+void FQueryExecutor::NotifyHandleBound(const FQueryHash& Identity)
 {
 	TQueryList<FExecutingQuery> Woken;
 	if (!Waiting.RemoveAndCopyValue(Identity, Woken))
@@ -72,7 +72,7 @@ void FQueryExecutor::NotifyHandleBound(const FIoHash& Identity)
 		return;
 	}
 
-	const FIoHash ResolvedHandleIdentity = ResolveForwards(Identity);
+	const FQueryHash ResolvedHandleIdentity = ResolveForwards(Identity);
 	if (Session.GetDataItemState(ResolvedHandleIdentity) != EDataItemState::Finalized)
 	{
 		// Forwarded to a handle that is pending. Whoever asked for the handle asked for that one too, see IQuerySession::ForwardDataItem.
@@ -96,7 +96,7 @@ FQueryRunOutcome FQueryExecutor::RunNextQuery()
 	FQueryRunOutcome Outcome;
 	Outcome.QueryIdentity = Executing.Request.Identity;
 
-	Context.WaitingOnIdentity = FIoHash();
+	Context.WaitingOnIdentity = FQueryHash();
 
 	const uint64 TraceId = QueryTrace::GetExecutionId(Outcome.QueryIdentity);
 	QueryTrace::Resume(TraceId);
@@ -121,7 +121,7 @@ FQueryRunOutcome FQueryExecutor::RunNextQuery()
 
 	checkf(!Context.WaitingOnIdentity.IsZero(), TEXT("A query suspended without a handle to wait on."));
 
-	const FIoHash ResolvedHandleIdentity = ResolveForwards(Context.WaitingOnIdentity);
+	const FQueryHash ResolvedHandleIdentity = ResolveForwards(Context.WaitingOnIdentity);
 	if (Session.GetDataItemState(ResolvedHandleIdentity) == EDataItemState::Finalized)
 	{
 		QueryTrace::Wake(TraceId);

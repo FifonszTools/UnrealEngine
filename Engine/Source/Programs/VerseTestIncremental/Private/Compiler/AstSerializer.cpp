@@ -5,6 +5,7 @@
 
 #include "Compiler/Ast/UnknownType.h"
 #include "QueryEngine/NessBlob.h"
+#include "QueryEngine/QueryHash.h"
 
 #include "Algo/BinarySearch.h"
 #include "Containers/Map.h"
@@ -12,7 +13,6 @@
 #include "HAL/Platform.h"
 #include "HAL/UnrealMemory.h"
 #include "Hash/CityHash.h"
-#include "IO/IoHash.h"
 #include "Misc/AssertionMacros.h"
 #include "NessBuild.h"
 #include "NessLoadMember.h"
@@ -50,7 +50,7 @@ constexpr uint32 FormatVersion = 5;
 // The format is little-endian, and the writer and reader copy the bytes of a value as they are
 static_assert(PLATFORM_LITTLE_ENDIAN);
 
-constexpr uint64 IdentitySize = sizeof(FIoHash::ByteArray);
+constexpr uint64 IdentitySize = sizeof(FQueryHash::ByteArray);
 
 // NodeType, VstMappingType, the mapped Vst node and the attribute count
 constexpr uint64 MinNodeSize = 1 + 1 + (IdentitySize + 8) + 4;
@@ -111,7 +111,7 @@ public:
 		Bytes.Append(reinterpret_cast<const uint8*>(Text.AsCString()), NumBytes);
 	}
 
-	void WriteIdentity(const FIoHash& Identity)
+	void WriteIdentity(const FQueryHash& Identity)
 	{
 		Bytes.Append(Identity.GetBytes(), static_cast<int64>(IdentitySize));
 	}
@@ -549,9 +549,9 @@ public:
 		return Text;
 	}
 
-	FIoHash ReadIdentity()
+	FQueryHash ReadIdentity()
 	{
-		FIoHash Identity;
+		FQueryHash Identity;
 		if (CanRead(IdentitySize))
 		{
 			FMemory::Memcpy(Identity.GetBytes(), Cursor, IdentitySize);

@@ -4,11 +4,11 @@
 #pragma once
 
 #include "QueryEngine/QueryArguments.h"
+#include "QueryEngine/QueryHash.h"
 
 #include "Containers/Array.h"
 #include "Containers/UnrealString.h"
 #include "HAL/Platform.h"
-#include "IO/IoHash.h"
 #include "Memory/MemoryView.h"
 #include "Misc/AssertionMacros.h"
 #include "Templates/Tuple.h"
@@ -20,7 +20,7 @@ class IQueryContext;
 class IQuerySession;
 
 // Calls the query function at the address. Arguments are the packed arguments of the request.
-using FQueryInvoker = void(UPTRINT Function, IQueryContext& Context, const FIoHash& OutputIdentity, FMemoryView Arguments);
+using FQueryInvoker = void(UPTRINT Function, IQueryContext& Context, const FQueryHash& OutputIdentity, FMemoryView Arguments);
 
 enum class EQueryValidation : uint8
 {
@@ -74,13 +74,13 @@ public:
 	bool IsFinalized() const { return !ReuseResult.IsZero(); }
 
 	// Of every number given to AddVersion, in order
-	const FIoHash& GetVersionHash() const { return VersionHash; }
+	const FQueryHash& GetVersionHash() const { return VersionHash; }
 	EQueryValidation GetValidation() const { return Validation; }
 
 	// Hash of the version hash, of the validation, of the schema of the arguments, and of the type name, schema and
 	// saved bytes of each struct of data. Not part of the identity.
 	// A result is reused only while this is what it was when the query ran. Must be finalized.
-	const FIoHash& GetReuseResult() const;
+	const FQueryHash& GetReuseResult() const;
 
 	// The struct of the type, loaded from its saved bytes when it is first read and the same for every query that reads
 	// it, until Initialize. Asserts if none was added.
@@ -89,7 +89,7 @@ public:
 	const ANSICHAR* const Name;
 
 	// Hash of the name and the signature. The start of the identity of every execution of this query.
-	const FIoHash BaseIdentity;
+	const FQueryHash BaseIdentity;
 
 	// Address of the query function
 	const UPTRINT Function;
@@ -107,7 +107,7 @@ private:
 	}
 
 	template <typename TOutput, typename... TInputs>
-	static void InvokeFunction(UPTRINT Function, IQueryContext& Context, const FIoHash& OutputIdentity, FMemoryView Arguments)
+	static void InvokeFunction(UPTRINT Function, IQueryContext& Context, const FQueryHash& OutputIdentity, FMemoryView Arguments)
 	{
 		std::decay_t<TOutput> OutHandle;
 		OutHandle.Identity = OutputIdentity;
@@ -129,17 +129,17 @@ private:
 
 	// See HashNessSchema, and HashPackedSchema for each input that is packed. Zero for a query with no inputs.
 	template <typename... TInputs>
-	static FIoHash HashArgumentsSchema()
+	static FQueryHash HashArgumentsSchema()
 	{
 		if constexpr (sizeof...(TInputs) == 0)
 		{
-			return FIoHash();
+			return FQueryHash();
 		}
 		else if constexpr ((CUsesPackedSerializer<std::decay_t<TInputs>> || ...))
 		{
-			FIoHashBuilder Builder;
-			const FIoHash NessSchema = HashNessSchema<TQueryArguments<std::decay_t<TInputs>...>>();
-			Builder.Update(NessSchema.GetBytes(), sizeof(FIoHash::ByteArray));
+			FQueryHashBuilder Builder;
+			const FQueryHash NessSchema = HashNessSchema<TQueryArguments<std::decay_t<TInputs>...>>();
+			Builder.Update(NessSchema);
 			(HashPackedArgumentSchema<std::decay_t<TInputs>>(Builder), ...);
 			return Builder.Finalize();
 		}
@@ -150,19 +150,19 @@ private:
 	}
 
 	template <typename TInput>
-	static void HashPackedArgumentSchema(FIoHashBuilder& Builder)
+	static void HashPackedArgumentSchema(FQueryHashBuilder& Builder)
 	{
 		if constexpr (CUsesPackedSerializer<TInput>)
 		{
-			const FIoHash Schema = HashPackedSchema<TInput>();
-			Builder.Update(Schema.GetBytes(), sizeof(FIoHash::ByteArray));
+			const FQueryHash Schema = HashPackedSchema<TInput>();
+			Builder.Update(Schema);
 		}
 	}
 
-	static FIoHash MakeBaseIdentity(const ANSICHAR* Name, const FString& Signature);
+	static FQueryHash MakeBaseIdentity(const ANSICHAR* Name, const FString& Signature);
 
 	// Of the query's TQueryArguments: the structs and enums its inputs are saved as
-	FIoHash (*const GetArgumentsSchemaHash)();
+	FQueryHash (*const GetArgumentsSchemaHash)();
 
 	void AddDataBytes(const FDataItemType* Type, TArray64<uint8>&& Bytes);
 
@@ -180,14 +180,14 @@ private:
 	void DestroyLiveData();
 
 	// Zero until AddVersion is called
-	FIoHash VersionHash;
+	FQueryHash VersionHash;
 
 	EQueryValidation Validation = EQueryValidation::Dependencies;
 
 	// One per type
 	TArray<FData> Data;
 
-	FIoHash ReuseResult;
+	FQueryHash ReuseResult;
 };
 
 // Names a function that registers queries with IQuerySession::RegisterQuery. A session calls it in every BeginSession,

@@ -11,10 +11,10 @@
 
 #include "QueryEngine/NessBlob.h"
 #include "QueryEngine/OffsetPtr.h"
+#include "QueryEngine/QueryHash.h"
 
 #include "Containers/Array.h"
 #include "HAL/Platform.h"
-#include "IO/IoHash.h"
 #include "Memory/MemoryView.h"
 #include "Misc/AssertionMacros.h"
 #include "NessBind.h"
@@ -152,7 +152,7 @@ template <typename T>
 inline constexpr bool TIsPackedByItself = false;
 
 template <>
-inline constexpr bool TIsPackedByItself<FIoHash> = true;
+inline constexpr bool TIsPackedByItself<FQueryHash> = true;
 
 /** A struct is packed if it declares `static constexpr bool bUsesPackedSerializer = true;`. What it reaches needs no mark. */
 template <typename T>
@@ -163,7 +163,7 @@ template <typename T>
 inline constexpr bool TIsPackedLeaf = false;
 
 template <>
-inline constexpr bool TIsPackedLeaf<FIoHash> = true;
+inline constexpr bool TIsPackedLeaf<FQueryHash> = true;
 
 template <>
 inline constexpr bool TIsPackedLeaf<TQueryHandleUntyped> = true;
@@ -431,11 +431,11 @@ const FPackedType& GetPackedType()
 TArray64<uint8> PackDataUntyped(const void* Root, const FPackedType& Type, uint64 Count = 1);
 
 /** The schema hash with what packed data also depends on: that the type is packed, and the layout of the type and of every type it reaches. */
-FIoHash HashPackedSchemaUntyped(const FIoHash& NessSchemaHash, const FPackedType& Type);
+FQueryHash HashPackedSchemaUntyped(const FQueryHash& NessSchemaHash, const FPackedType& Type);
 
 /** What HashNessSchema is for a type that is not packed. A layout Ness does not see changes it, such as the order of the members in the struct. */
 template <CUsesPackedSerializer T>
-FIoHash HashPackedSchema()
+FQueryHash HashPackedSchema()
 {
 	return HashPackedSchemaUntyped(HashNessSchema<T>(), GetPackedType<T>());
 }

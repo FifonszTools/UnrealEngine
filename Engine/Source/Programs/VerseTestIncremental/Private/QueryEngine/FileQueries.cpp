@@ -61,28 +61,28 @@ static bool ScanDirectory(IQueryFileSystem& FileSystem, const uLang::CUTF8String
 	return bScanned;
 }
 
-FIoHash HashDirectory(IQueryFileSystem& FileSystem, const uLang::CUTF8String& Path, bool bRecurse)
+FQueryHash HashDirectory(IQueryFileSystem& FileSystem, const uLang::CUTF8String& Path, bool bRecurse)
 {
 	FDirectoryListing Listing;
 	if (!ScanDirectory(FileSystem, Path, bRecurse, EFileAccess::Hash, Listing))
 	{
-		return FIoHash();
+		return FQueryHash();
 	}
 
 	// The content hash DirectoryListingQuery's output gets
 	const TArray64<uint8> Blob = PackData(Listing);
-	return FIoHash::HashBuffer(Blob.GetData(), static_cast<uint64>(Blob.Num()));
+	return FQueryHash::HashBuffer(Blob.GetData(), static_cast<uint64>(Blob.Num()));
 }
 
-void DirectoryHashQuery(IQueryContext& Context, TOutputHandle<FIoHash> OutHandle, uLang::CUTF8String Path, bool bRecurse)
+void DirectoryHashQuery(IQueryContext& Context, TOutputHandle<FQueryHash> OutHandle, uLang::CUTF8String Path, bool bRecurse)
 {
 	// Until hashes are supplied from outside, the only way to get one is to scan the directory.
 	OutHandle.Finalize(HashDirectory(Context.GetFileSystem(), Path, bRecurse));
 }
 
-void DirectoryListingQuery(IQueryContext& Context, TOutputHandle<FDirectoryListing> OutHandle, uLang::CUTF8String Path, bool bRecurse, TQueryHandle<FIoHash> ExpectedHash)
+void DirectoryListingQuery(IQueryContext& Context, TOutputHandle<FDirectoryListing> OutHandle, uLang::CUTF8String Path, bool bRecurse, TQueryHandle<FQueryHash> ExpectedHash)
 {
-	const FIoHash Expected = *ExpectedHash.Get();
+	const FQueryHash Expected = *ExpectedHash.Get();
 	if (Expected.IsZero())
 	{
 		OutHandle.FinalizeEmpty();
@@ -100,14 +100,14 @@ void DirectoryListingQuery(IQueryContext& Context, TOutputHandle<FDirectoryListi
 
 	// As ReadFileQuery: a directory that changed after it was hashed is only logged for now.
 	OutHandle.Finalize(MoveTemp(Listing));
-	const FIoHash ActualHash = OutHandle.GetContentHash();
+	const FQueryHash ActualHash = OutHandle.GetContentHash();
 	if (ActualHash != Expected)
 	{
 		UE_LOGF(LogVerseFileQueries, Error, "`%s` was enumerated at hash %ls, but its hash was %ls when requested.", Path.AsCString(), *LexToString(ActualHash), *LexToString(Expected));
 	}
 }
 
-FIoHash HashFile(IQueryFileSystem& FileSystem, const uLang::CUTF8String& Path)
+FQueryHash HashFile(IQueryFileSystem& FileSystem, const uLang::CUTF8String& Path)
 {
 	TArray<uint8> Bytes;
 	const bool bRead = FileSystem.ReadFile(Path, EFileAccess::Hash, [&Bytes](uint64 NumBytes) -> void*
@@ -117,18 +117,18 @@ FIoHash HashFile(IQueryFileSystem& FileSystem, const uLang::CUTF8String& Path)
 	});
 
 	// A zero hash stands for a file that cannot be read
-	return bRead ? FIoHash::HashBuffer(Bytes.GetData(), static_cast<uint64>(Bytes.Num())) : FIoHash();
+	return bRead ? FQueryHash::HashBuffer(Bytes.GetData(), static_cast<uint64>(Bytes.Num())) : FQueryHash();
 }
 
-void FileHashQuery(IQueryContext& Context, TOutputHandle<FIoHash> OutHandle, uLang::CUTF8String Path)
+void FileHashQuery(IQueryContext& Context, TOutputHandle<FQueryHash> OutHandle, uLang::CUTF8String Path)
 {
 	// Until hashes are supplied from outside, the only way to get one is to read the file.
 	OutHandle.Finalize(HashFile(Context.GetFileSystem(), Path));
 }
 
-void ReadFileQuery(IQueryContext& Context, FOutputHandleUntyped OutHandle, uLang::CUTF8String Path, TQueryHandle<FIoHash> ExpectedHash)
+void ReadFileQuery(IQueryContext& Context, FOutputHandleUntyped OutHandle, uLang::CUTF8String Path, TQueryHandle<FQueryHash> ExpectedHash)
 {
-	const FIoHash Expected = *ExpectedHash.Get();
+	const FQueryHash Expected = *ExpectedHash.Get();
 	if (Expected.IsZero())
 	{
 		OutHandle.FinalizeEmpty();
@@ -153,7 +153,7 @@ void ReadFileQuery(IQueryContext& Context, FOutputHandleUntyped OutHandle, uLang
 	// Detect if the file changed after it was hashed as that would inject nondeterminism. Only logged for now.
 	// The content hash of raw bytes is the hash of the file, so finalizing is the one hash pass.
 	OutHandle.FinalizeBytes(MoveTemp(Bytes));
-	const FIoHash ActualHash = OutHandle.GetContentHash();
+	const FQueryHash ActualHash = OutHandle.GetContentHash();
 	if (ActualHash != Expected)
 	{
 		UE_LOGF(LogVerseFileQueries, Error, "`%s` was read at hash %ls, but its hash was %ls when requested.", Path.AsCString(), *LexToString(ActualHash), *LexToString(Expected));

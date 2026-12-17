@@ -3,10 +3,11 @@
 
 #pragma once
 
+#include "QueryEngine/QueryHash.h"
+
 #include "Containers/ArrayView.h"
 #include "Containers/Map.h"
 #include "Containers/UnrealString.h"
-#include "IO/IoHash.h"
 #include "Templates/UniquePtr.h"
 
 struct FDataItemType;
@@ -15,10 +16,10 @@ struct FHandleEntry;
 class FQueryRegistration;
 
 // Links the query among the openers of each handle its result says it opened. It must not be linked.
-void LinkOpenedHandles(FExecutionRecord& Record, TMap<FIoHash, FHandleEntry>& Handles);
+void LinkOpenedHandles(FExecutionRecord& Record, TMap<FQueryHash, FHandleEntry>& Handles);
 
 // Unlinks the query from the openers of the handles it opened, and empties its result
-void DropQueryResult(FExecutionRecord& Record, TMap<FIoHash, FHandleEntry>& Handles);
+void DropQueryResult(FExecutionRecord& Record, TMap<FQueryHash, FHandleEntry>& Handles);
 
 /**
  * The stale check, run at the start of a build. Runs no query.
@@ -35,4 +36,4 @@ void DropQueryResult(FExecutionRecord& Record, TMap<FIoHash, FHandleEntry>& Hand
  * unless bCheckEveryQuery: pass it when a ReuseResult or a schema hash may not be what a result was made with.
  * With VerseIncremental.PedanticInvalidation, asserts that the states are those a check of every query gives.
  */
-void InvalidateQueries(TMap<FIoHash, TUniquePtr<FExecutionRecord>>& ExecutionRecords, TMap<FIoHash, FHandleEntry>& Handles, const TMap<FString, const FDataItemType*>& SchemaTypes, const TMap<FIoHash, TUniquePtr<FQueryRegistration>>& Registrations, TConstArrayView<FIoHash> ChangedExternalQueries, bool bCheckEveryQuery);
+void InvalidateQueries(TMap<FQueryHash, TUniquePtr<FExecutionRecord>>& ExecutionRecords, TMap<FQueryHash, FHandleEntry>& Handles, const TMap<FString, const FDataItemType*>& SchemaTypes, const TMap<FQueryHash, TUniquePtr<FQueryRegistration>>& Registrations, TConstArrayView<FQueryHash> ChangedExternalQueries, bool bCheckEveryQuery);

@@ -33,8 +33,8 @@ FQueryRegistration& FQueryRegistration::AddVersion(uint32 InVersion)
 	check(!IsFinalized() && InVersion != 0);
 
 	// Chained on the hash so far: the same numbers in another order give another hash
-	FIoHashBuilder Builder;
-	Builder.Update(VersionHash.GetBytes(), sizeof(FIoHash::ByteArray));
+	FQueryHashBuilder Builder;
+	Builder.Update(VersionHash);
 	Builder.Update(&InVersion, sizeof(InVersion));
 	VersionHash = Builder.Finalize();
 	return *this;
@@ -77,11 +77,11 @@ void FQueryRegistration::DestroyLiveData()
 
 void FQueryRegistration::Initialize()
 {
-	VersionHash = FIoHash();
+	VersionHash = FQueryHash();
 	Validation = EQueryValidation::Dependencies;
 	DestroyLiveData();
 	Data.Reset();
-	ReuseResult = FIoHash();
+	ReuseResult = FQueryHash();
 }
 
 void FQueryRegistration::Finalize()
@@ -89,25 +89,25 @@ void FQueryRegistration::Finalize()
 	check(!IsFinalized());
 	checkf(!VersionHash.IsZero(), TEXT("Query %hs was registered without a version."), Name);
 
-	FIoHashBuilder Builder;
-	Builder.Update(VersionHash.GetBytes(), sizeof(FIoHash::ByteArray));
+	FQueryHashBuilder Builder;
+	Builder.Update(VersionHash);
 	Builder.Update(&Validation, sizeof(Validation));
 
 	// A saved argument or struct of data means what its schema says, enumerators included
-	const FIoHash ArgumentsSchema = GetArgumentsSchemaHash();
-	Builder.Update(ArgumentsSchema.GetBytes(), sizeof(FIoHash::ByteArray));
+	const FQueryHash ArgumentsSchema = GetArgumentsSchemaHash();
+	Builder.Update(ArgumentsSchema);
 	for (const FData& Entry : Data)
 	{
 		const FTCHARToUTF8 TypeName(*Entry.Type->GetTypeName());
 		Builder.Update(TypeName.Get(), static_cast<uint64>(TypeName.Length()));
-		const FIoHash DataSchema = Entry.Type->GetSchemaHash();
-		Builder.Update(DataSchema.GetBytes(), sizeof(FIoHash::ByteArray));
+		const FQueryHash DataSchema = Entry.Type->GetSchemaHash();
+		Builder.Update(DataSchema);
 		Builder.Update(Entry.Bytes.GetData(), static_cast<uint64>(Entry.Bytes.Num()));
 	}
 	ReuseResult = Builder.Finalize();
 }
 
-const FIoHash& FQueryRegistration::GetReuseResult() const
+const FQueryHash& FQueryRegistration::GetReuseResult() const
 {
 	check(IsFinalized());
 	return ReuseResult;
@@ -136,11 +136,11 @@ const void* FQueryRegistration::GetData(const FDataItemType* Type) const
 	return nullptr;
 }
 
-FIoHash FQueryRegistration::MakeBaseIdentity(const ANSICHAR* Name, const FString& Signature)
+FQueryHash FQueryRegistration::MakeBaseIdentity(const ANSICHAR* Name, const FString& Signature)
 {
 	const FTCHARToUTF8 SignatureUtf8(*Signature);
 
-	FIoHashBuilder Builder;
+	FQueryHashBuilder Builder;
 	Builder.Update(Name, static_cast<uint64>(FCStringAnsi::Strlen(Name)));
 	Builder.Update(SignatureUtf8.Get(), static_cast<uint64>(SignatureUtf8.Length()));
 	return Builder.Finalize();

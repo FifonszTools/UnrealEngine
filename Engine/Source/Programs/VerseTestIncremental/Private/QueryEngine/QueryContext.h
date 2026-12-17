@@ -6,12 +6,12 @@
 #include "QueryEngine/OffsetPtr.h"
 #include "QueryEngine/PackedData.h"
 #include "QueryEngine/QueryHandle.h"
+#include "QueryEngine/QueryHash.h"
 #include "QueryEngine/QuerySession.h"
 
 #include "Containers/Array.h"
 #include "Containers/StringView.h"
 #include "HAL/Platform.h"
-#include "IO/IoHash.h"
 #include "NessCtti.h"
 #include "Templates/UnrealTemplate.h"
 
@@ -82,13 +82,13 @@ public:
 		}
 	}
 
-	FIoHash Finalize();
+	FQueryHash Finalize();
 
 private:
 	void AddText(const void* Chars, uint64 Len);
 	void AddValue(const void* Data, uint64 Size);
 
-	FIoHashBuilder Builder;
+	FQueryHashBuilder Builder;
 };
 
 class IQueryContext
@@ -164,19 +164,19 @@ public:
 	 * bReadsContent is false if it only asked whether the handle is empty: it then depends on that alone.
 	 * ContentHash is the handle's, zero if it is empty. Object is the value as ReaderType, null if there is none.
 	 */
-	virtual void NotifyHandleOpened(const FIoHash& Identity, const FDataItemType* ReaderType, bool bReadsContent, const FIoHash& ContentHash, void* Object) = 0;
+	virtual void NotifyHandleOpened(const FQueryHash& Identity, const FDataItemType* ReaderType, bool bReadsContent, const FQueryHash& ContentHash, void* Object) = 0;
 
 	/**
 	 * What the handle gave when the query made this same read of it before: of its content or of its emptiness, as this type.
 	 * False if it did not, and the read then goes to the session.
 	 */
-	virtual bool FindOpenedHandle(const FIoHash& Identity, const FDataItemType* ReaderType, bool bReadsContent, FDataItemRead& OutRead) = 0;
+	virtual bool FindOpenedHandle(const FQueryHash& Identity, const FDataItemType* ReaderType, bool bReadsContent, FDataItemRead& OutRead) = 0;
 
 	/** See IQuerySession::FinalizeDataItem. */
-	virtual void FinalizeHandle(const FIoHash& Identity, TArray64<uint8>&& Saved, const FDataItemType* Type) = 0;
-	virtual void FinalizeHandleBytes(const FIoHash& Identity, TArray64<uint8>&& Bytes) = 0;
-	virtual void FinalizeHandleEmpty(const FIoHash& Identity) = 0;
-	virtual void FinalizeHandleForward(const FIoHash& Identity, const FIoHash& Target) = 0;
+	virtual void FinalizeHandle(const FQueryHash& Identity, TArray64<uint8>&& Saved, const FDataItemType* Type) = 0;
+	virtual void FinalizeHandleBytes(const FQueryHash& Identity, TArray64<uint8>&& Bytes) = 0;
+	virtual void FinalizeHandleEmpty(const FQueryHash& Identity) = 0;
+	virtual void FinalizeHandleForward(const FQueryHash& Identity, const FQueryHash& Target) = 0;
 
 	virtual void Suspend(const TQueryHandleUntyped& WaitingOnHandle) = 0;
 
@@ -184,8 +184,8 @@ protected:
 	virtual const void* GetQueryData(const FDataItemType* Type) = 0;
 
 	/** Makes the slot of the query's next handle. */
-	virtual FIoHash CreateHandleIdentity() = 0;
+	virtual FQueryHash CreateHandleIdentity() = 0;
 
 	/** Makes the slot of the query's handle for Key. */
-	virtual FIoHash CreateKeyedHandleIdentity(const FIoHash& Key) = 0;
+	virtual FQueryHash CreateKeyedHandleIdentity(const FQueryHash& Key) = 0;
 };

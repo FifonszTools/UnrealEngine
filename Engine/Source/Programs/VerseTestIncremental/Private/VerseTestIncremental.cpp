@@ -115,8 +115,8 @@ struct FReadRecord
 
 	bool bRead = false;
 	int32 NumBytes = 0;
-	FIoHash ContentHash;
-	FIoHash ContentIdentity;
+	FQueryHash ContentHash;
+	FQueryHash ContentIdentity;
 };
 NESS_REFLECT_STRUCT(, FReadRecord, void, bRead, NumBytes, ContentHash, ContentIdentity);
 
@@ -536,14 +536,14 @@ private:
 	// so that only the hash queries of those that changed run again.
 	void BeginQuerySession()
 	{
-		TArray<FIoHash> Changed;
+		TArray<FQueryHash> Changed;
 		for (const FExternalQuery& Query : QuerySession.GetExternalQueries())
 		{
 			// Looked up here: no query is registered before the first BeginSession, and then there is none to check
-			const FIoHash FileHashQueryIdentity = QuerySession.FindQueryRegistration(&FileHashQuery).BaseIdentity;
-			const FIoHash DirectoryHashQueryIdentity = QuerySession.FindQueryRegistration(&DirectoryHashQuery).BaseIdentity;
+			const FQueryHash FileHashQueryIdentity = QuerySession.FindQueryRegistration(&FileHashQuery).BaseIdentity;
+			const FQueryHash DirectoryHashQueryIdentity = QuerySession.FindQueryRegistration(&DirectoryHashQuery).BaseIdentity;
 
-			FIoHash NewHash;
+			FQueryHash NewHash;
 			if (Query.BaseIdentity == FileHashQueryIdentity)
 			{
 				TTuple<uLang::CUTF8String> Arguments;
@@ -563,7 +563,7 @@ private:
 				continue;
 			}
 
-			TQueryHandle<FIoHash> Output;
+			TQueryHandle<FQueryHash> Output;
 			Output.Identity = Query.OutputIdentity;
 			if (NewHash != *Output.Get())
 			{
