@@ -13,6 +13,7 @@
 #include "MeshDescription.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "SceneInterface.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshResources.h"
 
 #if WITH_EDITOR
@@ -363,15 +364,15 @@ void FStaticMeshBuildEvents::BeginBuild(FStaticMeshBuildContext* Context)
 	}
 
 	// Ensure we have a bodysetup.
-	Mesh.CreateBodySetup();
-	check(Mesh.GetBodySetup() != nullptr);
+	Mesh.GetPartial<FStaticMeshEngineData>().CreateBodySetup();
+	check(Mesh.GetPartial<FStaticMeshEngineData>().GetBodySetup() != nullptr);
 
 	// Make sure the object is created on the game-thread before going async
-	if (Mesh.bHasNavigationData && Mesh.GetBodySetup() != nullptr)
+	if (Mesh.bHasNavigationData && Mesh.GetPartial<FStaticMeshEngineData>().GetBodySetup() != nullptr)
 	{
-		if (Mesh.GetNavCollision() == nullptr)
+		if (Mesh.GetPartial<FStaticMeshEngineData>().GetNavCollision() == nullptr)
 		{
-			Mesh.SetNavCollision(UNavCollisionBase::ConstructNew(Mesh));
+			Mesh.GetPartial<FStaticMeshEngineData>().SetNavCollision(UNavCollisionBase::ConstructNew(Mesh));
 		}
 	}
 
@@ -475,16 +476,16 @@ bool FStaticMeshBuildEvents::ExecuteBuild(const UStaticMesh::FBuildParameters& B
 	if( Mesh.GetNumSourceModels() )
 	{
 		// Rescale simple collision if the user changed the mesh build scale
-		Mesh.GetBodySetup()->RescaleSimpleCollision( Mesh.GetSourceModel(0).BuildSettings.BuildScale3D );
+		Mesh.GetPartial<FStaticMeshEngineData>().GetBodySetup()->RescaleSimpleCollision( Mesh.GetSourceModel(0).BuildSettings.BuildScale3D );
 	}
 
 	// Invalidate physics data if this has changed.
 	// TODO_STATICMESH: Not necessary any longer?
-	Mesh.GetBodySetup()->InvalidatePhysicsData();
-	Mesh.GetBodySetup()->CreatePhysicsMeshes();
+	Mesh.GetPartial<FStaticMeshEngineData>().GetBodySetup()->InvalidatePhysicsData();
+	Mesh.GetPartial<FStaticMeshEngineData>().GetBodySetup()->CreatePhysicsMeshes();
 
 	// Update nav collision
-	Mesh.CreateNavCollision(/*bIsUpdate=*/true);
+	Mesh.GetPartial<FStaticMeshEngineData>().CreateNavCollision(/*bIsUpdate=*/true);
 
 	// Compare the derived data keys to see if renderable mesh data has actually changed.
 	check(Mesh.GetRenderData());
@@ -622,8 +623,8 @@ bool FStaticMeshBuildEvents::ComputeDeterministicLightingGuid()
 	// Deterministic content hash of the inputs that should invalidate static lighting
 	FMemoryHasherBlake3 Hasher;
 	Hasher << const_cast<FString&>(RenderDataDerivedDataKey);
-	int32 LocalLightMapCoordinate = Mesh.GetLightMapCoordinateIndex();
-	int32 LocalLightMapResolution = Mesh.GetLightMapResolution();
+	int32 LocalLightMapCoordinate = Mesh.GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex();
+	int32 LocalLightMapResolution = Mesh.GetPartial<FStaticMeshEngineData>().GetLightMapResolution();
 	Hasher << LocalLightMapCoordinate;
 	Hasher << LocalLightMapResolution;
 
@@ -800,27 +801,27 @@ void FStaticMeshBuildEvents::PostEditChangeProperty(FPropertyChangedEvent& Prope
 #if WITH_EDITORONLY_DATA
 	if (PropertyName == GET_MEMBER_NAME_CHECKED(UStaticMesh, ComplexCollisionMesh) && Mesh.ComplexCollisionMesh != &Mesh)
 	{
-		if (Mesh.GetBodySetup())
+		if (Mesh.GetPartial<FStaticMeshEngineData>().GetBodySetup())
 		{
-			Mesh.GetBodySetup()->InvalidatePhysicsData();
-			Mesh.GetBodySetup()->CreatePhysicsMeshes();
+			Mesh.GetPartial<FStaticMeshEngineData>().GetBodySetup()->InvalidatePhysicsData();
+			Mesh.GetPartial<FStaticMeshEngineData>().GetBodySetup()->CreatePhysicsMeshes();
 		}
 	}
 
 	if (PropertyName == GET_MEMBER_NAME_CHECKED(UStaticMesh, bSupportPhysicalMaterialMasks))
 	{
-		if (Mesh.GetBodySetup())
+		if (Mesh.GetPartial<FStaticMeshEngineData>().GetBodySetup())
 		{
-			Mesh.GetBodySetup()->bSupportUVsAndFaceRemap = Mesh.bSupportPhysicalMaterialMasks;
-			Mesh.GetBodySetup()->InvalidatePhysicsData();
-			Mesh.GetBodySetup()->CreatePhysicsMeshes();
+			Mesh.GetPartial<FStaticMeshEngineData>().GetBodySetup()->bSupportUVsAndFaceRemap = Mesh.bSupportPhysicalMaterialMasks;
+			Mesh.GetPartial<FStaticMeshEngineData>().GetBodySetup()->InvalidatePhysicsData();
+			Mesh.GetPartial<FStaticMeshEngineData>().GetBodySetup()->CreatePhysicsMeshes();
 		}
 	}
 #endif
 
-	if (PropertyName == UStaticMesh::GetLightMapResolutionName())
+	if (PropertyName == FStaticMeshEngineData::GetLightMapResolutionName())
 	{
-		Mesh.SetLightMapResolution(FMath::Max(Mesh.GetLightMapResolution(), 0));
+		Mesh.GetPartial<FStaticMeshEngineData>().SetLightMapResolution(FMath::Max(Mesh.GetPartial<FStaticMeshEngineData>().GetLightMapResolution(), 0));
 	}
 
 	if (PropertyChangedEvent.MemberProperty
@@ -859,11 +860,11 @@ void FStaticMeshBuildEvents::PostEditChangeProperty(FPropertyChangedEvent& Prope
 	Mesh.Build(BuildParameters);
 
 	if (PropertyName == GET_MEMBER_NAME_CHECKED(UStaticMesh, bHasNavigationData)
-		|| PropertyName == UStaticMesh::GetBodySetupName())
+		|| PropertyName == FStaticMeshEngineData::GetBodySetupName())
 	{
 		// Build called above will result in creation, update or destruction
 		// of NavCollision. We need to let related StaticMeshComponents know
-		Mesh.BroadcastNavCollisionChange();
+		Mesh.GetPartial<FStaticMeshEngineData>().BroadcastNavCollisionChange();
 	}
 }
 

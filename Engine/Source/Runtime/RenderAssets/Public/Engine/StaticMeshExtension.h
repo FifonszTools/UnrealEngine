@@ -36,6 +36,8 @@ class UStaticMeshExtension : public UInterface
  * replaced and where it is built from mesh descriptions: the points no partial hook reaches. A partial of UStaticMesh implements it,
  * and UStaticMesh reaches it with Cast<IStaticMeshExtension>(Mesh). Without one, the mesh skips the calls, except at the points of its
  * stream that hold the extension's data (see SerializeExtension).
+ *
+ * It also gives modules below the extension's the mesh settings the extension keeps: the light map resolution and coordinate index.
  */
 class IStaticMeshExtension
 {
@@ -63,4 +65,19 @@ public:
 	 */
 	virtual void OnRenderDataReplaced() = 0;
 #endif
+
+	// The mesh's light map settings, which the extension keeps. They wait for the mesh's async build to release them, as UStaticMesh's
+	// own accessors of build-time properties do.
+
+	/** Returns the resolution of the mesh's light map. */
+	virtual int32 GetLightMapResolution() const = 0;
+
+	/** Sets the resolution of the mesh's light map. */
+	virtual void SetLightMapResolution(int32 InLightMapResolution) = 0;
+
+	/** Returns the UV channel that holds the mesh's light map coordinates. */
+	virtual int32 GetLightMapCoordinateIndex() const = 0;
+
+	/** Sets the UV channel that holds the mesh's light map coordinates. */
+	virtual void SetLightMapCoordinateIndex(int32 InLightMapCoordinateIndex) = 0;
 };

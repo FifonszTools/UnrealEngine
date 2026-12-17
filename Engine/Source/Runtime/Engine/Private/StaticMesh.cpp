@@ -295,7 +295,7 @@ FStaticMeshVertexFactoryInitParams UStaticMesh::GetVertexFactoryInitParams(const
 	check(StaticMesh != nullptr);
 
 	FStaticMeshVertexFactoryInitParams InitParams;
-	InitParams.LightMapCoordinateIndex = (uint32)StaticMesh->GetLightMapCoordinateIndex();
+	InitParams.LightMapCoordinateIndex = (uint32)StaticMesh->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex();
 #if WITH_EDITORONLY_DATA
 	InitParams.bIsCoarseProxy = StaticMesh->IsNaniteEnabled() && StaticMesh->GetNaniteSettings().FallbackPercentTriangles < 1.0f;
 #endif
@@ -441,7 +441,7 @@ void UStaticMesh::WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties Asyn
 
 bool UStaticMesh::IsNavigationRelevant() const 
 {
-	return bHasNavigationData;
+	return GetPartial<FStaticMeshEngineData>().IsNavigationRelevant();
 }
 
 #if WITH_EDITOR
@@ -521,7 +521,7 @@ void UStaticMesh::PostInitProperties()
 #if WITH_EDITORONLY_DATA
 	if (!HasAnyFlags(RF_ClassDefaultObject))
 	{
-		SetAssetImportData(NewObject<UAssetImportData>(this, TEXT("AssetImportData")));
+		GetPartial<FStaticMeshEngineData>().SetAssetImportData(NewObject<UAssetImportData>(this, TEXT("AssetImportData")));
 	}
 #endif
 
@@ -843,7 +843,7 @@ void UStaticMesh::UpdateUVChannelData(bool bRebuildAll)
 
 		if (bDensityChanged || bRebuildAll)
 		{
-			SetLightmapUVDensity(GetUVDensity(GetRenderData()->LODResources, GetLightMapCoordinateIndex()));
+			SetLightmapUVDensity(GetUVDensity(GetRenderData()->LODResources, GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex()));
 
 			// This can potentially be run from any thread during async static mesh compilation
 			if (GEngine)
@@ -1169,9 +1169,9 @@ void UStaticMesh::GetAssetRegistryTags(FAssetRegistryTagsContext Context) const
 	Context.AddTag(FAssetRegistryTag("NaniteEnabled", IsNaniteEnabled() ? TEXT("True") : TEXT("False"), FAssetRegistryTag::TT_Alphabetical));
 	Context.AddTag(FAssetRegistryTag("NaniteFallbackPercent", FString::Printf(TEXT("%.1f"), GetNaniteSettings().FallbackPercentTriangles * 100.0f), FAssetRegistryTag::TT_Numerical));
 
-	if (GetAssetImportData())
+	if (GetPartial<FStaticMeshEngineData>().GetAssetImportData())
 	{
-		Context.AddTag(FAssetRegistryTag(SourceFileTagName(), GetAssetImportData()->GetSourceData().ToJson(), FAssetRegistryTag::TT_Hidden));
+		Context.AddTag(FAssetRegistryTag(SourceFileTagName(), GetPartial<FStaticMeshEngineData>().GetAssetImportData()->GetSourceData().ToJson(), FAssetRegistryTag::TT_Hidden));
 	}
 #endif
 
@@ -1822,20 +1822,20 @@ void UStaticMesh::Serialize(FArchive& Ar)
 	}
 
 #if WITH_EDITORONLY_DATA
-	if ( Ar.IsLoading() && Ar.UEVer() < VER_UE4_ASSET_IMPORT_DATA_AS_JSON && !GetAssetImportData())
+	if ( Ar.IsLoading() && Ar.UEVer() < VER_UE4_ASSET_IMPORT_DATA_AS_JSON && !GetPartial<FStaticMeshEngineData>().GetAssetImportData())
 	{
 		// AssetImportData should always be valid
-		SetAssetImportData(NewObject<UAssetImportData>(this, TEXT("AssetImportData")));
+		GetPartial<FStaticMeshEngineData>().SetAssetImportData(NewObject<UAssetImportData>(this, TEXT("AssetImportData")));
 	}
 	
 	// SourceFilePath and SourceFileTimestamp were moved into a subobject
-	if ( Ar.IsLoading() && Ar.UEVer() < VER_UE4_ADDED_FBX_ASSET_IMPORT_DATA && GetAssetImportData() )
+	if ( Ar.IsLoading() && Ar.UEVer() < VER_UE4_ADDED_FBX_ASSET_IMPORT_DATA && GetPartial<FStaticMeshEngineData>().GetAssetImportData() )
 	{
 		// AssetImportData should always have been set up in the constructor where this is relevant
 		FAssetImportInfo Info;
 		PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		Info.Insert(FAssetImportInfo::FSourceFile(SourceFilePath_DEPRECATED));
-		GetAssetImportData()->SourceData = MoveTemp(Info);
+		GetPartial<FStaticMeshEngineData>().GetAssetImportData()->SourceData = MoveTemp(Info);
 		
 		SourceFilePath_DEPRECATED = TEXT("");
 		SourceFileTimestamp_DEPRECATED = TEXT("");
@@ -3199,8 +3199,10 @@ const TArray<UAssetUserData*>* UStaticMesh::GetAssetUserDataArray() const
 
 void UStaticMesh::EnforceLightmapRestrictions(bool bUseRenderData)
 {
+	FStaticMeshEngineData& EngineData = GetPartial<FStaticMeshEngineData>();
+
 	// Legacy content may contain a lightmap resolution of 0, which was valid when vertex lightmaps were supported, but not anymore with only texture lightmaps
-	SetLightMapResolution(FMath::Max(GetLightMapResolution(), 4));
+	EngineData.SetLightMapResolution(FMath::Max(EngineData.GetLightMapResolution(), 4));
 
 	// Lightmass only supports 4 UVs from Lightmass::MAX_TEXCOORDS
 	int32 NumUVs = 4;
@@ -3248,261 +3250,12 @@ void UStaticMesh::EnforceLightmapRestrictions(bool bUseRenderData)
 	}
 
 	// Clamp LightMapCoordinateIndex to be valid for all lightmap uvs
-	SetLightMapCoordinateIndex(FMath::Clamp(GetLightMapCoordinateIndex(), 0, NumUVs - 1));
+	EngineData.SetLightMapCoordinateIndex(FMath::Clamp(EngineData.GetLightMapCoordinateIndex(), 0, NumUVs - 1));
 }
 
-/**
- * Static: Processes the specified static mesh for light map UV problems
- *
- * @param	InStaticMesh					Static mesh to process
- * @param	InOutAssetsWithMissingUVSets	Array of assets that we found with missing UV sets
- * @param	InOutAssetsWithBadUVSets		Array of assets that we found with bad UV sets
- * @param	InOutAssetsWithValidUVSets		Array of assets that we found with valid UV sets
- * @param	bInVerbose						If true, log the items as they are found
- */
 void UStaticMesh::CheckLightMapUVs( UStaticMesh* InStaticMesh, TArray< FString >& InOutAssetsWithMissingUVSets, TArray< FString >& InOutAssetsWithBadUVSets, TArray< FString >& InOutAssetsWithValidUVSets, bool bInVerbose )
 {
-	if (!IsStaticLightingAllowed())
-	{
-		// We do not need to check for lightmap UV problems when we do not allow static lighting
-		return;
-	}
-
-	struct FLocal
-	{
-		/**
-		 * Checks to see if a point overlaps a triangle
-		 *
-		 * @param	P	Point
-		 * @param	A	First triangle vertex
-		 * @param	B	Second triangle vertex
-		 * @param	C	Third triangle vertex
-		 *
-		 * @return	true if the point overlaps the triangle
-		 */
-		bool IsPointInTriangle( const FVector& P, const FVector& A, const FVector& B, const FVector& C, const float Epsilon )
-		{
-			struct
-			{
-				bool SameSide( const FVector& P1, const FVector& P2, const FVector& InA, const FVector& InB, const float InEpsilon )
-				{
-					const FVector Cross1((InB - InA) ^ (P1 - InA));
-					const FVector Cross2((InB - InA) ^ (P2 - InA));
-					return (Cross1 | Cross2) >= -InEpsilon;
-				}
-			} Local;
-
-			return ( Local.SameSide( P, A, B, C, Epsilon ) &&
-					 Local.SameSide( P, B, A, C, Epsilon ) &&
-					 Local.SameSide( P, C, A, B, Epsilon ) );
-		}
-		
-		/**
-		 * Checks to see if a point overlaps a triangle
-		 *
-		 * @param	P	Point
-		 * @param	Triangle	triangle vertices
-		 *
-		 * @return	true if the point overlaps the triangle
-		 */
-		bool IsPointInTriangle(const FVector2D & P, const FVector2D (&Triangle)[3])
-		{
-			// Bias toward non-overlapping so sliver triangles won't overlap their adjoined neighbors
-			const float TestEpsilon = -0.001f;
-			// Test for overlap
-			if( IsPointInTriangle(
-				FVector( P, 0.0f ),
-				FVector( Triangle[0], 0.0f ),
-				FVector( Triangle[1], 0.0f ),
-				FVector( Triangle[2], 0.0f ),
-				TestEpsilon ) )
-			{
-				return true;
-			}
-			return false;
-		}
-
-		/**
-		 * Checks for UVs outside of a 0.0 to 1.0 range.
-		 *
-		 * @param	TriangleUVs	a referenced array of 3 UV coordinates.
-		 *
-		 * @return	true if UVs are <0.0 or >1.0
-		 */
-		bool AreUVsOutOfRange(const FVector2D (&TriangleUVs)[3])
-		{
-			// Test for UVs outside of the 0.0 to 1.0 range (wrapped/clamped)
-			for(int32 UVIndex = 0; UVIndex < 3; UVIndex++)
-			{
-				const FVector2D& CurVertUV = TriangleUVs[UVIndex];
-				const float TestEpsilon = 0.001f;
-				for( int32 CurDimIndex = 0; CurDimIndex < 2; ++CurDimIndex )
-				{
-					if( CurVertUV[ CurDimIndex ] < ( 0.0f - TestEpsilon ) || CurVertUV[ CurDimIndex ] > ( 1.0f + TestEpsilon ) )
-					{
-						return true;
-					}
-				}
-			}
-			return false;
-		}
-
-		/**
-		 * Fills an array with 3 UV coordinates for a specified triangle from a FStaticMeshLODResources object.
-		 *
-		 * @param	MeshLOD	Source mesh.
-		 * @param	TriangleIndex	triangle to get UV data from
-		 * @param	UVChannel UV channel to extract
-		 * @param	TriangleUVsOUT an array which is filled with the UV data
-		 */
-		void GetTriangleUVs( const FStaticMeshLODResources& MeshLOD, const int32 TriangleIndex, const int32 UVChannel, FVector2D (&TriangleUVsOUT)[3])
-		{
-			check( TriangleIndex < MeshLOD.GetNumTriangles());
-			
-			FIndexArrayView Indices = MeshLOD.IndexBuffer.GetArrayView();
-			const int32 StartIndex = TriangleIndex*3;			
-			const uint32 VertexIndices[] = {Indices[StartIndex + 0], Indices[StartIndex + 1], Indices[StartIndex + 2]};
-			for(int i = 0; i<3;i++)
-			{
-				TriangleUVsOUT[i] = FVector2D(MeshLOD.VertexBuffers.StaticMeshVertexBuffer.GetVertexUV(VertexIndices[i], UVChannel));		
-			}
-		}
-
-		enum UVCheckResult { UVCheck_Missing, UVCheck_Bad, UVCheck_OK, UVCheck_NoTriangles};
-		/**
-		 * Performs a UV check on a specific LOD from a UStaticMesh.
-		 *
-		 * @param	MeshLOD	a referenced array of 3 UV coordinates.
-		 * @param	LightMapCoordinateIndex The UV channel containing the light map UVs.
-		 * @param	OverlappingLightMapUVTriangleCountOUT Filled with the number of triangles that overlap one another.
-		 * @param	OutOfBoundsTriangleCountOUT Filled with the number of triangles whose UVs are out of 0..1 range.
-		 * @return	UVCheckResult UVCheck_Missing: light map UV channel does not exist in the data. UVCheck_Bad: one or more triangles break UV mapping rules. UVCheck_NoTriangle: The specified mesh has no triangles. UVCheck_OK: no problems were found.
-		 */
-		UVCheckResult CheckLODLightMapUVs( const FStaticMeshLODResources& MeshLOD, const int32 InLightMapCoordinateIndex, int32& OverlappingLightMapUVTriangleCountOUT, int32& OutOfBoundsTriangleCountOUT)
-		{
-			const int32 TriangleCount = MeshLOD.GetNumTriangles();
-			if(TriangleCount==0)
-			{
-				return UVCheck_NoTriangles;
-			}
-			OverlappingLightMapUVTriangleCountOUT = 0;
-			OutOfBoundsTriangleCountOUT = 0;
-
-			TArray< int32 > TriangleOverlapCounts;
-			TriangleOverlapCounts.AddZeroed( TriangleCount );
-
-			if (InLightMapCoordinateIndex >= MeshLOD.GetNumTexCoords())
-			{
-				return UVCheck_Missing;
-			}
-
-			for(int32 CurTri = 0; CurTri<TriangleCount;CurTri++)
-			{
-				FVector2D CurTriangleUVs[3];
-				GetTriangleUVs(MeshLOD, CurTri, InLightMapCoordinateIndex, CurTriangleUVs);
-				FVector2D CurTriangleUVCentroid = ( CurTriangleUVs[0] + CurTriangleUVs[1] + CurTriangleUVs[2] ) / 3.0f;
-		
-				if( AreUVsOutOfRange(CurTriangleUVs) )
-				{
-					++OutOfBoundsTriangleCountOUT;
-				}
-
-				if(TriangleOverlapCounts[CurTri] != 0)
-				{
-					continue;
-				}
-				for(int32 OtherTri = CurTri+1; OtherTri<TriangleCount;OtherTri++)
-				{
-					if(TriangleOverlapCounts[OtherTri] != 0)
-					{
-						continue;
-					}
-
-					FVector2D OtherTriangleUVs[3];
-					GetTriangleUVs(MeshLOD, OtherTri, InLightMapCoordinateIndex, OtherTriangleUVs);
-					FVector2D OtherTriangleUVCentroid = ( OtherTriangleUVs[0] + OtherTriangleUVs[1] + OtherTriangleUVs[2] ) / 3.0f;
-
-					bool result1 = IsPointInTriangle(CurTriangleUVCentroid, OtherTriangleUVs );
-					bool result2 = IsPointInTriangle(OtherTriangleUVCentroid, CurTriangleUVs );
-
-					if( result1 || result2)
-					{
-						++OverlappingLightMapUVTriangleCountOUT;
-						++TriangleOverlapCounts[ CurTri ];
-						++OverlappingLightMapUVTriangleCountOUT;
-						++TriangleOverlapCounts[ OtherTri ];
-					}
-				}
-			}
-
-			return (OutOfBoundsTriangleCountOUT != 0 || OverlappingLightMapUVTriangleCountOUT !=0 ) ? UVCheck_Bad : UVCheck_OK;
-		}
-	} Local;
-
-	check( InStaticMesh != NULL );
-
-	TArray< int32 > TriangleOverlapCounts;
-
-	const int32 NumLods = InStaticMesh->GetNumLODs();
-	for( int32 CurLODModelIndex = 0; CurLODModelIndex < NumLods; ++CurLODModelIndex )
-	{
-		const FStaticMeshLODResources& RenderData = InStaticMesh->GetRenderData()->LODResources[CurLODModelIndex];
-		int32 LightMapTextureCoordinateIndex = InStaticMesh->GetLightMapCoordinateIndex();
-
-		// We expect the light map texture coordinate to be greater than zero, as the first UV set
-		// should never really be used for light maps, unless this mesh was exported as a light mapped uv set.
-		if( LightMapTextureCoordinateIndex <= 0 && RenderData.GetNumTexCoords() > 1 )
-		{	
-			LightMapTextureCoordinateIndex = 1;
-		}
-
-		int32 OverlappingLightMapUVTriangleCount = 0;
-		int32 OutOfBoundsTriangleCount = 0;
-
-		const FLocal::UVCheckResult result = Local.CheckLODLightMapUVs( RenderData, LightMapTextureCoordinateIndex, OverlappingLightMapUVTriangleCount, OutOfBoundsTriangleCount);
-		switch(result)
-		{
-			case FLocal::UVCheck_OK:
-				InOutAssetsWithValidUVSets.Add( InStaticMesh->GetFullName() );
-			break;
-			case FLocal::UVCheck_Bad:
-				InOutAssetsWithBadUVSets.Add( InStaticMesh->GetFullName() );
-			break;
-			case FLocal::UVCheck_Missing:
-				InOutAssetsWithMissingUVSets.Add( InStaticMesh->GetFullName() );
-			break;
-			default:
-			break;
-		}
-
-		if(bInVerbose == true)
-		{
-			switch(result)
-			{
-				case FLocal::UVCheck_OK:
-					UE_LOGF(LogStaticMesh, Log, "[%ls, LOD %i] light map UVs OK", *InStaticMesh->GetName(), CurLODModelIndex );
-					break;
-				case FLocal::UVCheck_Bad:
-					if( OverlappingLightMapUVTriangleCount > 0 )
-					{
-						UE_LOGF(LogStaticMesh, Warning, "[%ls, LOD %i] %i triangles with overlapping UVs (of %i) (UV set %i)", *InStaticMesh->GetName(), CurLODModelIndex, OverlappingLightMapUVTriangleCount, RenderData.GetNumTriangles(), LightMapTextureCoordinateIndex );
-					}
-					if( OutOfBoundsTriangleCount > 0 )
-					{
-						UE_LOGF(LogStaticMesh, Warning, "[%ls, LOD %i] %i triangles with out-of-bound UVs (of %i) (UV set %i)", *InStaticMesh->GetName(), CurLODModelIndex, OutOfBoundsTriangleCount, RenderData.GetNumTriangles(), LightMapTextureCoordinateIndex );
-					}
-					break;
-				case FLocal::UVCheck_Missing:
-					UE_LOGF(LogStaticMesh, Warning, "[%ls, LOD %i] missing light map UVs (Res %i, CoordIndex %i)", *InStaticMesh->GetName(), CurLODModelIndex, InStaticMesh->GetLightMapResolution(), InStaticMesh->GetLightMapCoordinateIndex() );
-					break;
-				case FLocal::UVCheck_NoTriangles:
-					UE_LOGF(LogStaticMesh, Warning, "[%ls, LOD %i] doesn't have any triangles", *InStaticMesh->GetName(), CurLODModelIndex );
-					break;
-				default:
-					break;
-			}
-		}
-	}
+	FStaticMeshEngineData::CheckLightMapUVs(InStaticMesh, InOutAssetsWithMissingUVSets, InOutAssetsWithBadUVSets, InOutAssetsWithValidUVSets, bInVerbose);
 }
 
 UMaterialInterface* UStaticMesh::GetMaterial(int32 MaterialIndex) const

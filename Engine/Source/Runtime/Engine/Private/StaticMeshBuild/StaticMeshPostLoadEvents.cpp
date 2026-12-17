@@ -177,7 +177,7 @@ bool FStaticMeshBuildEvents::ExecutePostLoad(FStaticMeshPostLoadContext& Context
 		return false;
 	}
 
-	Mesh.GetBodySetup()->CreatePhysicsMeshes();
+	Mesh.GetPartial<FStaticMeshEngineData>().GetBodySetup()->CreatePhysicsMeshes();
 
 	if (!Context.bIsCookedForEditor)
 	{
@@ -244,9 +244,9 @@ bool FStaticMeshBuildEvents::ExecutePostLoad(FStaticMeshPostLoadContext& Context
 					Mesh.GetStaticMaterials().Add(Material);
 				}
 				//Make sure the physic data is recompute
-				if (Mesh.GetBodySetup())
+				if (Mesh.GetPartial<FStaticMeshEngineData>().GetBodySetup())
 				{
-					Mesh.GetBodySetup()->InvalidatePhysicsData();
+					Mesh.GetPartial<FStaticMeshEngineData>().GetBodySetup()->InvalidatePhysicsData();
 					UE_LOGF(LogStaticMesh, Warning, "Mesh %ls is recomputing physics on load. It must be resaved before it will cook deterministically. Please resave %ls.", *Mesh.GetName(), *Mesh.GetPathName());
 				}
 			}
@@ -452,11 +452,11 @@ void FStaticMeshBuildEvents::FinishExecutePostLoad(FStaticMeshPostLoadContext& C
 	// Release cached mesh descriptions until they are loaded on demand
 	Mesh.ClearMeshDescriptions();
 
-	if (Mesh.GetNavCollision())
+	if (Mesh.GetPartial<FStaticMeshEngineData>().GetNavCollision())
 	{
 		// Physics meshes need to be ready to gather the collision in Setup().
-		Mesh.GetBodySetup()->CreatePhysicsMeshes();
-		Mesh.GetNavCollision()->Setup(Mesh.GetBodySetup());
+		Mesh.GetPartial<FStaticMeshEngineData>().GetBodySetup()->CreatePhysicsMeshes();
+		Mesh.GetPartial<FStaticMeshEngineData>().GetNavCollision()->Setup(Mesh.GetPartial<FStaticMeshEngineData>().GetBodySetup());
 	}
 
 	Mesh.ReleaseAsyncProperty(EStaticMeshAsyncProperties::SourceModels);

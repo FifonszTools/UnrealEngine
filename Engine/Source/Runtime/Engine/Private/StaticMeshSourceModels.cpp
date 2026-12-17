@@ -330,7 +330,7 @@ void FStaticMeshEditorData::SetLODGroup(FName NewGroup, bool bRebuildImmediately
 				}
 			}
 		}
-		GetOwner().SetLightMapResolution(GroupSettings.GetDefaultLightMapResolution());
+		GetOwner().GetPartial<FStaticMeshEngineData>().SetLightMapResolution(GroupSettings.GetDefaultLightMapResolution());
 
 		if (!bBeforeDerivedDataCached)
 		{
@@ -1225,9 +1225,9 @@ bool FStaticMeshEditorData::InsertUVChannel(int32 LODIndex, int32 UVChannelIndex
 				++LODBuildSettings.DstLightmapIndex;
 			}
 
-			if (UVChannelIndex <= GetOwner().GetLightMapCoordinateIndex())
+			if (UVChannelIndex <= GetOwner().GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex())
 			{
-				GetOwner().SetLightMapCoordinateIndex(GetOwner().GetLightMapCoordinateIndex() + 1);
+				GetOwner().GetPartial<FStaticMeshEngineData>().SetLightMapCoordinateIndex(GetOwner().GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex() + 1);
 			}
 
 			CommitMeshDescription(LODIndex);
@@ -1276,9 +1276,9 @@ bool FStaticMeshEditorData::RemoveUVChannel(int32 LODIndex, int32 UVChannelIndex
 				--LODBuildSettings.DstLightmapIndex;
 			}
 
-			if (UVChannelIndex < GetOwner().GetLightMapCoordinateIndex())
+			if (UVChannelIndex < GetOwner().GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex())
 			{
-				GetOwner().SetLightMapCoordinateIndex(GetOwner().GetLightMapCoordinateIndex() - 1);
+				GetOwner().GetPartial<FStaticMeshEngineData>().SetLightMapCoordinateIndex(GetOwner().GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex() - 1);
 			}
 
 			CommitMeshDescription(LODIndex);

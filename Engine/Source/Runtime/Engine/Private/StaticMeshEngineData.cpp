@@ -12,6 +12,7 @@
 #include "PhysicsEngine/BoxElem.h"
 #include "PhysicsEngine/PhysicsSettings.h"
 #include "RenderAssetsLogs.h"
+#include "RenderUtils.h"
 #include "StaticMeshResources.h"
 #include "UObject/DebugSerializationFlags.h"
 #include "UObject/FrameworkObjectVersion.h"
@@ -33,7 +34,7 @@
 void FStaticMeshEngineData::GetAssetRegistryTags(FAssetRegistryTagsContext Context) const
 {
 	const UStaticMesh& Mesh = GetOwner();
-	UBodySetup* MeshBodySetup = Mesh.GetBodySetup();
+	UBodySetup* MeshBodySetup = GetBodySetup();
 
 	int32 NumCollisionPrims = 0;
 	FName DefaultCollisionName = NAME_None;
@@ -83,113 +84,210 @@ void FStaticMeshEngineData::GetAssetRegistryTags(FAssetRegistryTagsContext Conte
 #endif
 }
 
-// UStaticMesh's accessors of the members that are in this partial. They wait for the async build to release the member, as they did when
-// the members were UStaticMesh's.
+// The accessors of this partial's members. They wait for the async build to release the member, as they did when the members were
+// UStaticMesh's.
 
-int32 UStaticMesh::GetLightMapResolution() const
+int32 FStaticMeshEngineData::GetLightMapResolution() const
 {
-	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::LightMapResolution);
-	return GetPartial<FStaticMeshEngineData>().LightMapResolution;
+	GetOwner().WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::LightMapResolution);
+	return LightMapResolution;
 }
 
-void UStaticMesh::SetLightMapResolution(int32 InLightMapResolution)
+void FStaticMeshEngineData::SetLightMapResolution(int32 InLightMapResolution)
 {
-	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::LightMapResolution);
-	GetPartial<FStaticMeshEngineData>().LightMapResolution = InLightMapResolution;
+	GetOwner().WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::LightMapResolution);
+	LightMapResolution = InLightMapResolution;
 }
 
-FName UStaticMesh::GetLightMapResolutionName()
+FName FStaticMeshEngineData::GetLightMapResolutionName()
 {
 	return GET_MEMBER_NAME_CHECKED(FStaticMeshEngineData, LightMapResolution);
 }
 
-int32 UStaticMesh::GetLightMapCoordinateIndex() const
+int32 FStaticMeshEngineData::GetLightMapCoordinateIndex() const
 {
-	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::LightMapCoordinateIndex);
-	return GetPartial<FStaticMeshEngineData>().LightMapCoordinateIndex;
+	GetOwner().WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::LightMapCoordinateIndex);
+	return LightMapCoordinateIndex;
 }
 
-void UStaticMesh::SetLightMapCoordinateIndex(int32 InLightMapCoordinateIndex)
+void FStaticMeshEngineData::SetLightMapCoordinateIndex(int32 InLightMapCoordinateIndex)
 {
-	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::LightMapCoordinateIndex);
-	GetPartial<FStaticMeshEngineData>().LightMapCoordinateIndex = InLightMapCoordinateIndex;
+	GetOwner().WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::LightMapCoordinateIndex);
+	LightMapCoordinateIndex = InLightMapCoordinateIndex;
 }
 
-FName UStaticMesh::GetLightMapCoordinateIndexName()
+FName FStaticMeshEngineData::GetLightMapCoordinateIndexName()
 {
 	return GET_MEMBER_NAME_CHECKED(FStaticMeshEngineData, LightMapCoordinateIndex);
 }
 
-UBodySetup* UStaticMesh::GetBodySetup() const
+UBodySetup* FStaticMeshEngineData::GetBodySetup() const
 {
-	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::BodySetup);
-	return GetPartial<FStaticMeshEngineData>().BodySetup;
+	GetOwner().WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::BodySetup);
+	return BodySetup;
 }
 
-void UStaticMesh::SetBodySetup(UBodySetup* InBodySetup)
+void FStaticMeshEngineData::SetBodySetup(UBodySetup* InBodySetup)
 {
-	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::BodySetup);
-	GetPartial<FStaticMeshEngineData>().BodySetup = InBodySetup;
+	GetOwner().WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::BodySetup);
+	BodySetup = InBodySetup;
 }
 
-FName UStaticMesh::GetBodySetupName()
+FName FStaticMeshEngineData::GetBodySetupName()
 {
 	return GET_MEMBER_NAME_CHECKED(FStaticMeshEngineData, BodySetup);
 }
 
+UNavCollisionBase* FStaticMeshEngineData::GetNavCollision() const
+{
+	GetOwner().WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::NavCollision);
+	return NavCollision;
+}
+
+void FStaticMeshEngineData::SetNavCollision(UNavCollisionBase* InNavCollision)
+{
+	GetOwner().WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::NavCollision);
+	NavCollision = InNavCollision;
+}
+
+#if WITH_EDITORONLY_DATA
+bool FStaticMeshEngineData::GetCustomizedCollision() const
+{
+	return bCustomizedCollision;
+}
+
+void FStaticMeshEngineData::SetCustomizedCollision(bool bInCustomizedCollision)
+{
+	bCustomizedCollision = bInCustomizedCollision;
+}
+
+UAssetImportData* FStaticMeshEngineData::GetAssetImportData() const
+{
+	return AssetImportData;
+}
+
+void FStaticMeshEngineData::SetAssetImportData(UAssetImportData* InAssetImportData)
+{
+	AssetImportData = InAssetImportData;
+}
+
+FName FStaticMeshEngineData::GetAssetImportDataMemberName()
+{
+	return GET_MEMBER_NAME_CHECKED(FStaticMeshEngineData, AssetImportData);
+}
+
+UThumbnailInfo* FStaticMeshEngineData::GetThumbnailInfo() const
+{
+	return ThumbnailInfo;
+}
+
+void FStaticMeshEngineData::SetThumbnailInfo(UThumbnailInfo* InThumbnailInfo)
+{
+	ThumbnailInfo = InThumbnailInfo;
+}
+
+FName FStaticMeshEngineData::GetThumbnailInfoMemberName()
+{
+	return GET_MEMBER_NAME_CHECKED(FStaticMeshEngineData, ThumbnailInfo);
+}
+#endif // WITH_EDITORONLY_DATA
+
+// UStaticMesh's accessors of the members that are in this partial forward to the partial's.
+
+int32 UStaticMesh::GetLightMapResolution() const
+{
+	return GetPartial<FStaticMeshEngineData>().GetLightMapResolution();
+}
+
+void UStaticMesh::SetLightMapResolution(int32 InLightMapResolution)
+{
+	GetPartial<FStaticMeshEngineData>().SetLightMapResolution(InLightMapResolution);
+}
+
+FName UStaticMesh::GetLightMapResolutionName()
+{
+	return FStaticMeshEngineData::GetLightMapResolutionName();
+}
+
+int32 UStaticMesh::GetLightMapCoordinateIndex() const
+{
+	return GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex();
+}
+
+void UStaticMesh::SetLightMapCoordinateIndex(int32 InLightMapCoordinateIndex)
+{
+	GetPartial<FStaticMeshEngineData>().SetLightMapCoordinateIndex(InLightMapCoordinateIndex);
+}
+
+FName UStaticMesh::GetLightMapCoordinateIndexName()
+{
+	return FStaticMeshEngineData::GetLightMapCoordinateIndexName();
+}
+
+UBodySetup* UStaticMesh::GetBodySetup() const
+{
+	return GetPartial<FStaticMeshEngineData>().GetBodySetup();
+}
+
+void UStaticMesh::SetBodySetup(UBodySetup* InBodySetup)
+{
+	GetPartial<FStaticMeshEngineData>().SetBodySetup(InBodySetup);
+}
+
+FName UStaticMesh::GetBodySetupName()
+{
+	return FStaticMeshEngineData::GetBodySetupName();
+}
+
 void UStaticMesh::SetNavCollision(UNavCollisionBase* InNavCollision)
 {
-	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::NavCollision);
-	GetPartial<FStaticMeshEngineData>().NavCollision = InNavCollision;
+	GetPartial<FStaticMeshEngineData>().SetNavCollision(InNavCollision);
 }
 
 UNavCollisionBase* UStaticMesh::GetNavCollision() const
 {
-	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::NavCollision);
-	return GetPartial<FStaticMeshEngineData>().NavCollision;
+	return GetPartial<FStaticMeshEngineData>().GetNavCollision();
 }
 
 #if WITH_EDITORONLY_DATA
 bool UStaticMesh::GetCustomizedCollision()
 {
-	return GetPartial<FStaticMeshEngineData>().bCustomizedCollision;
+	return GetPartial<FStaticMeshEngineData>().GetCustomizedCollision();
 }
 
 void UStaticMesh::SetCustomizedCollision(bool bInCustomizedCollision)
 {
-	GetPartial<FStaticMeshEngineData>().bCustomizedCollision = bInCustomizedCollision;
+	GetPartial<FStaticMeshEngineData>().SetCustomizedCollision(bInCustomizedCollision);
 }
-
-// The import data and the thumbnail info have no EStaticMeshAsyncProperties flag, so their accessors don't wait for the async build.
 
 UAssetImportData* UStaticMesh::GetAssetImportData() const
 {
-	return GetPartial<FStaticMeshEngineData>().AssetImportData;
+	return GetPartial<FStaticMeshEngineData>().GetAssetImportData();
 }
 
 void UStaticMesh::SetAssetImportData(UAssetImportData* InAssetImportData)
 {
-	GetPartial<FStaticMeshEngineData>().AssetImportData = InAssetImportData;
+	GetPartial<FStaticMeshEngineData>().SetAssetImportData(InAssetImportData);
 }
 
 FName UStaticMesh::GetAssetImportDataMemberName()
 {
-	return GET_MEMBER_NAME_CHECKED(FStaticMeshEngineData, AssetImportData);
+	return FStaticMeshEngineData::GetAssetImportDataMemberName();
 }
 
 UThumbnailInfo* UStaticMesh::GetThumbnailInfo() const
 {
-	return GetPartial<FStaticMeshEngineData>().ThumbnailInfo;
+	return GetPartial<FStaticMeshEngineData>().GetThumbnailInfo();
 }
 
 void UStaticMesh::SetThumbnailInfo(UThumbnailInfo* InThumbnailInfo)
 {
-	GetPartial<FStaticMeshEngineData>().ThumbnailInfo = InThumbnailInfo;
+	GetPartial<FStaticMeshEngineData>().SetThumbnailInfo(InThumbnailInfo);
 }
 
 FName UStaticMesh::GetThumbnailInfoMemberName()
 {
-	return GET_MEMBER_NAME_CHECKED(FStaticMeshEngineData, ThumbnailInfo);
+	return FStaticMeshEngineData::GetThumbnailInfoMemberName();
 }
 #endif // WITH_EDITORONLY_DATA
 
@@ -494,56 +592,55 @@ void FStaticMeshEngineData::GetMeshId(FString& OutMeshId)
 
 void FStaticMeshEngineData::SerializeExtension(FArchive& Ar, EStaticMeshSerializePoint Point)
 {
-	UStaticMesh& Mesh = GetOwner();
 	switch (Point)
 	{
 	case EStaticMeshSerializePoint::Asset:
 	{
-		UBodySetup* LocalBodySetup = Mesh.GetBodySetup();
+		UBodySetup* LocalBodySetup = GetBodySetup();
 		Ar << LocalBodySetup;
-		Mesh.SetBodySetup(LocalBodySetup);
+		SetBodySetup(LocalBodySetup);
 
 		if (Ar.UEVer() >= VER_UE4_STATIC_MESH_STORE_NAV_COLLISION)
 		{
-			UNavCollisionBase* LocalNavCollision = Mesh.GetNavCollision();
+			UNavCollisionBase* LocalNavCollision = GetNavCollision();
 			Ar << LocalNavCollision;
-			Mesh.SetNavCollision(LocalNavCollision);
+			SetNavCollision(LocalNavCollision);
 
 #if WITH_EDITOR
-			if ((Mesh.GetBodySetup() != nullptr) &&
-				Mesh.bHasNavigationData &&
-				(Mesh.GetNavCollision() == nullptr))
+			if ((GetBodySetup() != nullptr) &&
+				GetOwner().bHasNavigationData &&
+				(GetNavCollision() == nullptr))
 			{
 				if (Ar.IsPersistent() && Ar.IsLoading() && (Ar.GetDebugSerializationFlags() & DSF_EnableCookerWarnings))
 				{
-					UE_LOGF(LogStaticMesh, Warning, "Serialized NavCollision but it was null (%ls) NavCollision will be created dynamicaly at cook time.  Please resave package %ls.", *Mesh.GetName(), *Mesh.GetOutermost()->GetPathName());
+					UE_LOGF(LogStaticMesh, Warning, "Serialized NavCollision but it was null (%ls) NavCollision will be created dynamicaly at cook time.  Please resave package %ls.", *GetOwner().GetName(), *GetOwner().GetOutermost()->GetPathName());
 				}
 			}
 #endif
 		}
 #if WITH_EDITOR
-		else if (Mesh.bHasNavigationData && Mesh.GetBodySetup() && (Ar.GetDebugSerializationFlags() & DSF_EnableCookerWarnings))
+		else if (GetOwner().bHasNavigationData && GetBodySetup() && (Ar.GetDebugSerializationFlags() & DSF_EnableCookerWarnings))
 		{
-			UE_LOGF(LogStaticMesh, Warning, "This StaticMeshes (%ls) NavCollision will be created dynamicaly at cook time.  Please resave %ls.", *Mesh.GetName(), *Mesh.GetOutermost()->GetPathName())
+			UE_LOGF(LogStaticMesh, Warning, "This StaticMeshes (%ls) NavCollision will be created dynamicaly at cook time.  Please resave %ls.", *GetOwner().GetName(), *GetOwner().GetOutermost()->GetPathName())
 		}
 #endif
 
-		if (Ar.IsLoading() && Ar.CustomVer(FFrameworkObjectVersion::GUID) < FFrameworkObjectVersion::UseBodySetupCollisionProfile && Mesh.GetBodySetup())
+		if (Ar.IsLoading() && Ar.CustomVer(FFrameworkObjectVersion::GUID) < FFrameworkObjectVersion::UseBodySetupCollisionProfile && GetBodySetup())
 		{
-			Mesh.GetBodySetup()->DefaultInstance.SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
+			GetBodySetup()->DefaultInstance.SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
 		}
 
 		if (Ar.IsCountingMemory())
 		{
 			// Include collision as part of memory used
-			if (Mesh.GetBodySetup())
+			if (GetBodySetup())
 			{
-				Mesh.GetBodySetup()->Serialize(Ar);
+				GetBodySetup()->Serialize(Ar);
 			}
 
-			if (Mesh.GetNavCollision())
+			if (GetNavCollision())
 			{
-				Mesh.GetNavCollision()->Serialize(Ar);
+				GetNavCollision()->Serialize(Ar);
 			}
 		}
 		break;
@@ -555,9 +652,9 @@ void FStaticMeshEngineData::SerializeExtension(FArchive& Ar, EStaticMeshSerializ
 		if (Ar.IsSaving())
 		{
 			FTriMeshCollisionData CollisionData;
-			if (Mesh.ContainsPhysicsTriMeshData(true))
+			if (ContainsPhysicsTriMeshData(true))
 			{
-				Mesh.GetPhysicsTriMeshData(&CollisionData, true);
+				GetPhysicsTriMeshData(&CollisionData, true);
 			}
 			Ar << CollisionData;
 		}
@@ -601,7 +698,7 @@ void FStaticMeshEngineData::PostEditChangeProperty(FPropertyChangedEvent& Proper
 {
 	if (PropertyChangedEvent.GetPropertyName() == UStaticMesh::GetStaticMaterialsName())
 	{
-		if (UBodySetup* MeshBodySetup = GetOwner().GetBodySetup())
+		if (UBodySetup* MeshBodySetup = GetBodySetup())
 		{
 			MeshBodySetup->CreatePhysicsMeshes();
 		}
@@ -614,16 +711,16 @@ void FStaticMeshEngineData::CreateCollisionObjects()
 	UStaticMesh& Mesh = GetOwner();
 
 	// We want to always have a BodySetup, its used for per-poly collision as well
-	if (Mesh.GetBodySetup() == nullptr)
+	if (GetBodySetup() == nullptr)
 	{
-		Mesh.CreateBodySetup();
+		CreateBodySetup();
 	}
 
-	if (Mesh.bHasNavigationData && Mesh.GetBodySetup() != nullptr)
+	if (Mesh.bHasNavigationData && GetBodySetup() != nullptr)
 	{
-		if (Mesh.GetNavCollision() == nullptr)
+		if (GetNavCollision() == nullptr)
 		{
-			Mesh.SetNavCollision(UNavCollisionBase::ConstructNew(Mesh));
+			SetNavCollision(UNavCollisionBase::ConstructNew(Mesh));
 		}
 	}
 }
@@ -637,9 +734,9 @@ void FStaticMeshEngineData::OnBuiltFromMeshDescriptions(const FStaticMeshBuildMe
 #endif
 	{
 		// Set up physics-related data
-		Mesh.CreateBodySetup();
-		check(Mesh.GetBodySetup());
-		Mesh.GetBodySetup()->InvalidatePhysicsData();
+		CreateBodySetup();
+		check(GetBodySetup());
+		GetBodySetup()->InvalidatePhysicsData();
 
 		if (Params.bBuildSimpleCollision)
 		{
@@ -648,8 +745,8 @@ void FStaticMeshEngineData::OnBuiltFromMeshDescriptions(const FStaticMeshBuildMe
 			BoxElem.X = Mesh.GetRenderData()->Bounds.BoxExtent.X * 2.0f;
 			BoxElem.Y = Mesh.GetRenderData()->Bounds.BoxExtent.Y * 2.0f;
 			BoxElem.Z = Mesh.GetRenderData()->Bounds.BoxExtent.Z * 2.0f;
-			Mesh.GetBodySetup()->AggGeom.BoxElems.Add(BoxElem);
-			Mesh.GetBodySetup()->CreatePhysicsMeshes();
+			GetBodySetup()->AggGeom.BoxElems.Add(BoxElem);
+			GetBodySetup()->CreatePhysicsMeshes();
 		}
 	}
 
@@ -679,36 +776,35 @@ void FStaticMeshEngineData::OnRenderDataReplaced()
 }
 #endif
 
-// UStaticMesh's physics and navigation members, defined with the Engine types they use.
+// The physics and navigation members.
 
-/**
- * Create BodySetup for this staticmesh
- */
-void UStaticMesh::CreateBodySetup()
+void FStaticMeshEngineData::CreateBodySetup()
 {
 	if (GetBodySetup() == nullptr)
 	{
+		UStaticMesh& Mesh = GetOwner();
 		UBodySetup* NewBodySetup = nullptr;
 		{
 			FGCScopeGuard Scope;
-			NewBodySetup = NewObject<UBodySetup>(this);
+			NewBodySetup = NewObject<UBodySetup>(&Mesh);
 		}
 		NewBodySetup->DefaultInstance.SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
-		NewBodySetup->bSupportUVsAndFaceRemap = bSupportPhysicalMaterialMasks;
+		NewBodySetup->bSupportUVsAndFaceRemap = Mesh.bSupportPhysicalMaterialMasks;
 		SetBodySetup(NewBodySetup);
 	}
 }
 
-void UStaticMesh::CreateNavCollision(const bool bIsUpdate)
+void FStaticMeshEngineData::CreateNavCollision(const bool bIsUpdate)
 {
-	if (bHasNavigationData && GetBodySetup() != nullptr)
+	UStaticMesh& Mesh = GetOwner();
+	if (Mesh.bHasNavigationData && GetBodySetup() != nullptr)
 	{
 		if (GetNavCollision() == nullptr)
 		{
 			UNavCollisionBase* NewNavCollisionBase = nullptr;
 			{
 				FGCScopeGuard Scope;
-				NewNavCollisionBase = UNavCollisionBase::ConstructNew(*this);
+				NewNavCollisionBase = UNavCollisionBase::ConstructNew(Mesh);
 			}
 			SetNavCollision(NewNavCollisionBase);
 		}
@@ -733,15 +829,15 @@ void UStaticMesh::CreateNavCollision(const bool bIsUpdate)
 	}
 }
 
-void UStaticMesh::RecreateNavCollision()
+void FStaticMeshEngineData::RecreateNavCollision()
 {
 	SetNavCollision(nullptr);
 	CreateNavCollision();
 }
 
-FBox UStaticMesh::GetNavigationBounds(const FTransform& LocalToWorld) const
+FBox FStaticMeshEngineData::GetNavigationBounds(const FTransform& LocalToWorld) const
 {
-	FBox NavBounds = GetBounds().GetBox();
+	FBox NavBounds = GetOwner().GetBounds().GetBox();
 	if (const UNavCollisionBase* NavCol = GetNavCollision())
 	{
 		const FBox NavCollisionBounds = NavCol->GetBounds();
@@ -753,26 +849,313 @@ FBox UStaticMesh::GetNavigationBounds(const FTransform& LocalToWorld) const
 	return NavBounds.TransformBy(LocalToWorld);
 }
 
-void UStaticMesh::MarkAsNotHavingNavigationData()
+bool FStaticMeshEngineData::IsNavigationRelevant() const
 {
-	bHasNavigationData = false;
+	return GetOwner().bHasNavigationData;
+}
+
+void FStaticMeshEngineData::MarkAsNotHavingNavigationData()
+{
+	GetOwner().bHasNavigationData = false;
 	SetNavCollision(nullptr);
 }
 
 #if WITH_EDITOR
-void UStaticMesh::BroadcastNavCollisionChange()
+void FStaticMeshEngineData::BroadcastNavCollisionChange()
 {
 	if (FNavigationSystem::WantsComponentChangeNotifies())
 	{
+		const UStaticMesh& Mesh = GetOwner();
 		for (FThreadSafeObjectIterator Iter(UStaticMeshComponent::StaticClass()); Iter; ++Iter)
 		{
 			UStaticMeshComponent* StaticMeshComponent = Cast<UStaticMeshComponent>(*Iter);
-			if (StaticMeshComponent->GetStaticMesh() == this)
+			if (StaticMeshComponent->GetStaticMesh() == &Mesh)
 			{
 				StaticMeshComponent->bNavigationRelevant = StaticMeshComponent->IsNavigationRelevant();
 				FNavigationSystem::UpdateComponentData(*StaticMeshComponent);
 			}
 		}
 	}
+}
+#endif
+
+// Static: processes the specified static mesh for light map UV problems.
+void FStaticMeshEngineData::CheckLightMapUVs(UStaticMesh* InStaticMesh, TArray<FString>& InOutAssetsWithMissingUVSets, TArray<FString>& InOutAssetsWithBadUVSets, TArray<FString>& InOutAssetsWithValidUVSets, bool bInVerbose)
+{
+	if (!IsStaticLightingAllowed())
+	{
+		// We do not need to check for lightmap UV problems when we do not allow static lighting
+		return;
+	}
+
+	struct FLocal
+	{
+		/**
+		 * Checks to see if a point overlaps a triangle
+		 *
+		 * @param	P	Point
+		 * @param	A	First triangle vertex
+		 * @param	B	Second triangle vertex
+		 * @param	C	Third triangle vertex
+		 *
+		 * @return	true if the point overlaps the triangle
+		 */
+		bool IsPointInTriangle( const FVector& P, const FVector& A, const FVector& B, const FVector& C, const float Epsilon )
+		{
+			struct
+			{
+				bool SameSide( const FVector& P1, const FVector& P2, const FVector& InA, const FVector& InB, const float InEpsilon )
+				{
+					const FVector Cross1((InB - InA) ^ (P1 - InA));
+					const FVector Cross2((InB - InA) ^ (P2 - InA));
+					return (Cross1 | Cross2) >= -InEpsilon;
+				}
+			} Local;
+
+			return ( Local.SameSide( P, A, B, C, Epsilon ) &&
+					 Local.SameSide( P, B, A, C, Epsilon ) &&
+					 Local.SameSide( P, C, A, B, Epsilon ) );
+		}
+		
+		/**
+		 * Checks to see if a point overlaps a triangle
+		 *
+		 * @param	P	Point
+		 * @param	Triangle	triangle vertices
+		 *
+		 * @return	true if the point overlaps the triangle
+		 */
+		bool IsPointInTriangle(const FVector2D & P, const FVector2D (&Triangle)[3])
+		{
+			// Bias toward non-overlapping so sliver triangles won't overlap their adjoined neighbors
+			const float TestEpsilon = -0.001f;
+			// Test for overlap
+			if( IsPointInTriangle(
+				FVector( P, 0.0f ),
+				FVector( Triangle[0], 0.0f ),
+				FVector( Triangle[1], 0.0f ),
+				FVector( Triangle[2], 0.0f ),
+				TestEpsilon ) )
+			{
+				return true;
+			}
+			return false;
+		}
+
+		/**
+		 * Checks for UVs outside of a 0.0 to 1.0 range.
+		 *
+		 * @param	TriangleUVs	a referenced array of 3 UV coordinates.
+		 *
+		 * @return	true if UVs are <0.0 or >1.0
+		 */
+		bool AreUVsOutOfRange(const FVector2D (&TriangleUVs)[3])
+		{
+			// Test for UVs outside of the 0.0 to 1.0 range (wrapped/clamped)
+			for(int32 UVIndex = 0; UVIndex < 3; UVIndex++)
+			{
+				const FVector2D& CurVertUV = TriangleUVs[UVIndex];
+				const float TestEpsilon = 0.001f;
+				for( int32 CurDimIndex = 0; CurDimIndex < 2; ++CurDimIndex )
+				{
+					if( CurVertUV[ CurDimIndex ] < ( 0.0f - TestEpsilon ) || CurVertUV[ CurDimIndex ] > ( 1.0f + TestEpsilon ) )
+					{
+						return true;
+					}
+				}
+			}
+			return false;
+		}
+
+		/**
+		 * Fills an array with 3 UV coordinates for a specified triangle from a FStaticMeshLODResources object.
+		 *
+		 * @param	MeshLOD	Source mesh.
+		 * @param	TriangleIndex	triangle to get UV data from
+		 * @param	UVChannel UV channel to extract
+		 * @param	TriangleUVsOUT an array which is filled with the UV data
+		 */
+		void GetTriangleUVs( const FStaticMeshLODResources& MeshLOD, const int32 TriangleIndex, const int32 UVChannel, FVector2D (&TriangleUVsOUT)[3])
+		{
+			check( TriangleIndex < MeshLOD.GetNumTriangles());
+			
+			FIndexArrayView Indices = MeshLOD.IndexBuffer.GetArrayView();
+			const int32 StartIndex = TriangleIndex*3;			
+			const uint32 VertexIndices[] = {Indices[StartIndex + 0], Indices[StartIndex + 1], Indices[StartIndex + 2]};
+			for(int i = 0; i<3;i++)
+			{
+				TriangleUVsOUT[i] = FVector2D(MeshLOD.VertexBuffers.StaticMeshVertexBuffer.GetVertexUV(VertexIndices[i], UVChannel));		
+			}
+		}
+
+		enum UVCheckResult { UVCheck_Missing, UVCheck_Bad, UVCheck_OK, UVCheck_NoTriangles};
+		/**
+		 * Performs a UV check on a specific LOD from a UStaticMesh.
+		 *
+		 * @param	MeshLOD	a referenced array of 3 UV coordinates.
+		 * @param	LightMapCoordinateIndex The UV channel containing the light map UVs.
+		 * @param	OverlappingLightMapUVTriangleCountOUT Filled with the number of triangles that overlap one another.
+		 * @param	OutOfBoundsTriangleCountOUT Filled with the number of triangles whose UVs are out of 0..1 range.
+		 * @return	UVCheckResult UVCheck_Missing: light map UV channel does not exist in the data. UVCheck_Bad: one or more triangles break UV mapping rules. UVCheck_NoTriangle: The specified mesh has no triangles. UVCheck_OK: no problems were found.
+		 */
+		UVCheckResult CheckLODLightMapUVs( const FStaticMeshLODResources& MeshLOD, const int32 InLightMapCoordinateIndex, int32& OverlappingLightMapUVTriangleCountOUT, int32& OutOfBoundsTriangleCountOUT)
+		{
+			const int32 TriangleCount = MeshLOD.GetNumTriangles();
+			if(TriangleCount==0)
+			{
+				return UVCheck_NoTriangles;
+			}
+			OverlappingLightMapUVTriangleCountOUT = 0;
+			OutOfBoundsTriangleCountOUT = 0;
+
+			TArray< int32 > TriangleOverlapCounts;
+			TriangleOverlapCounts.AddZeroed( TriangleCount );
+
+			if (InLightMapCoordinateIndex >= MeshLOD.GetNumTexCoords())
+			{
+				return UVCheck_Missing;
+			}
+
+			for(int32 CurTri = 0; CurTri<TriangleCount;CurTri++)
+			{
+				FVector2D CurTriangleUVs[3];
+				GetTriangleUVs(MeshLOD, CurTri, InLightMapCoordinateIndex, CurTriangleUVs);
+				FVector2D CurTriangleUVCentroid = ( CurTriangleUVs[0] + CurTriangleUVs[1] + CurTriangleUVs[2] ) / 3.0f;
+		
+				if( AreUVsOutOfRange(CurTriangleUVs) )
+				{
+					++OutOfBoundsTriangleCountOUT;
+				}
+
+				if(TriangleOverlapCounts[CurTri] != 0)
+				{
+					continue;
+				}
+				for(int32 OtherTri = CurTri+1; OtherTri<TriangleCount;OtherTri++)
+				{
+					if(TriangleOverlapCounts[OtherTri] != 0)
+					{
+						continue;
+					}
+
+					FVector2D OtherTriangleUVs[3];
+					GetTriangleUVs(MeshLOD, OtherTri, InLightMapCoordinateIndex, OtherTriangleUVs);
+					FVector2D OtherTriangleUVCentroid = ( OtherTriangleUVs[0] + OtherTriangleUVs[1] + OtherTriangleUVs[2] ) / 3.0f;
+
+					bool result1 = IsPointInTriangle(CurTriangleUVCentroid, OtherTriangleUVs );
+					bool result2 = IsPointInTriangle(OtherTriangleUVCentroid, CurTriangleUVs );
+
+					if( result1 || result2)
+					{
+						++OverlappingLightMapUVTriangleCountOUT;
+						++TriangleOverlapCounts[ CurTri ];
+						++OverlappingLightMapUVTriangleCountOUT;
+						++TriangleOverlapCounts[ OtherTri ];
+					}
+				}
+			}
+
+			return (OutOfBoundsTriangleCountOUT != 0 || OverlappingLightMapUVTriangleCountOUT !=0 ) ? UVCheck_Bad : UVCheck_OK;
+		}
+	} Local;
+
+	check( InStaticMesh != NULL );
+	const FStaticMeshEngineData& EngineData = InStaticMesh->GetPartial<FStaticMeshEngineData>();
+
+	TArray< int32 > TriangleOverlapCounts;
+
+	const int32 NumLods = InStaticMesh->GetNumLODs();
+	for( int32 CurLODModelIndex = 0; CurLODModelIndex < NumLods; ++CurLODModelIndex )
+	{
+		const FStaticMeshLODResources& RenderData = InStaticMesh->GetRenderData()->LODResources[CurLODModelIndex];
+		int32 LightMapTextureCoordinateIndex = EngineData.GetLightMapCoordinateIndex();
+
+		// We expect the light map texture coordinate to be greater than zero, as the first UV set
+		// should never really be used for light maps, unless this mesh was exported as a light mapped uv set.
+		if( LightMapTextureCoordinateIndex <= 0 && RenderData.GetNumTexCoords() > 1 )
+		{	
+			LightMapTextureCoordinateIndex = 1;
+		}
+
+		int32 OverlappingLightMapUVTriangleCount = 0;
+		int32 OutOfBoundsTriangleCount = 0;
+
+		const FLocal::UVCheckResult result = Local.CheckLODLightMapUVs( RenderData, LightMapTextureCoordinateIndex, OverlappingLightMapUVTriangleCount, OutOfBoundsTriangleCount);
+		switch(result)
+		{
+			case FLocal::UVCheck_OK:
+				InOutAssetsWithValidUVSets.Add( InStaticMesh->GetFullName() );
+			break;
+			case FLocal::UVCheck_Bad:
+				InOutAssetsWithBadUVSets.Add( InStaticMesh->GetFullName() );
+			break;
+			case FLocal::UVCheck_Missing:
+				InOutAssetsWithMissingUVSets.Add( InStaticMesh->GetFullName() );
+			break;
+			default:
+			break;
+		}
+
+		if(bInVerbose == true)
+		{
+			switch(result)
+			{
+				case FLocal::UVCheck_OK:
+					UE_LOGF(LogStaticMesh, Log, "[%ls, LOD %i] light map UVs OK", *InStaticMesh->GetName(), CurLODModelIndex );
+					break;
+				case FLocal::UVCheck_Bad:
+					if( OverlappingLightMapUVTriangleCount > 0 )
+					{
+						UE_LOGF(LogStaticMesh, Warning, "[%ls, LOD %i] %i triangles with overlapping UVs (of %i) (UV set %i)", *InStaticMesh->GetName(), CurLODModelIndex, OverlappingLightMapUVTriangleCount, RenderData.GetNumTriangles(), LightMapTextureCoordinateIndex );
+					}
+					if( OutOfBoundsTriangleCount > 0 )
+					{
+						UE_LOGF(LogStaticMesh, Warning, "[%ls, LOD %i] %i triangles with out-of-bound UVs (of %i) (UV set %i)", *InStaticMesh->GetName(), CurLODModelIndex, OutOfBoundsTriangleCount, RenderData.GetNumTriangles(), LightMapTextureCoordinateIndex );
+					}
+					break;
+				case FLocal::UVCheck_Missing:
+					UE_LOGF(LogStaticMesh, Warning, "[%ls, LOD %i] missing light map UVs (Res %i, CoordIndex %i)", *InStaticMesh->GetName(), CurLODModelIndex, EngineData.GetLightMapResolution(), EngineData.GetLightMapCoordinateIndex() );
+					break;
+				case FLocal::UVCheck_NoTriangles:
+					UE_LOGF(LogStaticMesh, Warning, "[%ls, LOD %i] doesn't have any triangles", *InStaticMesh->GetName(), CurLODModelIndex );
+					break;
+				default:
+					break;
+			}
+		}
+	}
+}
+
+// UStaticMesh's physics and navigation members forward to the partial's.
+
+void UStaticMesh::CreateBodySetup()
+{
+	GetPartial<FStaticMeshEngineData>().CreateBodySetup();
+}
+
+void UStaticMesh::CreateNavCollision(const bool bIsUpdate)
+{
+	GetPartial<FStaticMeshEngineData>().CreateNavCollision(bIsUpdate);
+}
+
+void UStaticMesh::RecreateNavCollision()
+{
+	GetPartial<FStaticMeshEngineData>().RecreateNavCollision();
+}
+
+FBox UStaticMesh::GetNavigationBounds(const FTransform& LocalToWorld) const
+{
+	return GetPartial<FStaticMeshEngineData>().GetNavigationBounds(LocalToWorld);
+}
+
+void UStaticMesh::MarkAsNotHavingNavigationData()
+{
+	GetPartial<FStaticMeshEngineData>().MarkAsNotHavingNavigationData();
+}
+
+#if WITH_EDITOR
+void UStaticMesh::BroadcastNavCollisionChange()
+{
+	GetPartial<FStaticMeshEngineData>().BroadcastNavCollisionChange();
 }
 #endif

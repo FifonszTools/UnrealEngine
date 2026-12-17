@@ -28,11 +28,13 @@ struct FStaticMeshSection;
  * data is replaced, and it does the collision and navigation work there. Its data in the mesh's stream goes through SerializeExtension,
  * at the points UStaticMesh calls it. After a load and an edit it works in its own PostLoad and PostEditChangeProperty.
  *
- * The members are read and written through UStaticMesh's accessors. Those of members with an EStaticMeshAsyncProperties flag wait for
- * the async build to release them. Partial properties come after the class's own properties in its property list, so [CookedPropertyOrder]
- * in FortniteGame's DefaultEngine.ini puts LightMapResolution, LightMapCoordinateIndex and BodySetup in their unversioned place, and the
- * editor-only bCustomizedCollision, AssetImportData and ThumbnailInfo in theirs in saves that keep editor data. The unversioned header
- * counts transient properties too, so BodySetup needs a line although it isn't written. In games NavCollision is the class's last property.
+ * The members are read and written through this partial's accessors, which UStaticMesh's accessors of the same names forward to.
+ * Those of members with an EStaticMeshAsyncProperties flag wait for the async build to release them.
+ *
+ * Partial properties come after the class's own properties in its property list, so [CookedPropertyOrder] in FortniteGame's
+ * DefaultEngine.ini puts LightMapResolution, LightMapCoordinateIndex and BodySetup in their unversioned place, and the editor-only
+ * bCustomizedCollision, AssetImportData and ThumbnailInfo in theirs in saves that keep editor data. The unversioned header counts
+ * transient properties too, so BodySetup needs a line although it isn't written. In games NavCollision is the class's last property.
  *
  * Its Serialize writes nothing, so its place in the stream doesn't depend on its name: UStaticMesh::Serialize calls SerializeExtension
  * where the collision and navigation data are, and Editor.Meshes.StaticMesh.EngineDataSerialize pins their bytes.
@@ -121,6 +123,74 @@ struct FStaticMeshEngineData : public IInterface_CollisionDataProvider, public I
 	 */
 	UE_API void GenerateLodsInPackage();
 #endif
+
+	// The accessors of this partial's members. Code outside UStaticMesh calls them as Mesh->GetPartial<FStaticMeshEngineData>().X().
+	// Those of members with an EStaticMeshAsyncProperties flag wait for the async build to release the member, as UStaticMesh's do.
+	// The four light map accessors are also the IStaticMeshExtension methods, for modules that can't name this partial.
+
+	UE_API virtual int32 GetLightMapResolution() const override;
+	UE_API virtual void SetLightMapResolution(int32 InLightMapResolution) override;
+	UE_API static FName GetLightMapResolutionName();
+
+	UE_API virtual int32 GetLightMapCoordinateIndex() const override;
+	UE_API virtual void SetLightMapCoordinateIndex(int32 InLightMapCoordinateIndex) override;
+	UE_API static FName GetLightMapCoordinateIndexName();
+
+	UE_API UBodySetup* GetBodySetup() const;
+	UE_API void SetBodySetup(UBodySetup* InBodySetup);
+	UE_API static FName GetBodySetupName();
+
+	UE_API UNavCollisionBase* GetNavCollision() const;
+	UE_API void SetNavCollision(UNavCollisionBase* InNavCollision);
+
+#if WITH_EDITORONLY_DATA
+	/** If the user has modified collision in any way or has custom collision imported. */
+	UE_API bool GetCustomizedCollision() const;
+	UE_API void SetCustomizedCollision(bool bInCustomizedCollision);
+
+	// The import data and the thumbnail info have no EStaticMeshAsyncProperties flag, so their accessors don't wait.
+	UE_API UAssetImportData* GetAssetImportData() const;
+	UE_API void SetAssetImportData(UAssetImportData* InAssetImportData);
+	UE_API static FName GetAssetImportDataMemberName();
+
+	UE_API UThumbnailInfo* GetThumbnailInfo() const;
+	UE_API void SetThumbnailInfo(UThumbnailInfo* InThumbnailInfo);
+	UE_API static FName GetThumbnailInfoMemberName();
+#endif
+
+	/** Creates the body setup of a mesh that has none, with the BlockAll collision profile. */
+	UE_API void CreateBodySetup();
+
+	/** Creates or updates the navigation collision of a mesh with navigation data and a body setup, and clears it otherwise. */
+	UE_API void CreateNavCollision(const bool bIsUpdate = false);
+
+	/** Clears the navigation collision and creates it again. */
+	UE_API void RecreateNavCollision();
+
+	/** The bounds of the navigation collision, or of the mesh when it has none, transformed by LocalToWorld. */
+	UE_API FBox GetNavigationBounds(const FTransform& LocalToWorld) const;
+
+	/** Whether the mesh has navigation data. */
+	UE_API bool IsNavigationRelevant() const;
+
+	/** Clears the mesh's navigation data and its navigation collision. */
+	UE_API void MarkAsNotHavingNavigationData();
+
+#if WITH_EDITOR
+	/** Tells the navigation system about every static mesh component that uses the mesh, after its navigation collision changed. */
+	UE_API void BroadcastNavCollisionChange();
+#endif
+
+	/**
+	 * Processes the specified static mesh for light map UV problems.
+	 *
+	 * @param	InStaticMesh					Static mesh to process
+	 * @param	InOutAssetsWithMissingUVSets	Array of assets that we found with missing UV sets
+	 * @param	InOutAssetsWithBadUVSets		Array of assets that we found with bad UV sets
+	 * @param	InOutAssetsWithValidUVSets		Array of assets that we found with valid UV sets
+	 * @param	bInVerbose						If true, log the items as they are found
+	 */
+	UE_API static void CheckLightMapUVs(UStaticMesh* InStaticMesh, TArray<FString>& InOutAssetsWithMissingUVSets, TArray<FString>& InOutAssetsWithBadUVSets, TArray<FString>& InOutAssetsWithValidUVSets, bool bInVerbose = true);
 
 #if WITH_EDITORONLY_DATA
 	/** Importing data and options used for this mesh */
