@@ -170,6 +170,7 @@ private:
 		if (!TLS)
 		{
 			TLS = new FThreadLocalCache();
+			LSAN_IGNORE_OBJECT(TLS);
 			FPlatformTLS::SetTlsValue(TlsSlot, TLS);
 		}
 		return *TLS;

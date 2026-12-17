@@ -102,6 +102,18 @@
 	#define USING_ADDRESS_SANITISER 0
 #endif
 
+#if USING_ADDRESS_SANITISER && defined(__linux__) && !defined(__ANDROID__) && defined(__has_include)
+	#if __has_include(<sanitizer/lsan_interface.h>)
+		#define USING_LEAK_SANITISER 1
+		#include <sanitizer/lsan_interface.h>
+		#define LSAN_IGNORE_OBJECT(Ptr) __lsan_ignore_object((Ptr))
+	#else
+		#define USING_LEAK_SANITISER 0
+	#endif
+#else
+	#define USING_LEAK_SANITISER 0
+#endif
+
 #if defined(__has_feature) && __has_feature(hwaddress_sanitizer)
 	#define USING_HW_ADDRESS_SANITISER 1
 #else

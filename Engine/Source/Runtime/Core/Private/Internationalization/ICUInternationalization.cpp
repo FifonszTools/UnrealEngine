@@ -52,10 +52,13 @@ namespace
 		static int64 CachedBytesInUseCount;
 #endif
 
+		// These hooks cannot distinguish retained ICU state from allocations that should be freed,
+		// so LeakSanitizer ignores both.
 		static void* U_CALLCONV Malloc(const void* context, size_t size)
 		{
 			LLM_SCOPE_BYNAME(TEXT("Localization/ICU"));
 			void* Result = FMemory::Malloc(size);
+			LSAN_IGNORE_OBJECT(Result);
 #if STATS
 			BytesInUseCount += FMemory::GetAllocSize(Result);
 			if(FThreadStats::IsThreadingReady() && CachedBytesInUseCount != BytesInUseCount)
@@ -76,7 +79,9 @@ namespace
 		static void* U_CALLCONV Realloc(const void* context, void* mem, size_t size)
 		{
 			LLM_SCOPE_BYNAME(TEXT("Localization/ICU"));
-			return FMemory::Realloc(mem, size);
+			void* Result = FMemory::Realloc(mem, size);
+			LSAN_IGNORE_OBJECT(Result);
+			return Result;
 		}
 
 		static void U_CALLCONV Free(const void* context, void* mem)

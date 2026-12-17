@@ -127,6 +127,14 @@
 	#define CA_CONSTANT_IF(Condition) if (Condition)
 #endif
 
+#ifndef USING_LEAK_SANITISER
+	#define USING_LEAK_SANITISER 0
+#endif
+
+#if !USING_LEAK_SANITISER
+	#define LSAN_IGNORE_OBJECT(Ptr) ((void)0)
+#endif
+
 #ifndef USING_INSTRUMENTATION
 	#define USING_INSTRUMENTATION 0
 #endif

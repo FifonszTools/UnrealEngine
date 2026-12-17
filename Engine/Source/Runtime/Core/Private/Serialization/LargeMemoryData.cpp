@@ -167,6 +167,8 @@ FPooledLargeMemoryData::FPooledLargeMemoryData()
 		else
 		{
 			Data = new FLargeMemoryData();
+			// The free list can retain this object until process exit.
+			LSAN_IGNORE_OBJECT(Data);
 		}
 	});
 	AutoRTFM::OnAbort([Data = this->Data, MaxPoolLength = this->MaxPoolLength] { Free(Data, MaxPoolLength); });

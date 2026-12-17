@@ -1448,6 +1448,7 @@ public:
 		for (int32 ThreadIndex = 0; ThreadIndex < NumNamedThreads; ThreadIndex++)
 		{
 			NamedThreads[ThreadIndex].TaskGraphWorker = new FNamedTaskThread;
+			LSAN_IGNORE_OBJECT(NamedThreads[ThreadIndex].TaskGraphWorker);
 			NamedThreads[ThreadIndex].TaskGraphWorker->Setup(ENamedThreads::Type(ThreadIndex), PerThreadIDTLSSlot, &NamedThreads[ThreadIndex]);
 		}
 	}

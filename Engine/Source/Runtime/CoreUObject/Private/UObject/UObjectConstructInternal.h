@@ -202,6 +202,7 @@ void ConstructUScriptStructHelper(UScriptStruct*& OutStruct, const StructParams&
 	UObject* Outer = OuterFunc ? OuterFunc(ETypeConstructPhase::Outer) : nullptr;
 	UScriptStruct* Super = SuperFunc ? SuperFunc(ETypeConstructPhase::Outer) : nullptr;
 	UScriptStruct::ICppStructOps* StructOps = StructOpsFunc ? StructOpsFunc() : nullptr;
+	LSAN_IGNORE_OBJECT(StructOps);
 
 	if (OutStruct)
 	{
