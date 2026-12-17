@@ -261,14 +261,50 @@ namespace UE::Oodle::Private::HandlerComponentTests
 		return FileWriter->Close() && bWritten;
 	}
 
-	/** Writes a test dictionary under the project's automation transient directory and outputs its project-relative path for config use */
+	/**
+	 * Writes a test dictionary under the project's automation transient directory and outputs its project-relative path for config use.
+	 * The relative path is empty when the transient directory has none, such as on another drive.
+	 */
 	static bool WriteProjectTestDictionary(const TCHAR* FileName, FString& OutFullPath, FString& OutProjectRelativePath)
 	{
 		OutFullPath = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::AutomationTransientDir(), FileName));
 		OutProjectRelativePath = OutFullPath;
 
-		return FPaths::MakePathRelativeTo(OutProjectRelativePath, *FPaths::ConvertRelativePathToFull(FPaths::ProjectDir())) && WriteTestDictionary(OutFullPath);
+		if (!FPaths::MakePathRelativeTo(OutProjectRelativePath, *FPaths::ConvertRelativePathToFull(FPaths::ProjectDir())))
+		{
+			OutProjectRelativePath.Reset();
+		}
+
+		return WriteTestDictionary(OutFullPath);
 	}
+
+	/**
+	 * Whether config can name the file at ProjectRelativePath: resolved against the project directory, the path stays inside it and opens.
+	 * Platforms which keep saved files outside the project directory cannot do this, and a dictionary which config names but cannot open is a fatal error.
+	 */
+	static bool IsFoundThroughProjectDir(const FString& ProjectRelativePath)
+	{
+		if (ProjectRelativePath.IsEmpty())
+		{
+			return false;
+		}
+
+		FString ResolvedPath = FPaths::Combine(*FPaths::ProjectDir(), *ProjectRelativePath);
+
+		FPaths::CollapseRelativeDirectories(ResolvedPath);
+		FPaths::NormalizeDirectoryName(ResolvedPath);
+
+		if (!ResolvedPath.StartsWith(FPaths::ProjectDir()))
+		{
+			return false;
+		}
+
+		const TUniquePtr<FArchive> Reader(IFileManager::Get().CreateFileReader(*ResolvedPath));
+
+		return Reader.IsValid();
+	}
+
+	inline const TCHAR* const SkippedOutsideProjectDirText = TEXT("Skipped: this platform keeps saved files outside the project directory, so config cannot name a test dictionary.");
 
 	/** Feeds Wire into Receiver and returns whether the decoded payload matches Payload */
 	static bool ReceivesPayload(FTestEndpoint& Receiver, TArray<uint8> Wire, const TArray<uint8>& Payload)
@@ -497,6 +533,12 @@ bool FOodleNetworkDictionaryUseTest::RunTest(const FString& Parameters)
 		return false;
 	}
 
+	if (!IsFoundThroughProjectDir(ProjectRelativePath))
+	{
+		AddInfo(SkippedOutsideProjectDirText);
+		return true;
+	}
+
 	FScopedOodleConfig Config(TEXT("AlwaysEnabled"));
 
 	Config.SetDictionary(ProjectRelativePath);
@@ -650,6 +692,12 @@ bool FOodleNetworkBypassClearedTest::RunTest(const FString& Parameters)
 		return false;
 	}
 
+	if (!IsFoundThroughProjectDir(ProjectRelativePath))
+	{
+		AddInfo(SkippedOutsideProjectDirText);
+		return true;
+	}
+
 	struct FPairing
 	{
 		const TCHAR* ServerEnableMode;
@@ -760,6 +808,12 @@ bool FOodleNetworkBypassDictionaryIndexTest::RunTest(const FString& Parameters)
 					WriteProjectTestDictionary(TEXT("OodleNetworkIndexTestSecond.udic"), SecondPairPath, SecondPairRelativePath)))
 	{
 		return false;
+	}
+
+	if (!IsFoundThroughProjectDir(DefaultPairRelativePath) || !IsFoundThroughProjectDir(SecondPairRelativePath))
+	{
+		AddInfo(SkippedOutsideProjectDirText);
+		return true;
 	}
 
 	FScopedOodleConfig Config(TEXT("AlwaysEnabled"));
