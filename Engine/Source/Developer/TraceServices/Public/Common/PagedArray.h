@@ -12,6 +12,8 @@
 #include "Templates/Less.h"
 #include "Templates/Requires.h"
 
+#include <type_traits>
+
 #ifndef TRACESERVICES_PAGED_ARRAY_ITERATOR_V2
 #define TRACESERVICES_PAGED_ARRAY_ITERATOR_V2 0 // enables a simpler implementation of TPagedArrayIterator, for debug purposes
 #endif
@@ -993,23 +995,18 @@ FORCEINLINE SizeType LowerBoundInternal(const TPagedArray<ItemType, PageType>& P
 		return 0;
 	}
 
-	// Look backward to previous items (with projected value >= searched Value) to find the first one.
-	SizeType ElementIndex = PageIndex * PagedArray.GetPageSize();
-	if (ElementIndex > PagedArray.Num())
+	// The first item of the previous page has a projected value < searched Value, so the searched position is in that page or right after it.
+	const PageType& Page = Pages[PageIndex - 1];
+	TArrayView<const ItemType, int32> PageItems(Page.Items, static_cast<int32>(Page.Count));
+
+	// In the last page the searched position is often after the last item (items are added in order), so that item is checked first.
+	if (PageIndex == Pages.Num() && SortPredicate(Invoke(Projection, PageItems.Last()), Value))
 	{
-		ElementIndex = PagedArray.Num();
+		return PagedArray.Num();
 	}
-	check(ElementIndex > 0);
-	for (auto It = PagedArray.GetIteratorFromItem(ElementIndex - 1); It; It.PrevItem())
-	{
-		auto&& CheckValue = Invoke(Projection, *(It.GetCurrentItem()));
-		if (SortPredicate(CheckValue, Value))
-		{
-			break;
-		}
-		ElementIndex = It.GetCurrentItemIndex();
-	}
-	return ElementIndex;
+
+	const int32 PageItemIndex = Algo::LowerBoundBy(PageItems, Value, Projection, SortPredicate);
+	return (PageIndex - 1) * PagedArray.GetPageSize() + PageItemIndex;
 }
 
 /**
@@ -1034,23 +1031,40 @@ FORCEINLINE SizeType UpperBoundInternal(const TPagedArray<ItemType, PageType>& P
 		return 0;
 	}
 
-	// Look backward to previous items (with projected value > searched Value) to find the first one.
-	SizeType ElementIndex = PageIndex * PagedArray.GetPageSize();
-	if (ElementIndex > PagedArray.Num())
+	// The first item of the previous page has a projected value <= searched Value, so the searched position is in that page or right after it.
+	const PageType& Page = Pages[PageIndex - 1];
+	TArrayView<const ItemType, int32> PageItems(Page.Items, static_cast<int32>(Page.Count));
+
+	// In the last page the searched position is often after the last item (items are added in order), so that item is checked first.
+	if (PageIndex == Pages.Num() && !SortPredicate(Value, Invoke(Projection, PageItems.Last())))
 	{
-		ElementIndex = PagedArray.Num();
+		return PagedArray.Num();
 	}
-	check(ElementIndex > 0);
-	for (auto It = PagedArray.GetIteratorFromItem(ElementIndex - 1); It; It.PrevItem())
+
+	const int32 PageItemIndex = Algo::UpperBoundBy(PageItems, Value, Projection, SortPredicate);
+	return (PageIndex - 1) * PagedArray.GetPageSize() + PageItemIndex;
+}
+
+/**
+ * Returns the distance between two values: the smaller value is subtracted from the larger one.
+ * Integer values are subtracted as unsigned values and the distance has the unsigned type.
+ * So the distance is also correct for unsigned types and for signed values that are further apart than the largest value of their type.
+ */
+template<typename ValueTypeA, typename ValueTypeB>
+FORCEINLINE auto GetDistance(const ValueTypeA& A, const ValueTypeB& B)
+{
+	using CommonType = std::common_type_t<ValueTypeA, ValueTypeB>;
+	if constexpr (std::is_integral_v<CommonType>)
 	{
-		auto&& CheckValue = Invoke(Projection, *(It.GetCurrentItem()));
-		if (!SortPredicate(Value, CheckValue))
-		{
-			break;
-		}
-		ElementIndex = It.GetCurrentItemIndex();
+		using UnsignedType = std::make_unsigned_t<CommonType>;
+		const UnsignedType UnsignedA = static_cast<UnsignedType>(A);
+		const UnsignedType UnsignedB = static_cast<UnsignedType>(B);
+		return static_cast<UnsignedType>(A < B ? UnsignedB - UnsignedA : UnsignedA - UnsignedB);
 	}
-	return ElementIndex;
+	else
+	{
+		return A < B ? B - A : A - B;
+	}
 }
 
 /**
@@ -1071,37 +1085,29 @@ FORCEINLINE SizeType BinarySearchClosestInternal(const TPagedArray<ItemType, Pag
 		return 0;
 	}
 
-	// Find the first page with projected value of the first item >= searched Value.
-	TArrayView<const PageType, int32> Pages = MakeArrayView(PagedArray.GetPages(), (int32)PagedArray.NumPages());
-	int32 StartPageIndex = Algo::LowerBoundBy(Pages, Value, [&Projection](const PageType& Page) { return Invoke(Projection, Page.Items[0]); }, SortPredicate);
-	if (StartPageIndex == 0)
+	// Find the first item with projected value >= searched Value (the upper item).
+	const SizeType UpperIndex = LowerBoundInternal<SizeType>(PagedArray, Value, Projection, SortPredicate);
+	if (UpperIndex == 0)
 	{
 		return 0;
 	}
 
-	// Iterate backward starting from this item (first item of the found page).
-	SizeType ClosestElementIndex = StartPageIndex * PagedArray.GetPageSize();
-	if (ClosestElementIndex >= PagedArray.Num())
+	// The item before it (the lower item) is the last one with projected value < searched Value.
+	// The closest item is one of these two. The lower item is chosen when both are equally close.
+	const auto LowerValue = Invoke(Projection, PagedArray[UpperIndex - 1]);
+	if (UpperIndex < PagedArray.Num())
 	{
-		ClosestElementIndex = PagedArray.Num() - 1;
-	}
-	if (ClosestElementIndex > 0)
-	{
-		auto&& ClosestElementValue = Invoke(Projection, PagedArray[ClosestElementIndex]);
-		ValueType ClosestTimeDelta = FMath::Abs(ClosestElementValue - Value);
-		for (auto It = PagedArray.GetIteratorFromItem(ClosestElementIndex - 1); It; It.PrevItem())
+		// An upper item with a projected value equal to the searched Value is the closest one.
+		// This is checked without a distance: the distance between two infinite values is not a number.
+		const auto UpperValue = Invoke(Projection, PagedArray[UpperIndex]);
+		if (!SortPredicate(Value, UpperValue) || GetDistance(LowerValue, Value) > GetDistance(UpperValue, Value))
 		{
-			auto&& CheckValue = Invoke(Projection, *(It.GetCurrentItem()));
-			ValueType Delta = FMath::Abs(CheckValue - Value);
-			if (Delta > ClosestTimeDelta)
-			{
-				break;
-			}
-			ClosestTimeDelta = Delta;
-			ClosestElementIndex = It.GetCurrentItemIndex();
+			return UpperIndex;
 		}
 	}
-	return ClosestElementIndex;
+
+	// The lower item is the closest one. Find the first item with the same projected value.
+	return LowerBoundInternal<SizeType>(PagedArray, LowerValue, Projection, SortPredicate);
 }
 
 } // namespace PagedArrayAlgoImpl
