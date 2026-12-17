@@ -3605,13 +3605,45 @@ IMPLEMENT_VM_FUNCTION( EX_StringConst, execStringConst );
 DEFINE_FUNCTION(UObject::execUnicodeStringConst)
 {
 	FString& ResultStr = *(FString*)RESULT_PARAM;
-	ResultStr = FString((UCS2CHAR*)Stack.Code);
 
-	while( *(uint16*)Stack.Code )
+	// Stack.Code is byte-aligned, so read UTF-16 code units unaligned.
+	const uint8* Start = Stack.Code;
+	int32 Length = 0;
+	while (FPlatformMemory::ReadUnaligned<uint16>(Stack.Code) != 0)
 	{
-		Stack.Code+=sizeof(uint16);
+		Stack.Code += sizeof(uint16);
+		++Length;
 	}
-	Stack.Code+=sizeof(uint16);
+	Stack.Code += sizeof(uint16);
+
+	if (Length == 0)
+	{
+		ResultStr.Reset();
+	}
+	else if constexpr (TIsCharEncodingCompatibleWith_V<UCS2CHAR, TCHAR>)
+	{
+		TArray<TCHAR>& Chars = ResultStr.GetCharArray();
+		Chars.SetNumUninitialized(Length + 1);
+		FMemory::Memcpy(Chars.GetData(), Start, Length * sizeof(uint16));
+		Chars[Length] = TEXT('\0');
+	}
+	else if constexpr (TIsCharEncodingSimplyConvertibleTo_V<UCS2CHAR, TCHAR>)
+	{
+		TArray<TCHAR>& Chars = ResultStr.GetCharArray();
+		Chars.SetNumUninitialized(Length + 1);
+		for (int32 Index = 0; Index < Length; ++Index)
+		{
+			Chars[Index] = static_cast<TCHAR>(FPlatformMemory::ReadUnaligned<uint16>(Start + Index * sizeof(uint16)));
+		}
+		Chars[Length] = TEXT('\0');
+	}
+	else
+	{
+		TArray<UCS2CHAR, TInlineAllocator<128>> Temp;
+		Temp.SetNumUninitialized(Length);
+		FMemory::Memcpy(Temp.GetData(), Start, Length * sizeof(uint16));
+		ResultStr = FString::ConstructFromPtrSize(Temp.GetData(), Length);
+	}
 }
 IMPLEMENT_VM_FUNCTION( EX_UnicodeStringConst, execUnicodeStringConst );
 

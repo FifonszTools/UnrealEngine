@@ -96,7 +96,10 @@ namespace Impl
 	template<typename T, uint32 MaxStackAllocationSize>
 	struct TStorageTypeDeduction
 	{
-		using Type = std::conditional_t<sizeof(FInlineDataStorage<T>) <= MaxStackAllocationSize, FInlineDataStorage<T>, FHeapDataStorage<T>>;
+		using FInlineStorage = FInlineDataStorage<T>;
+		static constexpr bool bFitsInline = sizeof(FInlineStorage) <= MaxStackAllocationSize
+			&& alignof(FInlineStorage) <= ExpressionNodeInlineStorageAlignment;
+		using Type = std::conditional_t<bFitsInline, FInlineStorage, FHeapDataStorage<T>>;
 	};
 
 

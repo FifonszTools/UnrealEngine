@@ -922,7 +922,8 @@ void FGenericPlatformMisc::RaiseException(uint32 ExceptionCode)
 	/** This is the last place to gather memory stats before exception. */
 	FGenericCrashContext::SetMemoryStats(FPlatformMemory::GetStats());
 
-	UE_CLANG_SUPPRESS *((uint32*)3) = ExceptionCode;
+	// Use an aligned address in the null page to trigger an access violation.
+	UE_CLANG_SUPPRESS *((uint32*)4) = ExceptionCode;
 }
 
 template<typename CharType>

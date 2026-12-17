@@ -21,6 +21,7 @@
 namespace Impl
 {
 	struct IExpressionNodeStorage;
+	inline constexpr SIZE_T ExpressionNodeInlineStorageAlignment = __STDCPP_DEFAULT_NEW_ALIGNMENT__;
 }
 
 /** Simple error structure used for reporting parse errors */
@@ -255,7 +256,7 @@ private:
 
 	/** TypeID - 16 bytes */
 	FGuid TypeId;
-	alignas(__STDCPP_DEFAULT_NEW_ALIGNMENT__) uint8 InlineBytes[MaxStackAllocationSize];
+	alignas(Impl::ExpressionNodeInlineStorageAlignment) uint8 InlineBytes[MaxStackAllocationSize];
 };
 
 /** A specific token in a stream. Comprises an expression node, and the stream token it was created from */

@@ -46,7 +46,7 @@ UObjectBase* FUObjectAllocator::AllocateUObject(int32 Size, int32 Alignment, boo
 		Result = FMemory::Malloc(Size, Alignment);
 	}
 
-	return (UObjectBase*)(((uint8*)Result) + OffsetToObject);
+	return Result ? (UObjectBase*)(((uint8*)Result) + OffsetToObject) : nullptr;
 }
 
 /**
