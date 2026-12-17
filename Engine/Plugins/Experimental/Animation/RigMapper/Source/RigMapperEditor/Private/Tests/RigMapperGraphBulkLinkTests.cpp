@@ -357,6 +357,8 @@ bool FRigMapperGraphBulkLinkSyncConflictAndCapTest::RunTest(const FString& Param
 		URigMapperGraphService::AddMappingsBulk(Definition, { MakeDirect(TEXT("InA"), TEXT("OutA")) }).bSucceeded);
 	Definition->Inputs.Add(TEXT("ExternalInput"));
 	Definition->Outputs.Add(TEXT("ExternalOutput"), TEXT("ExternalInput"));
+	AddExpectedMessagePlain(TEXT("changed outside the graph while the graph has unapplied edits"), ELogVerbosity::Warning,
+		EAutomationExpectedMessageFlags::Contains, 1);
 	Definition->BroadcastDefinitionModified();
 
 	const URigMapperDefinitionEditorGraph* Graph = UE::RigMapper::EditorGraph::FindInitializedGraph(Definition);
