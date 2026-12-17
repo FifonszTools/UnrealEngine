@@ -1668,13 +1668,13 @@ static void UpdatePackedViewParamsFromPrevShadowState(Nanite::FPackedViewParams&
 	}
 }
 
-static void UpdateCurrentFrameHZB(FLightSceneInfo& LightSceneInfo, const FPersistentShadowStateKey& ShadowKey, const FProjectedShadowInfo* ProjectedShadowInfo, const TRefCountPtr<IPooledRenderTarget>& HZB, int32 CubeFaceIndex = -1)
+static void UpdateCurrentFrameHZB(FPersistentShadowHistory& History, const FPersistentShadowStateKey& ShadowKey, const FProjectedShadowInfo* ProjectedShadowInfo, const TRefCountPtr<IPooledRenderTarget>& HZB, int32 CubeFaceIndex = -1)
 {
 	FPersistentShadowState State;
 	State.ViewMatrices = ProjectedShadowInfo->GetShadowDepthRenderingViewMatrices(CubeFaceIndex);
 	State.HZBTestViewRect = ProjectedShadowInfo->GetInnerViewRect();
 	State.HZB = HZB;
-	LightSceneInfo.PersistentShadows.Add(ShadowKey, State);
+	History.Current.Add(ShadowKey, State);
 }
 
 // Serialize tasks that touch the persistent shadow map.
@@ -1694,7 +1694,8 @@ static void RenderShadowDepthAtlasNanite(
 	const FIntPoint AtlasSize = ShadowMapAtlas.RenderTargets.DepthTarget->GetDesc().Extent;
 
 	const bool bUseHZB = (CVarNaniteShadowsUseHZB.GetValueOnRenderThread() != 0);
-	TArray<TRefCountPtr<IPooledRenderTarget>>&	PrevAtlasHZBs = Scene.GetExtension<FShadowSceneExtension>().PrevAtlasHZBs;
+	FShadowSceneExtension& ShadowSceneExtension = Scene.GetExtension<FShadowSceneExtension>();
+	TArray<TRefCountPtr<IPooledRenderTarget>>&	PrevAtlasHZBs = ShadowSceneExtension.PrevAtlasHZBs;
 
 	auto& StaticShadowsToEmit = *GraphBuilder.AllocObject<TArray<FProjectedShadowInfo*, SceneRenderingAllocator>>();
 	auto& MovableShadowsToEmit = *GraphBuilder.AllocObject<TArray<FProjectedShadowInfo*, SceneRenderingAllocator>>();
@@ -1736,7 +1737,7 @@ static void RenderShadowDepthAtlasNanite(
 			Nanite::FPackedViewArray* PackedViews = Nanite::FPackedViewArray::CreateWithSetupTask(
 				GraphBuilder,
 				ShadowsToEmit.Num(),
-				[&ShadowsToEmit, AtlasSize, AtlasIndex] (Nanite::FPackedViewArray::ArrayType& PackedViews)
+				[&ShadowsToEmit, &ShadowSceneExtension, AtlasSize, AtlasIndex] (Nanite::FPackedViewArray::ArrayType& PackedViews)
 				{
 					TRACE_CPUPROFILER_EVENT_SCOPE(CreateShadowDepthAtlasNanitePackedViews);
 	
@@ -1766,10 +1767,11 @@ static void RenderShadowDepthAtlasNanite(
 						ShadowKey.ProjectionId = ProjectedShadowInfo->ProjectionIndex;
 						ShadowKey.SubjectPrimitiveComponentIndex = ProjectedShadowInfo->SubjectPrimitiveComponentIndex;
 	
-						FPersistentShadowState* PrevShadowState = LightSceneInfo.PrevPersistentShadows.Find(ShadowKey);
-	
+						FPersistentShadowHistory& History = ShadowSceneExtension.GetPersistentShadowHistory(LightSceneInfo.Id);
+						FPersistentShadowState* PrevShadowState = History.Prev.Find(ShadowKey);
+
 						UpdatePackedViewParamsFromPrevShadowState(Initializer, PrevShadowState);
-						UpdateCurrentFrameHZB(LightSceneInfo, ShadowKey, ProjectedShadowInfo, nullptr);
+						UpdateCurrentFrameHZB(History, ShadowKey, ProjectedShadowInfo, nullptr);
 	
 						if (const UE::Shadow::FShadowRasterView* RasterView = ProjectedShadowInfo->RasterView)
 						{
@@ -2170,6 +2172,7 @@ void FSceneRenderer::RenderShadowDepthMaps(FRDGBuilder& GraphBuilder, FDynamicSh
 				const bool bUpdateStreaming = CVarNaniteShadowsUpdateStreaming.GetValueOnRenderThread() != 0;
 
 				FLightSceneInfo& LightSceneInfo = ProjectedShadowInfo->GetLightSceneInfo();
+				FPersistentShadowHistory& History = Scene->GetExtension<FShadowSceneExtension>().GetPersistentShadowHistory(LightSceneInfo.Id);
 
 				FString CubeFilterName;
 				if (GNaniteShowStats != 0)
@@ -2195,7 +2198,7 @@ void FSceneRenderer::RenderShadowDepthMaps(FRDGBuilder& GraphBuilder, FDynamicSh
 					ShadowKey.ProjectionId = CubemapFaceIndex;
 					ShadowKey.SubjectPrimitiveComponentIndex = 0;
 
-					FPersistentShadowState* PrevShadowState = LightSceneInfo.PrevPersistentShadows.Find(ShadowKey);
+					FPersistentShadowState* PrevShadowState = History.Prev.Find(ShadowKey);
 
 					const FViewInfo& SceneView = Views[0];
 
@@ -2302,7 +2305,7 @@ void FSceneRenderer::RenderShadowDepthMaps(FRDGBuilder& GraphBuilder, FDynamicSh
 
 						HZB = GraphBuilder.ConvertToExternalTexture(FurthestHZBTexture);
 					}
-					UpdateCurrentFrameHZB(LightSceneInfo, ShadowKey, ProjectedShadowInfo, HZB, CubemapFaceIndex);
+					UpdateCurrentFrameHZB(History, ShadowKey, ProjectedShadowInfo, HZB, CubemapFaceIndex);
 				}
 			}
 		}
@@ -2354,17 +2357,10 @@ void FSceneRenderer::RenderShadowDepthMaps(FRDGBuilder& GraphBuilder, FDynamicSh
 	}
 
 	// Move current persistent shadow state to previous and clear current.
-	GraphBuilder.AddSetupTask([Scene = Scene]
+	GraphBuilder.AddSetupTask([&ShadowSceneExtension = Scene->GetExtension<FShadowSceneExtension>()]
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(CopyPersistentLightState);
-		// TODO: This could be very slow.
-		auto LightSceneInfosCompact = Scene->LightSceneData.LightSceneInfoCompact.GetReadView();
-		for (const FLightSceneInfoCompact& Light : LightSceneInfosCompact)
-		{
-			Light.LightSceneInfo->PrevPersistentShadows = Light.LightSceneInfo->PersistentShadows;
-			Light.LightSceneInfo->PersistentShadows.Empty();
-		}
-
+		ShadowSceneExtension.AdvancePersistentShadowHistories();
 	}, &GPersistentShadowsPipe);
 	
 	if (ShouldRenderHeterogeneousVolumes(Scene) && ShouldHeterogeneousVolumesCastShadows() &&

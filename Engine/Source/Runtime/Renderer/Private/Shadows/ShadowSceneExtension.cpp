@@ -563,6 +563,7 @@ void FShadowSceneExtension::FUpdater::PreSceneUpdate(FRDGBuilder& GraphBuilder, 
 			ShadowSceneExtension.CachedShadowMaps.Remove(SceneLightId);
 			ShadowSceneExtension.CSMDepthReuseData.Remove(SceneLightId);
 			ShadowSceneExtension.CapturedViewStatePerLight.Remove(SceneLightId);
+			ShadowSceneExtension.PersistentShadowHistories.RemoveAt(SceneLightId);
 		}
 
 		for (int32 CachedShadowIndex = ShadowSceneExtension.CachedPreshadows.Num() - 1; CachedShadowIndex >= 0; CachedShadowIndex--)
@@ -615,8 +616,32 @@ void FShadowSceneExtension::FUpdater::PostSceneUpdate(FRDGBuilder& GraphBuilder,
 	}
 }
 
+void FShadowSceneExtension::AdvancePersistentShadowHistories()
+{
+	for (FPersistentShadowHistory& History : PersistentShadowHistories)
+	{
+		Swap(History.Prev, History.Current);
+		// Keep the allocations of a light that rendered shadows, free those of one that did not.
+		if (History.Prev.IsEmpty())
+		{
+			History.Prev.Empty();
+			History.Current.Empty();
+		}
+		else
+		{
+			History.Current.Reset();
+		}
+	}
+}
+
 void FShadowSceneExtension::FUpdater::PostLightsUpdate(FRDGBuilder& GraphBuilder, const FLightSceneChangeSet& LightSceneChangeSet)
 {
+	// PreSceneUpdate removed the slot of a deleted light, so a reused id starts with no history.
+	for (SceneData::FLightId SceneLightId : LightSceneChangeSet.AddedLightIds)
+	{
+		ShadowSceneExtension.PersistentShadowHistories.EmplaceAt(SceneLightId, FPersistentShadowHistory());
+	}
+
 	// The captured views ride the light state stream entities, written with the light's id once FLightSceneExtension has bound it.
 	if (UE::StateStream::FRenderStateStreamConsumer* RenderConsumer = UE::StateStream::GetRenderConsumer(&ShadowSceneExtension.Scene))
 	{

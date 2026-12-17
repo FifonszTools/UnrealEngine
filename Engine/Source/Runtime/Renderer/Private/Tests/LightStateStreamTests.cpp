@@ -231,6 +231,45 @@ bool FLightStateStreamCreatedAndReleasedTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLightStateStreamShadowHistoryTest, UE_LIGHT_STATE_STREAM_TEST_ROOT ".ReusedIdStartsWithoutShadowHistory", LightStateStreamTests::TestFlags)
+bool FLightStateStreamShadowHistoryTest::RunTest(const FString& Parameters)
+{
+	using namespace LightStateStreamTests;
+
+	FLightWorld LightWorld;
+	if (!LightWorld.Initialize(*this))
+	{
+		return !HasAnyErrors();
+	}
+
+	UPointLightComponent* Removed = LightWorld.NewLight<UPointLightComponent>(EComponentMobility::Movable);
+	Removed->RegisterComponentWithWorld(LightWorld.World.Get());
+	LightWorld.UpdateScene();
+	UTEST_TRUE(TEXT("The scene update adds the light"), LightWorld.IsLightAdded(*Removed));
+	const SceneData::FLightId RemovedId = Removed->SceneProxy->GetLightSceneInfo()->Id;
+	const FShadowSceneExtension& ShadowSceneExtension = LightWorld.Scene->GetExtension<FShadowSceneExtension>();
+	FPersistentShadowHistory& RemovedHistory = ShadowSceneExtension.GetPersistentShadowHistory(RemovedId);
+	RemovedHistory.Prev.Add(FPersistentShadowStateKey{ .ProjectionId = 0 }, FPersistentShadowState());
+	RemovedHistory.Current.Add(FPersistentShadowStateKey{ .ProjectionId = 1 }, FPersistentShadowState());
+
+	// Removed and added in one scene update: the added light takes the freed id.
+	Removed->UnregisterComponent();
+	UPointLightComponent* Added = LightWorld.NewLight<UPointLightComponent>(EComponentMobility::Movable);
+	Added->RegisterComponentWithWorld(LightWorld.World.Get());
+	LightWorld.UpdateScene();
+	UTEST_TRUE(TEXT("The scene update adds the new light"), LightWorld.IsLightAdded(*Added));
+	const SceneData::FLightId AddedId = Added->SceneProxy->GetLightSceneInfo()->Id;
+	UTEST_EQUAL(TEXT("The new light reuses the removed light's id"), AddedId, RemovedId);
+	const FPersistentShadowHistory& AddedHistory = ShadowSceneExtension.GetPersistentShadowHistory(AddedId);
+	TestEqual(TEXT("The reused id has no previous shadow history"), AddedHistory.Prev.Num(), 0);
+	TestEqual(TEXT("The reused id has no current shadow history"), AddedHistory.Current.Num(), 0);
+
+	Added->UnregisterComponent();
+	LightWorld.UpdateScene();
+	TestFalse(TEXT("The removal frees the light's shadow history"), ShadowSceneExtension.HasPersistentShadowHistory(AddedId));
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLightStateStreamDirectionalTest, UE_LIGHT_STATE_STREAM_TEST_ROOT ".DirectionalAndCaptureView", LightStateStreamTests::TestFlags)
 bool FLightStateStreamDirectionalTest::RunTest(const FString& Parameters)
 {

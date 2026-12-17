@@ -190,6 +190,39 @@ public:
 	bool ShouldRenderDepthThisFrame(const FCSMDepthReuseFrameState& Current) const;
 };
 
+struct FPersistentShadowStateKey
+{
+	int32 AtlasIndex = -1;
+	int32 ProjectionId = -1;
+	int32 SubjectPrimitiveComponentIndex = -1;
+};
+
+inline uint32 GetTypeHash(const FPersistentShadowStateKey& Key)
+{
+	return HashCombine(HashCombine((uint32)Key.AtlasIndex, (uint32)Key.ProjectionId), (uint32)Key.SubjectPrimitiveComponentIndex);
+}
+
+inline bool operator==(const FPersistentShadowStateKey& A, const FPersistentShadowStateKey& B)
+{
+	return A.AtlasIndex == B.AtlasIndex && A.ProjectionId == B.ProjectionId && A.SubjectPrimitiveComponentIndex == B.SubjectPrimitiveComponentIndex;
+}
+
+class FPersistentShadowState
+{
+public:
+	FViewMatrices						ViewMatrices;
+
+	FIntRect							HZBTestViewRect;
+	TRefCountPtr<IPooledRenderTarget>	HZB;				// Direct HZB. nullptr for Atlas rendering.
+};
+
+/** A light's shadow views and HZBs for HZB occlusion culling: Prev from the last render, Current from this one. */
+struct FPersistentShadowHistory
+{
+	TMap<FPersistentShadowStateKey, FPersistentShadowState> Prev;
+	TMap<FPersistentShadowStateKey, FPersistentShadowState> Current;
+};
+
 /**
  * Persistent state of non-virtual shadow maps: whole-scene shadow caches, CSM depth reuse, captured views and cached preshadows.
  * Virtual shadow maps keep theirs in FVirtualShadowScene. The renderer holds the per-frame shadow state common to all shadow techniques.
@@ -269,6 +302,13 @@ public:
 	/** Drops the cached preshadow at CachedPreshadowIndex and frees its rectangle in PreshadowCacheLayout. The index must be valid. */
 	void ReleaseCachedPreshadow(int32 CachedPreshadowIndex);
 
+	/** The light's HZB shadow history. The slot exists from the light's add to its removal: render tasks never resize the array. */
+	FPersistentShadowHistory& GetPersistentShadowHistory(SceneData::FLightId SceneLightId) const { return PersistentShadowHistories[SceneLightId]; }
+	bool HasPersistentShadowHistory(SceneData::FLightId SceneLightId) const { return PersistentShadowHistories.IsValidIndex(SceneLightId); }
+
+	/** Makes every light's Current history its Prev one, and empties Current. Once per render, after the shadow depths. */
+	void AdvancePersistentShadowHistories();
+
 	/** Atlas HZB textures from the previous render. */
 	TArray<TRefCountPtr<IPooledRenderTarget>> PrevAtlasHZBs;
 
@@ -305,6 +345,9 @@ private:
 
 	/** Mutable: render-thread accessors mutate cache state through const member functions. */
 	mutable TMap<SceneData::FLightId, FShadowDepthCaptureState> CapturedViewStatePerLight;
+
+	/** Mutable: the shadow depth tasks write their light's history through the const accessor. */
+	mutable TLightSparseArray<FPersistentShadowHistory> PersistentShadowHistories;
 
 	/** StateIndex seen at the last layout check, so a layout-cvar change drops cached maps once rather than per light. */
 	mutable int32 LastSweptStateIndex = 0;

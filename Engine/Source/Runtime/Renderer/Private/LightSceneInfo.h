@@ -187,32 +187,6 @@ struct TUseBitwiseSwap<FSortedLightSceneInfo>
 	enum { Value = false };
 };
 
-struct FPersistentShadowStateKey
-{
-	int32 AtlasIndex = -1;
-	int32 ProjectionId = -1;
-	int32 SubjectPrimitiveComponentIndex = -1;
-};
-
-inline uint32 GetTypeHash(const FPersistentShadowStateKey& Key)
-{
-	return HashCombine(HashCombine((uint32)Key.AtlasIndex, (uint32)Key.ProjectionId), (uint32)Key.SubjectPrimitiveComponentIndex);
-}
-
-inline bool operator==(const FPersistentShadowStateKey& A, const FPersistentShadowStateKey& B)
-{
-	return A.AtlasIndex == B.AtlasIndex && A.ProjectionId == B.ProjectionId && A.SubjectPrimitiveComponentIndex == B.SubjectPrimitiveComponentIndex;
-}
-
-class FPersistentShadowState
-{
-public:
-	FViewMatrices						ViewMatrices;
-
-	FIntRect							HZBTestViewRect;
-	TRefCountPtr<IPooledRenderTarget>	HZB;				// Direct HZB. nullptr for Atlas rendering.
-};
-
 /**
  * The information used to render a light.  This is the rendering thread's mirror of the game thread's ULightComponent.
  * FLightSceneInfo is internal to the renderer module and contains internal scene state.
@@ -227,10 +201,6 @@ public:
 
 	/** The index of the light in Scene->LightSceneData.LightSceneInfoCompact. */
 	SceneData::FLightId Id;
-
-	/** Persistent shadow state used for HZB occlusion culling. */
-	TMap<FPersistentShadowStateKey, FPersistentShadowState> PrevPersistentShadows;
-	TMap<FPersistentShadowStateKey, FPersistentShadowState> PersistentShadows;
 
 	SceneData::FLightId GetSceneDataId() const { return Id; }
 
