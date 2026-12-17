@@ -470,7 +470,7 @@ bool component::NotifyInitialized(TNotNull<entity*> InEntity)
 		}
 	}
 #if WITH_EDITOR
-	const bool bIsComponentEditorRelevant = !GetClass()->HasAnyClassFlags(CLASS_Hidden);
+	const bool bIsComponentEditorRelevant = GIsEditor && !GetClass()->HasAnyClassFlags(CLASS_Hidden);
 	const bool bNotifyEditorCreated = bIsComponentEditorRelevant && (NotificationState == EEntityNotificationState::Created);
 	const bool bNotifyEditorReinitialized = bIsComponentEditorRelevant&& (NotificationState == EEntityNotificationState::ReInstantiated);
 #endif

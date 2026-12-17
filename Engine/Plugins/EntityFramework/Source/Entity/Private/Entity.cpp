@@ -1911,7 +1911,8 @@ void verse::entity::OnObjectsReInstantiated(const TMap<UObject*, UObject*>& OldT
 	}
 	
 	using namespace UE::Editor::DataStorage;
-	if (ICompatibilityProvider* DataStorageCompatibility = GetMutableDataStorageFeature<ICompatibilityProvider>(CompatibilityFeatureName))
+	ICompatibilityProvider* DataStorageCompatibility = GIsEditor ? GetMutableDataStorageFeature<ICompatibilityProvider>(CompatibilityFeatureName) : nullptr;
+	if (DataStorageCompatibility)
 	{
 		if (UE::Entity::TEDS::Private::EntityTedsRowDestroyStrategy() == EEntityTedsRowReinstanceDestroyStrategy::PostReinstancing)
 		{
@@ -2844,8 +2845,8 @@ void entity::Initialize(entity* InParent)
 		NotificationState == EEntityNotificationState::ReInstantiated, TEXT("Entity is in an unexpected state (%s) to call this method. Name=(%s), Owner=(%s)"), *UEnum::GetValueAsString(NotificationState), *GetFullName(), *GetFullNameSafe(InParent));
 #if WITH_EDITOR
 	
-	ICoreProvider* DataStorageInterface = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
-	ICompatibilityProvider* DataStorageCompatibility = GetMutableDataStorageFeature<ICompatibilityProvider>(CompatibilityFeatureName);
+	ICoreProvider* DataStorageInterface = GIsEditor ? GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName) : nullptr;
+	ICompatibilityProvider* DataStorageCompatibility = GIsEditor ? GetMutableDataStorageFeature<ICompatibilityProvider>(CompatibilityFeatureName) : nullptr;
 	
 	RowHandle ExistingRow = InvalidRowHandle;
 	if (DataStorageCompatibility != nullptr && DataStorageInterface != nullptr)
@@ -2942,6 +2943,7 @@ void entity::Uninitialize()
 	UE::SceneGraphAPI::FSceneGraphScope SceneGraphScope(SG_SCOPE_NAME(entity::Uninitialize), this);
 
 #if WITH_EDITOR
+	if (GIsEditor)
 	{
 		using namespace UE::Editor::DataStorage;
  
