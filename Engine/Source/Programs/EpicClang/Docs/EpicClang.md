@@ -178,6 +178,7 @@ The table below shows the LLVM 23 series.
 | `0013-Add-autortfm_arg_must_be_enabled-parameter-attribute.patch` | Adds `[[clang::autortfm_arg_must_be_enabled]]` parameter attribute and Sema hooks to enforce that callable arguments (function pointers, member function pointers, lambdas) are not AutoRTFM-disabled |
 | `0014-Add-coverage_records-flag-to-libFuzzer.patch` | Adds libFuzzer's `-coverage_records` flag. See [libFuzzer Coverage Records](#libfuzzer-coverage-records) |
 | `0015-Make-UBSan-CXX-runtime-CRT-agnostic-on-Windows.patch` | Makes `clang_rt.ubsan_standalone_cxx.lib` CRT-agnostic on Windows so `/MD` targets can link with `-fsanitize=undefined` |
+| `0016-Suppress-dead_on_return-on-indirect-parameters-in-Au.patch` | Suppresses `dead_on_return` on eligible indirectly passed by-value parameters when AutoRTFM is enabled |
 
 The out-of-tree `.cpp` files are compiled into the LLVM/Clang libraries by
 listing them in the patched `CMakeLists.txt` of the library each belongs to

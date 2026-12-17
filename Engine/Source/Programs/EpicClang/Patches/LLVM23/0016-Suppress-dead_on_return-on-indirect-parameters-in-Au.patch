@@ -1,0 +1,22 @@
+Subject: Suppress dead_on_return on indirect parameters in
+ AutoRTFM
+
+---
+ clang/lib/CodeGen/CGCall.cpp | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/clang/lib/CodeGen/CGCall.cpp b/clang/lib/CodeGen/CGCall.cpp
+--- a/clang/lib/CodeGen/CGCall.cpp
++++ b/clang/lib/CodeGen/CGCall.cpp
+@@ -3153,8 +3153,9 @@ void CodeGenModule::ConstructAttributeList(StringRef Name,
+           // This includes trivially-destructible objects, as well as objects
+           // whose destruction / clean-up is carried out within the callee
+           // (e.g., Obj-C ARC-managed structs, MSVC callee-destroyed objects).
+-          if (!ParamType.isDestructedType() || !ParamType->isRecordType() ||
+-              ParamType->castAsRecordDecl()->isParamDestroyedInCallee())
++          if (!getLangOpts().AutoRTFM &&
++              (!ParamType.isDestructedType() || !ParamType->isRecordType() ||
++               ParamType->castAsRecordDecl()->isParamDestroyedInCallee()))
+             Attrs.addDeadOnReturnAttr(llvm::DeadOnReturnInfo());
+         }
+       }

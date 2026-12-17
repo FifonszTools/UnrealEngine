@@ -3333,7 +3333,10 @@ struct AutoRTFMInstrumentationPassImpl final
         {
             if (Argument *NewArg = dyn_cast<Argument>(VMap[&OldArg]))
             {
-                NewArgAttrs[NewArg->getArgNo()] = OldAttrs.getParamAttrs(OldArg.getArgNo());
+                // Closed clones must not carry dead_on_return: stores to parameters
+                // or destructed objects must survive DSE so rollback can restore them.
+                NewArgAttrs[NewArg->getArgNo()] = OldAttrs.getParamAttrs(OldArg.getArgNo())
+                    .removeAttribute(Dst.getContext(), Attribute::DeadOnReturn);
             }
         }
 

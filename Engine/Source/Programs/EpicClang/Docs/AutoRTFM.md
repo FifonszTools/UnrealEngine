@@ -643,10 +643,12 @@ exception tables name a filter by its address. The helper inherits the
 no-sanitize property unchanged.
 
 Upstream Clang from LLVM 23 attaches `dead_on_return` to eligible destructor
-`this` arguments under strict lifetime rules. EpicClang's in-tree AutoRTFM hook
-in `CodeGen/CGCall.cpp` suppresses that attribute when AutoRTFM is enabled.
-Destructor writes must survive optimization so they can be recorded for
-rollback before an open constructor reuses the storage.
+`this` arguments and eligible indirectly passed by-value parameters under strict
+lifetime rules. EpicClang's in-tree AutoRTFM hooks in `CodeGen/CGCall.cpp`
+suppress that attribute when AutoRTFM is enabled. `CopyFunctionSignature` also
+strips `dead_on_return` from closed clones. AutoRTFM needs these stores to
+survive optimization so it can record them for rollback, including when an open
+constructor reuses the storage.
 
 `BackendUtil.cpp` parses the mapping files, registers `EarlyPass` at
 pipeline-start and `InstrumentationPass` at optimizer-last, and hands both a
