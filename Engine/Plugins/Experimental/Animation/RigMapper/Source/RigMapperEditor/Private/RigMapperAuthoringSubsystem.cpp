@@ -6,6 +6,7 @@
 #include "CrossRig/RigMapperAuthoringSetupResolver.h"
 #include "CrossRig/RigMapperPoseAuthoringTypes.h"
 #include "CrossRig/RigMapperPoseAuthoringViewModel.h"
+#include "CrossRig/RigMapperMappingProposer.h"
 #include "CrossRig/RigMapperSemanticMatcher.h"
 #include "Editor.h"
 #include "Kismet/KismetSystemLibrary.h"
@@ -571,81 +572,143 @@ TArray<FRigMapperScriptChannelMatch> URigMapperAuthoringSubsystem::SuggestChanne
 TArray<FRigMapperScriptChannelMatch> URigMapperAuthoringSubsystem::SuggestChannelMatchesWithConfig(URigMapperDefinition* Definition,
 	const TArray<FString>& SourceNames, const FRigMapperSemanticMatcherConfig& Config)
 {
+	const FRigMapperScriptChannelReview Review = ReviewChannelMatches(Definition, SourceNames, Config, 0.0);
 	TArray<FRigMapperScriptChannelMatch> Matches;
+	Matches.Reserve(Review.Rows.Num());
+	for (const FRigMapperScriptChannelReviewRow& Row : Review.Rows)
+	{
+		FRigMapperScriptChannelMatch& Match = Matches.AddDefaulted_GetRef();
+		Match.SourceName = Row.SourceName;
+		Match.TargetName = Row.Proposed.TargetName;
+		Match.Confidence = Row.Proposed.Confidence;
+		Match.Evidence = Match.TargetName.IsEmpty() ? Row.Reason : Row.Proposed.Evidence;
+		Match.bAmbiguous = Row.bAmbiguous;
+		for (const FRigMapperScriptChannelCandidate& Alternative : Row.Alternatives)
+		{
+			Match.Alternatives.Add(Alternative.TargetName);
+		}
+	}
+	return Matches;
+}
+
+FRigMapperScriptChannelReview URigMapperAuthoringSubsystem::ReviewChannelMatches(URigMapperDefinition* Definition,
+	const TArray<FString>& SourceNames, const FRigMapperSemanticMatcherConfig& Config, double AmbiguityMargin)
+{
+	if (!FMath::IsFinite(AmbiguityMargin) || AmbiguityMargin < 0.0 || AmbiguityMargin > 1.0)
+	{
+		UKismetSystemLibrary::RaiseScriptError(TEXT("AmbiguityMargin must be in [0,1]."));
+		return {};
+	}
 	// Script structs skip the editor's ClampMin/ClampMax, so out-of-range settings are rejected here,
 	// before session state, so a bad argument is reported as such whatever the session holds.
 	if (!Config.IsValid())
 	{
 		UKismetSystemLibrary::RaiseScriptError(TEXT("MinConfidence and UnmatchedSidePenalty must be in [0,1], and MaxAlternativesPerTarget >= 0."));
-		return Matches;
+		return {};
 	}
 	const TSharedPtr<FRigMapperPoseAuthoringViewModel> Session = FindSession(Definition);
 	if (!Session)
 	{
 		UKismetSystemLibrary::RaiseScriptError(TEXT("No authoring session is open. Call OpenSession first."));
-		return Matches;
+		return {};
 	}
 	if (!Session->IsConfigured())
 	{
 		UKismetSystemLibrary::RaiseScriptError(TEXT("Configure both rigs (ConfigureRigs) before matching channels."));
-		return Matches;
+		return {};
 	}
 
-	const FRigMapperSemanticMatcher Matcher(Config);
-	const TArray<FRigMapperAuthoringChannel>& TargetChannels = Session->GetSide(false).Channels;
-	TArray<FRigMapperCurveTokens> TargetTokens;
-	TargetTokens.Reserve(TargetChannels.Num());
-	for (const FRigMapperAuthoringChannel& Channel : TargetChannels)
+	TArray<FString> Sources;
+	for (const FString& Name : SourceNames)
 	{
-		TargetTokens.Add(Matcher.Tokenize(Channel.Name));
-	}
-
-	Matches.Reserve(SourceNames.Num());
-	for (const FString& SourceName : SourceNames)
-	{
-		FRigMapperScriptChannelMatch& Match = Matches.AddDefaulted_GetRef();
-		Match.SourceName = SourceName;
-		if (!Session->FindChannel(true, SourceName))
+		if (Session->FindChannel(true, Name))
 		{
-			Match.Evidence = TEXT("No source channel with this name.");
+			Sources.Add(Name);
+		}
+	}
+	TArray<FString> Targets;
+	for (const FRigMapperAuthoringChannel& Channel : Session->GetSide(false).Channels)
+	{
+		Targets.Add(Channel.Name);
+	}
+
+	// Keep a runner-up for ambiguity checks even when the caller hides alternatives. The solver's
+	// default reject floor must not override the caller's semantic threshold.
+	FRigMapperMappingProposerConfig Settings;
+	Settings.Semantic = Config;
+	Settings.RejectFloor = Config.MinConfidence;
+	Settings.MaxAlternatives = FMath::Max(1, Config.MaxAlternativesPerTarget);
+	Settings.bProposeCombinations = false;
+	const FRigMapperMappingReview Review = FRigMapperMappingProposer(Settings).Propose(Sources, Targets, {});
+
+	// Solver rows are unique by exact source name. Target occupancy follows the graph's case-insensitive keys.
+	TRigMapperNameMap<const FRigMapperProposalRow*> BySource;
+	TMap<FString, int32> Claims;
+	for (const FRigMapperProposalRow& Proposal : Review.Rows)
+	{
+		BySource.Add(Proposal.GetSourceName(), &Proposal);
+		if (Proposal.Status == ERigMapperProposalStatus::Proposed)
+		{
+			++Claims.FindOrAdd(Proposal.Proposed.TargetName);
+		}
+	}
+
+	const auto ToCandidate = [](const FRigMapperProposalCandidate& InCandidate)
+	{
+		FRigMapperScriptChannelCandidate Candidate;
+		Candidate.TargetName = InCandidate.TargetName;
+		Candidate.Confidence = InCandidate.Confidence;
+		Candidate.Evidence = InCandidate.Summary;
+		return Candidate;
+	};
+	FRigMapperScriptChannelReview Result;
+	Result.Rows.Reserve(SourceNames.Num());
+	for (const FString& Name : SourceNames)
+	{
+		FRigMapperScriptChannelReviewRow& Row = Result.Rows.AddDefaulted_GetRef();
+		Row.SourceName = Name;
+		const FRigMapperProposalRow* Proposal = BySource.FindRef(Name);
+		if (!Proposal || Proposal->Status != ERigMapperProposalStatus::Proposed)
+		{
+			Row.Reason = Proposal ? Proposal->Reason : TEXT("No source channel with this name.");
+			++Result.UnmatchedCount;
 			continue;
 		}
-		const FRigMapperCurveTokens Source = Matcher.Tokenize(SourceName);
-		struct FScored
+
+		Row.Proposed = ToCandidate(Proposal->Proposed);
+		Row.ClaimCount = Claims.FindChecked(Row.Proposed.TargetName);
+		if (!Proposal->Alternatives.IsEmpty())
 		{
-			int32 Index = INDEX_NONE;
-			double Score = 0.0;
-			FString Evidence;
-		};
-		TArray<FScored> Scored;
-		for (int32 Index = 0; Index < TargetTokens.Num(); ++Index)
-		{
-			FString Evidence;
-			FString Rejection;
-			const double Score = Matcher.ScorePair(Source, TargetTokens[Index], Evidence, Rejection);
-			if (Rejection.IsEmpty() && Score >= Config.MinConfidence)
+			const double Gap = Row.Proposed.Confidence - Proposal->Alternatives[0].Confidence;
+			Row.bAmbiguous = Gap <= AmbiguityMargin || FMath::IsNearlyEqual(Gap, AmbiguityMargin);
+			for (const FRigMapperProposalCandidate& Alternative : Proposal->Alternatives)
 			{
-				Scored.Add({ Index, Score, Evidence });
+				if (Row.Alternatives.Num() >= Config.MaxAlternativesPerTarget)
+				{
+					break;
+				}
+				Row.Alternatives.Add(ToCandidate(Alternative));
 			}
 		}
-		Scored.Sort([](const FScored& Left, const FScored& Right)
+		if (Row.ClaimCount > 1)
 		{
-			return Left.Score > Right.Score;
-		});
-		if (Scored.IsEmpty())
-		{
-			Match.Evidence = TEXT("No target channel name is similar enough.");
-			continue;
+			Row.Recommendation = ERigMapperChannelRecommendation::Conflict;
+			Row.Reason = FString::Printf(TEXT("%d sources propose this target. Choose one for a direct link."), Row.ClaimCount);
+			++Result.ConflictCount;
 		}
-		Match.TargetName = TargetChannels[Scored[0].Index].Name;
-		Match.Confidence = Scored[0].Score;
-		Match.Evidence = Scored[0].Evidence;
-		for (int32 Index = 1; Index < Scored.Num() && Index <= Config.MaxAlternativesPerTarget; ++Index)
+		else if (Row.bAmbiguous)
 		{
-			Match.Alternatives.Add(TargetChannels[Scored[Index].Index].Name);
+			Row.Recommendation = ERigMapperChannelRecommendation::Review;
+			Row.Reason = TEXT("The runner-up is within the ambiguity margin.");
+			++Result.ReviewCount;
+		}
+		else
+		{
+			Row.Recommendation = ERigMapperChannelRecommendation::Accept;
+			++Result.AcceptCount;
 		}
 	}
-	return Matches;
+	return Result;
 }
 
 FRigMapperScriptSessionInfo URigMapperAuthoringSubsystem::SetChannelValues(URigMapperDefinition* Definition, bool bSource,

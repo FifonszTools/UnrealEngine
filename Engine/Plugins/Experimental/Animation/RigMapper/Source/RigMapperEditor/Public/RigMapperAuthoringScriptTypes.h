@@ -256,9 +256,91 @@ struct FRigMapperScriptChannelMatch
 	UPROPERTY(BlueprintReadOnly, Category = "RigMapperAuthoring")
 	FString Evidence;
 
+	/** More than one candidate tied for the highest score, even if alternatives were hidden. */
+	UPROPERTY(BlueprintReadOnly, Category = "RigMapperAuthoring")
+	bool bAmbiguous = false;
+
 	/** Runner-up target channels, best first. */
 	UPROPERTY(BlueprintReadOnly, Category = "RigMapperAuthoring")
 	TArray<FString> Alternatives;
+};
+
+/** Advice for direct links only. No recommendation grants permission to edit the graph. */
+UENUM(BlueprintType)
+enum class ERigMapperChannelRecommendation : uint8
+{
+	Unmatched,
+	Accept,
+	Review,
+	Conflict
+};
+
+/** A name-based CrossRig proposal. Confidence is a similarity score, never a curve weight. */
+USTRUCT(MinimalAPI, BlueprintType)
+struct FRigMapperScriptChannelCandidate
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "RigMapperAuthoring")
+	FString TargetName;
+
+	UPROPERTY(BlueprintReadOnly, Category = "RigMapperAuthoring")
+	double Confidence = 0.0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "RigMapperAuthoring")
+	FString Evidence;
+};
+
+USTRUCT(MinimalAPI, BlueprintType)
+struct FRigMapperScriptChannelReviewRow
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "RigMapperAuthoring")
+	FString SourceName;
+
+	/** Empty target if no candidate qualified. */
+	UPROPERTY(BlueprintReadOnly, Category = "RigMapperAuthoring")
+	FRigMapperScriptChannelCandidate Proposed;
+
+	UPROPERTY(BlueprintReadOnly, Category = "RigMapperAuthoring")
+	TArray<FRigMapperScriptChannelCandidate> Alternatives;
+
+	UPROPERTY(BlueprintReadOnly, Category = "RigMapperAuthoring")
+	ERigMapperChannelRecommendation Recommendation = ERigMapperChannelRecommendation::Unmatched;
+
+	/** Independent of target conflicts and the number of alternatives displayed. */
+	UPROPERTY(BlueprintReadOnly, Category = "RigMapperAuthoring")
+	bool bAmbiguous = false;
+
+	/** Number of distinct sources in this request proposing the same target, including this one. */
+	UPROPERTY(BlueprintReadOnly, Category = "RigMapperAuthoring")
+	int32 ClaimCount = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "RigMapperAuthoring")
+	FString Reason;
+};
+
+/** One row per requested source, including repeated names. Counts partition the returned rows. */
+USTRUCT(MinimalAPI, BlueprintType)
+struct FRigMapperScriptChannelReview
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "RigMapperAuthoring")
+	TArray<FRigMapperScriptChannelReviewRow> Rows;
+
+	UPROPERTY(BlueprintReadOnly, Category = "RigMapperAuthoring")
+	int32 AcceptCount = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "RigMapperAuthoring")
+	int32 ReviewCount = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "RigMapperAuthoring")
+	int32 ConflictCount = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "RigMapperAuthoring")
+	int32 UnmatchedCount = 0;
 };
 
 /** One asset currently selected in the Content Browser. */

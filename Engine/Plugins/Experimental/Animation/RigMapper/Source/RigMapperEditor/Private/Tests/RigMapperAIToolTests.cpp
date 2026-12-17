@@ -112,6 +112,7 @@ namespace UE::RigMapper::AIToolTests::Private
 					{ TEXT("ConfigureRigsFromDrafts"), Write },
 					{ TEXT("SuggestChannelMatches"), Read },
 					{ TEXT("SuggestChannelMatchesWithConfig"), Read },
+					{ TEXT("ReviewChannelMatches"), Read },
 					{ TEXT("SetChannelValues"), Write },
 					{ TEXT("SetChannelsIncluded"), Write },
 					{ TEXT("SetRule"), Write },

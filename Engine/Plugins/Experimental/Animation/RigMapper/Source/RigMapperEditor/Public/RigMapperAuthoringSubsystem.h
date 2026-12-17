@@ -186,7 +186,9 @@ public:
 	/**
 	 * SuggestChannelMatches with every matcher setting: extra aliases and noise tokens for unfamiliar rig
 	 * vocabularies, the confidence threshold, runner-up count, side penalty and opposed-direction rejection.
-	 * Mirrored sides are never proposed.
+	 * Mirrored sides are never proposed. Review ties (bAmbiguous) and alternatives before choosing a target.
+	 * To apply direct links, pass only explicitly accepted SourceName/OutputName pairs to RigMapperGraphService.AddMappingsBulk
+	 * in one call without replacement. Confidence ranks names, not mapping weights. Empty targets are unmatched.
 	 *
 	 * @param Definition The definition whose configured session to read.
 	 * @param SourceNames Exact source channel names (see ListChannels).
@@ -195,6 +197,17 @@ public:
 	UFUNCTION(meta = (AICallable, PythonCallable, AIAccessMode = "Read"), Category = "RigMapperAuthoring")
 	UE_API TArray<FRigMapperScriptChannelMatch> SuggestChannelMatchesWithConfig(URigMapperDefinition* Definition,
 		const TArray<FString>& SourceNames, const FRigMapperSemanticMatcherConfig& Config);
+
+	/**
+	 * Review direct-link candidates using the CrossRig solver's semantic evidence only. Does not change the Pose Pairs
+	 * review or graph. Use Pose Pairs for definition chains, measured responses and multi-source correctives.
+	 * Conflict takes precedence over Review: multiple sources claim one target. Review means the top two qualifying
+	 * scores differ by at most AmbiguityMargin (0 to 1). Accept means unique above MinConfidence, not auto-approval.
+	 * Pass only explicitly chosen pairs to AddMappingsBulk, which checks existing graph connections and records undo.
+	 */
+	UFUNCTION(meta = (AICallable, PythonCallable, AIAccessMode = "Read"), Category = "RigMapperAuthoring")
+	UE_API FRigMapperScriptChannelReview ReviewChannelMatches(URigMapperDefinition* Definition, const TArray<FString>& SourceNames,
+		const FRigMapperSemanticMatcherConfig& Config, double AmbiguityMargin = 0.05);
 
 	/**
 	 * Pose one rig: set several channels at once and evaluate the rig once. Every value is checked

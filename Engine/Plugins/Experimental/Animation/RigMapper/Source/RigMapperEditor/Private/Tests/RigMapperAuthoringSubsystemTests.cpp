@@ -1011,6 +1011,7 @@ bool FRigMapperAuthoringSubsystemPythonTest::RunTest(const FString& Parameters)
 		TEXT("ConfigureRigsFromDrafts"),
 		TEXT("SuggestChannelMatches"),
 		TEXT("SuggestChannelMatchesWithConfig"),
+		TEXT("ReviewChannelMatches"),
 		TEXT("SetChannelValues"),
 		TEXT("SetChannelsIncluded"),
 		TEXT("SetRule"),
