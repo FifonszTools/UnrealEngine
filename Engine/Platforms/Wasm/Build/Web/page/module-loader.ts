@@ -139,6 +139,8 @@ export interface EngineModule {
   canvasScale: number;
   sceneScale?: number;
   wasmManifest: { path: string; url: string; size: number; late?: boolean }[];
+  /** ue-stage-chunk-kb: KiB per stage fetch (WasmPlatformFile.cpp); 0 keeps WasmFS's default. */
+  stageFetchChunkKB: number;
   locateFile: (file: string) => string;
   mainScriptUrlOrBlob?: string;
   instantiateWasm?: (

@@ -332,6 +332,11 @@ export const PAGE_SETTINGS = {
     "setting": "DesktopPthreadPoolSize",
     "default": "0"
   },
+  "ue-stage-chunk-kb": {
+    "setting": "StageFetchChunkKB",
+    "description": "KiB the engine fetches per stage file read past what is downloaded; 0 keeps WasmFS's 16 MiB. Smaller chunks wait less on a slow link and cost more service worker round trips",
+    "default": "0"
+  },
   "ue-memory64": {
     "default": "native",
     "values": [

@@ -323,6 +323,7 @@ function engineModule(
     canvasScale: s.canvas.canvasScale,
     ...(s.canvas.sceneScale === null ? {} : { sceneScale: s.canvas.sceneScale }),
     wasmManifest: s.mounts.map((e) => ({ path: e.path, url: e.url, size: e.size, ...(e.late ? { late: true } : {}) })),
+    stageFetchChunkKB: numberOf(rt.config.settings, "ue-stage-chunk-kb"),
     locateFile: (file) => `${rt.config.project}/Binaries/Wasm/${file}`,
     ...(compiled ? { instantiateWasm: instantiateFrom(compiled, (m, i) => rt.host.instantiate(m, i), failed) } : {}),
     ...engineCallbacks(rt),

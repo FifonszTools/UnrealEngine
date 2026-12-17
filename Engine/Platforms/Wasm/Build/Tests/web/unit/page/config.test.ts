@@ -27,6 +27,7 @@ const refusals: [string, string, string][] = [
   ["page-only choices", "ue-start", "later"],
   ["numbers", "ue-max-dpr", "lots"],
   ["negative numbers", "ue-max-canvas-dpr", "-1"],
+  ["chunk sizes", "ue-stage-chunk-kb", "2MB"],
 ];
 for (const [name, setting, value] of refusals) {
   test(`a value outside its ${name} is refused and logged`, () => {

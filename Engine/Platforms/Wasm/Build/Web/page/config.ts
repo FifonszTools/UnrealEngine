@@ -21,6 +21,7 @@ const NUMBERS: readonly SettingName[] = [
   "ue-pool-ios",
   "ue-pool-android",
   "ue-pool-desktop",
+  "ue-stage-chunk-kb",
 ];
 
 export interface Params {

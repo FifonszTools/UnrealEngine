@@ -316,6 +316,7 @@ protected:
 	/**
 	 * Lists the page's stage files (Module.wasmManifest) under /stage with WasmFS's fetch backend: each file is fetched in
 	 * chunks on first read, through the page's service worker, which also folds the backend's "<dir>//<name>" URLs.
+	 * The chunk size is the page's ue-stage-chunk-kb (Module.stageFetchChunkKB), 0 for WasmFS's 16 MiB.
 	 */
 	void MountStage()
 	{
@@ -331,7 +332,9 @@ protected:
 			return;
 		}
 
-		backend_t Fetch = wasmfs_create_fetch_backend(TCHAR_TO_UTF8(*Lines[0]), 0);
+		// Clamped before the int conversion, which would wrap a huge page value
+		const int32 ChunkKB = MAIN_THREAD_EM_ASM_INT({ return Math.min(Math.max(Math.floor(Number(Module.stageFetchChunkKB)) || 0, 0), 1048576); });
+		backend_t Fetch = wasmfs_create_fetch_backend(TCHAR_TO_UTF8(*Lines[0]), static_cast<uint32>(ChunkKB) * 1024);
 		int Err = wasmfs_create_directory("/stage", 0777, Fetch);
 		check(Err == 0);
 		int32 NumMounted = 0;
@@ -357,7 +360,7 @@ protected:
 				UE_LOGF(LogWasmPlatformFile, Warning, "Could not list stage file %ls (%d)", *Path, Fd);
 			}
 		}
-		UE_LOGF(LogWasmPlatformFile, Log, "Listed %d stage files from %ls", NumMounted, *Lines[0]);
+		UE_LOGF(LogWasmPlatformFile, Log, "Listed %d stage files from %ls (fetch chunk %d KiB, 0 = default)", NumMounted, *Lines[0], ChunkKB);
 	}
 
 	/** Stage-relative paths of the listed files and their folders */

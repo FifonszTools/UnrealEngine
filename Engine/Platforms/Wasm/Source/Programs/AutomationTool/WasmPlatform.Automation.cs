@@ -193,6 +193,7 @@ public class WasmPlatform : Platform
 		("IOSPthreadPoolSize", "ue-pool-ios", PoolMeta),
 		("AndroidPthreadPoolSize", "ue-pool-android", PoolMeta),
 		("DesktopPthreadPoolSize", "ue-pool-desktop", PoolMeta),
+		("StageFetchChunkKB", "ue-stage-chunk-kb", ChunkMeta),
 	};
 
 	/// <summary>1 or 0, from the spellings the engine's config reader takes as true (FCString::ToBool)</summary>
@@ -214,6 +215,17 @@ public class WasmPlatform : Platform
 	static string PoolMeta(string Value)
 	{
 		return Int32.TryParse(Value, out int Size) ? Math.Clamp(Size, 0, 128).ToString() : "0";
+	}
+
+	/// <summary>A stage fetch chunk size in KiB: 0 (WasmFS's 16 MiB) to 1048576</summary>
+	static string ChunkMeta(string Value)
+	{
+		string KiB = (Int32.TryParse(Value, out int Parsed) ? Math.Clamp(Parsed, 0, 1048576) : 0).ToString();
+		if (KiB != Value.Trim())
+		{
+			Logger.LogWarning("Wasm: StageFetchChunkKB={Value} is not a whole number of KiB from 0 to 1048576 (1 GiB); using {KiB}", Value, KiB);
+		}
+		return KiB;
 	}
 
 	/// <summary>
