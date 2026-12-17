@@ -23,6 +23,9 @@ public:
 	/** The streaming component is streaming configuration only and does not need to be replicated. */
 	ENTITYSTREAMING_API virtual ELifetimeCondition GetReplicationCondition() const override;
 
+	/** Streaming configuration is compiled into UEntityStreamingAssetUserData at cook time and has no runtime behavior. */
+	virtual bool IsEditorOnly() const override { return true; }
+
 	inline TOptional<EEntityStreamingPolicy> GetStreamingEntityPolicy() const
 	{
 		return EntityStreamingPolicy.Get();
@@ -69,9 +72,18 @@ public:
 		const TOptional<EChildrenStreamingPolicy>& InChildrenStreamingPolicy, const TOptional<double>& InStreamingDistance,
 		TConstArrayView<UClass*> InFilters = {})
 	{
-		EntityStreamingPolicy.Init(InEntityStreamingPolicy, this);
-		ChildrenStreamingPolicy.Init(InChildrenStreamingPolicy, this);
-		StreamingDistance.Init(InStreamingDistance, this);
+		if (EntityStreamingPolicy.Get() != InEntityStreamingPolicy)
+		{
+			EntityStreamingPolicy.Init(InEntityStreamingPolicy, this);
+		}
+		if (ChildrenStreamingPolicy.Get() != InChildrenStreamingPolicy)
+		{
+			ChildrenStreamingPolicy.Init(InChildrenStreamingPolicy, this);
+		}
+		if (StreamingDistance.Get() != InStreamingDistance)
+		{
+			StreamingDistance.Init(InStreamingDistance, this);
+		}
 
 		TArray<verse::concrete_subtype<verse::streaming_filter>> FilterSubtypes;
 		FilterSubtypes.Reserve(InFilters.Num());
@@ -82,7 +94,19 @@ public:
 				FilterSubtypes.Emplace(FilterClass);
 			}
 		}
-		Filters.Init(MoveTemp(FilterSubtypes), this);
+		const TArray<verse::concrete_subtype<verse::streaming_filter>>& CurrentFilters = Filters.Get();
+		bool bFiltersDiffer = CurrentFilters.Num() != FilterSubtypes.Num();
+		for (int32 Index = 0; !bFiltersDiffer && Index < CurrentFilters.Num(); ++Index)
+		{
+			if (CurrentFilters[Index].AsUEClassNullableUnsafeDoNotUse() != FilterSubtypes[Index].AsUEClassNullableUnsafeDoNotUse())
+			{
+				bFiltersDiffer = true;
+			}
+		}
+		if (bFiltersDiffer)
+		{
+			Filters.Init(MoveTemp(FilterSubtypes), this);
+		}
 	}
 #endif
 

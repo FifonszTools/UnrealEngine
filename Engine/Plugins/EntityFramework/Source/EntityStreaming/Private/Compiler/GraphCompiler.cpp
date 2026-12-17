@@ -505,7 +505,10 @@ void FGraphCompiler::FFrontEnd::GenerateNodesInternal(const FNodeState& InParent
 	const FTransform GlobalTransform = EntityDesc.LocalTransform * InParentState.ParentGlobalTransform;
 	const FBox LocalBounds = EntityDesc.LocalBounds.IsSet() ? EntityDesc.LocalBounds.GetValue() : FBox(FVector::ZeroVector, FVector::ZeroVector);
 	const EEntityStreamingPolicy EntityStreamingPolicy = EntityDesc.EntityStreamingPolicy.Get(InParentState.EntityStreamingPolicy);
-	const EChildrenStreamingPolicy ChildrenStreamingPolicy = EntityDesc.ChildrenStreamingPolicy.Get(InParentState.ChildrenStreamingPolicy);
+	// ChildrenStreamingPolicy is non-inheriting: container nodes default to Discrete (direct children stream independently),
+	// while non-container entities default to Atomic (children stream as one block with their parent unless explicitly Discrete).
+	const EChildrenStreamingPolicy ChildrenStreamingPolicy = EntityDesc.ChildrenStreamingPolicy.Get(
+		InParentState.bIsContainerNode ? InParentState.ChildrenStreamingPolicy : EChildrenStreamingPolicy::Atomic);
 	const double EntityStreamingDistance = EntityDesc.StreamingDistance.Get(InParentState.StreamingDistance);
 
 	FCellNode& EntityNode = CellNodes[InParentState.EntityNodeIndex];	
@@ -518,7 +521,7 @@ void FGraphCompiler::FFrontEnd::GenerateNodesInternal(const FNodeState& InParent
 		check(ChildEntityDesc.ParentDescIndex == InParentState.EntityDescIndex);
 
 		const EEntityStreamingPolicy ChildEntityStreamingPolicy = ChildEntityDesc.EntityStreamingPolicy.Get(EntityStreamingPolicy);
-		const EChildrenStreamingPolicy ChildChildrenStreamingPolicy = ChildEntityDesc.ChildrenStreamingPolicy.Get(ChildrenStreamingPolicy);
+		const EChildrenStreamingPolicy ChildChildrenStreamingPolicy = ChildEntityDesc.ChildrenStreamingPolicy.Get(EChildrenStreamingPolicy::Atomic);
 		const double ChildEntityStreamingDistance = ChildEntityDesc.StreamingDistance.Get(EntityStreamingDistance);
 
 		if (ChildEntityStreamingPolicy == EEntityStreamingPolicy::Persistent)

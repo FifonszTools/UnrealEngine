@@ -300,7 +300,7 @@ mesh_component<native><public> := class<epic_internal><final_super>(component, e
         EditorIgnoreAccessSpecifiers := true
     @doc("Whether this component should cast contact shadows.")
     @category("Epic Internal")
-    var CastContactShadow<native><epic_internal>:logic = false
+    var CastContactShadow<native><epic_internal>:logic = true
 
     @editable:
         EpicOnly := true

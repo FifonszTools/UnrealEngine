@@ -500,8 +500,10 @@ bool FEntityStreamingCompilerSpatialParentCellTest::RunTest(const FString& Param
 	FTestEntityTree Tree;
 	const int32 Root = Tree.AddContainer(TEXT("Root"));
 	const int32 Near = Tree.AddEntity(Root, TEXT("NearParent"), FVector(0.0, 500000.0, 0.0));
+	Tree.Children(Near, EChildrenStreamingPolicy::Discrete);
 	Tree.AddEntity(Near, TEXT("Child"), FVector(100.0, 0.0, 0.0));
 	const int32 Far = Tree.AddEntity(Root, TEXT("FarParent"), FVector(0.0, 0.0, 0.0));
+	Tree.Children(Far, EChildrenStreamingPolicy::Discrete);
 	Tree.AddEntity(Far, TEXT("Child1"), FVector(100.0, 0.0, 0.0));
 	Tree.AddEntity(Far, TEXT("Child2"), FVector(10000000.0, 0.0, 0.0));		// 100 km
 
@@ -663,7 +665,9 @@ bool FEntityStreamingCompilerPersistentTest::RunTest(const FString& Parameters)
 	FTestEntityTree Tree;
 	const int32 Root = Tree.AddContainer(TEXT("Root"));
 	const int32 S = Tree.AddEntity(Root, TEXT("S"), FVector(0.0, 0.0, 0.0));
+	Tree.Children(S, EChildrenStreamingPolicy::Discrete);
 	const int32 Mid = Tree.AddEntity(S, TEXT("Mid"), FVector(1000000.0, 0.0, 0.0));
+	Tree.Children(Mid, EChildrenStreamingPolicy::Discrete);
 	const int32 P = Tree.AddEntity(Mid, TEXT("P"), FVector(100.0, 0.0, 0.0));
 	Tree.Policy(P, EEntityStreamingPolicy::Persistent);
 	const int32 T = Tree.AddEntity(Root, TEXT("T"), FVector(0.0, 1000000.0, 0.0));
@@ -791,7 +795,7 @@ bool FEntityStreamingCompilerStreamingDistanceTest::RunTest(const FString& Param
 	const int32 Root = Tree.AddContainer(TEXT("Root"));
 	Tree.AddEntity(Root, TEXT("A"), FVector(0.0, 0.0, 0.0));
 	const int32 B = Tree.AddEntity(Root, TEXT("B"), FVector(0.0, 1000000.0, 0.0));
-	Tree.Distance(B, 10000.0);
+	Tree.Children(B, EChildrenStreamingPolicy::Discrete).Distance(B, 10000.0);
 	Tree.AddEntity(B, TEXT("Child"), FVector(1000000.0, 0.0, 0.0));
 
 	{
@@ -1194,6 +1198,7 @@ bool FEntityStreamingCompilerDeepNestingTest::RunTest(const FString& Parameters)
 			const FString Id = Ids.Last() + TEXT(".") + Name;
 			Ids.Add(Id);
 			Parent = Tree.AddEntity(Parent, *Name, FVector(1000000.0, 0.0, 0.0));
+			Tree.Children(Parent, EChildrenStreamingPolicy::Discrete);
 			if (Level == 1)
 			{
 				Tree.Distance(Parent, 5000.0);
@@ -1288,6 +1293,7 @@ bool FEntityStreamingCompilerContainerPoliciesTest::RunTest(const FString& Param
 		const int32 Root = Tree.AddContainer(TEXT("Root"));
 		Tree.Policy(Root, EEntityStreamingPolicy::NonSpatial);
 		const int32 A = Tree.AddEntity(Root, TEXT("A"), FVector(0.0, 0.0, 0.0));
+		Tree.Children(A, EChildrenStreamingPolicy::Discrete);
 		Tree.AddEntity(A, TEXT("G"), FVector(100.0, 0.0, 0.0));
 		const int32 S = Tree.AddEntity(A, TEXT("S"), FVector(1000000.0, 0.0, 0.0));
 		Tree.Policy(S, EEntityStreamingPolicy::Spatial);
@@ -1385,8 +1391,9 @@ static void BuildMixedPolicyTree(FTestEntityTree& OutTree)
 {
 	const int32 Root = OutTree.AddContainer(TEXT("Root"));
 	const int32 S = OutTree.AddEntity(Root, TEXT("S"), FVector(0.0, 0.0, 0.0));
+	OutTree.Children(S, EChildrenStreamingPolicy::Discrete);
 	const int32 N = OutTree.AddEntity(S, TEXT("N"), FVector(100.0, 0.0, 0.0));
-	OutTree.Policy(N, EEntityStreamingPolicy::NonSpatial);
+	OutTree.Policy(N, EEntityStreamingPolicy::NonSpatial).Children(N, EChildrenStreamingPolicy::Discrete);
 	const int32 X = OutTree.AddEntity(N, TEXT("X"), FVector(1000000.0, 0.0, 0.0));
 	OutTree.Policy(X, EEntityStreamingPolicy::Spatial);
 	const int32 Y = OutTree.AddEntity(N, TEXT("Y"), FVector(0.0, 100.0, 0.0));
@@ -1498,9 +1505,11 @@ bool FEntityStreamingCompilerDistanceOverridesTest::RunTest(const FString& Param
 	const int32 Root = Tree.AddContainer(TEXT("Root"));
 	Tree.Distance(Root, 5000.0);
 	const int32 A = Tree.AddEntity(Root, TEXT("A"), FVector(0.0, 0.0, 0.0));
+	Tree.Children(A, EChildrenStreamingPolicy::Discrete);
 	const int32 B = Tree.AddEntity(A, TEXT("B"), FVector(1000000.0, 0.0, 0.0));
-	Tree.Distance(B, 1000.0);
+	Tree.Children(B, EChildrenStreamingPolicy::Discrete).Distance(B, 1000.0);
 	const int32 C = Tree.AddEntity(B, TEXT("C"), FVector(1000000.0, 0.0, 0.0));
+	Tree.Children(C, EChildrenStreamingPolicy::Discrete);
 	const int32 D = Tree.AddEntity(C, TEXT("D"), FVector(1000000.0, 0.0, 0.0));
 	Tree.Distance(D, 20000.0);
 	const int32 T = Tree.AddEntity(Root, TEXT("T"), FVector(0.0, 1000000.0, 0.0));
@@ -1599,7 +1608,7 @@ bool FEntityStreamingCompilerBoundsTransformTest::RunTest(const FString& Paramet
 	FTestEntityTree Tree;
 	const int32 Root = Tree.AddContainer(TEXT("Root"));
 	const int32 P = Tree.AddEntity(Root, TEXT("P"), FVector::ZeroVector);
-	Tree.Transform(P, FTransform(FRotator(0.0, 90.0, 0.0), FVector(1000.0, 0.0, 0.0), FVector(2.0)));	// yaw 90: +X becomes +Y
+	Tree.Children(P, EChildrenStreamingPolicy::Discrete).Transform(P, FTransform(FRotator(0.0, 90.0, 0.0), FVector(1000.0, 0.0, 0.0), FVector(2.0)));	// yaw 90: +X becomes +Y
 	Tree.AddEntity(P, TEXT("C"), FVector(100.0, 0.0, 0.0));
 
 	FIGT Nodes;
@@ -1764,6 +1773,7 @@ bool FEntityStreamingCompilerGridCellIndexTest::RunTest(const FString& Parameter
 		FTestEntityTree Tree;
 		const int32 Root = Tree.AddContainer(TEXT("Root"));
 		const int32 P = Tree.AddEntity(Root, TEXT("P"), FVector(500.0, 500.0, 500.0));
+		Tree.Children(P, EChildrenStreamingPolicy::Discrete);
 		Tree.AddEntity(P, TEXT("Near"), FVector(100.0, 0.0, 0.0));
 		const int32 Other = Tree.AddEntity(P, TEXT("Other"), FVector(0.0, 0.0, 0.0));
 		Tree.Distance(Other, 10000.0);
@@ -1794,8 +1804,9 @@ bool FEntityStreamingCompilerGridCellIndexTest::RunTest(const FString& Parameter
 		FTestEntityTree Tree;
 		const int32 Root = Tree.AddContainer(TEXT("Root"));
 		const int32 N = Tree.AddEntity(Root, TEXT("N"), FVector(500.0, 500.0, 500.0));
+		Tree.Children(N, EChildrenStreamingPolicy::Discrete);
 		const int32 D = Tree.AddEntity(N, TEXT("D"), FVector(0.0, 0.0, 0.0));
-		Tree.Distance(D, 10000.0);
+		Tree.Children(D, EChildrenStreamingPolicy::Discrete).Distance(D, 10000.0);
 		const int32 E = Tree.AddEntity(D, TEXT("E"), FVector(0.0, 0.0, 0.0));
 		Tree.Distance(E, 3200.0);
 
@@ -1843,6 +1854,7 @@ bool FEntityStreamingCompilerGridCousinsTest::RunTest(const FString& Parameters)
 	const int32 Root = Tree.AddContainer(TEXT("Root"));
 	Tree.AddEntity(Root, TEXT("X"), FVector(700.0, 500.0, 500.0));
 	const int32 P = Tree.AddEntity(Root, TEXT("P"), FVector(500.0, 500.0, 500.0));
+	Tree.Children(P, EChildrenStreamingPolicy::Discrete);
 	Tree.AddEntity(P, TEXT("Near"), FVector(100.0, 0.0, 0.0));
 	const int32 Other = Tree.AddEntity(P, TEXT("Other"), FVector(0.0, 0.0, 0.0));
 	Tree.Distance(Other, 10000.0);	// on another grid, which gives P its own cell
@@ -2059,6 +2071,7 @@ bool FEntityStreamingCompilerMergeAssetsLevelsTest::RunTest(const FString& Param
 	FTestEntityTree Tree;
 	const int32 Root = Tree.AddContainer(TEXT("Root"));
 	const int32 A = Tree.AddEntity(Root, TEXT("A"), FVector(0.0, 0.0, 0.0));
+	Tree.Children(A, EChildrenStreamingPolicy::Discrete);
 	const int32 A1 = Tree.AddEntity(A, TEXT("A1"), FVector(1000000.0, 0.0, 0.0));
 	const int32 A2 = Tree.AddEntity(A, TEXT("A2"), FVector(-1000000.0, 0.0, 0.0));
 	const int32 B = Tree.AddEntity(Root, TEXT("B"), FVector(0.0, 1000000.0, 0.0));
@@ -2113,6 +2126,7 @@ bool FEntityStreamingCompilerMergeAssetsCornerCasesTest::RunTest(const FString& 
 		FTestEntityTree Tree;
 		const int32 Root = Tree.AddContainer(TEXT("Root"));
 		const int32 A = Tree.AddEntity(Root, TEXT("A"), FVector(0.0, 0.0, 0.0));
+		Tree.Children(A, EChildrenStreamingPolicy::Discrete);
 		const int32 C = Tree.AddEntity(A, TEXT("C"), FVector(1000000.0, 0.0, 0.0));
 		Tree.Asset(A, TEXT("OnlyA")).Asset(C, TEXT("OnlyC"));
 
@@ -2140,6 +2154,7 @@ bool FEntityStreamingCompilerMergeAssetsCornerCasesTest::RunTest(const FString& 
 		FTestEntityTree Tree;
 		const int32 Root = Tree.AddContainer(TEXT("Root"));
 		const int32 P = Tree.AddEntity(Root, TEXT("P"), FVector(0.0, 0.0, 0.0));
+		Tree.Children(P, EChildrenStreamingPolicy::Discrete);
 		const int32 C1 = Tree.AddEntity(P, TEXT("C1"), FVector(1000000.0, 0.0, 0.0));
 		const int32 C2 = Tree.AddEntity(P, TEXT("C2"), FVector(-1000000.0, 0.0, 0.0));
 		Tree.Asset(P, TEXT("Shared")).Asset(C1, TEXT("Shared")).Asset(C2, TEXT("Shared"));

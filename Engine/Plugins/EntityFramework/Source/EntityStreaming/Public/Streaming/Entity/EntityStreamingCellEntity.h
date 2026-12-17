@@ -26,7 +26,7 @@ public:
 	 * It is part of the generation hash of every cell and of the class schema of UEntityStreamingAssetUserDataEntity. The second is the one
 	 * that recooks the map in an incremental cook: the cooker only asks for the cell hashes when it recooks the map.
 	 */
-	static constexpr uint32 CellPackageGenerationVersion = 1;
+	static constexpr uint32 CellPackageGenerationVersion = 2;
 #endif // WITH_EDITORONLY_DATA
 
 #if WITH_EDITOR
