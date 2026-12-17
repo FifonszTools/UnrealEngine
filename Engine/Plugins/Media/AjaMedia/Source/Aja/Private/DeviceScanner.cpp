@@ -43,6 +43,25 @@ namespace AJA
 			return true;
 		}
 
+		bool DeviceScanner::GetDriverVersion(AJADeviceScanner::FormatedTextType& OutVersion) const
+		{
+			OutVersion[0] = TEXT('\0');
+			if (Scanner->GetNumDevices() == 0)
+			{
+				return false;
+			}
+
+			// One driver serves every device, so the first one is asked.
+			CNTV2Card Card(0);
+			if (!Card.IsOpen())
+			{
+				return false;
+			}
+
+			const std::string Version = Card.GetDriverVersionString();
+			return MultiByteToWideChar(CP_UTF8, 0, Version.c_str(), -1, OutVersion, AJADeviceScanner::FormatedTextSize) > 0;
+		}
+
 		bool DeviceScanner::GetDeviceInfo(int32_t InDeviceIndex, AJADeviceScanner::DeviceInfo& OutDeviceInfo) const
 		{
 			OutDeviceInfo = AJADeviceScanner::DeviceInfo{};

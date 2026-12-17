@@ -93,6 +93,11 @@ namespace AJA
 		return Scanner->GetDeviceInfo(InDeviceIndex, OutDeviceInfo);
 	}
 
+	bool AJADeviceScanner::GetDriverVersion(FormatedTextType& OutVersion) const
+	{
+		return Scanner->GetDriverVersion(OutVersion);
+	}
+
 	/* AJAVideoFrameFormats implementation
 	*****************************************************************************/
 	AJAVideoFormats::VideoFormatDescriptor::VideoFormatDescriptor()
@@ -493,7 +498,12 @@ namespace AJA
 
 	bool AJAAutoDetectChannel::Initialize(IAJAAutoDetectCallbackInterface* InCallbackInterface)
 	{
-		return AutoChannel->Initialize(InCallbackInterface);
+		return AutoChannel->Initialize(InCallbackInterface, Private::AutoDetectChannel::AllIndices, Private::AutoDetectChannel::AllIndices);
+	}
+
+	bool AJAAutoDetectChannel::Initialize(IAJAAutoDetectCallbackInterface* InCallbackInterface, int32_t InDeviceIndex, int32_t InChannelIndex)
+	{
+		return AutoChannel->Initialize(InCallbackInterface, InDeviceIndex, InChannelIndex);
 	}
 
 	void AJAAutoDetectChannel::Uninitialize()

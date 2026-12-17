@@ -143,6 +143,9 @@ namespace AJA
 		bool GetDeviceTextId(int32_t InDeviceIndex, FormatedTextType& OutTextId) const;
 		bool GetDeviceInfo(int32_t InDeviceIndex, DeviceInfo& OutDeviceInfo) const;
 
+		/** Gives the version of the installed driver. Returns false when no device can be asked for it. */
+		bool GetDriverVersion(FormatedTextType& OutVersion) const;
+
 	private:
 		Private::DeviceScanner* Scanner;
 	};
@@ -596,7 +599,12 @@ namespace AJA
 		virtual ~AJAAutoDetectChannel();
 
 	public:
+		/** Detects on every SDI input of every device, each of which is set to receive. */
 		bool Initialize(IAJAAutoDetectCallbackInterface* InCallbackInterface);
+
+		/** Detects on one SDI input of one device, and leaves the other inputs as they are. Both indices start at 0. */
+		bool Initialize(IAJAAutoDetectCallbackInterface* InCallbackInterface, int32_t InDeviceIndex, int32_t InChannelIndex);
+
 		void Uninitialize();
 
 		int32_t GetNumOfChannelData() const;

@@ -27,7 +27,14 @@ namespace AJA
 			AutoDetectChannel(const AutoDetectChannel&) = delete;
 			AutoDetectChannel& operator=(const AutoDetectChannel&) = delete;
 
-			bool Initialize(IAJAAutoDetectCallbackInterface* InCallbackInterface);
+			/** Device index or SDI input index that stands for all of them. */
+			static constexpr int32_t AllIndices = -1;
+
+			/**
+			 * @param InDeviceIndex The only device to look at, or AllIndices.
+			 * @param InChannelIndex The only SDI input to look at on each device, or AllIndices.
+			 */
+			bool Initialize(IAJAAutoDetectCallbackInterface* InCallbackInterface, int32_t InDeviceIndex, int32_t InChannelIndex);
 			void Uninitialize();
 
 			std::vector<AJAAutoDetectChannel::AutoDetectChannelData> GetFoundChannels() const;
@@ -69,7 +76,7 @@ namespace AJA
 		{
 		public:
 			AutoDetectChannelImpl() = delete;
-			AutoDetectChannelImpl(IAJAAutoDetectCallbackInterface* InCallbackInterface);
+			AutoDetectChannelImpl(IAJAAutoDetectCallbackInterface* InCallbackInterface, int32_t InDeviceIndex, int32_t InChannelIndex);
 			AutoDetectChannelImpl(const AutoDetectChannelImpl&) = delete;
 			AutoDetectChannelImpl& operator=(const AutoDetectChannelImpl&) = delete;
 			virtual ~AutoDetectChannelImpl();
@@ -86,6 +93,10 @@ namespace AJA
 			IAJAAutoDetectCallbackInterface* CallbackInterface;
 
 			std::vector<AJAAutoDetectChannel::AutoDetectChannelData> FoundChannels;
+
+			/** The only device and the only SDI input to look at, or AutoDetectChannel::AllIndices. */
+			const int32_t OnlyDeviceIndex;
+			const int32_t OnlyChannelIndex;
 
 			volatile bool bStopRequested;
 			volatile bool bProcessCompleted;

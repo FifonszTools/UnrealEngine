@@ -26,6 +26,7 @@ namespace AJA
 			int32_t GetNumDevices() const;
 			bool GetDeviceTextId(int32_t InDeviceIndex, AJADeviceScanner::FormatedTextType& OutTextId) const;
 			bool GetDeviceInfo(int32_t InDeviceIndex, AJADeviceScanner::DeviceInfo& OutDeviceInfo) const;
+			bool GetDriverVersion(AJADeviceScanner::FormatedTextType& OutVersion) const;
 
 		private:
 			CNTV2DeviceScanner* Scanner;

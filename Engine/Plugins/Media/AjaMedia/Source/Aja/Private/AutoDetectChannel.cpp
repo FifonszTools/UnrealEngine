@@ -11,16 +11,17 @@ namespace AJA
 	{
 		/* AutoDetectChannel implementation
 		*****************************************************************************/
-		bool AutoDetectChannel::Initialize(IAJAAutoDetectCallbackInterface* InCallbackInterface)
+		bool AutoDetectChannel::Initialize(IAJAAutoDetectCallbackInterface* InCallbackInterface, int32_t InDeviceIndex, int32_t InChannelIndex)
 		{
 			Uninitialize();
-			AutoDetectImplementation.reset(new AutoDetectChannelImpl(InCallbackInterface));
+			AutoDetectImplementation.reset(new AutoDetectChannelImpl(InCallbackInterface, InDeviceIndex, InChannelIndex));
 
 			bool bResult = AutoDetectImplementation->CanInitialize();
 			if (bResult)
 			{
-				// Get the first device. It doesn't matter which one since we want only want the device to detect the input for other device.
-				AJADeviceOptions DeviceOption = AJADeviceOptions(0);
+				// A scan of every device runs on the first device's command queue. A scan of one device runs on that device's queue,
+				// so that it cannot overlap a channel of the same device being initialized or released.
+				AJADeviceOptions DeviceOption = AJADeviceOptions(InDeviceIndex != AllIndices ? InDeviceIndex : 0);
 
 				Device = DeviceCache::GetDevice(DeviceOption);
 				std::shared_ptr<AutoDetectChannelInitialize_DeviceCommand> SharedCommand(new AutoDetectChannelInitialize_DeviceCommand(Device, AutoDetectImplementation));
@@ -101,8 +102,10 @@ namespace AJA
 
 		/* AutoDetectChannelImpl implementation
 		*****************************************************************************/
-		AutoDetectChannelImpl::AutoDetectChannelImpl(IAJAAutoDetectCallbackInterface* InCallbackInterface)
+		AutoDetectChannelImpl::AutoDetectChannelImpl(IAJAAutoDetectCallbackInterface* InCallbackInterface, int32_t InDeviceIndex, int32_t InChannelIndex)
 			: CallbackInterface(InCallbackInterface)
+			, OnlyDeviceIndex(InDeviceIndex)
+			, OnlyChannelIndex(InChannelIndex)
 			//, Card(nullptr)
 			, bStopRequested(false)
 			, bProcessCompleted(false)
@@ -176,11 +179,24 @@ namespace AJA
 			std::unique_ptr<DeviceScanner> Scanner = std::make_unique<DeviceScanner>();
 
 			const int32_t NumberOfDevices = Scanner->GetNumDevices();
+
+			// A scan of one device fails when that device cannot be looked at, where a scan of every device gives what it found.
+			const bool bOneDevice = OnlyDeviceIndex != AutoDetectChannel::AllIndices;
+			if (bOneDevice && OnlyDeviceIndex >= NumberOfDevices)
+			{
+				return false;
+			}
+
 			for (int32_t DeviceIndex = 0; DeviceIndex < NumberOfDevices; ++DeviceIndex)
 			{
 				if (bStopRequested)
 				{
 					return false;
+				}
+
+				if (bOneDevice && DeviceIndex != OnlyDeviceIndex)
+				{
+					continue;
 				}
 
 				AJADeviceScanner::DeviceInfo DeviceInfo;
@@ -190,11 +206,19 @@ namespace AJA
 				if (!bValidDeviceInfo)
 				{
 					UE_LOGF(LogTemp,  Display, "AutoDetectChannel: Device %d is not valid.\n", DeviceIndex);
+					if (bOneDevice)
+					{
+						return false;
+					}
 					break;
 				}
 
 				if (!Thread_Detect(DeviceIndex, DeviceInfo))
 				{
+					if (bOneDevice)
+					{
+						return false;
+					}
 					break;
 				}
 			}
@@ -235,6 +259,11 @@ namespace AJA
 
 			for (int32_t InputSourceIndex = 0; InputSourceIndex < InDeviceInfo.NumSdiInput; ++InputSourceIndex)
 			{
+				if (OnlyChannelIndex != AutoDetectChannel::AllIndices && InputSourceIndex != OnlyChannelIndex)
+				{
+					continue;
+				}
+
 				const NTV2Channel Channel = NTV2Channel(InputSourceIndex);
 
 				bool bChannelEnabled = false;
@@ -255,6 +284,11 @@ namespace AJA
 
 			for (int32_t InputSourceIndex = 0; InputSourceIndex < InDeviceInfo.NumSdiInput; ++InputSourceIndex)
 			{
+				if (OnlyChannelIndex != AutoDetectChannel::AllIndices && InputSourceIndex != OnlyChannelIndex)
+				{
+					continue;
+				}
+
 				const NTV2Channel Channel = NTV2Channel(InputSourceIndex);
 				const NTV2InputSource InputSource = bIsSDI ? GetNTV2InputSourceForIndex(InputSourceIndex) : GetNTV2HDMIInputSourceForIndex(InputSourceIndex);
 
