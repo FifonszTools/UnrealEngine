@@ -930,8 +930,17 @@ bool UNetConnection::SetPacketCompressionMode(UE::Net::FPacketCompressionMode In
 {
 	using namespace UE::Net;
 
+	const auto LogPacketCompressionMode = [this, &InPacketCompressionMode]()
+	{
+		UE_LOGF(LogNet, Log, "Packet compression of %ls (%ls): ServerToClient=%ls, ClientToServer=%ls", *GetName(),
+				Driver != nullptr ? *Driver->GetNetDriverDefinition().ToString() : TEXT("no driver"), *LexToString(InPacketCompressionMode.ServerToClient),
+				*LexToString(InPacketCompressionMode.ClientToServer));
+	};
+
 	if (InPacketCompressionMode == GetPacketCompressionMode())
 	{
+		LogPacketCompressionMode();
+
 		return true;
 	}
 
@@ -996,8 +1005,7 @@ bool UNetConnection::SetPacketCompressionMode(UE::Net::FPacketCompressionMode In
 		InitSendBuffer();
 	}
 
-	UE_CLOGF(!InPacketCompressionMode.IsDefault(), LogNet, Log, "Packet compression of %ls: ServerToClient=%ls, ClientToServer=%ls", *GetName(),
-			*LexToString(InPacketCompressionMode.ServerToClient), *LexToString(InPacketCompressionMode.ClientToServer));
+	LogPacketCompressionMode();
 
 	return true;
 }
