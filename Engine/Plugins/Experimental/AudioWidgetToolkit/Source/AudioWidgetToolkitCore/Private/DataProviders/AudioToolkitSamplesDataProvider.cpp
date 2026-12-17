@@ -3,6 +3,7 @@
 
 #include "DataProviders/AudioToolkitSamplesDataProvider.h"
 
+#include "AudioWidgetToolkitCoreLog.h"
 #include "HAL/UnrealMemory.h"
 #include "Interfaces/IAudioDataReceiver.h"
 #include "Interfaces/IAudioSampleSource.h"
@@ -17,9 +18,14 @@ namespace UE::Audio::WidgetToolkit
 	}
 
 	FAudioToolkitSamplesDataProvider::FAudioToolkitSamplesDataProvider(const TSharedRef<IAudioSampleSource>& InSource, const float InTimeWindowMs)
-		: TAudioDataRangeProviderBase<FAudioToolkitFixedSampledSequenceView>(FAudioToolkitViewRange{ -InTimeWindowMs, 0.0 }) // The domain is milliseconds relative to now: [-window, 0].
+		: TAudioDataRangeProviderBase<FAudioToolkitFixedSampledSequenceView>(FAudioToolkitViewRange{ -FMath::Min(InTimeWindowMs, AudioToolkitSamplesDataProviderPrivate::MaxWindowMs), 0.0 }) // The domain is milliseconds relative to now: [-window, 0].
 		, Source(InSource)
 	{
+		// An oversized window only warns and is clamped above.
+		if (InTimeWindowMs > AudioToolkitSamplesDataProviderPrivate::MaxWindowMs)
+		{
+			UE_LOGF(LogAudioWidgetToolkitCore, Warning, "Time window %.1f ms exceeds the samples provider's %.1f ms limit; receivers get at most %.1f ms of samples.", InTimeWindowMs, AudioToolkitSamplesDataProviderPrivate::MaxWindowMs, AudioToolkitSamplesDataProviderPrivate::MaxWindowMs);
+		}
 	}
 
 	FAudioToolkitSamplesDataProvider::~FAudioToolkitSamplesDataProvider()
@@ -198,6 +204,8 @@ namespace UE::Audio::WidgetToolkit
 
 	int32 FAudioToolkitSamplesDataProvider::ComputeWindowSizeSamples(const double InWindowMs) const
 	{
+		ensureMsgf(InWindowMs <= AudioToolkitSamplesDataProviderPrivate::MaxWindowMs, TEXT("Requested window %.1f ms exceeds MaxWindowMs (%.1f ms); it will be truncated."), InWindowMs, AudioToolkitSamplesDataProviderPrivate::MaxWindowMs);
+
 		const double WindowSeconds = FMath::Clamp(InWindowMs, 0.0, static_cast<double>(AudioToolkitSamplesDataProviderPrivate::MaxWindowMs)) * 0.001;
 
 		return FMath::Max(NumChannels, FMath::RoundToInt32(WindowSeconds * SampleRate) * NumChannels);

@@ -91,25 +91,51 @@ void UAudioToolkitVectorscopePanelWidget::AttachToProvider(const TSharedRef<IAud
 	// The data type id and provider kind match guarantee the dynamic type.
 	DataProvider = StaticCastSharedRef<IAudioDataRangeProvider<FAudioToolkitFixedSampledSequenceView>>(InProvider);
 
-	if (AudioToolkitVectorscopePanelWidget.IsValid())
-	{
-		DataProvider->AddRangeReceiver(AudioToolkitVectorscopePanelWidget.ToSharedRef(), AudioToolkitVectorscopePanelWidget->GetViewRequest());
-	}
+	RegisterProviderReceiver();
 
 	DataProvider->Start();
 }
 
 void UAudioToolkitVectorscopePanelWidget::DetachProvider()
 {
+	if (!DataProvider.IsValid())
+	{
+		return;
+	}
+
+	UnregisterProviderReceiver();
+	DataProvider.Reset();
+
+	// Revoke the provider's borrowed view now; the cache is empty while a provider is attached.
+	PushData();
+}
+
+void UAudioToolkitVectorscopePanelWidget::RegisterProviderReceiver()
+{
+	UnregisterProviderReceiver();
+
+	if (!DataProvider.IsValid() || !AudioToolkitVectorscopePanelWidget.IsValid())
+	{
+		return;
+	}
+
+	ProviderReceiver = TAudioDataRangeReceiverProxy<FAudioToolkitFixedSampledSequenceView>::Make(AudioToolkitVectorscopePanelWidget.ToSharedRef());
+	DataProvider->AddRangeReceiver(ProviderReceiver.ToSharedRef(), AudioToolkitVectorscopePanelWidget->GetViewRequest());
+}
+
+void UAudioToolkitVectorscopePanelWidget::UnregisterProviderReceiver()
+{
+	if (!ProviderReceiver.IsValid())
+	{
+		return;
+	}
+
 	if (DataProvider.IsValid())
 	{
-		if (AudioToolkitVectorscopePanelWidget.IsValid())
-		{
-			DataProvider->RemoveReceiver(AudioToolkitVectorscopePanelWidget.ToSharedRef());
-		}
-
-		DataProvider.Reset();
+		DataProvider->RemoveReceiver(ProviderReceiver.ToSharedRef());
 	}
+
+	ProviderReceiver.Reset();
 }
 
 void UAudioToolkitVectorscopePanelWidget::SynchronizeProperties()
@@ -126,7 +152,7 @@ void UAudioToolkitVectorscopePanelWidget::SynchronizeProperties()
 			PushData();
 		}
 
-		// No view revoke needed here: the provider clears inline borrows itself when the remove drains or when it is destroyed.
+		// No view revoke needed here: DetachProvider and ReleaseSlateResources revoke the provider's borrowed view.
 	}
 }
 
@@ -134,13 +160,10 @@ void UAudioToolkitVectorscopePanelWidget::ReleaseSlateResources(bool bInReleaseC
 {
 	Super::ReleaseSlateResources(bInReleaseChildren);
 
+	UnregisterProviderReceiver();
+
 	if (AudioToolkitVectorscopePanelWidget.IsValid())
 	{
-		if (DataProvider.IsValid())
-		{
-			DataProvider->RemoveReceiver(AudioToolkitVectorscopePanelWidget.ToSharedRef());
-		}
-
 		// Revoke the borrowed view in AudioToolkitVectorscopePanelWidget - in case the view has been provided by the manual SetData path
 		AudioToolkitVectorscopePanelWidget->SetData(FAudioToolkitFixedSampledSequenceView());
 	}
@@ -162,10 +185,7 @@ TSharedRef<SWidget> UAudioToolkitVectorscopePanelWidget::RebuildWidget()
 		.PersistenceMs(Settings.PersistenceMs)
 		.MaxPersistenceMs(Settings.MaxPersistenceMs);
 
-	if (DataProvider.IsValid())
-	{
-		DataProvider->AddRangeReceiver(AudioToolkitVectorscopePanelWidget.ToSharedRef(), AudioToolkitVectorscopePanelWidget->GetViewRequest());
-	}
+	RegisterProviderReceiver();
 
 	return AudioToolkitVectorscopePanelWidget.ToSharedRef();
 }
