@@ -65,11 +65,13 @@ inline FArchive& operator<<(FArchive& Ar, Chaos::TPBDRigidParticleHandleImp<T, d
 // see ManagedArrayTypeValues.inl for specific types.
 //
 #define MANAGED_ARRAY_TYPE(a,A) F##A##Type,
+#define MANAGED_ARRAY_TYPE_DEPRECATED(a,A,Version,Message) F##A##Type UE_DEPRECATED(Version, Message),
 enum class EManagedArrayType : uint8
 {
 	FNoneType,
 #include "ManagedArrayTypeValues.inl"
 };
+#undef MANAGED_ARRAY_TYPE_DEPRECATED
 #undef MANAGED_ARRAY_TYPE
 
 // ---------------------------------------------------------
@@ -78,7 +80,12 @@ enum class EManagedArrayType : uint8
 //
 template<class T> inline EManagedArrayType ManagedArrayType();
 #define MANAGED_ARRAY_TYPE(a,A) template<> inline EManagedArrayType ManagedArrayType<a>() { return EManagedArrayType::F##A##Type; }
+#define MANAGED_ARRAY_TYPE_DEPRECATED(a,A,Version,Message) \
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS \
+	template<> UE_DEPRECATED(Version, Message) inline EManagedArrayType ManagedArrayType<a>() { return EManagedArrayType::F##A##Type; } \
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 #include "ManagedArrayTypeValues.inl"
+#undef MANAGED_ARRAY_TYPE_DEPRECATED
 #undef MANAGED_ARRAY_TYPE
 
 
@@ -93,7 +100,13 @@ inline FManagedArrayBase* NewManagedTypedArray(EManagedArrayType ArrayType)
 	{
 #define MANAGED_ARRAY_TYPE(a,A)	case EManagedArrayType::F##A##Type:\
 		return new TManagedArray<a>();
+#define MANAGED_ARRAY_TYPE_DEPRECATED(a,A,Version,Message) \
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS \
+	case EManagedArrayType::F##A##Type: \
+		return new TManagedArray<a>(); \
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 #include "ManagedArrayTypeValues.inl"
+#undef MANAGED_ARRAY_TYPE_DEPRECATED
 #undef MANAGED_ARRAY_TYPE
 	}
 	check(false);

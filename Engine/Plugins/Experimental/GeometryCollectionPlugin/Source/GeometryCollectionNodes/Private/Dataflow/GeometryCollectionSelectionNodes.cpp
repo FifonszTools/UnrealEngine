@@ -3227,7 +3227,10 @@ void FCollectionSelectionToAttributeDataflowNode::Evaluate(UE::Dataflow::FContex
 							case EManagedArrayType::F##EnumName##Type: \
 								UE::Dataflow::Private::SetAttributeFromString<CppType>(InCollection, AttributeName, GroupName, SelectionString, DefaultString, InSelection.AsArray()); \
 							break;
+// Deprecated types can't be set from strings, so skip them
+#define MANAGED_ARRAY_TYPE_DEPRECATED(CppType, EnumName, Version, Message)
 #include "GeometryCollection/ManagedArrayTypeValues.inl"
+#undef MANAGED_ARRAY_TYPE_DEPRECATED
 #undef MANAGED_ARRAY_TYPE
 							default: break;
 						}

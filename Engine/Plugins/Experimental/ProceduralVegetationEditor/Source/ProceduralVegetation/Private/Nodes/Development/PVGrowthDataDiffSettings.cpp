@@ -172,7 +172,9 @@ namespace PV::DiffHelpers
 		case FManagedArrayCollection::EArrayType::FTPBDGeometryCollectionParticleHandle3fPtrType:
 		case FManagedArrayCollection::EArrayType::FTGeometryParticle3fUniquePtrType:
 		case FManagedArrayCollection::EArrayType::FFImplicitObject3ThreadSafeSharedPointerType:
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		case FManagedArrayCollection::EArrayType::FFImplicitObject3SharedPointerType:
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		case FManagedArrayCollection::EArrayType::FTPBDRigidClusteredParticleHandle3fPtrType:
 		case FManagedArrayCollection::EArrayType::FFConvexUniquePtrType:
 		case FManagedArrayCollection::EArrayType::FTPBDRigidParticle3fUniquePtrType:

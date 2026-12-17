@@ -9,6 +9,13 @@
 #error MANAGED_ARRAY_TYPE macro is undefined.
 #endif
 
+// MANAGED_ARRAY_TYPE_DEPRECATED(Type, Name, Version, Message) is used for deprecated types, which keep their place so that
+// serialized type values are unchanged. It defaults to MANAGED_ARRAY_TYPE, which will emit deprecation warnings for the
+// type. Define it before including this file to handle deprecated types differently, e.g. as nothing to skip them.
+#ifndef MANAGED_ARRAY_TYPE_DEPRECATED
+#define MANAGED_ARRAY_TYPE_DEPRECATED(a, A, Version, Message) MANAGED_ARRAY_TYPE(a, A)
+#endif
+
 // NOTE: new types must be added at the bottom to keep serialization from breaking
 
 MANAGED_ARRAY_TYPE(FVector3f, Vector)
@@ -38,7 +45,7 @@ MANAGED_ARRAY_TYPE(Chaos::FPBDRigidParticleHandle*, TPBDRigidParticleHandle3fPtr
 MANAGED_ARRAY_TYPE(Chaos::FPBDGeometryCollectionParticleHandle*, TPBDGeometryCollectionParticleHandle3fPtr)
 MANAGED_ARRAY_TYPE(TUniquePtr<Chaos::FGeometryParticle>, TGeometryParticle3fUniquePtr)
 MANAGED_ARRAY_TYPE(Chaos::ThreadSafeSharedPtr_FImplicitObject, FImplicitObject3ThreadSafeSharedPointer)
-MANAGED_ARRAY_TYPE(Chaos::NotThreadSafeSharedPtr_FImplicitObject, FImplicitObject3SharedPointer)
+MANAGED_ARRAY_TYPE_DEPRECATED(Chaos::NotThreadSafeSharedPtr_FImplicitObject, FImplicitObject3SharedPointer, 6.0, "Not-thread-safe shared pointers are being phased out. Please use Chaos::ThreadSafeSharedPtr_FImplicitObject instead.")
 MANAGED_ARRAY_TYPE(Chaos::FPBDRigidClusteredParticleHandle*, TPBDRigidClusteredParticleHandle3fPtr)
 MANAGED_ARRAY_TYPE(TUniquePtr<Chaos::FConvex>, FConvexUniquePtr)
 MANAGED_ARRAY_TYPE(TArray<FVector2f>, Vector2DArray)
@@ -68,4 +75,5 @@ MANAGED_ARRAY_TYPE(FSoftObjectPath, SoftObjectPath)
 // NOTE: new types must be added at the bottom to keep serialization from breaking
 
 
+#undef MANAGED_ARRAY_TYPE_DEPRECATED
 #undef MANAGED_ARRAY_TYPE

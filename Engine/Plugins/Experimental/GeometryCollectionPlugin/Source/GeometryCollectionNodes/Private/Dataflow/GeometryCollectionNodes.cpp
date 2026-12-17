@@ -1089,7 +1089,13 @@ namespace {
 		{
 #define MANAGED_ARRAY_TYPE(a,A)	case EManagedArrayType::F##A##Type:\
 			return FName(#A);
+#define MANAGED_ARRAY_TYPE_DEPRECATED(a,A,Version,Message) \
+			PRAGMA_DISABLE_DEPRECATION_WARNINGS \
+			case EManagedArrayType::F##A##Type: \
+				return FName(#A); \
+			PRAGMA_ENABLE_DEPRECATION_WARNINGS
 #include "GeometryCollection/ManagedArrayTypeValues.inl"
+#undef MANAGED_ARRAY_TYPE_DEPRECATED
 #undef MANAGED_ARRAY_TYPE
 		}
 		return FName();
