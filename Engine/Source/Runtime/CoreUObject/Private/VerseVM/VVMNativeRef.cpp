@@ -1046,14 +1046,24 @@ FOpResult VNativeRef::Set(FAllocationContext Context, BaseType Base, FProperty* 
 
 		if (VOption* Option = Value.DynamicCast<VOption>())
 		{
-			void* Data;
-			FOpResult Result = WriteImpl<WriteMode>(Context, Base, BaseProperty, [OptionProperty, Container, Value, &Data] {
-				void* ValuePtr = OptionProperty->ContainerPtrToValuePtr<void>(Container);
-				Data = OptionProperty->MarkSetAndGetInitializedValuePointerToReplace(ValuePtr);
-			});
-			OP_RESULT_HELPER(Result);
+			FProperty* InnerProperty = OptionProperty->GetValueProperty();
+			TArray<std::byte, TInlineAllocator<64>> TempStorage;
+			TempStorage.AddUninitialized(InnerProperty->GetSize() + InnerProperty->GetMinAlignment() - 1);
+			std::byte* AlignedTempStorage = Align(TempStorage.GetData(), InnerProperty->GetMinAlignment());
+			InnerProperty->InitializeValue(AlignedTempStorage);
+			ON_SCOPE_EXIT
+			{
+				InnerProperty->DestroyValue(AlignedTempStorage);
+			};
 
-			return VNativeRef::Set<WriteMode>(Context, Base, BaseProperty, Data, OptionProperty->GetValueProperty(), Option->GetValue());
+			FOpResult InitResult = VNativeRef::Set<EWriteMode::NonTransactional>(Context, nullptr, nullptr, AlignedTempStorage, InnerProperty, Option->GetValue());
+			OP_RESULT_HELPER(InitResult);
+
+			return WriteImpl<WriteMode>(Context, Base, BaseProperty, [OptionProperty, Container, InnerProperty, AlignedTempStorage] {
+				void* ValuePtr = OptionProperty->ContainerPtrToValuePtr<void>(Container);
+				void* Data = OptionProperty->MarkSetAndGetInitializedValuePointerToReplace(ValuePtr);
+				InnerProperty->CopyCompleteValue(Data, AlignedTempStorage);
+			});
 		}
 		else
 		{
