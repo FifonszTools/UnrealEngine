@@ -6723,6 +6723,7 @@ bool RunRepositoryMinimalState(
 	TArray<FString> DummyErrors;
 
 	bool bSyncPoint = false;
+	bool bLocal = InParameters.Contains(TEXT("--local"));
 
 	// We want to request the sync point only when on a personal branch.
 	// Be careful here though to overly rely on cached values as the user could have used the CLI or Desktop Client to perform operations.
@@ -6737,7 +6738,7 @@ bool RunRepositoryMinimalState(
 	{
 		FScopedCall Call(ANSI_TO_TCHAR(__FUNCTION__));
 
-		FRepositoryStatusRevisionCache RevisionCache;
+		FRepositoryStatusRevisionCache RevisionCache(bLocal);
 
 		const auto Handler = [&RevisionCache](FLoreEventView Event, uint64 UserContext)
 		{
@@ -6750,7 +6751,7 @@ bool RunRepositoryMinimalState(
 		FLoreGlobalArgs Globals = MakeGlobalArgs(InRepositoryRoot, Call.CorrelationId());
 		Globals
 			.SetForce(false)
-			.SetLocal(InParameters.Contains(TEXT("--local")));
+			.SetLocal(bLocal);
 
 		FLoreRepositoryStatusArgs Args{};
 		Args
@@ -7087,7 +7088,7 @@ bool RunRepositoryStatusLite(
 	{
 		FScopedCall Call(ANSI_TO_TCHAR(__FUNCTION__), InFiles.Num());
 
-		FRepositoryStatusRevisionCache RevisionCache;
+		FRepositoryStatusRevisionCache RevisionCache(/*bInLocal*/true);
 
 		const auto Handler = [&InRepositoryRoot, &OutFiles, &OutDirectories, &RevisionCache](FLoreEventView Event, uint64 UserContext)
 		{
@@ -7114,6 +7115,7 @@ bool RunRepositoryStatusLite(
 		};
 
 		FLoreGlobalArgs Globals = MakeGlobalArgs(InRepositoryRoot, Call.CorrelationId());
+		Globals.SetLocal(true);
 
 		FLoreRepositoryStatusArgs Args{};
 		Args
@@ -7263,7 +7265,7 @@ bool RunRepositoryStatusStaged(
 	{
 		FScopedCall Call(ANSI_TO_TCHAR(__FUNCTION__));
 
-		FRepositoryStatusRevisionCache RevisionCache;
+		FRepositoryStatusRevisionCache RevisionCache(/*bInLocal*/true);
 
 		const auto Handler = [&InRepositoryRoot, &OutFiles, &OutDirectories, &DirectoriesDeleted, &RevisionCache](FLoreEventView Event, uint64 UserContext)
 		{
@@ -7299,6 +7301,7 @@ bool RunRepositoryStatusStaged(
 		};
 
 		FLoreGlobalArgs Globals = MakeGlobalArgs(InRepositoryRoot, Call.CorrelationId());
+		Globals.SetLocal(true);
 
 		FLoreRepositoryStatusArgs Args{};
 		Args
