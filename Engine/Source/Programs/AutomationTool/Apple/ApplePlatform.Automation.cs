@@ -111,7 +111,14 @@ public abstract class ApplePlatform : Platform
 		{
 			RootDirName = SC.ShortProjectName;
 		}
-		if (SC.StageExecutables.Any())
+		if (SC.StageExecutables.Any() && SC.StageTargets[0].Receipt.TargetType == TargetType.Server)
+		{
+			// Dedicated servers never get rebuilt into a .app (no xcodebuild/Package step for servers on any host),
+			// so the delete-then-rebuild dance below doesn't apply - it would just delete the staged executable
+			// with nothing to put it back, since the rebuild further down is itself skipped on Windows.
+			Logger.LogInformation("Skipping PostStagingFileCopy binary deletion for Server target '{0}' - servers have no .app rebuild step to restore it", SC.StageExecutables[0]);
+		}
+		else if (SC.StageExecutables.Any())
 		{
 			FileReference BinaryPath = FileReference.Combine(SC.StageDirectory, RootDirName, "Binaries", SC.PlatformDir, SC.StageExecutables[0]);
 			InternalUtils.SafeDeleteFile(BinaryPath.FullName, true);

@@ -110,10 +110,25 @@ namespace Gauntlet
 			}
 
 			Log.Info("Launching {0} on {1}", App.Name, ToString());
+			Log.Info("\tExecutablePath={0} WorkingDirectory={1}", MacInstall.ExecutablePath, MacInstall.WorkingDirectory);
 			Log.Verbose("\t{0}", MacInstall.CommandArguments);
 
+			string ResolvedExecutablePath = GetExecutableIfBundle(MacInstall.ExecutablePath);
+			if (!OperatingSystem.IsWindows() && File.Exists(ResolvedExecutablePath))
+			{
+				// Dedicated server staging/pak runs on a Windows-hosted content agent, and Windows NTFS has no concept
+				// of the Unix executable bit to preserve through that hop (SafeCopyFile in Utils.cs explicitly skips
+				// Unix-mode preservation when OperatingSystem.IsWindows()). Restore it here instead, on the actual Mac
+				// test agent this code runs on, right before launch - this device code already runs natively on the
+				// target OS, so a plain chmod-equivalent is simpler than Linux's wrapper-script approach.
+				File.SetUnixFileMode(ResolvedExecutablePath,
+					UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+					UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
+					UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+			}
+
 			ILongProcessResult Result = new LongProcessResult(
-				GetExecutableIfBundle(MacInstall.ExecutablePath),
+				ResolvedExecutablePath,
 				MacInstall.CommandArguments,
 				MacInstall.RunOptions,
 				OutputCallback: MacInstall.FilterLoggingDelegate,
