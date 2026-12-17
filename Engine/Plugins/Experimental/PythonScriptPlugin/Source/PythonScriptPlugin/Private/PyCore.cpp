@@ -39,6 +39,7 @@
 #include "Misc/ScopeExit.h"
 #include "Misc/PackageName.h"
 #include "Misc/OutputDeviceRedirector.h"
+#include "HAL/PlatformTime.h"
 
 #if WITH_PYTHON
 
@@ -2654,6 +2655,122 @@ PyObject* UnregisterTickerCallback(PyObject* InSelf, PyObject* InArgs)
 	Py_RETURN_NONE;
 }
 
+PyObject* SetCallWatchdog(PyObject* InSelf, PyObject* InArgs, PyObject* InKwds);
+
+namespace CallWatchdogUtil
+{
+
+/** State of the call watchdog installed on a thread by set_call_watchdog. Owned by the capsule that is the profile function's object, so it lives exactly as long as the profile function is installed. */
+struct FCallWatchdogState
+{
+	FPyObjectPtr Callback;
+	double Interval = 0.0;
+	double NextDue = 0.0;
+};
+
+static const char* GCallWatchdogCapsuleName = "unreal.call_watchdog";
+
+void DestroyCallWatchdogCapsule(PyObject* InCapsule)
+{
+	delete static_cast<FCallWatchdogState*>(PyCapsule_GetPointer(InCapsule, GCallWatchdogCapsuleName));
+}
+
+/**
+ * Profile function (see PyEval_SetProfile) behind set_call_watchdog. Runs with the GIL held on the thread that installed it, on every Python and native call, so it does as little as possible: a clock read and a compare, until the watchdog is due.
+ * Returning -1 with an exception set raises that exception in the running code. Unlike a function installed with sys.setprofile, CPython does not remove this one when it does.
+ */
+int CallWatchdogProfileFunc(PyObject* InObj, PyFrameObject* InFrame, int InWhat, PyObject* InArg)
+{
+	if (InWhat != PyTrace_CALL && InWhat != PyTrace_C_CALL)
+	{
+		return 0;
+	}
+
+	// The call that removes or replaces the watchdog is never interrupted, so a callback that always raises (with a zero interval) can't make it impossible to remove.
+	if (InWhat == PyTrace_C_CALL && PyCFunction_Check(InArg) && PyCFunction_GetFunction(InArg) == PyCFunctionCast(&SetCallWatchdog))
+	{
+		return 0;
+	}
+
+	FCallWatchdogState* State = static_cast<FCallWatchdogState*>(PyCapsule_GetPointer(InObj, GCallWatchdogCapsuleName));
+	if (!State)
+	{
+		PyErr_Clear();
+		return 0;
+	}
+
+	const double Now = FPlatformTime::Seconds();
+	if (Now < State->NextDue)
+	{
+		return 0;
+	}
+	State->NextDue = Now + State->Interval;
+
+	// The callback may remove the watchdog, which frees State, so hold what the call needs and don't touch State afterwards.
+	FPyObjectPtr Callback = State->Callback;
+	FPyObjectPtr Result = FPyObjectPtr::StealReference(PyObject_CallNoArgs(Callback.GetPtr()));
+	return Result ? 0 : -1;
+}
+
+} // namespace CallWatchdogUtil
+
+PyObject* SetCallWatchdog(PyObject* InSelf, PyObject* InArgs, PyObject* InKwds)
+{
+	PyObject* PyCallbackObj = nullptr;
+	PyObject* PyIntervalObj = nullptr;
+
+	static const char* ArgsKwdList[] = { "callback", "interval", nullptr };
+	if (!PyArg_ParseTupleAndKeywords(InArgs, InKwds, "O|O:set_call_watchdog", (char**)ArgsKwdList, &PyCallbackObj, &PyIntervalObj))
+	{
+		return nullptr;
+	}
+	check(PyCallbackObj);
+
+	if (PyCallbackObj == Py_None)
+	{
+		PyEval_SetProfile(nullptr, nullptr);
+		Py_RETURN_NONE;
+	}
+
+	if (!PyCallable_Check(PyCallbackObj))
+	{
+		PyUtil::SetPythonError(PyExc_TypeError, TEXT("set_call_watchdog"), *FString::Printf(TEXT("Failed to convert 'callback' (%s) to a callable or None"), *PyUtil::GetFriendlyTypename(PyCallbackObj)));
+		return nullptr;
+	}
+
+	double Interval = 0.05;
+	if (PyIntervalObj)
+	{
+		Interval = PyFloat_AsDouble(PyIntervalObj);
+		if (Interval == -1.0 && PyErr_Occurred())
+		{
+			PyUtil::SetPythonError(PyExc_TypeError, TEXT("set_call_watchdog"), *FString::Printf(TEXT("Failed to convert 'interval' (%s) to 'float'"), *PyUtil::GetFriendlyTypename(PyIntervalObj)));
+			return nullptr;
+		}
+		if (!(Interval >= 0.0))
+		{
+			PyUtil::SetPythonError(PyExc_ValueError, TEXT("set_call_watchdog"), TEXT("'interval' must be a non-negative number of seconds"));
+			return nullptr;
+		}
+	}
+
+	TUniquePtr<CallWatchdogUtil::FCallWatchdogState> State = MakeUnique<CallWatchdogUtil::FCallWatchdogState>();
+	State->Callback = FPyObjectPtr::NewReference(PyCallbackObj);
+	State->Interval = Interval;
+	State->NextDue = FPlatformTime::Seconds() + Interval;
+
+	FPyObjectPtr Capsule = FPyObjectPtr::StealReference(PyCapsule_New(State.Get(), CallWatchdogUtil::GCallWatchdogCapsuleName, &CallWatchdogUtil::DestroyCallWatchdogCapsule));
+	if (!Capsule)
+	{
+		return nullptr;
+	}
+	(void)State.Release(); // The capsule owns it now.
+
+	// PyEval_SetProfile takes its own reference to the capsule and replaces any profile function already installed on this thread.
+	PyEval_SetProfile(&CallWatchdogUtil::CallWatchdogProfileFunc, Capsule.GetPtr());
+	Py_RETURN_NONE;
+}
+
 // NOTE: Several functions like 'new_object' are marked as returning 'Any' because the exact return type cannot be deduced from the Class type. We could mark them as returning base 'Object'
 //       type, but that would force user to cast down to please type checker while the returned type is already the exact requested type. For example, the instruction
 //       'o: PyTestObject = unreal.new_object(unreal.PyTestObject.static_class())' must pass type checker and if new_object() was to return Object, it would not be automatically cast down.
@@ -2704,6 +2821,7 @@ PyMethodDef PyCoreMethods[] = {
 	{ "destroy_python_object_handle", PyCFunctionCast(&DestroyPythonObjectHandle), METH_VARARGS, "destroy_python_object_handle(handle: Optional[PythonObjectHandle]) -- destroy a PythonObjectHandle (clearing its PyObject reference)" },
 	{ "register_ticker_callback", PyCFunctionCast(&RegisterTickerCallback), METH_VARARGS | METH_KEYWORDS, "x.register_ticker_callback(callable: Union[Callable[[float], bool], DelegateBase], delay: float=0.0) -> object -- register the given callable (taking a single float and returning a bool where true will continue ticking) as a ticker callback in FTSTicker, to run at most every delay seconds. DO use this for general tick callbacks (rather than the Slate versions)" },
 	{ "unregister_ticker_callback", PyCFunctionCast(&UnregisterTickerCallback), METH_VARARGS, "x.unregister_ticker_callback(handle: object) -> None -- unregister the given handle from a previous call to register_ticker_callback, or pass a callable to unregister every registration of a callable equal to it. Must be called on the game thread; raises RuntimeError otherwise." },
+	{ "set_call_watchdog", PyCFunctionCast(&SetCallWatchdog), METH_VARARGS | METH_KEYWORDS, "x.set_call_watchdog(callback: Optional[Callable[[], None]], interval: float=0.05) -> None -- on the calling thread, call the callable (with no arguments) at most every interval seconds from within the running code, on Python and native calls, for as long as the calling thread keeps making calls; an exception it raises propagates into the running code. Pass None to remove it. This is the thread's profile function, so it replaces one set with sys.setprofile (and None removes it without restoring one). While it is installed sys.getprofile() returns an opaque object that sys.setprofile cannot take back, so only install it when nothing else uses the profile function. It cannot interrupt a single long native call or a loop that makes no calls it sees: Python functions and builtin functions and methods raise an event, calling a type such as list() does not" },
 	{ nullptr, nullptr, 0, nullptr }
 };
 
