@@ -109,25 +109,13 @@ static struct FDefaultMaterialBuildHost final : IMaterialBuildHost
 	virtual void FinishAllShaderCompilation() override {}
 
 #if WITH_EDITORONLY_DATA
-	virtual int32 GetMaterialInterfaceTextureStreamingDataVersion(const UMaterialInterface&) override { return 1; /* MATERIAL_TEXTURE_STREAMING_DATA_VERSION */ }
-	virtual bool IsMaterialInterfaceTextureStreamingDataSorted(const UMaterialInterface&) override { return true; }
-	virtual void SetMaterialInterfaceTextureStreamingDataSorted(UMaterialInterface&, bool) override {}
-	virtual void ResetMaterialInterfaceTextureStreamingDataBuildState(UMaterialInterface&, int32) override {}
-	virtual bool GetMaterialInterfaceAssetImportDataJson(const UMaterialInterface&, FString&) override { return false; }
-	virtual FGuid GetMaterialInterfaceLightingGuid(const UMaterialInterface&) override { return FGuid(); }
-	virtual void SetMaterialInterfaceLightingGuid(UMaterialInterface&, const FGuid&) override {}
-
-	virtual bool Material_UpdateLightmassTextureTracking(UMaterial&) override { return false; }
-	virtual bool Material_IterateDependentFunctions(const UMaterial&, TFunctionRef<bool(UMaterialFunctionInterface*)>) override { return true; }
 	virtual void Material_AddBuildDataReferencedObjects(UMaterial&, FReferenceCollector&) override {}
-	virtual bool Material_IsFrontMaterialConnected(const UMaterial&, bool) override { return false; }
 
 	virtual bool MaterialInstance_ConsumeLegacySavedCachedDataFlag(UMaterialInstance&) override { return false; }
 	virtual void MaterialInstance_SerializeLegacyOverrideFlag(UMaterialInstance&, FArchive&) override
 	{
 		checkf(false, TEXT("MaterialInstance_SerializeLegacyOverrideFlag requires a registered IMaterialBuildHost"));
 	}
-	virtual void MaterialInstance_ClearFinalStash(UMaterialInstance&) override {}
 #endif // WITH_EDITORONLY_DATA
 
 #if WITH_EDITOR
@@ -171,13 +159,8 @@ static struct FDefaultMaterialBuildHost final : IMaterialBuildHost
 
 	virtual bool Material_CanEditChange(const UMaterial&, const FProperty*) override { return true; }
 	virtual void Material_PostEditChangeProperty(UMaterial&, FPropertyChangedEvent&) override {}
-	virtual bool Material_GetTexturesInPropertyChain(UMaterial&, EMaterialProperty, TArray<UTexture*>&, TArray<FName>*, FStaticParameterSet*, ERHIFeatureLevel::Type, EMaterialQualityLevel::Type) override { return false; }
-	virtual bool Material_SetMaterialUsageEditor(UMaterial&, int32) override { return false; }
-	virtual void Material_AllMaterialsCacheResourceShadersForRendering(bool, bool) override {}
 	virtual void Material_PreSaveEditor(UMaterial&, FObjectPreSaveContext) override {}
-	virtual void Material_RebuildShadingModelField(UMaterial&) override {}
 
-	virtual bool MaterialInstance_UpdateParameters(UMaterialInstance&) override { return false; }
 	virtual void MaterialInstance_SerializeEditor(UMaterialInstance&, FArchive& Ar) override
 	{
 		// Modern saves and CDO DeclareCustomVersions serialize no additional data here; only legacy loading requires the build host.
@@ -188,26 +171,14 @@ static struct FDefaultMaterialBuildHost final : IMaterialBuildHost
 	{
 		checkf(false, TEXT("MaterialInstance_SerializeLegacyStaticParameters requires a registered IMaterialBuildHost"));
 	}
-	virtual bool MaterialInstance_HasStashedStaticPermutationOverrides(const UMaterialInstance&) override { return false; }
-	virtual bool MaterialInstance_EnforceFinal(UMaterialInstance&) override { return false; }
 	virtual bool MaterialInstance_CanEditChange(const UMaterialInstance&, const FProperty*) override { return true; }
-	virtual EDataValidationResult MaterialInstance_IsDataValid(const UMaterialInstance&, FDataValidationContext&) override { return EDataValidationResult::NotValidated; }
-	virtual void MaterialInstance_ValidateStaticPermutationAllowed(UMaterialInstance&) override {}
-	virtual void MaterialInstance_UpdateStaticPermutation(UMaterialInstance&, const FStaticParameterSet&, FMaterialInstanceBasePropertyOverrides&, bool, FMaterialUpdateContext*) override {}
 	virtual void MaterialInstance_PostEditChangeProperty(UMaterialInstance&, FPropertyChangedEvent&) override {}
 	virtual void MaterialInstance_PreEditUndo(UMaterialInstance&) override {}
 	virtual void MaterialInstance_PostEditUndo(UMaterialInstance&) override {}
 	virtual void MaterialInstance_PostTransacted(UMaterialInstance&, const FTransactionObjectEvent&) override {}
-	virtual bool MaterialInstance_UpdateLightmassTextureTracking(UMaterialInstance&) override { return false; }
-	virtual void MaterialInstance_AppendReferencedTextureGuids(const UMaterialInstance&, TArray<FGuid>&) override {}
-	virtual void MaterialInstance_AllMaterialsCacheResourceShadersForRendering(bool, bool) override {}
-	virtual bool MaterialInstance_SetParentInternalEditor(UMaterialInstance&, UMaterialInterface*, bool) override { return false; }
 	virtual void MaterialInstance_PreSaveEditor(UMaterialInstance&, FObjectPreSaveContext) override {}
-	virtual void MaterialInstance_ForceRecompileForRendering(UMaterialInstance&, EMaterialShaderPrecompileMode) override {}
-	virtual void MaterialInstance_SetMaterialUsageEditor(UMaterialInstance&, int32) override {}
 
 	virtual void RegenerateMICParameterStateId(UMaterialInstanceConstant&) override {}
-	virtual uint32 GetMICParameterStateIdCRC(const UMaterialInstanceConstant&, uint32 CurrentCRC) override { return CurrentCRC; }
 
 	// A material compiler, an emitter and graph nodes only exist with Engine, so the calls that take one are never made here.
 	virtual int32 MaterialCompiler_Error(FMaterialCompiler&, const TCHAR*) override { return INDEX_NONE; }

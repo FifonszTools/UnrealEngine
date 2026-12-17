@@ -1354,9 +1354,6 @@ public:
 	UE_API FString GetBasePropertyOverrideString() const;
 #endif
 
-	// For all materials instances, UMaterialInstance::CacheResourceShadersForRendering
-	UE_API static void AllMaterialsCacheResourceShadersForRendering(bool bUpdateProgressDialog = false, bool bCacheAllRemainingShaders = true);
-
 	/**
 	 * Determine whether this Material Instance is a child of another Material
 	 *

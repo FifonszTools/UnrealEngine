@@ -57,9 +57,7 @@
 #endif
 
 #if WITH_EDITORONLY_DATA
-#include "EditorFramework/AssetImportData.h"
 #include "Materials/MaterialFunctionEditorOnlyData.h"
-#include "Materials/MaterialInterfaceBuildData.h"
 #endif
 
 #if WITH_EDITOR
@@ -78,13 +76,9 @@ extern void PurgeFallbackProxyDependentsImpl(const UMaterialInstance& Instance);
 extern void MarkFallbackProxyDependentDirtyImpl(UObject& Dependent);
 
 #if WITH_EDITORONLY_DATA
-extern bool Material_UpdateLightmassTextureTrackingImpl(UMaterial& Material);
-extern bool Material_IterateDependentFunctionsImpl(const UMaterial& Material, TFunctionRef<bool(UMaterialFunctionInterface*)> Predicate);
 extern void Material_AddBuildDataReferencedObjectsImpl(UMaterial& Material, FReferenceCollector& Collector);
-extern bool Material_IsFrontMaterialConnectedImpl(const UMaterial& Material, bool bCheckRefractionMismatch);
 extern bool MaterialInstance_ConsumeLegacySavedCachedDataFlagImpl(UMaterialInstance& Instance);
 extern void MaterialInstance_SerializeLegacyOverrideFlagImpl(UMaterialInstance& Instance, FArchive& Ar);
-extern void MaterialInstance_ClearFinalStashImpl(UMaterialInstance& Instance);
 #endif // WITH_EDITORONLY_DATA
 
 #if WITH_EDITOR
@@ -99,31 +93,15 @@ extern int32 FMaterialResource_CompilePropertyAndSetMaterialPropertyImpl(const F
 extern int32 FMaterialResource_CompileCustomAttributeImpl(const FMaterialResource& Resource, const FGuid& AttributeID, FMaterialCompiler* Compiler);
 extern bool Material_CanEditChangeImpl(const UMaterial& Material, const FProperty* InProperty);
 extern void Material_PostEditChangePropertyImpl(UMaterial& Material, FPropertyChangedEvent& PropertyChangedEvent);
-extern bool Material_GetTexturesInPropertyChainImpl(UMaterial& Material, EMaterialProperty InProperty, TArray<UTexture*>& OutTextures, TArray<FName>* OutTextureParamNames, FStaticParameterSet* InStaticParameterSet, ERHIFeatureLevel::Type InFeatureLevel, EMaterialQualityLevel::Type InQuality);
-extern bool Material_SetMaterialUsageEditorImpl(UMaterial& Material, int32 Usage);
-extern void Material_AllMaterialsCacheResourceShadersForRenderingImpl(bool bUpdateProgressDialog, bool bCacheAllRemainingShaders);
 extern void Material_PreSaveEditorImpl(UMaterial& Material, FObjectPreSaveContext ObjectSaveContext);
-extern void Material_RebuildShadingModelFieldImpl(UMaterial& Material);
-extern bool MaterialInstance_UpdateParametersImpl(UMaterialInstance& Instance);
 extern void MaterialInstance_SerializeEditorImpl(UMaterialInstance& Instance, FArchive& Ar);
 extern void MaterialInstance_SerializeLegacyStaticParametersImpl(UMaterialInstance& Instance, FArchive& Ar);
-extern bool MaterialInstance_HasStashedStaticPermutationOverridesImpl(const UMaterialInstance& Instance);
-extern bool MaterialInstance_EnforceFinalImpl(UMaterialInstance& Instance);
 extern bool MaterialInstance_CanEditChangeImpl(const UMaterialInstance& Instance, const FProperty* InProperty);
-extern EDataValidationResult MaterialInstance_IsDataValidImpl(const UMaterialInstance& Instance, FDataValidationContext& Context);
-extern void MaterialInstance_ValidateStaticPermutationAllowedImpl(UMaterialInstance& Instance);
-extern void MaterialInstance_UpdateStaticPermutationImpl(UMaterialInstance& Instance, const FStaticParameterSet& NewParameters, FMaterialInstanceBasePropertyOverrides& NewBasePropertyOverrides, bool bForceStaticPermutationUpdate, FMaterialUpdateContext* MaterialUpdateContext);
 extern void MaterialInstance_PostEditChangePropertyImpl(UMaterialInstance& Instance, FPropertyChangedEvent& PropertyChangedEvent);
 extern void MaterialInstance_PreEditUndoImpl(UMaterialInstance& Instance);
 extern void MaterialInstance_PostEditUndoImpl(UMaterialInstance& Instance);
 extern void MaterialInstance_PostTransactedImpl(UMaterialInstance& Instance, const FTransactionObjectEvent& TransactionEvent);
-extern bool MaterialInstance_UpdateLightmassTextureTrackingImpl(UMaterialInstance& Instance);
-extern void MaterialInstance_AppendReferencedTextureGuidsImpl(const UMaterialInstance& Instance, TArray<FGuid>& OutGuids);
-extern void MaterialInstance_AllMaterialsCacheResourceShadersForRenderingImpl(bool bUpdateProgressDialog, bool bCacheAllRemainingShaders);
-extern bool MaterialInstance_SetParentInternalEditorImpl(UMaterialInstance& Instance, UMaterialInterface* NewParent, bool RecacheShaders);
 extern void MaterialInstance_PreSaveEditorImpl(UMaterialInstance& Instance, FObjectPreSaveContext ObjectSaveContext);
-extern void MaterialInstance_ForceRecompileForRenderingImpl(UMaterialInstance& Instance, EMaterialShaderPrecompileMode CompileMode);
-extern void MaterialInstance_SetMaterialUsageEditorImpl(UMaterialInstance& UsageTarget, int32 Usage);
 #endif // WITH_EDITOR
 
 static struct FEngineMaterialHost final : IMaterialHost
@@ -434,68 +412,9 @@ static struct FEngineMaterialBuildHost final : IMaterialBuildHost
 	}
 
 #if WITH_EDITORONLY_DATA
-	virtual int32 GetMaterialInterfaceTextureStreamingDataVersion(const UMaterialInterface& Material) override
-	{
-		return Material.GetPartial<FMaterialInterfaceBuildData>().TextureStreamingDataVersion;
-	}
-
-	virtual bool IsMaterialInterfaceTextureStreamingDataSorted(const UMaterialInterface& Material) override
-	{
-		return Material.GetPartial<FMaterialInterfaceBuildData>().bTextureStreamingDataSorted;
-	}
-
-	virtual void SetMaterialInterfaceTextureStreamingDataSorted(UMaterialInterface& Material, bool bSorted) override
-	{
-		Material.GetPartial<FMaterialInterfaceBuildData>().bTextureStreamingDataSorted = bSorted;
-	}
-
-	virtual void ResetMaterialInterfaceTextureStreamingDataBuildState(UMaterialInterface& Material, int32 Version) override
-	{
-		FMaterialInterfaceBuildData& BuildData = Material.GetPartial<FMaterialInterfaceBuildData>();
-		BuildData.bTextureStreamingDataSorted = false;
-		BuildData.TextureStreamingDataMissingEntries.Empty();
-		BuildData.TextureStreamingDataVersion = Version;
-	}
-
-	virtual bool GetMaterialInterfaceAssetImportDataJson(const UMaterialInterface& Material, FString& OutJson) override
-	{
-		const UAssetImportData* AssetImportData = Material.GetPartial<FMaterialInterfaceBuildData>().AssetImportData;
-		if (AssetImportData)
-		{
-			OutJson = AssetImportData->GetSourceData().ToJson();
-			return true;
-		}
-		return false;
-	}
-
-	virtual FGuid GetMaterialInterfaceLightingGuid(const UMaterialInterface& Material) override
-	{
-		return Material.GetPartial<FMaterialInterfaceBuildData>().LightingGuid;
-	}
-
-	virtual void SetMaterialInterfaceLightingGuid(UMaterialInterface& Material, const FGuid& Guid) override
-	{
-		Material.GetPartial<FMaterialInterfaceBuildData>().LightingGuid = Guid;
-	}
-
-	virtual bool Material_UpdateLightmassTextureTracking(UMaterial& Material) override
-	{
-		return Material_UpdateLightmassTextureTrackingImpl(Material);
-	}
-
-	virtual bool Material_IterateDependentFunctions(const UMaterial& Material, TFunctionRef<bool(UMaterialFunctionInterface*)> Predicate) override
-	{
-		return Material_IterateDependentFunctionsImpl(Material, Predicate);
-	}
-
 	virtual void Material_AddBuildDataReferencedObjects(UMaterial& Material, FReferenceCollector& Collector) override
 	{
 		Material_AddBuildDataReferencedObjectsImpl(Material, Collector);
-	}
-
-	virtual bool Material_IsFrontMaterialConnected(const UMaterial& Material, bool bCheckRefractionMismatch) override
-	{
-		return Material_IsFrontMaterialConnectedImpl(Material, bCheckRefractionMismatch);
 	}
 
 	virtual bool MaterialInstance_ConsumeLegacySavedCachedDataFlag(UMaterialInstance& Instance) override
@@ -506,11 +425,6 @@ static struct FEngineMaterialBuildHost final : IMaterialBuildHost
 	virtual void MaterialInstance_SerializeLegacyOverrideFlag(UMaterialInstance& Instance, FArchive& Ar) override
 	{
 		MaterialInstance_SerializeLegacyOverrideFlagImpl(Instance, Ar);
-	}
-
-	virtual void MaterialInstance_ClearFinalStash(UMaterialInstance& Instance) override
-	{
-		MaterialInstance_ClearFinalStashImpl(Instance);
 	}
 #endif
 #if WITH_EDITOR
@@ -700,34 +614,9 @@ static struct FEngineMaterialBuildHost final : IMaterialBuildHost
 		Material_PostEditChangePropertyImpl(Material, PropertyChangedEvent);
 	}
 
-	virtual bool Material_GetTexturesInPropertyChain(UMaterial& Material, EMaterialProperty InProperty, TArray<UTexture*>& OutTextures, TArray<FName>* OutTextureParamNames, FStaticParameterSet* InStaticParameterSet, ERHIFeatureLevel::Type InFeatureLevel, EMaterialQualityLevel::Type InQuality) override
-	{
-		return Material_GetTexturesInPropertyChainImpl(Material, InProperty, OutTextures, OutTextureParamNames, InStaticParameterSet, InFeatureLevel, InQuality);
-	}
-
-	virtual bool Material_SetMaterialUsageEditor(UMaterial& Material, int32 Usage) override
-	{
-		return Material_SetMaterialUsageEditorImpl(Material, Usage);
-	}
-
-	virtual void Material_AllMaterialsCacheResourceShadersForRendering(bool bUpdateProgressDialog, bool bCacheAllRemainingShaders) override
-	{
-		Material_AllMaterialsCacheResourceShadersForRenderingImpl(bUpdateProgressDialog, bCacheAllRemainingShaders);
-	}
-
 	virtual void Material_PreSaveEditor(UMaterial& Material, FObjectPreSaveContext ObjectSaveContext) override
 	{
 		Material_PreSaveEditorImpl(Material, ObjectSaveContext);
-	}
-
-	virtual void Material_RebuildShadingModelField(UMaterial& Material) override
-	{
-		Material_RebuildShadingModelFieldImpl(Material);
-	}
-
-	virtual bool MaterialInstance_UpdateParameters(UMaterialInstance& Instance) override
-	{
-		return MaterialInstance_UpdateParametersImpl(Instance);
 	}
 
 	virtual void MaterialInstance_SerializeEditor(UMaterialInstance& Instance, FArchive& Ar) override
@@ -740,34 +629,9 @@ static struct FEngineMaterialBuildHost final : IMaterialBuildHost
 		MaterialInstance_SerializeLegacyStaticParametersImpl(Instance, Ar);
 	}
 
-	virtual bool MaterialInstance_HasStashedStaticPermutationOverrides(const UMaterialInstance& Instance) override
-	{
-		return MaterialInstance_HasStashedStaticPermutationOverridesImpl(Instance);
-	}
-
-	virtual bool MaterialInstance_EnforceFinal(UMaterialInstance& Instance) override
-	{
-		return MaterialInstance_EnforceFinalImpl(Instance);
-	}
-
 	virtual bool MaterialInstance_CanEditChange(const UMaterialInstance& Instance, const FProperty* InProperty) override
 	{
 		return MaterialInstance_CanEditChangeImpl(Instance, InProperty);
-	}
-
-	virtual EDataValidationResult MaterialInstance_IsDataValid(const UMaterialInstance& Instance, FDataValidationContext& Context) override
-	{
-		return MaterialInstance_IsDataValidImpl(Instance, Context);
-	}
-
-	virtual void MaterialInstance_ValidateStaticPermutationAllowed(UMaterialInstance& Instance) override
-	{
-		MaterialInstance_ValidateStaticPermutationAllowedImpl(Instance);
-	}
-
-	virtual void MaterialInstance_UpdateStaticPermutation(UMaterialInstance& Instance, const FStaticParameterSet& NewParameters, FMaterialInstanceBasePropertyOverrides& NewBasePropertyOverrides, bool bForceStaticPermutationUpdate, FMaterialUpdateContext* MaterialUpdateContext) override
-	{
-		MaterialInstance_UpdateStaticPermutationImpl(Instance, NewParameters, NewBasePropertyOverrides, bForceStaticPermutationUpdate, MaterialUpdateContext);
 	}
 
 	virtual void MaterialInstance_PostEditChangeProperty(UMaterialInstance& Instance, FPropertyChangedEvent& PropertyChangedEvent) override
@@ -790,49 +654,14 @@ static struct FEngineMaterialBuildHost final : IMaterialBuildHost
 		MaterialInstance_PostTransactedImpl(Instance, TransactionEvent);
 	}
 
-	virtual bool MaterialInstance_UpdateLightmassTextureTracking(UMaterialInstance& Instance) override
-	{
-		return MaterialInstance_UpdateLightmassTextureTrackingImpl(Instance);
-	}
-
-	virtual void MaterialInstance_AppendReferencedTextureGuids(const UMaterialInstance& Instance, TArray<FGuid>& OutGuids) override
-	{
-		MaterialInstance_AppendReferencedTextureGuidsImpl(Instance, OutGuids);
-	}
-
-	virtual void MaterialInstance_AllMaterialsCacheResourceShadersForRendering(bool bUpdateProgressDialog, bool bCacheAllRemainingShaders) override
-	{
-		MaterialInstance_AllMaterialsCacheResourceShadersForRenderingImpl(bUpdateProgressDialog, bCacheAllRemainingShaders);
-	}
-
-	virtual bool MaterialInstance_SetParentInternalEditor(UMaterialInstance& Instance, UMaterialInterface* NewParent, bool RecacheShaders) override
-	{
-		return MaterialInstance_SetParentInternalEditorImpl(Instance, NewParent, RecacheShaders);
-	}
-
 	virtual void MaterialInstance_PreSaveEditor(UMaterialInstance& Instance, FObjectPreSaveContext ObjectSaveContext) override
 	{
 		MaterialInstance_PreSaveEditorImpl(Instance, ObjectSaveContext);
 	}
 
-	virtual void MaterialInstance_ForceRecompileForRendering(UMaterialInstance& Instance, EMaterialShaderPrecompileMode CompileMode) override
-	{
-		MaterialInstance_ForceRecompileForRenderingImpl(Instance, CompileMode);
-	}
-
-	virtual void MaterialInstance_SetMaterialUsageEditor(UMaterialInstance& UsageTarget, int32 Usage) override
-	{
-		MaterialInstance_SetMaterialUsageEditorImpl(UsageTarget, Usage);
-	}
-
 	virtual void RegenerateMICParameterStateId(UMaterialInstanceConstant& MIC) override
 	{
 		MIC.GetPartial<FMaterialInstanceConstantBuildData>().ParameterStateId = FGuid::NewGuid();
-	}
-
-	virtual uint32 GetMICParameterStateIdCRC(const UMaterialInstanceConstant& MIC, uint32 CurrentCRC) override
-	{
-		return FCrc::TypeCrc32(MIC.GetPartial<FMaterialInstanceConstantBuildData>().ParameterStateId, CurrentCRC);
 	}
 
 	virtual int32 MaterialCompiler_Error(FMaterialCompiler& Compiler, const TCHAR* Message) override { return MaterialCompiler_ErrorImpl(Compiler, Message); }

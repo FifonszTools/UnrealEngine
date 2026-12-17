@@ -24,6 +24,7 @@
 #include "Materials/MaterialInstanceEngineData.h"
 #include "Materials/MaterialInstanceSupport.h"
 #include "Materials/MaterialInstanceUpdateParameterSet.h"
+#include "Materials/MaterialShaderRecache.h"
 #include "Materials/MaterialSharedPrivate.h"
 #include "Misc/PathViews.h"
 #include "Misc/ScopedSlowTask.h"
@@ -1418,6 +1419,17 @@ struct FMaterialInstanceBuildAccess
 		// Rebuild any open material instance editors.
 		UE::MaterialBuild::GetEngineHost().RebuildMaterialInstanceEditors(UsageTarget.GetMaterial());
 	}
+#else
+	static void AllMaterialsCacheResourceShadersForRendering(bool bCacheAllRemainingShaders)
+	{
+		TArray<UObject*> MaterialInstanceArray;
+		GetObjectsOfClass(UMaterialInstance::StaticClass(), MaterialInstanceArray, true, RF_ClassDefaultObject, EInternalObjectFlags::None);
+		for (UObject* MaterialInstanceObj : MaterialInstanceArray)
+		{
+			UMaterialInstance* MaterialInstance = (UMaterialInstance*)MaterialInstanceObj;
+			MaterialInstance->CacheResourceShadersForRendering(bCacheAllRemainingShaders ? EMaterialShaderPrecompileMode::Default : EMaterialShaderPrecompileMode::None);
+		}
+	}
 #endif // WITH_EDITOR
 };
 
@@ -1431,19 +1443,9 @@ void MaterialInstance_SerializeLegacyOverrideFlagImpl(UMaterialInstance& Instanc
 {
 	FMaterialInstanceBuildAccess::SerializeLegacyOverrideFlag(Instance, Ar);
 }
-
-void MaterialInstance_ClearFinalStashImpl(UMaterialInstance& Instance)
-{
-	FMaterialInstanceBuildAccess::ClearFinalStash(Instance);
-}
 #endif // WITH_EDITORONLY_DATA
 
 #if WITH_EDITOR
-bool MaterialInstance_UpdateParametersImpl(UMaterialInstance& Instance)
-{
-	return FMaterialInstanceBuildAccess::UpdateParameters(Instance);
-}
-
 void MaterialInstance_SerializeEditorImpl(UMaterialInstance& Instance, FArchive& Ar)
 {
 	FMaterialInstanceBuildAccess::SerializeEditor(Instance, Ar);
@@ -1454,34 +1456,9 @@ void MaterialInstance_SerializeLegacyStaticParametersImpl(UMaterialInstance& Ins
 	FMaterialInstanceBuildAccess::SerializeLegacyStaticParameters(Instance, Ar);
 }
 
-bool MaterialInstance_HasStashedStaticPermutationOverridesImpl(const UMaterialInstance& Instance)
-{
-	return FMaterialInstanceBuildAccess::HasStashedStaticPermutationOverrides(Instance);
-}
-
-bool MaterialInstance_EnforceFinalImpl(UMaterialInstance& Instance)
-{
-	return FMaterialInstanceBuildAccess::EnforceFinal(Instance);
-}
-
 bool MaterialInstance_CanEditChangeImpl(const UMaterialInstance& Instance, const FProperty* InProperty)
 {
 	return FMaterialInstanceBuildAccess::CanEditChange(Instance, InProperty);
-}
-
-EDataValidationResult MaterialInstance_IsDataValidImpl(const UMaterialInstance& Instance, FDataValidationContext& Context)
-{
-	return FMaterialInstanceBuildAccess::IsDataValid(Instance, Context);
-}
-
-void MaterialInstance_ValidateStaticPermutationAllowedImpl(UMaterialInstance& Instance)
-{
-	FMaterialInstanceBuildAccess::ValidateStaticPermutationAllowed(Instance);
-}
-
-void MaterialInstance_UpdateStaticPermutationImpl(UMaterialInstance& Instance, const FStaticParameterSet& NewParameters, FMaterialInstanceBasePropertyOverrides& NewBasePropertyOverrides, bool bForceStaticPermutationUpdate, FMaterialUpdateContext* MaterialUpdateContext)
-{
-	FMaterialInstanceBuildAccess::UpdateStaticPermutation(Instance, NewParameters, NewBasePropertyOverrides, bForceStaticPermutationUpdate, MaterialUpdateContext);
 }
 
 void MaterialInstance_PostEditChangePropertyImpl(UMaterialInstance& Instance, FPropertyChangedEvent& PropertyChangedEvent)
@@ -1491,8 +1468,8 @@ void MaterialInstance_PostEditChangePropertyImpl(UMaterialInstance& Instance, FP
 
 void MaterialInstance_PreEditUndoImpl(UMaterialInstance& Instance)
 {
-	// ParentBeforeEdit/StaticStateBeforeUndo handled directly in MaterialInstance.cpp or here.
-	// Wait: MaterialInstance.cpp handles StaticStateBeforeUndo directly; this is only for ApplyParentBeforeEdit!
+	// Called from UMaterialInstance::PostEditChangeProperty while ParentBeforeEdit is set, so the parent it holds is applied
+	// before anything else sees the edit. The static state before an undo is captured by UMaterialInstance::PreEditUndo.
 	FMaterialInstanceBuildAccess::ApplyParentBeforeEdit(Instance);
 }
 
@@ -1506,45 +1483,97 @@ void MaterialInstance_PostTransactedImpl(UMaterialInstance& Instance, const FTra
 	FMaterialInstanceBuildAccess::PostTransacted(Instance, TransactionEvent);
 }
 
-bool MaterialInstance_UpdateLightmassTextureTrackingImpl(UMaterialInstance& Instance)
-{
-	return FMaterialInstanceBuildAccess::UpdateLightmassTextureTracking(Instance);
-}
-
-void MaterialInstance_AppendReferencedTextureGuidsImpl(const UMaterialInstance& Instance, TArray<FGuid>& OutGuids)
-{
-	FMaterialInstanceBuildAccess::AppendReferencedTextureGuids(Instance, OutGuids);
-}
-
-void MaterialInstance_AllMaterialsCacheResourceShadersForRenderingImpl(bool bUpdateProgressDialog, bool bCacheAllRemainingShaders)
-{
-	FMaterialInstanceBuildAccess::AllMaterialsCacheResourceShadersForRendering(bUpdateProgressDialog, bCacheAllRemainingShaders);
-}
-
-bool MaterialInstance_SetParentInternalEditorImpl(UMaterialInstance& Instance, UMaterialInterface* NewParent, bool RecacheShaders)
-{
-	// Refresh descendants after parent change
-	MaterialInstance_Private::RefreshDescendantStaticPermutationRules(Instance);
-	return true;
-}
-
 void MaterialInstance_PreSaveEditorImpl(UMaterialInstance& Instance, FObjectPreSaveContext ObjectSaveContext)
 {
 	FMaterialInstanceBuildAccess::PreSaveEditor(Instance, ObjectSaveContext);
 }
-
-void MaterialInstance_ForceRecompileForRenderingImpl(UMaterialInstance& Instance, EMaterialShaderPrecompileMode CompileMode)
-{
-	FMaterialInstanceBuildAccess::ForceRecompileForRendering(Instance, CompileMode);
-}
-
-void MaterialInstance_SetMaterialUsageEditorImpl(UMaterialInstance& UsageTarget, int32 Usage)
-{
-	FMaterialInstanceBuildAccess::SetMaterialUsageEditor(UsageTarget, Usage);
-}
 #endif // WITH_EDITOR
 
 } // namespace UE::Materials::Private
+
+void UE::Materials::FMaterialShaderRecache::CacheAllMaterialInstances(bool bUpdateProgressDialog, bool bCacheAllRemainingShaders)
+{
+#if WITH_EDITOR
+	Private::FMaterialInstanceBuildAccess::AllMaterialsCacheResourceShadersForRendering(bUpdateProgressDialog, bCacheAllRemainingShaders);
+#else
+	Private::FMaterialInstanceBuildAccess::AllMaterialsCacheResourceShadersForRendering(bCacheAllRemainingShaders);
+#endif
+}
+
+#if WITH_EDITORONLY_DATA
+bool FMaterialInstanceEngineExtension::UpdateLightmassTextureTracking()
+{
+#if WITH_EDITOR
+	return UE::Materials::Private::FMaterialInstanceBuildAccess::UpdateLightmassTextureTracking(GetOwner());
+#else
+	return false;
+#endif
+}
+
+void FMaterialInstanceEngineExtension::ClearFinalStash()
+{
+	UE::Materials::Private::FMaterialInstanceBuildAccess::ClearFinalStash(GetOwner());
+}
+#endif // WITH_EDITORONLY_DATA
+
+#if WITH_EDITOR
+bool FMaterialInstanceEngineExtension::SetMaterialUsageEditor(int32 Usage)
+{
+	UE::Materials::Private::FMaterialInstanceBuildAccess::SetMaterialUsageEditor(GetOwner(), Usage);
+	return true;
+}
+
+bool FMaterialInstanceEngineExtension::UpdateParameters()
+{
+	return UE::Materials::Private::FMaterialInstanceBuildAccess::UpdateParameters(GetOwner());
+}
+
+bool FMaterialInstanceEngineExtension::HasStashedStaticPermutationOverrides() const
+{
+	return UE::Materials::Private::FMaterialInstanceBuildAccess::HasStashedStaticPermutationOverrides(GetOwner());
+}
+
+bool FMaterialInstanceEngineExtension::EnforceFinal()
+{
+	return UE::Materials::Private::FMaterialInstanceBuildAccess::EnforceFinal(GetOwner());
+}
+
+EDataValidationResult FMaterialInstanceEngineExtension::IsBuildDataValid(FDataValidationContext& Context) const
+{
+	return UE::Materials::Private::FMaterialInstanceBuildAccess::IsDataValid(GetOwner(), Context);
+}
+
+void FMaterialInstanceEngineExtension::ValidateStaticPermutationAllowed()
+{
+	UE::Materials::Private::FMaterialInstanceBuildAccess::ValidateStaticPermutationAllowed(GetOwner());
+}
+
+void FMaterialInstanceEngineExtension::UpdateStaticPermutation(const FStaticParameterSet& NewParameters, FMaterialInstanceBasePropertyOverrides& NewBasePropertyOverrides, bool bForceStaticPermutationUpdate, FMaterialUpdateContext* MaterialUpdateContext)
+{
+	UE::Materials::Private::FMaterialInstanceBuildAccess::UpdateStaticPermutation(GetOwner(), NewParameters, NewBasePropertyOverrides, bForceStaticPermutationUpdate, MaterialUpdateContext);
+}
+
+void FMaterialInstanceEngineExtension::AppendReferencedTextureGuids(TArray<FGuid>& OutGuids) const
+{
+	UE::Materials::Private::FMaterialInstanceBuildAccess::AppendReferencedTextureGuids(GetOwner(), OutGuids);
+}
+
+void FMaterialInstanceEngineExtension::OnParentChangedEditor()
+{
+	MaterialInstance_Private::RefreshDescendantStaticPermutationRules(GetOwner());
+}
+
+void FMaterialInstanceEngineExtension::ForceRecompileForRendering(EMaterialShaderPrecompileMode CompileMode)
+{
+	UE::Materials::Private::FMaterialInstanceBuildAccess::ForceRecompileForRendering(GetOwner(), CompileMode);
+}
+
+uint32 FMaterialInstanceEngineExtension::AppendParameterStateIdCRC(uint32 CurrentCRC) const
+{
+	const UMaterialInstanceConstant* Constant = Cast<UMaterialInstanceConstant>(&GetOwner());
+	return Constant ? FCrc::TypeCrc32(Constant->GetPartial<FMaterialInstanceConstantBuildData>().ParameterStateId, CurrentCRC) : CurrentCRC;
+}
+#endif // WITH_EDITOR
 
 #if WITH_EDITOR
 bool FMaterialInstanceBuildData::SetMaterialLayers(const FMaterialLayersFunctions& LayersValue)

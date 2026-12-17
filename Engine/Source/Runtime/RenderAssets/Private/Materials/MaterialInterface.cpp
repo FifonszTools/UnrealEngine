@@ -324,7 +324,7 @@ void UMaterialInterface::PostLoad()
 	PostLoadDefaultMaterials();
 
 #if WITH_EDITORONLY_DATA
-	if (UE::Materials::GetMaterialBuildHost().GetMaterialInterfaceTextureStreamingDataVersion(*this) != MATERIAL_TEXTURE_STREAMING_DATA_VERSION)
+	if (GetPartial<FMaterialInterfaceExtension>().IsTextureStreamingDataOutdated(MATERIAL_TEXTURE_STREAMING_DATA_VERSION))
 	{
 		TextureStreamingData.Empty();
 	}
@@ -1091,7 +1091,7 @@ void UMaterialInterface::GetAssetRegistryTagMetadata(TMap<FName, FAssetRegistryT
 void UMaterialInterface::GetAssetRegistryTags(FAssetRegistryTagsContext Context) const
 {
 	FString AssetImportDataJson;
-	if (UE::Materials::GetMaterialBuildHost().GetMaterialInterfaceAssetImportDataJson(*this, AssetImportDataJson))
+	if (GetPartial<FMaterialInterfaceExtension>().GetAssetImportDataJson(AssetImportDataJson))
 	{
 		Context.AddTag(FAssetRegistryTag(SourceFileTagName(), MoveTemp(AssetImportDataJson), FAssetRegistryTag::TT_Hidden));
 	}
@@ -1133,17 +1133,17 @@ void UMaterialInterface::AppendToClassSchema(FAppendToClassSchemaContext& Contex
 #if WITH_EDITORONLY_DATA
 FGuid UMaterialInterface::GetLightingGuid() const
 {
-	return UE::Materials::GetMaterialBuildHost().GetMaterialInterfaceLightingGuid(*this);
+	return GetPartial<FMaterialInterfaceExtension>().GetBuildLightingGuid();
 }
 
 void UMaterialInterface::SetLightingGuid()
 {
-	UE::Materials::GetMaterialBuildHost().SetMaterialInterfaceLightingGuid(*this, FGuid::NewGuid());
+	GetPartial<FMaterialInterfaceExtension>().SetBuildLightingGuid(FGuid::NewGuid());
 }
 
 void UMaterialInterface::SetLightingGuid(const FGuid& InLightingGuid)
 {
-	UE::Materials::GetMaterialBuildHost().SetMaterialInterfaceLightingGuid(*this, InLightingGuid);
+	GetPartial<FMaterialInterfaceExtension>().SetBuildLightingGuid(InLightingGuid);
 }
 #endif // WITH_EDITORONLY_DATA
 
@@ -1154,7 +1154,7 @@ void UMaterialInterface::GetLightingGuidChain(bool bIncludeTextures, TArray<FGui
 	CachedData.AppendReferencedParameterCollectionIdsTo(OutGuids);
 
 #if WITH_EDITORONLY_DATA
-	OutGuids.Add(UE::Materials::GetMaterialBuildHost().GetMaterialInterfaceLightingGuid(*this));
+	OutGuids.Add(GetPartial<FMaterialInterfaceExtension>().GetBuildLightingGuid());
 #endif // WITH_EDITORONLY_DATA
 }
 
@@ -1920,9 +1920,9 @@ void UMaterialInterface::SortTextureStreamingData(bool bForceSort, bool bFinalSo
 #if WITH_EDITOR
 	UE::TUniqueLock Lock(TextureStreamingDataMutex);
 
-	UE::Materials::IMaterialBuildHost& BuildHost = UE::Materials::GetMaterialBuildHost();
+	FMaterialInterfaceExtension& Extension = GetPartial<FMaterialInterfaceExtension>();
 	// In cook that was already done in the save.
-	if (!BuildHost.IsMaterialInterfaceTextureStreamingDataSorted(*this) || bForceSort)
+	if (!Extension.IsTextureStreamingDataSorted() || bForceSort)
 	{
 		TSet<const UTexture*> UsedTextures;
 		if (bFinalSort)
@@ -1975,7 +1975,7 @@ void UMaterialInterface::SortTextureStreamingData(bool bForceSort, bool bFinalSo
 			}
 			return Lhs.TextureName.LexicalLess(Rhs.TextureName); 
 		});
-		BuildHost.SetMaterialInterfaceTextureStreamingDataSorted(*this, true);
+		Extension.SetTextureStreamingDataSorted(true);
 	}
 #endif // WITH_EDITOR
 }
@@ -2026,7 +2026,7 @@ void UMaterialInterface::SetTextureStreamingData(const TArray<FMaterialTextureIn
 
 		TextureStreamingData = InTextureStreamingData;
 #if WITH_EDITORONLY_DATA
-		UE::Materials::GetMaterialBuildHost().ResetMaterialInterfaceTextureStreamingDataBuildState(*this, InTextureStreamingData.Num() ? MATERIAL_TEXTURE_STREAMING_DATA_VERSION : 0);
+		GetPartial<FMaterialInterfaceExtension>().ResetTextureStreamingDataBuildState(InTextureStreamingData.Num() ? MATERIAL_TEXTURE_STREAMING_DATA_VERSION : 0);
 #endif
 		SortTextureStreamingData(true, false);
 	}

@@ -23,7 +23,6 @@
 #define UE_API RENDERASSETS_API
 
 class FArchive;
-class FDataValidationContext;
 class FMaterial;
 class FMaterialCompiler;
 class FMaterialEmitter;
@@ -45,24 +44,18 @@ class UMaterialInstance;
 class UMaterialInstanceConstant;
 class UMaterialInterface;
 class UObject;
-class UTexture;
 
-enum class EDataValidationResult : uint8;
-enum class EMaterialShaderPrecompileMode;
 enum class EMaterialTranslateValidationFlags : uint32;
 enum EMaterialProperty : int;
-namespace EMaterialQualityLevel { enum Type : uint8; }
 
 struct FExpressionInput;
 struct FFunctionExpressionOutput;
 struct FMaterialAttributesInput;
-struct FMaterialInstanceBasePropertyOverrides;
 struct FMaterialParameterInfo;
 struct FMaterialShaderParameters;
 struct FPreshaderStats;
 struct FPropertyChangedEvent;
 struct FShaderCompilerEnvironment;
-struct FStaticParameterSet;
 struct FSubstrateOperator;
 
 namespace UE::Materials
@@ -82,23 +75,11 @@ public:
 	virtual void FinishAllShaderCompilation() = 0;
 
 #if WITH_EDITORONLY_DATA
-	// UMaterialInterface / UMaterial / UMaterialInstance editor-only data helpers
-	virtual int32 GetMaterialInterfaceTextureStreamingDataVersion(const UMaterialInterface& Material) = 0;
-	virtual bool IsMaterialInterfaceTextureStreamingDataSorted(const UMaterialInterface& Material) = 0;
-	virtual void SetMaterialInterfaceTextureStreamingDataSorted(UMaterialInterface& Material, bool bSorted) = 0;
-	virtual void ResetMaterialInterfaceTextureStreamingDataBuildState(UMaterialInterface& Material, int32 Version) = 0;
-	virtual bool GetMaterialInterfaceAssetImportDataJson(const UMaterialInterface& Material, FString& OutJson) = 0;
-	virtual FGuid GetMaterialInterfaceLightingGuid(const UMaterialInterface& Material) = 0;
-	virtual void SetMaterialInterfaceLightingGuid(UMaterialInterface& Material, const FGuid& Guid) = 0;
-
-	virtual bool Material_UpdateLightmassTextureTracking(UMaterial& Material) = 0;
-	virtual bool Material_IterateDependentFunctions(const UMaterial& Material, TFunctionRef<bool(UMaterialFunctionInterface*)> Predicate) = 0;
+	// UMaterial / UMaterialInstance editor-only data hooks
 	virtual void Material_AddBuildDataReferencedObjects(UMaterial& Material, FReferenceCollector& Collector) = 0;
-	virtual bool Material_IsFrontMaterialConnected(const UMaterial& Material, bool bCheckRefractionMismatch) = 0;
 
 	virtual bool MaterialInstance_ConsumeLegacySavedCachedDataFlag(UMaterialInstance& Instance) = 0;
 	virtual void MaterialInstance_SerializeLegacyOverrideFlag(UMaterialInstance& Instance, FArchive& Ar) = 0;
-	virtual void MaterialInstance_ClearFinalStash(UMaterialInstance& Instance) = 0;
 #endif // WITH_EDITORONLY_DATA
 
 #if WITH_EDITOR
@@ -142,35 +123,18 @@ public:
 
 	virtual bool Material_CanEditChange(const UMaterial& Material, const FProperty* InProperty) = 0;
 	virtual void Material_PostEditChangeProperty(UMaterial& Material, FPropertyChangedEvent& PropertyChangedEvent) = 0;
-	virtual bool Material_GetTexturesInPropertyChain(UMaterial& Material, EMaterialProperty InProperty, TArray<UTexture*>& OutTextures, TArray<FName>* OutTextureParamNames, FStaticParameterSet* InStaticParameterSet, ERHIFeatureLevel::Type InFeatureLevel, EMaterialQualityLevel::Type InQuality) = 0;
-	virtual bool Material_SetMaterialUsageEditor(UMaterial& Material, int32 Usage) = 0;
-	virtual void Material_AllMaterialsCacheResourceShadersForRendering(bool bUpdateProgressDialog, bool bCacheAllRemainingShaders) = 0;
 	virtual void Material_PreSaveEditor(UMaterial& Material, FObjectPreSaveContext ObjectSaveContext) = 0;
-	virtual void Material_RebuildShadingModelField(UMaterial& Material) = 0;
 
-	virtual bool MaterialInstance_UpdateParameters(UMaterialInstance& Instance) = 0;
 	virtual void MaterialInstance_SerializeEditor(UMaterialInstance& Instance, FArchive& Ar) = 0;
 	virtual void MaterialInstance_SerializeLegacyStaticParameters(UMaterialInstance& Instance, FArchive& Ar) = 0;
-	virtual bool MaterialInstance_HasStashedStaticPermutationOverrides(const UMaterialInstance& Instance) = 0;
-	virtual bool MaterialInstance_EnforceFinal(UMaterialInstance& Instance) = 0;
 	virtual bool MaterialInstance_CanEditChange(const UMaterialInstance& Instance, const FProperty* InProperty) = 0;
-	virtual EDataValidationResult MaterialInstance_IsDataValid(const UMaterialInstance& Instance, FDataValidationContext& Context) = 0;
-	virtual void MaterialInstance_ValidateStaticPermutationAllowed(UMaterialInstance& Instance) = 0;
-	virtual void MaterialInstance_UpdateStaticPermutation(UMaterialInstance& Instance, const FStaticParameterSet& NewParameters, FMaterialInstanceBasePropertyOverrides& NewBasePropertyOverrides, bool bForceStaticPermutationUpdate, FMaterialUpdateContext* MaterialUpdateContext) = 0;
 	virtual void MaterialInstance_PostEditChangeProperty(UMaterialInstance& Instance, FPropertyChangedEvent& PropertyChangedEvent) = 0;
 	virtual void MaterialInstance_PreEditUndo(UMaterialInstance& Instance) = 0;
 	virtual void MaterialInstance_PostEditUndo(UMaterialInstance& Instance) = 0;
 	virtual void MaterialInstance_PostTransacted(UMaterialInstance& Instance, const FTransactionObjectEvent& TransactionEvent) = 0;
-	virtual bool MaterialInstance_UpdateLightmassTextureTracking(UMaterialInstance& Instance) = 0;
-	virtual void MaterialInstance_AppendReferencedTextureGuids(const UMaterialInstance& Instance, TArray<FGuid>& OutGuids) = 0;
-	virtual void MaterialInstance_AllMaterialsCacheResourceShadersForRendering(bool bUpdateProgressDialog, bool bCacheAllRemainingShaders) = 0;
-	virtual bool MaterialInstance_SetParentInternalEditor(UMaterialInstance& Instance, UMaterialInterface* NewParent, bool RecacheShaders) = 0;
 	virtual void MaterialInstance_PreSaveEditor(UMaterialInstance& Instance, FObjectPreSaveContext ObjectSaveContext) = 0;
-	virtual void MaterialInstance_ForceRecompileForRendering(UMaterialInstance& Instance, EMaterialShaderPrecompileMode CompileMode) = 0;
-	virtual void MaterialInstance_SetMaterialUsageEditor(UMaterialInstance& UsageTarget, int32 Usage) = 0;
 
 	virtual void RegenerateMICParameterStateId(UMaterialInstanceConstant& MIC) = 0;
-	virtual uint32 GetMICParameterStateIdCRC(const UMaterialInstanceConstant& MIC, uint32 CurrentCRC) = 0;
 
 	// UMaterialExpression and expression input bodies that need the legacy material compiler, the material IR emitter, the
 	// material editor graph, the expression settings or a concrete expression class. Without Engine nothing compiles or

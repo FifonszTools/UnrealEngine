@@ -100,10 +100,25 @@ struct FMaterialEngineExtension : public FMaterialInterfaceExtension
 	virtual bool HasRenderTraceOutputs() const override;
 	virtual void SyncRenderProxyProfiles(FMaterialRenderProxy& Proxy) override;
 	virtual void SerializeLegacyExtensionData(FArchive& Ar) override;
+#if WITH_EDITORONLY_DATA
+	virtual bool IsTextureStreamingDataOutdated(int32 CurrentVersion) const override;
+	virtual bool IsTextureStreamingDataSorted() const override;
+	virtual void SetTextureStreamingDataSorted(bool bSorted) override;
+	virtual void ResetTextureStreamingDataBuildState(int32 Version) override;
+	virtual bool GetAssetImportDataJson(FString& OutJson) const override;
+	virtual FGuid GetBuildLightingGuid() const override;
+	virtual void SetBuildLightingGuid(const FGuid& Guid) override;
+	virtual bool UpdateLightmassTextureTracking() override;
+	virtual bool IterateDependentFunctions(TFunctionRef<bool(UMaterialFunctionInterface*)> Predicate) const override;
+	virtual bool IsFrontMaterialConnected(bool bCheckRefractionMismatch) const override;
+#endif
 #if WITH_EDITOR
 	virtual void OnEditorMaterialChanged() override;
 	virtual void OnEditorReferencedTexturesChanged() override;
 	virtual void RecompileWithDependents() override;
+	virtual bool GetTexturesInPropertyChain(EMaterialProperty InProperty, TArray<UTexture*>& OutTextures, TArray<FName>* OutTextureParamNames, FStaticParameterSet* InStaticParameterSet, ERHIFeatureLevel::Type InFeatureLevel, EMaterialQualityLevel::Type InQuality) override;
+	virtual bool SetMaterialUsageEditor(int32 Usage) override;
+	virtual void RebuildShadingModelField() override;
 #endif
 };
 

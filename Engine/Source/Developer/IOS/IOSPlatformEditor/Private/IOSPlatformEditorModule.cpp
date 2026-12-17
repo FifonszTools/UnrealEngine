@@ -4,6 +4,7 @@
 #include "IOSPlatformEditorModule.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInstance.h"
+#include "Materials/MaterialShaderRecache.h"
 #include "PropertyEditorModule.h"
 #include "RenderingThread.h"
 #include "IOSRuntimeSettings.h"
@@ -33,8 +34,8 @@ void FIOSPlatformEditorModule::StartupModule()
 	{
 		FGlobalComponentRecreateRenderStateContext Recreate;
 		FlushRenderingCommands();
-		UMaterial::AllMaterialsCacheResourceShadersForRendering();
-		UMaterialInstance::AllMaterialsCacheResourceShadersForRendering();
+		UE::Materials::FMaterialShaderRecache::CacheAllMaterials();
+		UE::Materials::FMaterialShaderRecache::CacheAllMaterialInstances();
 	});
 
 	PropertyModule.RegisterCustomClassLayout(

@@ -105,10 +105,32 @@ struct FMaterialInstanceEngineExtension : public FMaterialInterfaceExtension
 	virtual void PropagateInstanceToonProfiles() override;
 	virtual void SyncRenderProxyProfiles(FMaterialRenderProxy& Proxy) override;
 	virtual void SerializeLegacyExtensionData(FArchive& Ar) override;
+#if WITH_EDITORONLY_DATA
+	virtual bool IsTextureStreamingDataOutdated(int32 CurrentVersion) const override;
+	virtual bool IsTextureStreamingDataSorted() const override;
+	virtual void SetTextureStreamingDataSorted(bool bSorted) override;
+	virtual void ResetTextureStreamingDataBuildState(int32 Version) override;
+	virtual bool GetAssetImportDataJson(FString& OutJson) const override;
+	virtual FGuid GetBuildLightingGuid() const override;
+	virtual void SetBuildLightingGuid(const FGuid& Guid) override;
+	virtual bool UpdateLightmassTextureTracking() override;
+	virtual void ClearFinalStash() override;
+#endif
 #if WITH_EDITOR
 	virtual void OnEditorMaterialChanged() override;
 	virtual void OnEditorReferencedTexturesChanged() override;
 	virtual void RecompileWithDependents() override;
+	virtual bool SetMaterialUsageEditor(int32 Usage) override;
+	virtual bool UpdateParameters() override;
+	virtual bool HasStashedStaticPermutationOverrides() const override;
+	virtual bool EnforceFinal() override;
+	virtual EDataValidationResult IsBuildDataValid(FDataValidationContext& Context) const override;
+	virtual void ValidateStaticPermutationAllowed() override;
+	virtual void UpdateStaticPermutation(const FStaticParameterSet& NewParameters, FMaterialInstanceBasePropertyOverrides& NewBasePropertyOverrides, bool bForceStaticPermutationUpdate, FMaterialUpdateContext* MaterialUpdateContext) override;
+	virtual void AppendReferencedTextureGuids(TArray<FGuid>& OutGuids) const override;
+	virtual void OnParentChangedEditor() override;
+	virtual void ForceRecompileForRendering(EMaterialShaderPrecompileMode CompileMode) override;
+	virtual uint32 AppendParameterStateIdCRC(uint32 CurrentCRC) const override;
 #endif
 };
 

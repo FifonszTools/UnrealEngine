@@ -79,6 +79,7 @@ UnrealEngine.cpp: Implements the UEngine class and helpers.
 #include "Engine/VolumeTexture.h"
 #include "Exporters/Exporter.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialShaderRecache.h"
 #include "Engine/LocalPlayer.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshMinLODSettings.h"
@@ -988,8 +989,8 @@ void ScalabilityCVarsSinkCallback()
 			if (bCacheResourceShaders)
 			{
 				// For all materials, UMaterial::CacheResourceShadersForRendering
-				UMaterial::AllMaterialsCacheResourceShadersForRendering(false, bCacheAllRemainingShaders);
-				UMaterialInstance::AllMaterialsCacheResourceShadersForRendering(true, bCacheAllRemainingShaders);
+				UE::Materials::FMaterialShaderRecache::CacheAllMaterials(false, bCacheAllRemainingShaders);
+				UE::Materials::FMaterialShaderRecache::CacheAllMaterialInstances(true, bCacheAllRemainingShaders);
 			}
 		}
 		else

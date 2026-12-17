@@ -122,6 +122,7 @@
 #include "ActorFolder.h"
 #include "Materials/MaterialInterface.h"
 #include "Materials/MaterialShaderJobs.h"
+#include "Materials/MaterialShaderRecache.h"
 #include "UncontrolledChangelistsModule.h"
 #include "SceneView.h"
 #include "StaticBoundShaderState.h"
@@ -7168,10 +7169,10 @@ void UEditorEngine::SetPreviewPlatform(const FPreviewPlatformInfo& NewPreviewPla
 				}
 
 				SlowTask.EnterProgressFrame(35.0f);
-				UMaterial::AllMaterialsCacheResourceShadersForRendering(bUpdateProgressDialog, bCacheAllRemainingShaders);
+				UE::Materials::FMaterialShaderRecache::CacheAllMaterials(bUpdateProgressDialog, bCacheAllRemainingShaders);
 
 				SlowTask.EnterProgressFrame(35.0f);
-				UMaterialInstance::AllMaterialsCacheResourceShadersForRendering(bUpdateProgressDialog, bCacheAllRemainingShaders);
+				UE::Materials::FMaterialShaderRecache::CacheAllMaterialInstances(bUpdateProgressDialog, bCacheAllRemainingShaders);
 			}
 
 			SlowTask.EnterProgressFrame(15.0f, NSLOCTEXT("Engine", "SlowTaskFinalizingMessage", "Finalizing"));

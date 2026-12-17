@@ -179,7 +179,7 @@ static uint32 GetMICParameterStateIdCRCRecursive(const UMaterialInstanceConstant
 		UMaterialInstanceConstant* Next = Cast<UMaterialInstanceConstant>(MIC->Parent);
 		CRC = GetMICParameterStateIdCRCRecursive(Next);
 
-		CRC = UE::Materials::GetMaterialBuildHost().GetMICParameterStateIdCRC(*MIC, CRC);
+		CRC = MIC->GetPartial<FMaterialInterfaceExtension>().AppendParameterStateIdCRC(CRC);
 	}
 
 	return CRC;

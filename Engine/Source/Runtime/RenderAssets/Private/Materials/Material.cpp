@@ -586,13 +586,6 @@ void UMaterialInterface::ReinitializeDefaultMaterials()
 }
 
 #if WITH_EDITOR
-// Materials and instances loaded while the process could not render cached no shaders for it.
-static UE::RenderCore::FOnRenderingAvailableRegistration GMaterialShadersRenderingAvailable(ERenderingAvailablePhase::Resources, []()
-{
-	UMaterial::AllMaterialsCacheResourceShadersForRendering();
-	UMaterialInstance::AllMaterialsCacheResourceShadersForRendering();
-});
-
 // Uniform expressions bind a texture or texture collection only once it has a resource. The layout is unchanged, so buffers update in place.
 // A material caches only its own proxy: in the editor UMaterial::RecacheUniformExpressions would also redo every instance.
 static UE::RenderCore::FOnRenderingAvailableRegistration GMaterialUniformExpressionsRenderingAvailable(ERenderingAvailablePhase::Dependents, []()
@@ -1656,7 +1649,7 @@ bool UMaterial::SetMaterialUsage(EMaterialUsage Usage)
 	if (!GetUsageByFlag(Usage) && !bUsedAsSpecialEngineMaterial)
 	{
 #if WITH_EDITOR
-		return UE::Materials::GetMaterialBuildHost().Material_SetMaterialUsageEditor(*this, static_cast<int32>(Usage));
+		return GetPartial<FMaterialInterfaceExtension>().SetMaterialUsageEditor(static_cast<int32>(Usage));
 #else
 		const uint32 UsageFlagBit = (1u << Usage);
 		if ((UsageFlagWarnings & UsageFlagBit) == 0)
@@ -1689,7 +1682,7 @@ void UMaterial::FixupMaterialUsageAfterLoad()
 #if WITH_EDITORONLY_DATA
 bool UMaterial::IterateDependentFunctions(TFunctionRef<bool(UMaterialFunctionInterface*)> Predicate) const
 {
-	return UE::Materials::GetMaterialBuildHost().Material_IterateDependentFunctions(*this, Predicate);
+	return GetPartial<FMaterialInterfaceExtension>().IterateDependentFunctions(Predicate);
 }
 
 void UMaterial::GetDependentFunctions(TArray<UMaterialFunctionInterface*>& DependentFunctions) const
@@ -1917,7 +1910,7 @@ void UMaterial::BeginCacheResourceShadersForRendering(bool bRegenerateId, EMater
 	}
 
 	// Always rebuild the shading model field on recompile
-	BuildHost.Material_RebuildShadingModelField(*this);
+	GetPartial<FMaterialInterfaceExtension>().RebuildShadingModelField();
 #endif //WITH_EDITOR
 
 	if (bRegenerateId)
@@ -3095,7 +3088,7 @@ void UMaterial::CancelOutstandingCompilation()
 bool UMaterial::UpdateLightmassTextureTracking()
 {
 #if WITH_EDITORONLY_DATA
-	return UE::Materials::GetMaterialBuildHost().Material_UpdateLightmassTextureTracking(*this);
+	return GetPartial<FMaterialInterfaceExtension>().UpdateLightmassTextureTracking();
 #else
 	return false;
 #endif
@@ -3106,7 +3099,7 @@ bool UMaterial::GetTexturesInPropertyChain(EMaterialProperty InProperty, TArray<
 	TArray<FName>* OutTextureParamNames, struct FStaticParameterSet* InStaticParameterSet,
 	ERHIFeatureLevel::Type InFeatureLevel, EMaterialQualityLevel::Type InQuality)
 {
-	return UE::Materials::GetMaterialBuildHost().Material_GetTexturesInPropertyChain(*this, InProperty, OutTextures, OutTextureParamNames, InStaticParameterSet, InFeatureLevel, InQuality);
+	return GetPartial<FMaterialInterfaceExtension>().GetTexturesInPropertyChain(InProperty, OutTextures, OutTextureParamNames, InStaticParameterSet, InFeatureLevel, InQuality);
 }
 
 void UMaterial::NotifyCompilationFinished(UMaterialInterface* Material)
@@ -3150,28 +3143,6 @@ UMaterial::FMaterialCompilationFinished& UMaterial::OnMaterialCompilationFinishe
 	return MaterialCompilationFinishedEvent;
 }
 #endif // WITH_EDITOR
-
-void UMaterial::AllMaterialsCacheResourceShadersForRendering(bool bUpdateProgressDialog, bool bCacheAllRemainingShaders)
-{
-#if WITH_EDITOR
-	UE::Materials::GetMaterialBuildHost().Material_AllMaterialsCacheResourceShadersForRendering(bUpdateProgressDialog, bCacheAllRemainingShaders);
-#else
-	TArray<UObject*> MaterialArray;
-	GetObjectsOfClass(UMaterial::StaticClass(), MaterialArray, true, RF_ClassDefaultObject, EInternalObjectFlags::None);
-
-	// ensure default materials are cached first. Default materials must be available to fallback to during async compile.
-	MaterialArray.Sort([](const UObject& L, const UObject& R)
-	{
-		return ((const UMaterial&)L).IsDefaultMaterial() > ((const UMaterial&)R).IsDefaultMaterial();
-	});
-
-	for (UObject* MaterialObj : MaterialArray)
-	{
-		UMaterial* Material = (UMaterial*)MaterialObj;
-		Material->CacheResourceShadersForRendering(false, bCacheAllRemainingShaders ? EMaterialShaderPrecompileMode::Default : EMaterialShaderPrecompileMode::None);
-	}
-#endif // WITH_EDITOR
-}
 
 /**
  * Lists all materials that read from scene color.
@@ -3788,7 +3759,7 @@ bool UMaterial::IsPropertyActiveInDerived(EMaterialProperty InProperty, const UM
 {
 	bool bFrontMaterialConnected = false;
 #if WITH_EDITORONLY_DATA
-	bFrontMaterialConnected = UE::Materials::GetMaterialBuildHost().Material_IsFrontMaterialConnected(*this, !bUseMaterialAttributes);
+	bFrontMaterialConnected = GetPartial<FMaterialInterfaceExtension>().IsFrontMaterialConnected(!bUseMaterialAttributes);
 #endif
 	return IsPropertyActiveInternal(InProperty,
 		MaterialDomain,

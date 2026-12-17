@@ -135,26 +135,51 @@ TEST_CASE("RenderAssets::MaterialHostDefaults::The hosts without Engine answer n
 		Host.FinishAllShaderCompilation();
 
 #if WITH_EDITORONLY_DATA
-		// The texture streaming data of a material counts as current and sorted.
-		CHECK(Host.GetMaterialInterfaceTextureStreamingDataVersion(Material) == 1);
-		CHECK(Host.IsMaterialInterfaceTextureStreamingDataSorted(Material));
-		FString Json(TEXT("Unchanged"));
-		CHECK_FALSE(Host.GetMaterialInterfaceAssetImportDataJson(Material, Json));
-		CHECK(Json == TEXT("Unchanged"));
-		CHECK_FALSE(Host.GetMaterialInterfaceLightingGuid(Material).IsValid());
-
-		CHECK_FALSE(Host.Material_UpdateLightmassTextureTracking(Material));
-		CHECK_FALSE(Host.Material_IsFrontMaterialConnected(Material, true));
 		CHECK_FALSE(Host.MaterialInstance_ConsumeLegacySavedCachedDataFlag(Instance));
-
-		// A material has no dependent functions to visit, and the walk counts as finished.
-		int32 Visited = 0;
-		CHECK(Host.Material_IterateDependentFunctions(Material, [&Visited](UMaterialFunctionInterface*) { ++Visited; return true; }));
-		CHECK(Visited == 0);
 #endif
 
 		UE::Materials::SetMaterialBuildHost(nullptr);
 		CHECK(&UE::Materials::GetMaterialBuildHost() == &Host);
+	}
+
+	SECTION("Extension build data")
+	{
+#if WITH_EDITORONLY_DATA
+		// Without Engine the texture streaming data of a material counts as current and sorted, and setting it changes nothing.
+		FMaterialInterfaceExtension& MaterialExtension = Material.GetPartial<FMaterialInterfaceExtension>();
+		CHECK_FALSE(MaterialExtension.IsTextureStreamingDataOutdated(0));
+		MaterialExtension.ResetTextureStreamingDataBuildState(0);
+		CHECK(MaterialExtension.IsTextureStreamingDataSorted());
+
+		// There is no import source or lighting guid, and a set lighting guid is not kept.
+		FString Json(TEXT("Unchanged"));
+		CHECK_FALSE(MaterialExtension.GetAssetImportDataJson(Json));
+		CHECK(Json == TEXT("Unchanged"));
+		MaterialExtension.SetBuildLightingGuid(FGuid::NewGuid());
+		CHECK_FALSE(Material.GetLightingGuid().IsValid());
+
+		CHECK_FALSE(MaterialExtension.UpdateLightmassTextureTracking());
+		CHECK_FALSE(MaterialExtension.IsFrontMaterialConnected(true));
+		CHECK_FALSE(Instance.GetPartial<FMaterialInterfaceExtension>().UpdateLightmassTextureTracking());
+
+		// A material has no dependent functions to visit, and the walk counts as finished.
+		int32 Visited = 0;
+		CHECK(MaterialExtension.IterateDependentFunctions([&Visited](UMaterialFunctionInterface*) { ++Visited; return true; }));
+		CHECK(Visited == 0);
+#endif
+
+#if WITH_EDITOR
+		// Without Engine an instance has no parameters to update, no stash, no usage to set and adds nothing to the state CRC.
+		FMaterialInterfaceExtension& InstanceExtension = Instance.GetPartial<FMaterialInterfaceExtension>();
+		CHECK_FALSE(InstanceExtension.UpdateParameters());
+		CHECK_FALSE(InstanceExtension.HasStashedStaticPermutationOverrides());
+		CHECK_FALSE(InstanceExtension.EnforceFinal());
+		CHECK_FALSE(InstanceExtension.SetMaterialUsageEditor(0));
+		CHECK(InstanceExtension.AppendParameterStateIdCRC(1234u) == 1234u);
+		TArray<FGuid> Guids;
+		InstanceExtension.AppendReferencedTextureGuids(Guids);
+		CHECK(Guids.IsEmpty());
+#endif
 	}
 
 #if WITH_EDITOR

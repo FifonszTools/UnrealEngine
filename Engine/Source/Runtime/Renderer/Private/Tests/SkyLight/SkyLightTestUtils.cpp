@@ -47,6 +47,7 @@
 #if WITH_EDITOR
 #include "Materials/Material.h"
 #include "Materials/MaterialInstance.h"
+#include "Materials/MaterialShaderRecache.h"
 #include "ShaderCompiler.h"
 #include "StaticMeshCompiler.h"
 #include "TextureCompiler.h"
@@ -150,8 +151,8 @@ FSkyLightTestWorld::FSkyLightTestWorld(FAutomationTestBase& InTest)
 			UMaterialInterface::SetGlobalRequiredFeatureLevel(ERHIFeatureLevel::ES3_1, true);
 			CompileGlobalShaderMap(ERHIFeatureLevel::ES3_1);
 			GShaderCompilingManager->ProcessAsyncResults(false, true);
-			UMaterial::AllMaterialsCacheResourceShadersForRendering();
-			UMaterialInstance::AllMaterialsCacheResourceShadersForRendering();
+			UE::Materials::FMaterialShaderRecache::CacheAllMaterials();
+			UE::Materials::FMaterialShaderRecache::CacheAllMaterialInstances();
 			GShaderCompilingManager->ProcessAsyncResults(false, true);
 		}
 		// Only this world: its scene is created for the mobile shader platform.

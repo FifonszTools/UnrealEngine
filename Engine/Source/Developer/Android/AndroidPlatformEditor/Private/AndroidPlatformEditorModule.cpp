@@ -7,6 +7,7 @@
 #include "Modules/ModuleManager.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInstance.h"
+#include "Materials/MaterialShaderRecache.h"
 #include "Interfaces/IAndroidDeviceDetectionModule.h"
 #include "PropertyEditorModule.h"
 #include "AndroidRuntimeSettings.h"
@@ -51,8 +52,8 @@ class FAndroidPlatformEditorModule
 		{
 			FGlobalComponentRecreateRenderStateContext Recreate;
 			FlushRenderingCommands();
-			UMaterial::AllMaterialsCacheResourceShadersForRendering();
-			UMaterialInstance::AllMaterialsCacheResourceShadersForRendering();
+			UE::Materials::FMaterialShaderRecache::CacheAllMaterials();
+			UE::Materials::FMaterialShaderRecache::CacheAllMaterialInstances();
 		});
 
 		PropertyModule.RegisterCustomClassLayout(

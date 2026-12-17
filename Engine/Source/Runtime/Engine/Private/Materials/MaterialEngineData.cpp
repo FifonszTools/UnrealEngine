@@ -35,6 +35,11 @@
 #include "Streaming/TextureStreamingHelpers.h"
 #include "UObject/FortniteMainBranchObjectVersion.h"
 
+#if WITH_EDITORONLY_DATA
+#include "EditorFramework/AssetImportData.h"
+#include "Materials/MaterialInterfaceBuildData.h"
+#endif
+
 #if WITH_EDITOR
 #include "Materials/MaterialUpdateContext.h"
 #include "ObjectCacheEventSink.h"
@@ -1123,3 +1128,126 @@ void FMaterialInstanceEngineExtension::RecompileWithDependents()
 	UE::Materials::Private::RecompileWithDependents(GetOwner());
 }
 #endif
+
+#if WITH_EDITORONLY_DATA
+namespace UE::Materials::Private
+{
+	/** The editor build data that materials and material instances share, kept in their FMaterialInterfaceBuildData. */
+	struct FInterfaceBuildDataExtension
+	{
+		static bool IsTextureStreamingDataOutdated(const UMaterialInterface& Material, int32 CurrentVersion)
+		{
+			return Material.GetPartial<FMaterialInterfaceBuildData>().TextureStreamingDataVersion != CurrentVersion;
+		}
+
+		static bool IsTextureStreamingDataSorted(const UMaterialInterface& Material)
+		{
+			return Material.GetPartial<FMaterialInterfaceBuildData>().bTextureStreamingDataSorted;
+		}
+
+		static void SetTextureStreamingDataSorted(UMaterialInterface& Material, bool bSorted)
+		{
+			Material.GetPartial<FMaterialInterfaceBuildData>().bTextureStreamingDataSorted = bSorted;
+		}
+
+		static void ResetTextureStreamingDataBuildState(UMaterialInterface& Material, int32 Version)
+		{
+			FMaterialInterfaceBuildData& BuildData = Material.GetPartial<FMaterialInterfaceBuildData>();
+			BuildData.bTextureStreamingDataSorted = false;
+			BuildData.TextureStreamingDataMissingEntries.Empty();
+			BuildData.TextureStreamingDataVersion = Version;
+		}
+
+		static bool GetAssetImportDataJson(const UMaterialInterface& Material, FString& OutJson)
+		{
+			const UAssetImportData* AssetImportData = Material.GetPartial<FMaterialInterfaceBuildData>().AssetImportData;
+			if (AssetImportData)
+			{
+				OutJson = AssetImportData->GetSourceData().ToJson();
+				return true;
+			}
+			return false;
+		}
+
+		static FGuid GetBuildLightingGuid(const UMaterialInterface& Material)
+		{
+			return Material.GetPartial<FMaterialInterfaceBuildData>().LightingGuid;
+		}
+
+		static void SetBuildLightingGuid(UMaterialInterface& Material, const FGuid& Guid)
+		{
+			Material.GetPartial<FMaterialInterfaceBuildData>().LightingGuid = Guid;
+		}
+	};
+}
+
+bool FMaterialEngineExtension::IsTextureStreamingDataOutdated(int32 CurrentVersion) const
+{
+	return UE::Materials::Private::FInterfaceBuildDataExtension::IsTextureStreamingDataOutdated(GetOwner(), CurrentVersion);
+}
+
+bool FMaterialEngineExtension::IsTextureStreamingDataSorted() const
+{
+	return UE::Materials::Private::FInterfaceBuildDataExtension::IsTextureStreamingDataSorted(GetOwner());
+}
+
+void FMaterialEngineExtension::SetTextureStreamingDataSorted(bool bSorted)
+{
+	UE::Materials::Private::FInterfaceBuildDataExtension::SetTextureStreamingDataSorted(GetOwner(), bSorted);
+}
+
+void FMaterialEngineExtension::ResetTextureStreamingDataBuildState(int32 Version)
+{
+	UE::Materials::Private::FInterfaceBuildDataExtension::ResetTextureStreamingDataBuildState(GetOwner(), Version);
+}
+
+bool FMaterialEngineExtension::GetAssetImportDataJson(FString& OutJson) const
+{
+	return UE::Materials::Private::FInterfaceBuildDataExtension::GetAssetImportDataJson(GetOwner(), OutJson);
+}
+
+FGuid FMaterialEngineExtension::GetBuildLightingGuid() const
+{
+	return UE::Materials::Private::FInterfaceBuildDataExtension::GetBuildLightingGuid(GetOwner());
+}
+
+void FMaterialEngineExtension::SetBuildLightingGuid(const FGuid& Guid)
+{
+	UE::Materials::Private::FInterfaceBuildDataExtension::SetBuildLightingGuid(GetOwner(), Guid);
+}
+
+bool FMaterialInstanceEngineExtension::IsTextureStreamingDataOutdated(int32 CurrentVersion) const
+{
+	return UE::Materials::Private::FInterfaceBuildDataExtension::IsTextureStreamingDataOutdated(GetOwner(), CurrentVersion);
+}
+
+bool FMaterialInstanceEngineExtension::IsTextureStreamingDataSorted() const
+{
+	return UE::Materials::Private::FInterfaceBuildDataExtension::IsTextureStreamingDataSorted(GetOwner());
+}
+
+void FMaterialInstanceEngineExtension::SetTextureStreamingDataSorted(bool bSorted)
+{
+	UE::Materials::Private::FInterfaceBuildDataExtension::SetTextureStreamingDataSorted(GetOwner(), bSorted);
+}
+
+void FMaterialInstanceEngineExtension::ResetTextureStreamingDataBuildState(int32 Version)
+{
+	UE::Materials::Private::FInterfaceBuildDataExtension::ResetTextureStreamingDataBuildState(GetOwner(), Version);
+}
+
+bool FMaterialInstanceEngineExtension::GetAssetImportDataJson(FString& OutJson) const
+{
+	return UE::Materials::Private::FInterfaceBuildDataExtension::GetAssetImportDataJson(GetOwner(), OutJson);
+}
+
+FGuid FMaterialInstanceEngineExtension::GetBuildLightingGuid() const
+{
+	return UE::Materials::Private::FInterfaceBuildDataExtension::GetBuildLightingGuid(GetOwner());
+}
+
+void FMaterialInstanceEngineExtension::SetBuildLightingGuid(const FGuid& Guid)
+{
+	UE::Materials::Private::FInterfaceBuildDataExtension::SetBuildLightingGuid(GetOwner(), Guid);
+}
+#endif // WITH_EDITORONLY_DATA

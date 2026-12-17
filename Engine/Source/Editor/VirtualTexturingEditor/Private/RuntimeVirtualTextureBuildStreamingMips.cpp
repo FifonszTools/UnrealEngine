@@ -14,6 +14,7 @@
 #include "Materials/MaterialInstance.h"
 #include "Materials/MaterialInterface.h"
 #include "Materials/MaterialShaderJobs.h"
+#include "Materials/MaterialShaderRecache.h"
 #include "Misc/ScopedSlowTask.h"
 #include "RenderGraphBuilder.h"
 #include "RenderGraphUtils.h"
@@ -434,8 +435,8 @@ namespace RuntimeVirtualTexture
 						bool bUpdateProgressDialog = false;
 						bool bCacheAllRemainingShaders = true;
 						UMaterialInterface::SetGlobalRequiredFeatureLevel(AltFeatureLevel, true);
-						UMaterial::AllMaterialsCacheResourceShadersForRendering(bUpdateProgressDialog, bCacheAllRemainingShaders);
-						UMaterialInstance::AllMaterialsCacheResourceShadersForRendering(bUpdateProgressDialog, bCacheAllRemainingShaders);
+						UE::Materials::FMaterialShaderRecache::CacheAllMaterials(bUpdateProgressDialog, bCacheAllRemainingShaders);
+						UE::Materials::FMaterialShaderRecache::CacheAllMaterialInstances(bUpdateProgressDialog, bCacheAllRemainingShaders);
 						CompileGlobalShaderMap(AltFeatureLevel);
 					}
 

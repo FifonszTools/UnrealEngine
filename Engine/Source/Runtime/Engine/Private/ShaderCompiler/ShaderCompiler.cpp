@@ -34,6 +34,7 @@
 #include "Materials/Material.h"
 #include "Materials/MaterialBuildData.h"
 #include "Materials/MaterialInstance.h"
+#include "Materials/MaterialShaderRecache.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/CoreDelegates.h"
 #include "Misc/FeedbackContext.h"
@@ -869,8 +870,8 @@ static void OnRayTracingSimplifiedMaterialOverrideChanged()
 	FinishRecompileGlobalShaders();
 
 	const bool bCacheAllRemainingShaders = false;
-	UMaterial::AllMaterialsCacheResourceShadersForRendering(true, bCacheAllRemainingShaders);
-	UMaterialInstance::AllMaterialsCacheResourceShadersForRendering(true, bCacheAllRemainingShaders);
+	UE::Materials::FMaterialShaderRecache::CacheAllMaterials(true, bCacheAllRemainingShaders);
+	UE::Materials::FMaterialShaderRecache::CacheAllMaterialInstances(true, bCacheAllRemainingShaders);
 }
 
 static FAutoConsoleVariableSink CVarRayTracingSimplifiedMaterialOverrideSink(FConsoleCommandDelegate::CreateStatic(&OnRayTracingSimplifiedMaterialOverrideChanged));

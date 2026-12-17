@@ -35,6 +35,7 @@
 #include "Materials/MaterialInterfaceEngineData.h"
 #include "Materials/MaterialParameterCollection.h"
 #include "Materials/MaterialRenderProxy.h"
+#include "Materials/MaterialShaderRecache.h"
 #include "Materials/MaterialSharedBuild.h"
 #include "Materials/MaterialSharedPrivate.h"
 #include "Materials/MaterialUniformExpressions.h"
@@ -42,6 +43,7 @@
 #include "MaterialShared.h"
 #include "Misc/FeedbackContext.h"
 #include "Misc/ScopedSlowTask.h"
+#include "RenderingAvailable.h"
 #include "RenderingThread.h"
 #include "RenderUtils.h"
 #include "ShaderCodeLibrary.h"
@@ -1705,6 +1707,24 @@ struct FMaterialBuildAccess
 				}
 			});
 	}
+#else
+	static void AllMaterialsCacheResourceShadersForRendering(bool bCacheAllRemainingShaders)
+	{
+		TArray<UObject*> MaterialArray;
+		GetObjectsOfClass(UMaterial::StaticClass(), MaterialArray, true, RF_ClassDefaultObject, EInternalObjectFlags::None);
+
+		// ensure default materials are cached first. Default materials must be available to fallback to during async compile.
+		MaterialArray.Sort([](const UObject& L, const UObject& R)
+		{
+			return ((const UMaterial&)L).IsDefaultMaterial() > ((const UMaterial&)R).IsDefaultMaterial();
+		});
+
+		for (UObject* MaterialObj : MaterialArray)
+		{
+			UMaterial* Material = (UMaterial*)MaterialObj;
+			Material->CacheResourceShadersForRendering(false, bCacheAllRemainingShaders ? EMaterialShaderPrecompileMode::Default : EMaterialShaderPrecompileMode::None);
+		}
+	}
 #endif // WITH_EDITOR
 };
 
@@ -1733,93 +1753,9 @@ void FMaterialResource_GatherExpressionsForCustomInterpolatorsImpl(const FMateri
 }
 #endif // WITH_EDITOR
 
-bool Material_UpdateLightmassTextureTrackingImpl(UMaterial& Material)
-{
-	bool bTexturesHaveChanged = false;
-	TArray<UTexture*> UsedTextures;
-	TArray<FGuid>& ReferencedTextureGuids = Material.GetPartial<FMaterialBuildData>().ReferencedTextureGuids;
-
-	Material.GetUsedTextures(UsedTextures);
-	if (UsedTextures.Num() != ReferencedTextureGuids.Num())
-	{
-		bTexturesHaveChanged = true;
-		// Just clear out all the guids and the code below will
-		// fill them back in...
-		ReferencedTextureGuids.Empty(UsedTextures.Num());
-		ReferencedTextureGuids.AddZeroed(UsedTextures.Num());
-	}
-
-	for (int32 CheckIdx = 0; CheckIdx < UsedTextures.Num(); CheckIdx++)
-	{
-		UTexture* Texture = UsedTextures[CheckIdx];
-		if (Texture)
-		{
-			if (ReferencedTextureGuids[CheckIdx] != Texture->GetLightingGuid())
-			{
-				ReferencedTextureGuids[CheckIdx] = Texture->GetLightingGuid();
-				bTexturesHaveChanged = true;
-			}
-		}
-		else
-		{
-			if (ReferencedTextureGuids[CheckIdx] != FGuid(0, 0, 0, 0))
-			{
-				ReferencedTextureGuids[CheckIdx] = FGuid(0, 0, 0, 0);
-				bTexturesHaveChanged = true;
-			}
-		}
-	}
-
-	return bTexturesHaveChanged;
-}
-
 void Material_AddBuildDataReferencedObjectsImpl(UMaterial& Material, FReferenceCollector& Collector)
 {
 	Collector.AddReferencedObject(Material.GetPartial<FMaterialGraphData>().MaterialGraph, &Material);
-}
-
-bool Material_IsFrontMaterialConnectedImpl(const UMaterial& Material, bool bCheckRefractionMismatch)
-{
-#if WITH_EDITOR
-	const UMaterialEditorOnlyData* EditorOnly = Material.GetEditorOnlyData();
-	if (!EditorOnly)
-	{
-		return false;
-	}
-	if (bCheckRefractionMismatch)
-	{
-		ensureMsgf(!(EditorOnly->Refraction.IsConnected() && !Material.GetCachedExpressionData().IsPropertyConnected(MP_Refraction)),
-			TEXT("GetCachedExpressionData() says refraction isn't connected, but GetEditorOnlyData() says it is"));
-	}
-	return EditorOnly->FrontMaterial.IsConnected();
-#else
-	return false;
-#endif
-}
-
-bool Material_IterateDependentFunctionsImpl(const UMaterial& Material, TFunctionRef<bool(UMaterialFunctionInterface*)> Predicate)
-{
-#if WITH_EDITOR
-	// Without the editor a material has no function call or layer expressions to follow
-	for (UMaterialExpression* Expression : Material.GetPartial<FMaterialBuildData>().GetExpressions())
-	{
-		if (UMaterialExpressionMaterialFunctionCall* FunctionCall = Cast<UMaterialExpressionMaterialFunctionCall>(Expression))
-		{
-			if (!FunctionCall->IterateDependentFunctions(Predicate))
-			{
-				return false;
-			}
-		}
-		else if (UMaterialExpressionMaterialAttributeLayers* Layers = Cast<UMaterialExpressionMaterialAttributeLayers>(Expression))
-		{
-			if (!Layers->IterateDependentFunctions(Predicate))
-			{
-				return false;
-			}
-		}
-	}
-#endif // WITH_EDITOR
-	return true;
 }
 #endif // WITH_EDITORONLY_DATA
 
@@ -1842,46 +1778,6 @@ bool Material_CanEditChangeImpl(const UMaterial& Material, const FProperty* InPr
 void Material_PostEditChangePropertyImpl(UMaterial& Material, FPropertyChangedEvent& PropertyChangedEvent)
 {
 	FMaterialBuildAccess::PostEditChangePropertyInternal(Material, PropertyChangedEvent, FMaterialBuildEngineData::EPostEditChangeEffectOnShaders::Default);
-}
-
-bool Material_GetTexturesInPropertyChainImpl(UMaterial& Material, EMaterialProperty InProperty, TArray<UTexture*>& OutTextures, TArray<FName>* OutTextureParamNames, FStaticParameterSet* InStaticParameterSet, ERHIFeatureLevel::Type InFeatureLevel, EMaterialQualityLevel::Type InQuality)
-{
-	TArray<UMaterialExpression*> ChainExpressions;
-	if (Material.GetPartial<FMaterialBuildEngineData>().GetExpressionsInPropertyChain(InProperty, ChainExpressions, InStaticParameterSet, InFeatureLevel, InQuality) == true)
-	{
-		// Extract the texture and texture parameter expressions...
-		for (int32 ExpressionIdx = 0; ExpressionIdx < ChainExpressions.Num(); ExpressionIdx++)
-		{
-			UMaterialExpression* MatExp = ChainExpressions[ExpressionIdx];
-			if (MatExp != nullptr)
-			{
-				// Is it a texture sample or texture parameter sample?
-				UMaterialExpressionTextureBase* TextureSampleExp = Cast<UMaterialExpressionTextureBase>(MatExp);
-				if (TextureSampleExp != nullptr)
-				{
-					// Check the default texture...
-					if (TextureSampleExp->Texture != nullptr)
-					{
-						OutTextures.Add(TextureSampleExp->Texture);
-					}
-
-					if (OutTextureParamNames != nullptr)
-					{
-						// If the expression is a parameter, add it's name to the texture names array
-						UMaterialExpressionTextureSampleParameter* TextureSampleParamExp = Cast<UMaterialExpressionTextureSampleParameter>(MatExp);
-						if (TextureSampleParamExp != nullptr)
-						{
-							OutTextureParamNames->AddUnique(TextureSampleParamExp->ParameterName);
-						}
-					}
-				}
-			}
-		}
-
-		return true;
-	}
-
-	return false;
 }
 
 // The root material inputs compiled with the property default: an inline constant where the property allows one, else
@@ -2067,16 +1963,6 @@ int32 Material_CompilePropertyExImpl(UMaterial& Material, FMaterialCompiler* Com
 	return INDEX_NONE;
 }
 
-bool Material_SetMaterialUsageEditorImpl(UMaterial& Material, int32 Usage)
-{
-	return FMaterialBuildAccess::SetMaterialUsageEditor(Material, Usage);
-}
-
-void Material_AllMaterialsCacheResourceShadersForRenderingImpl(bool bUpdateProgressDialog, bool bCacheAllRemainingShaders)
-{
-	FMaterialBuildAccess::AllMaterialsCacheResourceShadersForRendering(bUpdateProgressDialog, bCacheAllRemainingShaders);
-}
-
 void Material_PreSaveEditorImpl(UMaterial& Material, FObjectPreSaveContext ObjectSaveContext)
 {
 	// Saves the shader map derived data (e.g. Lightmass texture GUIDs), which is deferred while the shader map is pending.
@@ -2084,14 +1970,167 @@ void Material_PreSaveEditorImpl(UMaterial& Material, FObjectPreSaveContext Objec
 	// Even where FinishPendingShaderMaps defers by design (inside a completion or recache), saving would persist stale data.
 	FMaterialAsyncCacheTracker::Get().CheckFinished(Material, TEXT("PreSave"));
 }
-
-void Material_RebuildShadingModelFieldImpl(UMaterial& Material)
-{
-	Material.GetPartial<FMaterialBuildEngineData>().RebuildShadingModelField();
-}
 #endif // WITH_EDITOR
 
 } // namespace UE::Materials::Private
+
+void UE::Materials::FMaterialShaderRecache::CacheAllMaterials(bool bUpdateProgressDialog, bool bCacheAllRemainingShaders)
+{
+#if WITH_EDITOR
+	Private::FMaterialBuildAccess::AllMaterialsCacheResourceShadersForRendering(bUpdateProgressDialog, bCacheAllRemainingShaders);
+#else
+	Private::FMaterialBuildAccess::AllMaterialsCacheResourceShadersForRendering(bCacheAllRemainingShaders);
+#endif
+}
+
+#if WITH_EDITOR
+// Materials and instances loaded while the process could not render cached no shaders for it.
+static UE::RenderCore::FOnRenderingAvailableRegistration GMaterialShadersRenderingAvailable(ERenderingAvailablePhase::Resources, []()
+{
+	UE::Materials::FMaterialShaderRecache::CacheAllMaterials();
+	UE::Materials::FMaterialShaderRecache::CacheAllMaterialInstances();
+});
+#endif // WITH_EDITOR
+
+#if WITH_EDITORONLY_DATA
+bool FMaterialEngineExtension::UpdateLightmassTextureTracking()
+{
+	UMaterial& Material = GetOwner();
+	bool bTexturesHaveChanged = false;
+	TArray<UTexture*> UsedTextures;
+	TArray<FGuid>& ReferencedTextureGuids = Material.GetPartial<FMaterialBuildData>().ReferencedTextureGuids;
+
+	Material.GetUsedTextures(UsedTextures);
+	if (UsedTextures.Num() != ReferencedTextureGuids.Num())
+	{
+		bTexturesHaveChanged = true;
+		// Just clear out all the guids and the code below will
+		// fill them back in...
+		ReferencedTextureGuids.Empty(UsedTextures.Num());
+		ReferencedTextureGuids.AddZeroed(UsedTextures.Num());
+	}
+
+	for (int32 CheckIdx = 0; CheckIdx < UsedTextures.Num(); CheckIdx++)
+	{
+		UTexture* Texture = UsedTextures[CheckIdx];
+		if (Texture)
+		{
+			if (ReferencedTextureGuids[CheckIdx] != Texture->GetLightingGuid())
+			{
+				ReferencedTextureGuids[CheckIdx] = Texture->GetLightingGuid();
+				bTexturesHaveChanged = true;
+			}
+		}
+		else
+		{
+			if (ReferencedTextureGuids[CheckIdx] != FGuid(0, 0, 0, 0))
+			{
+				ReferencedTextureGuids[CheckIdx] = FGuid(0, 0, 0, 0);
+				bTexturesHaveChanged = true;
+			}
+		}
+	}
+
+	return bTexturesHaveChanged;
+}
+
+bool FMaterialEngineExtension::IterateDependentFunctions(TFunctionRef<bool(UMaterialFunctionInterface*)> Predicate) const
+{
+#if WITH_EDITOR
+	// Without the editor a material has no function call or layer expressions to follow
+	for (UMaterialExpression* Expression : GetOwner().GetPartial<FMaterialBuildData>().GetExpressions())
+	{
+		if (UMaterialExpressionMaterialFunctionCall* FunctionCall = Cast<UMaterialExpressionMaterialFunctionCall>(Expression))
+		{
+			if (!FunctionCall->IterateDependentFunctions(Predicate))
+			{
+				return false;
+			}
+		}
+		else if (UMaterialExpressionMaterialAttributeLayers* Layers = Cast<UMaterialExpressionMaterialAttributeLayers>(Expression))
+		{
+			if (!Layers->IterateDependentFunctions(Predicate))
+			{
+				return false;
+			}
+		}
+	}
+#endif // WITH_EDITOR
+	return true;
+}
+
+bool FMaterialEngineExtension::IsFrontMaterialConnected(bool bCheckRefractionMismatch) const
+{
+#if WITH_EDITOR
+	const UMaterial& Material = GetOwner();
+	const UMaterialEditorOnlyData* EditorOnly = Material.GetEditorOnlyData();
+	if (!EditorOnly)
+	{
+		return false;
+	}
+	if (bCheckRefractionMismatch)
+	{
+		ensureMsgf(!(EditorOnly->Refraction.IsConnected() && !Material.GetCachedExpressionData().IsPropertyConnected(MP_Refraction)),
+			TEXT("GetCachedExpressionData() says refraction isn't connected, but GetEditorOnlyData() says it is"));
+	}
+	return EditorOnly->FrontMaterial.IsConnected();
+#else
+	return false;
+#endif
+}
+#endif // WITH_EDITORONLY_DATA
+
+#if WITH_EDITOR
+bool FMaterialEngineExtension::GetTexturesInPropertyChain(EMaterialProperty InProperty, TArray<UTexture*>& OutTextures, TArray<FName>* OutTextureParamNames, FStaticParameterSet* InStaticParameterSet, ERHIFeatureLevel::Type InFeatureLevel, EMaterialQualityLevel::Type InQuality)
+{
+	TArray<UMaterialExpression*> ChainExpressions;
+	if (GetOwner().GetPartial<FMaterialBuildEngineData>().GetExpressionsInPropertyChain(InProperty, ChainExpressions, InStaticParameterSet, InFeatureLevel, InQuality) == true)
+	{
+		// Extract the texture and texture parameter expressions...
+		for (int32 ExpressionIdx = 0; ExpressionIdx < ChainExpressions.Num(); ExpressionIdx++)
+		{
+			UMaterialExpression* MatExp = ChainExpressions[ExpressionIdx];
+			if (MatExp != nullptr)
+			{
+				// Is it a texture sample or texture parameter sample?
+				UMaterialExpressionTextureBase* TextureSampleExp = Cast<UMaterialExpressionTextureBase>(MatExp);
+				if (TextureSampleExp != nullptr)
+				{
+					// Check the default texture...
+					if (TextureSampleExp->Texture != nullptr)
+					{
+						OutTextures.Add(TextureSampleExp->Texture);
+					}
+
+					if (OutTextureParamNames != nullptr)
+					{
+						// If the expression is a parameter, add it's name to the texture names array
+						UMaterialExpressionTextureSampleParameter* TextureSampleParamExp = Cast<UMaterialExpressionTextureSampleParameter>(MatExp);
+						if (TextureSampleParamExp != nullptr)
+						{
+							OutTextureParamNames->AddUnique(TextureSampleParamExp->ParameterName);
+						}
+					}
+				}
+			}
+		}
+
+		return true;
+	}
+
+	return false;
+}
+
+bool FMaterialEngineExtension::SetMaterialUsageEditor(int32 Usage)
+{
+	return UE::Materials::Private::FMaterialBuildAccess::SetMaterialUsageEditor(GetOwner(), Usage);
+}
+
+void FMaterialEngineExtension::RebuildShadingModelField()
+{
+	GetOwner().GetPartial<FMaterialBuildEngineData>().RebuildShadingModelField();
+}
+#endif // WITH_EDITOR
 
 #if WITH_EDITOR
 int32 FMaterialInterfaceBuildData::CompilePropertyEx(FMaterialCompiler* Compiler, const FGuid& AttributeID)

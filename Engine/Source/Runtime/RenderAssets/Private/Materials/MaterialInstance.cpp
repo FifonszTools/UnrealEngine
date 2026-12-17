@@ -1245,7 +1245,7 @@ void UMaterialInstance::RemapLayerParameterIndices(TArray<int32> const& InRemapL
 bool UMaterialInstance::UpdateParameters()
 {
 #if WITH_EDITOR
-	return UE::Materials::GetMaterialBuildHost().MaterialInstance_UpdateParameters(*this);
+	return GetPartial<FMaterialInterfaceExtension>().UpdateParameters();
 #else
 	return false;
 #endif
@@ -2469,7 +2469,7 @@ bool UMaterialInstance::SetMaterialUsage(EMaterialUsage Usage)
 			}
 
 #if WITH_EDITOR
-			UE::Materials::GetMaterialBuildHost().MaterialInstance_SetMaterialUsageEditor(*UsageTarget, static_cast<int32>(Usage));
+			UsageTarget->GetPartial<FMaterialInterfaceExtension>().SetMaterialUsageEditor(static_cast<int32>(Usage));
 #endif
 		}
 		else
@@ -3113,7 +3113,7 @@ static void CancelPendingStaticPermutationCaches(TConstArrayView<FMaterialResour
 
 void UMaterialInstance::ForceRecompileForRendering(EMaterialShaderPrecompileMode CompileMode)
 {
-	UE::Materials::GetMaterialBuildHost().MaterialInstance_ForceRecompileForRendering(*this, CompileMode);
+	GetPartial<FMaterialInterfaceExtension>().ForceRecompileForRendering(CompileMode);
 }
 #endif // WITH_EDITOR
 
@@ -4539,12 +4539,12 @@ bool UMaterialInstance::HasStaticPermutationOverrides() const
 
 bool UMaterialInstance::HasStashedStaticPermutationOverrides() const
 {
-	return UE::Materials::GetMaterialBuildHost().MaterialInstance_HasStashedStaticPermutationOverrides(*this);
+	return GetPartial<FMaterialInterfaceExtension>().HasStashedStaticPermutationOverrides();
 }
 
 bool UMaterialInstance::EnforceFinal()
 {
-	return UE::Materials::GetMaterialBuildHost().MaterialInstance_EnforceFinal(*this);
+	return GetPartial<FMaterialInterfaceExtension>().EnforceFinal();
 }
 
 bool UMaterialInstance::CanBeFinal() const
@@ -4581,7 +4581,7 @@ void UMaterialInstance::GetAssetRegistryTags(FAssetRegistryTagsContext Context) 
 EDataValidationResult UMaterialInstance::IsDataValid(FDataValidationContext& Context) const
 {
 	EDataValidationResult Result = Super::IsDataValid(Context);
-	if (UE::Materials::GetMaterialBuildHost().MaterialInstance_IsDataValid(*this, Context) == EDataValidationResult::Invalid)
+	if (GetPartial<FMaterialInterfaceExtension>().IsBuildDataValid(Context) == EDataValidationResult::Invalid)
 	{
 		Result = EDataValidationResult::Invalid;
 	}
@@ -4590,7 +4590,7 @@ EDataValidationResult UMaterialInstance::IsDataValid(FDataValidationContext& Con
 
 void UMaterialInstance::ValidateStaticPermutationAllowed()
 {
-	UE::Materials::GetMaterialBuildHost().MaterialInstance_ValidateStaticPermutationAllowed(*this);
+	GetPartial<FMaterialInterfaceExtension>().ValidateStaticPermutationAllowed();
 }
 #endif // WITH_EDITOR
 
@@ -4893,7 +4893,7 @@ bool UMaterialInstance::SetParentInternal(UMaterialInterface* NewParent, bool Re
 	if (bSetParent && GIsEditor && IsInGameThread() && !IsA<UMaterialInstanceDynamic>() && GetPackage() != GetTransientPackage()
 		&& (FindFinalAncestor() != FinalAncestorBefore || GetStaticParameterSource() != StaticParameterSourceBefore || FindFinalInstance() != nullptr))
 	{
-		UE::Materials::GetMaterialBuildHost().MaterialInstance_SetParentInternalEditor(*this, NewParent, RecacheShaders);
+		GetPartial<FMaterialInterfaceExtension>().OnParentChangedEditor();
 	}
 #endif
 
@@ -5472,7 +5472,7 @@ void UMaterialInstance::ClearParameterValuesInternal(EMaterialInstanceClearParam
 		StaticParametersRuntime.Empty();
 #if WITH_EDITORONLY_DATA
 		// Or they come back when the instance stops having a final ancestor
-		UE::Materials::GetMaterialBuildHost().MaterialInstance_ClearFinalStash(*this);
+		GetPartial<FMaterialInterfaceExtension>().ClearFinalStash();
 #if WITH_EDITOR
 		if (FStaticParameterSetEditorOnlyData* EditorOnlyStaticParameters = UE::Materials::GetMaterialEditorOnlyDataHost().GetMaterialInstanceStaticParameters(*this))
 		{
@@ -5503,7 +5503,7 @@ void UMaterialInstance::ClearParameterValuesInternal(EMaterialInstanceClearParam
 #if WITH_EDITOR
 void UMaterialInstance::UpdateStaticPermutation(const FStaticParameterSet& NewParameters, FMaterialInstanceBasePropertyOverrides& NewBasePropertyOverrides, const bool bForceStaticPermutationUpdate /*= false*/, FMaterialUpdateContext* MaterialUpdateContext)
 {
-	UE::Materials::GetMaterialBuildHost().MaterialInstance_UpdateStaticPermutation(*this, NewParameters, NewBasePropertyOverrides, bForceStaticPermutationUpdate, MaterialUpdateContext);
+	GetPartial<FMaterialInterfaceExtension>().UpdateStaticPermutation(NewParameters, NewBasePropertyOverrides, bForceStaticPermutationUpdate, MaterialUpdateContext);
 }
 
 void UMaterialInstance::SetPermutationParameters(const FStaticParameterSet& InParameters, FMaterialInstanceBasePropertyOverrides& InBasePropertyOverrides)
@@ -5646,7 +5646,7 @@ void UMaterialInstance::PostTransacted(const FTransactionObjectEvent& Transactio
 bool UMaterialInstance::UpdateLightmassTextureTracking()
 {
 #if WITH_EDITOR
-	return UE::Materials::GetMaterialBuildHost().MaterialInstance_UpdateLightmassTextureTracking(*this);
+	return GetPartial<FMaterialInterfaceExtension>().UpdateLightmassTextureTracking();
 #else
 	return false;
 #endif
@@ -5787,20 +5787,6 @@ void UMaterialInstance::GetResourceSizeEx(FResourceSizeEx& CumulativeResourceSiz
 	}
 }
 
-void UMaterialInstance::AllMaterialsCacheResourceShadersForRendering(bool bUpdateProgressDialog, bool bCacheAllRemainingShaders)
-{
-#if WITH_EDITOR
-	UE::Materials::GetMaterialBuildHost().MaterialInstance_AllMaterialsCacheResourceShadersForRendering(bUpdateProgressDialog, bCacheAllRemainingShaders);
-#else
-	TArray<UObject*> MaterialInstanceArray;
-	GetObjectsOfClass(UMaterialInstance::StaticClass(), MaterialInstanceArray, true, RF_ClassDefaultObject, EInternalObjectFlags::None);
-	for (UObject* MaterialInstanceObj : MaterialInstanceArray)
-	{
-		UMaterialInstance* MaterialInstance = (UMaterialInstance*)MaterialInstanceObj;
-		MaterialInstance->CacheResourceShadersForRendering(bCacheAllRemainingShaders ? EMaterialShaderPrecompileMode::Default : EMaterialShaderPrecompileMode::None);
-	}
-#endif // WITH_EDITOR
-}
 bool UMaterialInstance::IsChildOf(const UMaterialInterface* ParentMaterialInterface) const
 {
 	const UMaterialInterface* Material = this;
@@ -6145,7 +6131,7 @@ void UMaterialInstance::GetLightingGuidChain(bool bIncludeTextures, TArray<FGuid
 #if WITH_EDITOR
 	if (bIncludeTextures)
 	{
-		UE::Materials::GetMaterialBuildHost().MaterialInstance_AppendReferencedTextureGuids(*this, OutGuids);
+		GetPartial<FMaterialInterfaceExtension>().AppendReferencedTextureGuids(OutGuids);
 	}
 	if (Parent)
 	{

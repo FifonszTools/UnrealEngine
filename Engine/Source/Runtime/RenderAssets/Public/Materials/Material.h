@@ -1313,9 +1313,6 @@ public:
 	UE_API static FMaterialCompilationFinished& OnMaterialCompilationFinished();
 #endif // WITH_EDITOR
 
-	// For all materials, UMaterial::CacheResourceShadersForRendering
-	UE_API static void AllMaterialsCacheResourceShadersForRendering(bool bUpdateProgressDialog = false, bool bCacheAllRemainingShaders = true);
-
 private:
 #if WITH_EDITOR
 	static FMaterialCompilationFinished MaterialCompilationFinishedEvent;
