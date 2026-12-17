@@ -9,16 +9,35 @@
 #include "DetailLayoutBuilder.h"
 #include "IDetailGroup.h"
 #include "IDetailPropertyRow.h"
+#include "IDetailsView.h"
+#include "PropertyHandle.h"
 #include "Subsystems/PropertyVisibilityOverrideSubsystem.h"
 #include "UObject/PropertyNames.h"
+#include "UObject/PropertyOptional.h"
+#include "UObject/UObjectGlobals.h"
 
 TSharedRef<IDetailCustomization> FEntityComponentCustomization::MakeInstance()
 {
 	return MakeShared<FEntityComponentCustomization>();
 }
 
+FEntityComponentCustomization::~FEntityComponentCustomization()
+{
+	UnbindPropertyChangeListener();
+}
+
+void FEntityComponentCustomization::PendingDelete()
+{
+	UnbindPropertyChangeListener();
+}
+
 void FEntityComponentCustomization::CustomizeDetails(IDetailLayoutBuilder& DetailLayoutBuilder)
 {
+	UnbindPropertyChangeListener();
+	CustomizedObjects.Reset();
+	TrackedOptionals.Reset();
+	CachedDetailsView = DetailLayoutBuilder.GetDetailsViewSharedPtr();
+
 	TArray<TWeakObjectPtr<UObject>> ObjectsBeingCustomized;
 	DetailLayoutBuilder.GetObjectsBeingCustomized(ObjectsBeingCustomized);
 
@@ -156,6 +175,102 @@ void FEntityComponentCustomization::CustomizeDetails(IDetailLayoutBuilder& Detai
 		if (PropertyRow && !PreviewDecision.bAllowed)
 		{
 			MarkPropertyRowForAccessPreview(*PropertyRow, *PropertyHandle, DetailsPreview, PreviewDecision);
+		}
+
+		if (const FOptionalProperty* OptionalProperty = CastField<FOptionalProperty>(Property))
+		{
+			TrackedOptionals.Add(FTrackedOptionalProperty
+			{
+				.Property = OptionalProperty,
+				.Handle = PropertyHandle,
+				.State = GetOptionalSelectionState(*OptionalProperty, *PropertyHandle),
+			});
+		}
+	}
+
+	CustomizedObjects = MoveTemp(ObjectsBeingCustomized);
+	if (!CustomizedObjects.IsEmpty())
+	{
+		PropertyChangedHandle = FCoreUObjectDelegates::OnObjectPropertyChanged.AddSP(
+			StaticCastSharedRef<FEntityComponentCustomization>(AsShared()),
+			&FEntityComponentCustomization::OnObjectPropertyChanged);
+	}
+}
+
+FEntityComponentCustomization::EOptionalSelectionState FEntityComponentCustomization::GetOptionalSelectionState(
+	const FOptionalProperty& OptionalProperty,
+	const IPropertyHandle& PropertyHandle)
+{
+	bool bAnySet = false;
+	bool bAnyUnset = false;
+	PropertyHandle.EnumerateConstRawData(
+		[&OptionalProperty, &bAnySet, &bAnyUnset](const void* RawData, const int32 /*DataIndex*/, const int32 /*NumDatas*/)
+		{
+			if (RawData != nullptr)
+			{
+				(OptionalProperty.IsSet(RawData) ? bAnySet : bAnyUnset) = true;
+			}
+			return true;
+		});
+
+	if (bAnySet && bAnyUnset)
+	{
+		return EOptionalSelectionState::Mixed;
+	}
+
+	return bAnySet ? EOptionalSelectionState::Set : EOptionalSelectionState::Unset;
+}
+
+void FEntityComponentCustomization::UnbindPropertyChangeListener()
+{
+	if (PropertyChangedHandle.IsValid())
+	{
+		FCoreUObjectDelegates::OnObjectPropertyChanged.Remove(PropertyChangedHandle);
+		PropertyChangedHandle.Reset();
+	}
+	TrackedOptionals.Reset();
+}
+
+bool FEntityComponentCustomization::IsCustomizedObject(const UObject& Object) const
+{
+	for (const TWeakObjectPtr<UObject>& CustomizedObject : CustomizedObjects)
+	{
+		if (CustomizedObject.Get() == &Object)
+		{
+			return true;
+		}
+	}
+
+	return false;
+}
+
+void FEntityComponentCustomization::OnObjectPropertyChanged(UObject* Object, FPropertyChangedEvent& /*Event*/)
+{
+	if (Object == nullptr || !IsCustomizedObject(*Object))
+	{
+		return;
+	}
+
+	// External edits (e.g. viewport manipulators) bypass FPropertyNode, leaving DiffersFromDefault and optional
+	// child nodes stale unless refreshed here.
+	if (const TSharedPtr<IDetailsView> DetailsView = CachedDetailsView.Pin())
+	{
+		DetailsView->InvalidateCachedState();
+	}
+
+	for (FTrackedOptionalProperty& Tracked : TrackedOptionals)
+	{
+		const FOptionalProperty* OptionalProperty = Tracked.Property.Get();
+		if (OptionalProperty == nullptr || !Tracked.Handle.IsValid() || !Tracked.Handle->IsValidHandle())
+		{
+			continue;
+		}
+
+		const EOptionalSelectionState NewState = GetOptionalSelectionState(*OptionalProperty, *Tracked.Handle);
+		if (NewState != Tracked.State)
+		{
+			Tracked.State = NewState;
+			Tracked.Handle->RequestRebuildChildren();
 		}
 	}
 }
