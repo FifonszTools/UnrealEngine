@@ -70,7 +70,7 @@ public:
 			TranslateParams.OutCompileErrors = OutErrors;
 
 			MIR::FModule Module;
-			return MaterialTranslation::TranslateMaterialToMIR(TranslateParams, Module, OutCompilationOutput);
+			return MaterialTranslation::TranslateMaterialToMIR(TranslateParams, Module, OutCompilationOutput) == MaterialTranslation::EMaterialTranslationResult::Succeeded;
 		}
 		else
 		{

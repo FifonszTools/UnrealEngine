@@ -108,7 +108,7 @@ static FDispatchedTranslation TranslateThroughDispatcher(UMaterial& Material, bo
 
 	FMaterialCompilationOutput CompilationOutput;
 	TRefCountPtr<FSharedShaderCompilerEnvironment> MaterialEnvironment;
-	Result.bSucceeded = MaterialTranslation::TranslateMaterialToHLSL(Params, CompilationOutput, MaterialEnvironment);
+	Result.bSucceeded = MaterialTranslation::TranslateMaterialToHLSL(Params, CompilationOutput, MaterialEnvironment) == MaterialTranslation::EMaterialTranslationResult::Succeeded;
 	for (const FString& Error : Resource.GetCompileErrors())
 	{
 		Result.Errors.AddUnique(Error);

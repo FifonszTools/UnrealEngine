@@ -120,7 +120,7 @@ inline FTranslation Translate(UMaterial& Material)
 
 	FMaterialCompilationOutput CompilationOutput;
 	TRefCountPtr<FSharedShaderCompilerEnvironment> MaterialEnvironment;
-	Result.bSucceeded = MaterialTranslation::TranslateMaterialToHLSL(Params, CompilationOutput, MaterialEnvironment);
+	Result.bSucceeded = MaterialTranslation::TranslateMaterialToHLSL(Params, CompilationOutput, MaterialEnvironment) == MaterialTranslation::EMaterialTranslationResult::Succeeded;
 	Result.UniformTable = CompilationOutput.UniformTable;
 	Result.bUsesCustomHLSLPixelDiscard = CompilationOutput.bUsesCustomHLSLPixelDiscard;
 	for (const FString& Error : Resource.GetCompileErrors())

@@ -23,6 +23,7 @@ class FMaterialShaderMapId;
 class ITargetPlatform;
 class UMaterialExpression;
 namespace MIR { class FModule; }
+namespace UE::Tasks { class FCancellationToken; }
 struct FMaterialInsights;
 struct FSharedShaderCompilerEnvironment;
 struct FStaticParameterSet;
@@ -69,20 +70,39 @@ struct FTranslateMaterialParams
 
 	// Runs the legacy compatibility pass even when the material has no unsaved edits. Set by data validation.
 	bool bForceLegacyCompatibilityValidation = false;
+
+	// Optional; cancelling it stops a MIR translation between two of its steps. Any thread can cancel it. The legacy
+	// translator does not read it.
+	const UE::Tasks::FCancellationToken* CancellationToken = nullptr;
 };
 
 namespace MaterialTranslation
 {
 
-// Builds the MIR module for the given material. Returns true on success.
+// How a translation ended.
+enum class EMaterialTranslationResult : uint8
+{
+	Succeeded,
+
+	// The translation failed. The errors it reported are in the Out arrays of the params.
+	Failed,
+
+	// Params.CancellationToken was cancelled before the translation completed. No error is reported, as the translation
+	// did not get to find them all.
+	Cancelled,
+};
+
+// Builds the MIR module for the given material. OutCompilationOutput is set only when it succeeds; otherwise OutModule
+// holds what was built before the translation stopped.
 // On failure, any non-null Out* arrays in Params are populated with error details.
-UE_API bool TranslateMaterialToMIR(const FTranslateMaterialParams& Params, MIR::FModule& OutModule, FMaterialCompilationOutput& OutCompilationOutput);
+UE_API EMaterialTranslationResult TranslateMaterialToMIR(const FTranslateMaterialParams& Params, MIR::FModule& OutModule, FMaterialCompilationOutput& OutCompilationOutput);
 
 } // namespace MaterialTranslation
 
 // Translates the material to MIR and lowers the module to HLSL, through the translation DDC unless
-// Params.bForceDisableTranslationDDC is set. bOutWasCacheHit tells whether the DDC served the result.
-bool TranslateMaterialToHLSL_MIR(const FTranslateMaterialParams& Params, FMaterialCompilationOutput& OutCompilationOutput, TRefCountPtr<FSharedShaderCompilerEnvironment>& OutMaterialEnvironment, bool& bOutWasCacheHit);
+// Params.bForceDisableTranslationDDC is set. bOutWasCacheHit tells whether the DDC served the result. A cancelled
+// translation is not stored in the DDC.
+MaterialTranslation::EMaterialTranslationResult TranslateMaterialToHLSL_MIR(const FTranslateMaterialParams& Params, FMaterialCompilationOutput& OutCompilationOutput, TRefCountPtr<FSharedShaderCompilerEnvironment>& OutMaterialEnvironment, bool& bOutWasCacheHit);
 
 #undef UE_API
 

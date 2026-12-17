@@ -318,11 +318,20 @@ static void BuildTopExpression(FTranslation& T)
 	}
 }
 
-// Builds the expressions on the build stack until it is empty.
+// Builds the expressions on the build stack until it is empty, or until the translation is cancelled. An error does not
+// end it, see BuildRootInputs.
 void BuildExpressionStack(FTranslation& T)
 {
 	while (!T.Graph->ExpressionStack.IsEmpty())
 	{
+		if (T.IsCancelled())
+		{
+			// Not an error of the material: it makes every step that follows stop as it does on an error, and it is
+			// never published, see EndStoppedTranslation.
+			T.Frontend.AddError(nullptr, TEXT("The translation was cancelled."));
+			return;
+		}
+
 		FMemMark MemMark{ FMemStack::Get() };
 		BuildTopExpression(T);
 	}
@@ -1634,14 +1643,29 @@ static void EmitDebugInfoComment(const FMaterialInsights& Insights, FString& Sha
 	ShaderCode.Append("*/\n");
 }
 
+// Ends a translation that stopped before completing. A cancelled one leaves nothing to publish: its errors are those found
+// so far, and its layer stack may not be the one a complete translation builds.
+static EMaterialTranslationResult EndStoppedTranslation(FTranslation& T)
+{
+	if (T.IsCancelled())
+	{
+		T.Feedback = {};
+		return EMaterialTranslationResult::Cancelled;
+	}
+
+	T.Feedback.Errors = FormatModuleErrors(T.Frontend);
+	return EMaterialTranslationResult::Failed;
+}
+
 // The pipeline: builds the module of the material, then analyzes it. The errors of a failure and the instanced layer
 // stack are left in T.Feedback, not written to the objects they are for.
-static bool BuildAndAnalyzeMaterialModule(FTranslation& T, FMaterialCompilationOutput& OutCompilationOutput)
+static EMaterialTranslationResult BuildAndAnalyzeMaterialModule(FTranslation& T, FMaterialCompilationOutput& OutCompilationOutput)
 {
-	if (!BuildMaterialModule(T))
+	// A step that completes is asked for a cancel too: one that arrives after the last drain of the expression stack
+	// leaves no error.
+	if (!BuildMaterialModule(T) || T.IsCancelled())
 	{
-		T.Feedback.Errors = FormatModuleErrors(T.Frontend);
-		return false;
+		return EndStoppedTranslation(T);
 	}
 
 	// The graph is now complete enough to visualize, whether the analysis below succeeds or fails.
@@ -1653,22 +1677,21 @@ static bool BuildAndAnalyzeMaterialModule(FTranslation& T, FMaterialCompilationO
 		}
 	};
 
-	if (!AnalyzeMaterialModule(T))
+	if (!AnalyzeMaterialModule(T) || T.IsCancelled())
 	{
-		T.Feedback.Errors = FormatModuleErrors(T.Frontend);
-		return false;
+		return EndStoppedTranslation(T);
 	}
 
 	// Record virtual texture feedback and lookup counts from the analyzed graph.
 	MaterialTranslation::GetTextureKindTranslator().PostAnalyze(*T.Module);
 
 	OutCompilationOutput = T.ModuleData.CompilationOutput;
-	return true;
+	return EMaterialTranslationResult::Succeeded;
 }
 
 } // namespace MaterialTranslation::Private
 
-bool MaterialTranslation::TranslateMaterialToMIR(const FTranslateMaterialParams& Params, MIR::FModule& OutModule, FMaterialCompilationOutput& OutCompilationOutput)
+MaterialTranslation::EMaterialTranslationResult MaterialTranslation::TranslateMaterialToMIR(const FTranslateMaterialParams& Params, MIR::FModule& OutModule, FMaterialCompilationOutput& OutCompilationOutput)
 {
 	using namespace MaterialTranslation::Private;
 
@@ -1677,17 +1700,19 @@ bool MaterialTranslation::TranslateMaterialToMIR(const FTranslateMaterialParams&
 
 	OutModule.Empty();
 	FTranslation T{ MakeMaterialModuleParams(Params), OutModule };
+	T.CancellationToken = Params.CancellationToken;
 
-	const bool bTranslated = BuildAndAnalyzeMaterialModule(T, OutCompilationOutput);
+	const EMaterialTranslationResult Result = BuildAndAnalyzeMaterialModule(T, OutCompilationOutput);
 	PublishTranslationFeedback(MoveTemp(T.Feedback), T.Params, Params.OutCompileErrors, Params.OutErrorExpressions);
-	return bTranslated;
+	return Result;
 }
 
 // Drives the MIR translation path: builds the MIR module, lowers it to HLSL snippets,
 // resolves them into the material template, and registers the result for shader compilation.
-bool TranslateMaterialToHLSL_MIR(FTranslateMaterialParams const& Params, FMaterialCompilationOutput& OutCompilationOutput, TRefCountPtr<FSharedShaderCompilerEnvironment>& OutMaterialEnvironment, bool& bOutWasCacheHit)
+MaterialTranslation::EMaterialTranslationResult TranslateMaterialToHLSL_MIR(FTranslateMaterialParams const& Params, FMaterialCompilationOutput& OutCompilationOutput, TRefCountPtr<FSharedShaderCompilerEnvironment>& OutMaterialEnvironment, bool& bOutWasCacheHit)
 {
 	using namespace MaterialTranslation::Private;
+	using MaterialTranslation::EMaterialTranslationResult;
 
 	bOutWasCacheHit = false;
 
@@ -1763,7 +1788,7 @@ bool TranslateMaterialToHLSL_MIR(FTranslateMaterialParams const& Params, FMateri
 			GShaderCompilerStats->IncrementMaterialTranslated(TotalTime, 0.0, DDCRequestSerializeTime);
 			INC_FLOAT_STAT_BY(STAT_ShaderCompiling_HLSLTranslation, (float)TotalTime);
 #endif
-			return true;
+			return EMaterialTranslationResult::Succeeded;
 		}
 	}
 
@@ -1772,9 +1797,10 @@ bool TranslateMaterialToHLSL_MIR(FTranslateMaterialParams const& Params, FMateri
 
 	// Build MIR first. OutCompilationOutput and error arrays are populated by TranslateMaterialToMIR before we touch HLSL.
 	MIR::FModule Module;
-	if (!MaterialTranslation::TranslateMaterialToMIR(Params, Module, OutCompilationOutput))
+	const EMaterialTranslationResult MIRResult = MaterialTranslation::TranslateMaterialToMIR(Params, Module, OutCompilationOutput);
+	if (MIRResult != EMaterialTranslationResult::Succeeded)
 	{
-		return false;
+		return MIRResult;
 	}
 
 	// Allocate the environment before translation so the HLSL translator can write platform defines and texture bindings into it.
@@ -1797,6 +1823,13 @@ bool TranslateMaterialToHLSL_MIR(FTranslateMaterialParams const& Params, FMateri
 
 	STAT(TranslationOnlyTime = FPlatformTime::Seconds() - TranslationOnlyStart);
 
+	// Checked before the put: what a cancelled translation read may be out of date, so its result is not stored.
+	if (Params.CancellationToken && Params.CancellationToken->IsCanceled())
+	{
+		OutMaterialEnvironment = nullptr;
+		return EMaterialTranslationResult::Cancelled;
+	}
+
 	// ----- DDC PUT -----
 	if (!bDisableDDC)
 	{
@@ -1812,7 +1845,7 @@ bool TranslateMaterialToHLSL_MIR(FTranslateMaterialParams const& Params, FMateri
 	INC_FLOAT_STAT_BY(STAT_ShaderCompiling_HLSLTranslation, (float)TotalTime);
 #endif
 
-	return true;
+	return EMaterialTranslationResult::Succeeded;
 }
 
 #endif // WITH_EDITOR

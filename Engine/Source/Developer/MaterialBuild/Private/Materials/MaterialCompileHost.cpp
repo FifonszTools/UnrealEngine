@@ -277,7 +277,7 @@ static struct FMaterialSharedBuildAccess final : IMaterialCompileHost
 			Params.TargetInsights = Material.MaterialInsights.Get();
 		}
 
-		return MaterialTranslation::TranslateMaterialToHLSL(Params, OutCompilationOutput, OutMaterialEnvironment);
+		return MaterialTranslation::TranslateMaterialToHLSL(Params, OutCompilationOutput, OutMaterialEnvironment) == MaterialTranslation::EMaterialTranslationResult::Succeeded;
 	}
 
 	virtual void AddShaderMapIDsWithUnfinishedCompilation(FMaterial& Material, TArray<int32>& ShaderMapIds) override

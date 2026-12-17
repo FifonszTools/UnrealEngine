@@ -18,7 +18,9 @@
 #include "Materials/MaterialEditorOnlyData.h"
 #include "Materials/MaterialBuildData.h"
 #include "Materials/Translation/MaterialEmitter.h"
+#include "Materials/Translation/MaterialTranslateParams.h"
 #include "Misc/ScopeExit.h"
+#include "Tasks/Task.h"
 #include "Textures/TextureSamplerType.h"
 
 // How the errors of a translation are attributed to the expressions and inputs they come from. The material editor
@@ -255,6 +257,100 @@ bool FMaterialTranslationDivisorTest::RunTest(const FString& Parameters)
 			UTEST_TRUE(TEXT("The translation succeeds"), Translate(Translation, Config.Profile, Case.Key, &Folded));
 			UTEST_EQUAL_TOLERANCE(TEXT("The division folds like the preshader"), Folded, Case.Value, 0.0f);
 		}
+	}
+
+	return true;
+}
+
+// A cancelled translation ends as cancelled and reports no error, whether its token is cancelled before it starts or by an
+// expression while it is built. The same materials translated without a cancel end as failed, with the error, and as
+// succeeded.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialTranslationCancelledTest,
+	"System.Engine.Materials.Translation.Errors.Cancelled",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FMaterialTranslationCancelledTest::RunTest(const FString& Parameters)
+{
+	using namespace UE::MaterialTranslationErrorTests;
+	using MaterialTranslation::EMaterialTranslationResult;
+
+	const auto Translate = [](UMaterial& Material, const UE::Tasks::FCancellationToken& Token, TArray<FString>& OutErrors, TArray<TObjectPtr<UMaterialExpression>>& OutErrorExpressions)
+	{
+		FMaterialResource Resource;
+		Resource.SetMaterial(&Material, nullptr, GMaxRHIShaderPlatform, EMaterialQualityLevel::High);
+		FStaticParameterSet StaticParameters;
+		Resource.GetStaticParameterSet(StaticParameters);
+
+		FTranslateMaterialParams Params;
+		Params.Material = &Resource;
+		Params.FeatureLevel = Resource.GetFeatureLevel();
+		Params.QualityLevel = EMaterialQualityLevel::High;
+		Params.StaticParameters = &StaticParameters;
+		Params.OutCompileErrors = &OutErrors;
+		Params.OutErrorExpressions = &OutErrorExpressions;
+		Params.bForceDisableTranslationDDC = true;
+		Params.CancellationToken = &Token;
+
+		MIR::FModule Module;
+		FMaterialCompilationOutput CompilationOutput;
+		return MaterialTranslation::TranslateMaterialToMIR(Params, Module, CompilationOutput);
+	};
+
+	TArray<FString> Errors;
+	TArray<TObjectPtr<UMaterialExpression>> ErrorExpressions;
+
+	// AppendVector takes no texture: the error is found while the expressions are built, before the first step ends.
+	{
+		const TStrongObjectPtr<UMaterial> Material = NewTestMaterial();
+		UMaterialExpressionTextureObject* Texture = AddExpression<UMaterialExpressionTextureObject>(*Material);
+		Texture->Texture = GEngine->DefaultTexture;
+		UMaterialExpressionAppendVector* Append = AddExpression<UMaterialExpressionAppendVector>(*Material);
+		Append->A.Connect(0, Texture);
+		Material->GetEditorOnlyData()->AmbientOcclusion.Connect(0, Append);
+		Material->UpdateCachedExpressionData();
+
+		UE::Tasks::FCancellationToken CancelledToken;
+		CancelledToken.Cancel();
+		UTEST_TRUE(TEXT("A translation cancelled before it starts ends as cancelled"), Translate(*Material, CancelledToken, Errors, ErrorExpressions) == EMaterialTranslationResult::Cancelled);
+		UTEST_TRUE(TEXT("A cancelled translation reports no error"), Errors.IsEmpty() && ErrorExpressions.IsEmpty());
+		UTEST_TRUE(TEXT("A cancelled translation shows no error on the node"), Append->LastErrorText.IsEmpty());
+
+		const UE::Tasks::FCancellationToken Token;
+		UTEST_TRUE(TEXT("The same material ends as failed without a cancel"), Translate(*Material, Token, Errors, ErrorExpressions) == EMaterialTranslationResult::Failed);
+		UTEST_TRUE(TEXT("The failed translation reports the error"), !Errors.IsEmpty() && ErrorExpressions.Contains(Append));
+		UTEST_FALSE(TEXT("The failed translation shows the error on the node"), Append->LastErrorText.IsEmpty());
+	}
+
+	{
+		const TStrongObjectPtr<UMaterial> Material = NewTestMaterial();
+		UE::Tasks::FCancellationToken CancelledWhileBuilding;
+		SetTestOutput(*Material, [&CancelledWhileBuilding](FMaterialEmitter&)
+		{
+			CancelledWhileBuilding.Cancel();
+		});
+		Material->UpdateCachedExpressionData();
+		UTEST_TRUE(TEXT("A translation cancelled while an expression is built ends as cancelled"), Translate(*Material, CancelledWhileBuilding, Errors, ErrorExpressions) == EMaterialTranslationResult::Cancelled);
+		UTEST_TRUE(TEXT("The translation cancelled while building reports no error"), Errors.IsEmpty() && ErrorExpressions.IsEmpty());
+
+		SetTestOutput(*Material, nullptr);
+		const UE::Tasks::FCancellationToken Token;
+		UTEST_TRUE(TEXT("The same material ends as succeeded without a cancel"), Translate(*Material, Token, Errors, ErrorExpressions) == EMaterialTranslationResult::Succeeded);
+	}
+
+	// Two outputs are queued together: the one built first cancels, and the other is left on the stack.
+	{
+		const TStrongObjectPtr<UMaterial> Material = NewTestMaterial();
+		UE::Tasks::FCancellationToken CancelledByFirst;
+		int32 NumBuilt = 0;
+		const auto CountAndCancel = [&CancelledByFirst, &NumBuilt](FMaterialEmitter&)
+		{
+			++NumBuilt;
+			CancelledByFirst.Cancel();
+		};
+		FTranslationTestHarness::AddTestOutput(*Material, CountAndCancel);
+		FTranslationTestHarness::AddTestOutput(*Material, CountAndCancel);
+		Material->UpdateCachedExpressionData();
+		UTEST_TRUE(TEXT("A translation cancelled by the first of two expressions ends as cancelled"), Translate(*Material, CancelledByFirst, Errors, ErrorExpressions) == EMaterialTranslationResult::Cancelled);
+		UTEST_EQUAL(TEXT("Expressions built once the translation is cancelled"), NumBuilt, 1);
 	}
 
 	return true;

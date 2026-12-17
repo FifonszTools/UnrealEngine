@@ -22,6 +22,7 @@
 #include "MIR/MIRUserData.h"
 #include "Misc/MemStack.h"
 #include "Misc/Optional.h"
+#include "Tasks/Task.h"
 #include "UObject/ObjectPtr.h"
 
 class UMaterialExpression;
@@ -63,8 +64,18 @@ struct FTranslation
 
 	UE_NONCOPYABLE(FTranslation);
 
+	// Whether the translation was asked to stop before completing.
+	bool IsCancelled() const
+	{
+		return CancellationToken && CancellationToken->IsCanceled();
+	}
+
 	// The settings of the translation, see MakeMaterialModuleParams.
 	const FMaterialModuleParams Params;
+
+	// Optional; cancelling it stops the translation between two expressions or after its build or its analysis. The
+	// translation of a layer root sets none.
+	const UE::Tasks::FCancellationToken* CancellationToken = nullptr;
 
 	// The module being generated, and its material data.
 	MIR::FModule* Module;
@@ -109,7 +120,8 @@ bool CanInitializeEmitter(FTranslation& T);
 // T.Graph must have been created.
 void InitializeBuild(FTranslation& T);
 
-// Builds the expressions on the build stack until it is empty.
+// Builds the expressions on the build stack until it is empty, or until the translation is cancelled. A cancel adds an
+// error to the frontend, so the caller stops as it does on an error: the expressions left on the stack have no value.
 void BuildExpressionStack(FTranslation& T);
 
 MIR::FModuleAnalysisParams MakeModuleAnalysisParams(FTranslation& T);

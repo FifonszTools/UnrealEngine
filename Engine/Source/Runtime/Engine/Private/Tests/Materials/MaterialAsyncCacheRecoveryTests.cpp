@@ -259,7 +259,7 @@ namespace MaterialAsyncCacheRecoveryTests
 		Params.bForceDisableTranslationDDC = true;
 
 		TRefCountPtr<FSharedShaderCompilerEnvironment> Environment;
-		if (!MaterialTranslation::TranslateMaterialToHLSL(Params, OutCompilationOutput, Environment))
+		if (MaterialTranslation::TranslateMaterialToHLSL(Params, OutCompilationOutput, Environment) != MaterialTranslation::EMaterialTranslationResult::Succeeded)
 		{
 			for (const FString& Error : CompileErrors)
 			{

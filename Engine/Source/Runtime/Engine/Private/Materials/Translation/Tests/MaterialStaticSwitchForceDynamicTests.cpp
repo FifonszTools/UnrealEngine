@@ -237,7 +237,7 @@ namespace MaterialStaticSwitchForceDynamicTests
 
 		MIR::FModule Module;
 		FMaterialCompilationOutput CompilationOutput;
-		if (!MaterialTranslation::TranslateMaterialToMIR(Params, Module, CompilationOutput))
+		if (MaterialTranslation::TranslateMaterialToMIR(Params, Module, CompilationOutput) != MaterialTranslation::EMaterialTranslationResult::Succeeded)
 		{
 			ReportTranslationFailure(Test, CompileErrors, TEXT("MIR"));
 			return false;
@@ -271,7 +271,7 @@ namespace MaterialStaticSwitchForceDynamicTests
 
 		FMaterialCompilationOutput CompilationOutput;
 		TRefCountPtr<FSharedShaderCompilerEnvironment> MaterialEnvironment;
-		if (!MaterialTranslation::TranslateMaterialToHLSL(Params, CompilationOutput, MaterialEnvironment))
+		if (MaterialTranslation::TranslateMaterialToHLSL(Params, CompilationOutput, MaterialEnvironment) != MaterialTranslation::EMaterialTranslationResult::Succeeded)
 		{
 			ReportTranslationFailure(Test, CompileErrors, TEXT("HLSL"));
 			return FString();

@@ -479,7 +479,7 @@ namespace UE::MaterialTranslationDump::Private
 
 		FMaterialCompilationOutput CompilationOutput;
 		TRefCountPtr<FSharedShaderCompilerEnvironment> Environment;
-		Result.bSuccess = MaterialTranslation::TranslateMaterialToHLSL(Params, CompilationOutput, Environment);
+		Result.bSuccess = MaterialTranslation::TranslateMaterialToHLSL(Params, CompilationOutput, Environment) == MaterialTranslation::EMaterialTranslationResult::Succeeded;
 
 		for (const FString& Error : Resource.GetCompileErrors())
 		{

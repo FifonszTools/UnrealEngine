@@ -89,7 +89,7 @@ namespace MaterialFunctionAggregateTests
 
 		FMaterialCompilationOutput CompilationOutput;
 		TRefCountPtr<FSharedShaderCompilerEnvironment> MaterialEnvironment;
-		if (!MaterialTranslation::TranslateMaterialToHLSL(Params, CompilationOutput, MaterialEnvironment) || !MaterialEnvironment.IsValid())
+		if (MaterialTranslation::TranslateMaterialToHLSL(Params, CompilationOutput, MaterialEnvironment) != MaterialTranslation::EMaterialTranslationResult::Succeeded || !MaterialEnvironment.IsValid())
 		{
 			// The legacy translator reports its errors on the material resource.
 			for (FString const& Error : Resource.GetCompileErrors())

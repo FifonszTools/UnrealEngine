@@ -139,7 +139,7 @@ namespace MaterialTranslationTextureNodeTests
 
 		FMaterialCompilationOutput CompilationOutput;
 		TRefCountPtr<FSharedShaderCompilerEnvironment> MaterialEnvironment;
-		const bool bTranslated = MaterialTranslation::TranslateMaterialToHLSL(Params, CompilationOutput, MaterialEnvironment) && MaterialEnvironment.IsValid();
+		const bool bTranslated = MaterialTranslation::TranslateMaterialToHLSL(Params, CompilationOutput, MaterialEnvironment) == MaterialTranslation::EMaterialTranslationResult::Succeeded && MaterialEnvironment.IsValid();
 		// The legacy translator reports its errors on the material resource instead.
 		OutErrors.Append(Resource.GetCompileErrors());
 		return bTranslated;

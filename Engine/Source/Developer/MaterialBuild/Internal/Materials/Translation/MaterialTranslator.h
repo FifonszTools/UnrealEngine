@@ -17,10 +17,10 @@ namespace MaterialTranslation
 {
 
 // Builds HLSL for the given material, using either the MIR or legacy path based on
-// Params.ShaderMapId->bUsingNewHLSLGenerator. Returns true on success. The legacy translator is Engine's, reached through
-// IMaterialBuildEngineHost::TranslateMaterialToHLSLLegacy.
-// Populates OutCompilationOutput and OutMaterialEnvironment (including the generated Material.ush).
-UE_API bool TranslateMaterialToHLSL(const FTranslateMaterialParams& Params, FMaterialCompilationOutput& OutCompilationOutput, TRefCountPtr<FSharedShaderCompilerEnvironment>& OutMaterialEnvironment);
+// Params.ShaderMapId->bUsingNewHLSLGenerator. The legacy translator is Engine's, reached through
+// IMaterialBuildEngineHost::TranslateMaterialToHLSLLegacy; it is never cancelled.
+// Populates OutCompilationOutput and OutMaterialEnvironment (including the generated Material.ush) when it succeeds.
+UE_API EMaterialTranslationResult TranslateMaterialToHLSL(const FTranslateMaterialParams& Params, FMaterialCompilationOutput& OutCompilationOutput, TRefCountPtr<FSharedShaderCompilerEnvironment>& OutMaterialEnvironment);
 
 // Translates Material for ShaderMapId through TranslateMaterialToHLSL, reporting errors on the material. Outside a cook, the
 // material's insights are replaced with this translation's when the material writes insights and the editor displays its

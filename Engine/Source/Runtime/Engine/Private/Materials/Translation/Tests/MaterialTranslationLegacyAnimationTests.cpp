@@ -69,7 +69,7 @@ namespace MaterialTranslationLegacyAnimationTests
 
 		FMaterialCompilationOutput CompilationOutput;
 		TRefCountPtr<FSharedShaderCompilerEnvironment> Environment;
-		const bool bTranslated = MaterialTranslation::TranslateMaterialToHLSL(Params, CompilationOutput, Environment);
+		const bool bTranslated = MaterialTranslation::TranslateMaterialToHLSL(Params, CompilationOutput, Environment) == MaterialTranslation::EMaterialTranslationResult::Succeeded;
 		for (const FString& Error : CompileErrors)
 		{
 			Test.AddError(Error);

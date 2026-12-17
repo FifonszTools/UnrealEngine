@@ -414,7 +414,7 @@ void FMaterialInterfaceBuildData::AnalyzeMaterialTranslationOutput(
 	Params.bForceDisableTranslationDDC = true;
 	Params.bForceLegacyCompatibilityValidation = true;
 
-	OutResult.bTranslationSuccess = MaterialTranslation::TranslateMaterialToHLSL(Params, TempOutput, MaterialEnvironment);
+	OutResult.bTranslationSuccess = MaterialTranslation::TranslateMaterialToHLSL(Params, TempOutput, MaterialEnvironment) == MaterialTranslation::EMaterialTranslationResult::Succeeded;
 	OutResult.EstimatedNumTextureSamplesVS = TempOutput.EstimatedNumTextureSamplesVS;
 	OutResult.EstimatedNumTextureSamplesPS = TempOutput.EstimatedNumTextureSamplesPS;
 

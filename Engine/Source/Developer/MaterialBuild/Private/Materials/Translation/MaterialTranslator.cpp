@@ -176,7 +176,7 @@ void MaterialTranslation::CacheMaterialsForBulkRecompile(int32 NumOwners, int32 
 	MaterialTranslation::CacheWithMaterialTranslationPrefetch(NumOwners, NumLeadingOwners, BeginOwner, FinishOwner);
 }
 
-bool MaterialTranslation::TranslateMaterialToHLSL(const FTranslateMaterialParams& Params, FMaterialCompilationOutput& OutCompilationOutput, TRefCountPtr<FSharedShaderCompilerEnvironment>& OutMaterialEnvironment)
+MaterialTranslation::EMaterialTranslationResult MaterialTranslation::TranslateMaterialToHLSL(const FTranslateMaterialParams& Params, FMaterialCompilationOutput& OutCompilationOutput, TRefCountPtr<FSharedShaderCompilerEnvironment>& OutMaterialEnvironment)
 {
 	const bool bUseNew = Params.ShaderMapId->bUsingNewHLSLGenerator;
 
@@ -200,7 +200,7 @@ bool MaterialTranslation::TranslateMaterialToHLSL(const FTranslateMaterialParams
 			{
 				*Params.OutErrorExpressions = ObjectPtrWrap(Params.Material->GetErrorExpressions());
 			}
-			return false;
+			return EMaterialTranslationResult::Failed;
 		}
 	}
 
@@ -209,15 +209,22 @@ bool MaterialTranslation::TranslateMaterialToHLSL(const FTranslateMaterialParams
 	const double TranslateStartTime = FPlatformTime::Seconds();
 
 	bool bWasCacheHit = false;
-	const bool bResult = bUseNew
-		? TranslateMaterialToHLSL_MIR(Params, OutCompilationOutput, OutMaterialEnvironment, bWasCacheHit)
-		: UE::MaterialBuild::GetEngineHost().TranslateMaterialToHLSLLegacy(Params, OutCompilationOutput, OutMaterialEnvironment, bWasCacheHit);
+	EMaterialTranslationResult Result;
+	if (bUseNew)
+	{
+		Result = TranslateMaterialToHLSL_MIR(Params, OutCompilationOutput, OutMaterialEnvironment, bWasCacheHit);
+	}
+	else
+	{
+		const bool bTranslated = UE::MaterialBuild::GetEngineHost().TranslateMaterialToHLSLLegacy(Params, OutCompilationOutput, OutMaterialEnvironment, bWasCacheHit);
+		Result = bTranslated ? EMaterialTranslationResult::Succeeded : EMaterialTranslationResult::Failed;
+	}
 
 	const double TranslationTime = FPlatformTime::Seconds() - TranslateStartTime;
 
 	// Report elapsed wall time for the call whenever a translation succeeded and its results were not populated from the
 	// DDC. Slow ones surface at Display so they appear without extra logging config, the rest at Verbose.
-	if (bResult && !bWasCacheHit)
+	if (Result == EMaterialTranslationResult::Succeeded && !bWasCacheHit)
 	{
 		if (TranslationTime >= CVarMaterialTranslationTimeDisplayThreshold.GetValueOnAnyThread())
 		{
@@ -229,7 +236,7 @@ bool MaterialTranslation::TranslateMaterialToHLSL(const FTranslateMaterialParams
 		}
 	}
 
-	return bResult;
+	return Result;
 }
 
 #endif // WITH_EDITOR
