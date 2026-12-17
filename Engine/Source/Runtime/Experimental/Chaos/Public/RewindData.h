@@ -1837,6 +1837,7 @@ public:
 		RemoveObject(Particle);
 		ParticlesToForceFullResim.Remove(Particle);
 		ParticlesToForceResimAsFollower.Remove(Particle);
+		ParticlesRevertedAfterResim.Remove(Particle);
 	}
 
 	void RemoveObject(const FPBDJointConstraintHandle* Joint, const EAllowShrinking AllowShrinking = EAllowShrinking::Default)
@@ -1860,6 +1861,16 @@ public:
 		const FVector& Position, const FQuat& Quaternion, const FVector& LinVelocity, const FVector& AngVelocity, const bool bShouldSleep);
 
 	void CHAOS_API ForceResimAsFollower(FGeometryParticleHandle* Handle, bool bForceResim);
+
+	/** Marks a particle that the physics replication puts back to its pre-resim state on the final resim step. The resim result of such a
+	  * particle is thrown away, so a resim does not desync it and does not rewrite its history: a later resim that starts inside the same
+	  * frames still starts from the forward state. Rebuilt on every forward step and before every rewind, see ClearRevertedAfterResim.
+	  * Has no effect when the solver uses the collision resim cache, whose broadphase only tests desynced particles. */
+	void CHAOS_API MarkRevertedAfterResim(const FGeometryParticleHandle* Handle);
+
+	/** Clears all marks of MarkRevertedAfterResim. The physics replication is the only writer: it rebuilds the whole set, so a second system
+	  * that marks particles would lose its marks. */
+	void CHAOS_API ClearRevertedAfterResim();
 
 	int32 CHAOS_API GetLatestReceivedTargetStateFrame(FGeometryParticleHandle& Handle) const;
 
@@ -2519,6 +2530,7 @@ private:
 
 	TSet<const FGeometryParticleHandle*> ParticlesToForceResimAsFollower;
 	TSet<const FGeometryParticleHandle*> ParticlesToForceFullResim;	//See ForceFullResim
+	TSet<const FGeometryParticleHandle*> ParticlesRevertedAfterResim;	//See MarkRevertedAfterResim
 
 	/** Average number of predicted frames, overall estimated value */
 	float NumPredictedFramesAverage = 0.0f;

@@ -96,6 +96,12 @@ namespace Chaos
 			TEXT("p.Resim.WriteCoalescedFrameHistory"),
 			bWriteCoalescedFrameHistory,
 			TEXT("With adaptive resim coalescing, record the history of a coalesced step under the first frame of the group (instead of the last) and write interpolated position and velocity history for the merged frames. The coalesced step then also applies the server targets of the first frame of the group instead of the last. Requires p.Resim.RewindDataOptimization."));
+
+		bool bKeepForwardHistoryOfRevertedParticles = true;
+		static FAutoConsoleVariableRef CVarKeepForwardHistoryOfRevertedParticles(
+			TEXT("p.Resim.KeepForwardHistoryOfRevertedParticles"),
+			bKeepForwardHistoryOfRevertedParticles,
+			TEXT("A resim does not desync a particle that the physics replication reverts to its pre-resim state on the final resim step, so it keeps the forward history of that particle and a later overlapping resim starts from the forward state. Off when the solver uses the collision resim cache. 0: the resim rewrites the history of such particles."));
 	}
 	
 	namespace ResimDefines
@@ -1758,6 +1764,16 @@ void FRewindData::DesyncIfNecessary(TDirtyInfo& Info, const FFrameAndPhase Frame
 
 	auto Handle = Info.GetObjectPtr();
 	const auto& History = Info.GetHistory();
+
+	if constexpr (std::is_same_v<TDirtyInfo, FDirtyParticleInfo>)
+	{
+		// With the collision resim cache the resim broadphase only tests desynced particles, so a marked particle that leaves its
+		// forward path must still desync to find its new contacts.
+		if (ResimConsoleVars::bKeepForwardHistoryOfRevertedParticles && !GetUseCollisionResimCache() && ParticlesRevertedAfterResim.Contains(Handle))
+		{
+			return;
+		}
+	}
 
 	if (Handle->SyncState() == ESyncState::InSync && !History.template IsInSync<bSkipDynamics>(*Handle, FrameAndPhase, PropertiesPool))
 	{
@@ -3791,6 +3807,16 @@ void FRewindData::ForceResimAsFollower(FGeometryParticleHandle* Handle, bool bFo
 	{
 		ParticlesToForceResimAsFollower.Remove(Handle);
 	}
+}
+
+void FRewindData::MarkRevertedAfterResim(const FGeometryParticleHandle* Handle)
+{
+	ParticlesRevertedAfterResim.Add(Handle);
+}
+
+void FRewindData::ClearRevertedAfterResim()
+{
+	ParticlesRevertedAfterResim.Reset();
 }
 
 void FRewindData::ForceFullResim(const FGeometryParticleHandle* Handle, bool bForceFullResim)
