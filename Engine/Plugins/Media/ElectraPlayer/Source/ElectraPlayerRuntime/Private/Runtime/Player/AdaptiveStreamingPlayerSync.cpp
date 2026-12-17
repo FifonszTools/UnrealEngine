@@ -832,7 +832,8 @@ void FAdaptiveStreamingPlayer::HandleSyncPlayback()
 	// In sync when within the dead band, or once static mode runs freely.
 	// The Live ABR does not correct errors within its own dead band.
 	const double Deadband = SyncVars.bDynamicControlActive ? Utils::Max(SyncVars.Params.Deadband, FSyncPlaybackVars::kLiveABRDeadband) : SyncVars.Params.Deadband;
-	const bool bInSync = !SyncVars.bCatchUpActive || Utils::AbsoluteValue(Error) <= Deadband;
+	const double InSyncLimit = SyncVars.State == ESyncPlaybackState::InSync ? Deadband * FSyncPlaybackVars::kInSyncHysteresis : Deadband;
+	const bool bInSync = !SyncVars.bCatchUpActive || Utils::AbsoluteValue(Error) <= InSyncLimit;
 	SyncVars.State = bInSync ? ESyncPlaybackState::InSync : ESyncPlaybackState::Synchronizing;
 }
 

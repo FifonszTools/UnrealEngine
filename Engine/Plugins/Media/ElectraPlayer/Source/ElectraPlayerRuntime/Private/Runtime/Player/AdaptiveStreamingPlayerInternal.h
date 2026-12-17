@@ -2083,6 +2083,8 @@ private:
 		static constexpr double kLiveABRDeadband = 0.02 * kControlLatency;
 		// Smallest re-seek limit, to stay clear of the error a seek itself leaves.
 		static constexpr double kMinReseekLimit = 1.0;
+		// Leaving the in-sync state takes this multiple of the dead band, so the state does not flicker at its edge.
+		static constexpr double kInSyncHysteresis = 1.5;
 
 		// Accessed under lock, written to by the API and read by the worker thread.
 		mutable FCriticalSection Lock;
