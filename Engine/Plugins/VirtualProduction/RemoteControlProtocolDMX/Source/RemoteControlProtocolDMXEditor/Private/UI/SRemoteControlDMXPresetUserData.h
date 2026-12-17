@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include "UObject/GCObject.h"
+#include "UObject/WeakObjectPtrTemplates.h"
 #include "Widgets/SCompoundWidget.h"
 
 class SEditableTextBox;
@@ -12,7 +12,7 @@ enum class ECheckBoxState : uint8;
 
 namespace UE::RemoteControl::DMX
 {
-	class SRemoteControlDMXPresetUserData : public SCompoundWidget, public FGCObject
+	class SRemoteControlDMXPresetUserData : public SCompoundWidget
 	{
 	public:
 		SLATE_BEGIN_ARGS(SRemoteControlDMXPresetUserData) 
@@ -22,12 +22,6 @@ namespace UE::RemoteControl::DMX
 
 		/** Constructs this widget */
 		void Construct(const FArguments& InArgs, URemoteControlDMXUserData* InDMXUserData);
-
-	protected:
-		// FGCObject interface
-		virtual void AddReferencedObjects(FReferenceCollector& Collector) override;
-		virtual FString GetReferencerName() const override;
-		// End FGCObject interface
 
 	private:
 		/** Generates an Actions menu (e.g Export as MVR) */
@@ -57,8 +51,8 @@ namespace UE::RemoteControl::DMX
 		/** Text box to edit the auto assign from universe */
 		TSharedPtr<SEditableTextBox> AutoAssignFromUniverseEditableTextBox;
 
-		/** The preset this widget is editing */
-		TObjectPtr<URemoteControlDMXUserData> DMXUserData;
+		/** The DMX user data this widget is editing. Weak, as its preset can live in a level that gets unloaded while the widget is alive. */
+		TWeakObjectPtr<URemoteControlDMXUserData> WeakDMXUserData;
 	};
 }
 

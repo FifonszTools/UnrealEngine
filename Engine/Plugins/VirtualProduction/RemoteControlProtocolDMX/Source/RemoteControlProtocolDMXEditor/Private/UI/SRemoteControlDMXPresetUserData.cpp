@@ -36,7 +36,7 @@ namespace UE::RemoteControl::DMX
 		{
 			return;
 		}
-		DMXUserData = InDMXUserData;
+		WeakDMXUserData = InDMXUserData;
 		
 		// Create a details view for the user data to present the DMX library
 		FDetailsViewArgs DetailsViewArgs;
@@ -149,16 +149,6 @@ namespace UE::RemoteControl::DMX
 			];
 	}
 
-	void SRemoteControlDMXPresetUserData::AddReferencedObjects(FReferenceCollector& Collector)
-	{
-		Collector.AddReferencedObject(DMXUserData);
-	}
-	
-	FString SRemoteControlDMXPresetUserData::GetReferencerName() const
-	{
-		return TEXT("SRemoteControlDMXPresetUserData");
-	}
-	
 	TSharedRef<SWidget> SRemoteControlDMXPresetUserData::GenerateActionsMenu()
 	{
 		constexpr const TCHAR* MenuName = TEXT("RemoteControlProtocolDMXMenu");
@@ -201,6 +191,7 @@ namespace UE::RemoteControl::DMX
 
 	void SRemoteControlDMXPresetUserData::OnExportAsMVRClicked()
 	{
+		const URemoteControlDMXUserData* DMXUserData = WeakDMXUserData.Get();
 		UDMXLibrary* DMXLibrary = DMXUserData ? DMXUserData->GetDMXLibrary() : nullptr;
 		if (DMXLibrary)
 		{
@@ -214,7 +205,7 @@ namespace UE::RemoteControl::DMX
 
 	void SRemoteControlDMXPresetUserData::OnCreateDMXLibraryClicked()
 	{
-		if (DMXUserData)
+		if (URemoteControlDMXUserData* DMXUserData = WeakDMXUserData.Get())
 		{
 			UDMXLibraryFactory* DMXLibraryFactory = NewObject<UDMXLibraryFactory>();
 
@@ -234,11 +225,18 @@ namespace UE::RemoteControl::DMX
 
 	ECheckBoxState SRemoteControlDMXPresetUserData::GetAutoPatchCheckState() const
 	{
+		const URemoteControlDMXUserData* DMXUserData = WeakDMXUserData.Get();
 		return DMXUserData && DMXUserData->IsAutoPatch() ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
 	}
 
 	void SRemoteControlDMXPresetUserData::OnAutoPatchCheckStateChanged(ECheckBoxState NewCheckState)
 	{
+		URemoteControlDMXUserData* DMXUserData = WeakDMXUserData.Get();
+		if (!DMXUserData)
+		{
+			return;
+		}
+
 		const bool bAutoPatch = NewCheckState == ECheckBoxState::Checked;
 		DMXUserData->SetAutoPatchEnabled(bAutoPatch);
 
@@ -252,12 +250,13 @@ namespace UE::RemoteControl::DMX
 
 	EVisibility SRemoteControlDMXPresetUserData::GetAutoAssignFromUniverseVisibility() const
 	{
+		const URemoteControlDMXUserData* DMXUserData = WeakDMXUserData.Get();
 		return DMXUserData && DMXUserData->IsAutoPatch() ? EVisibility::Visible : EVisibility::Collapsed;
 	}
 
 	FText SRemoteControlDMXPresetUserData::GetAutoAssignFromUniverseText() const
 	{
-		if (DMXUserData)
+		if (const URemoteControlDMXUserData* DMXUserData = WeakDMXUserData.Get())
 		{
 			const int32 AutoAssignFromUniverse = DMXUserData->GetAutoAssignFromUniverse();
 			const FString AutoAssignFromUniverseString = FString::FromInt(AutoAssignFromUniverse);
@@ -270,6 +269,8 @@ namespace UE::RemoteControl::DMX
 	void SRemoteControlDMXPresetUserData::OnAutoAssignFromUniverseTextCommitted(const FText& InAutoAssignFromUniverseText, ETextCommit::Type InCommitType)
 	{
 		const FScopedTransaction ReassignFixturePatchTransaction(LOCTEXT("ReassignFixturePatchesTransaction", "Set Patch To DMX Universe"));
+
+		URemoteControlDMXUserData* DMXUserData = WeakDMXUserData.Get();
 
 		int32 AutoAssignFromUniverse = 0;
 		if (DMXUserData &&
