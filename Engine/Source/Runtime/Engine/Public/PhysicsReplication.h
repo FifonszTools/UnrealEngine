@@ -31,6 +31,8 @@ namespace Chaos
 	}
 }
 
+class FPhysicsReplicationPreResimRevertAsync;
+
 namespace CharacterMovementCVars
 {
 	extern ENGINE_API int32 SkipPhysicsReplication;
@@ -317,6 +319,10 @@ private:
 	void UpdateRewindDataTarget(const FPhysicsRepAsyncInputData& Input);
 	void CacheResimInteractions();
 
+	/** On the final resimulation step, move Default and PredictiveInterpolation targets back to their pre-resim state. Called from PostSolve. */
+	void RevertToPreResimState_Internal();
+	friend class FPhysicsReplicationPreResimRevertAsync;
+
 	/** Apply any tick offset values that the game thread marshaled in AsyncInput. No-op during resimulation since the offset has to stay fixed for the frames being resimulated. */
 	void ApplyNetworkPhysicsTickOffsetUpdate_Internal(const FPhysicsReplicationAsyncInput& AsyncInput);
 
@@ -452,6 +458,7 @@ private:
 
 
 	FPhysicsReplicationAsync* PhysicsReplicationAsync;
+	FPhysicsReplicationPreResimRevertAsync* PreResimRevertAsync = nullptr;
 	FPhysicsReplicationAsyncInput* AsyncInput;	//async data being written into before we push into callback
 
 	bool NetworkPhysicsTickOffsetAssigned = false;

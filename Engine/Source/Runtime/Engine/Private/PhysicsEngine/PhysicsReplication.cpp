@@ -7,6 +7,7 @@
 
 #include "PhysicsReplication.h"
 #include "PhysicsReplicationLOD.h"
+#include "PhysicsEngine/PhysicsReplicationPreResimRevert.h"
 #include "Physics/PhysicsReplicationQuantization.h"
 #include "Physics/NetworkPhysicsComponent.h"
 #include "Engine/World.h"
@@ -333,6 +334,7 @@ FPhysicsReplication::FPhysicsReplication(FPhysScene* InPhysicsScene)
 	{
 		PhysicsReplicationAsync = Solver->CreateAndRegisterSimCallbackObject_External<FPhysicsReplicationAsync>();
 		PhysicsReplicationAsync->Setup(UPhysicsSettings::Get()->PhysicErrorCorrection);
+		PreResimRevertAsync = Solver->CreateAndRegisterSimCallbackObject_External<FPhysicsReplicationPreResimRevertAsync>(PhysicsReplicationAsync);
 	}
 }
 
@@ -342,6 +344,10 @@ FPhysicsReplication::~FPhysicsReplication()
 	{
 		if (auto* Solver = PhysScene->GetSolver())
 		{
+			if (PreResimRevertAsync)
+			{
+				Solver->UnregisterAndFreeSimCallbackObject_External(PreResimRevertAsync);
+			}
 			Solver->UnregisterAndFreeSimCallbackObject_External(PhysicsReplicationAsync);
 		}
 	}
@@ -1600,6 +1606,14 @@ void FPhysicsReplicationAsync::OnPostIntegrate_Internal()
 }
 
 void FPhysicsReplicationAsync::OnPostSolve_Internal()
+{
+	if (!FPhysicsReplicationPreResimRevertAsync::IsEnabled())
+	{
+		RevertToPreResimState_Internal();
+	}
+}
+
+void FPhysicsReplicationAsync::RevertToPreResimState_Internal()
 {
 	if (FPhysicsReplication::ShouldSkipPhysicsReplication() || PhysicsReplicationCVars::ResimulationCVars::bKeepResimStateForNonResimReplicatedObjects)
 	{
