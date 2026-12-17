@@ -2967,6 +2967,12 @@ bool FLocalFileNetworkReplayStreamer::CleanUpOldReplays(const FString& DemoPath,
 
 	IFileManager& FileManager = IFileManager::Get();
 
+	// Another process using the same demo folder can delete the same replay first; that is not a failure.
+	auto DeleteOldReplay = [&FileManager](const FString& ReplayPath)
+	{
+		return FileManager.Delete(*ReplayPath, /*bRequireExists=*/ false, /*bEvenIfReadOnly=*/ true) || !FileManager.FileExists(*ReplayPath);
+	};
+
 	if (!bUnlimitedDemos)
 	{
 		uint64 TotalDiskFreeSpace = 0;
@@ -3019,7 +3025,7 @@ bool FLocalFileNetworkReplayStreamer::CleanUpOldReplays(const FString& DemoPath,
 			const FAutoReplayInfo OldestReplay = SortedAutoReplays.Pop(EAllowShrinking::No);
 
 			// Try deleting the replay
-			if (!ensureMsgf(FileManager.Delete(*OldestReplay.Path, /*bRequireExists=*/ true, /*bEvenIfReadOnly=*/ true), TEXT("FLocalFileNetworkReplayStreamer::CleanUpOldReplays: Failed to delete old replay %s"), *OldestReplay.Path))
+			if (!ensureMsgf(DeleteOldReplay(OldestReplay.Path), TEXT("FLocalFileNetworkReplayStreamer::CleanUpOldReplays: Failed to delete old replay %s"), *OldestReplay.Path))
 			{
 				UE_LOGF(LogLocalFileReplay, Warning, "FLocalFileNetworkReplayStreamer::CleanUpOldReplays. Unable to delete old replay %ls.", *OldestReplay.Path);
 				return false;
@@ -3065,7 +3071,7 @@ bool FLocalFileNetworkReplayStreamer::CleanUpOldReplays(const FString& DemoPath,
 			const FAutoReplayInfo OldestReplay = SortedAdditionalAutoReplays.Pop(EAllowShrinking::No);
 
 			// Try deleting the replay
-			if (!ensureMsgf(FileManager.Delete(*OldestReplay.Path, /*bRequireExists=*/ true, /*bEvenIfReadOnly=*/ true), TEXT("FLocalFileNetworkReplayStreamer::CleanUpOldReplays: Failed to delete old replay %s"), *OldestReplay.Path))
+			if (!ensureMsgf(DeleteOldReplay(OldestReplay.Path), TEXT("FLocalFileNetworkReplayStreamer::CleanUpOldReplays: Failed to delete old replay %s"), *OldestReplay.Path))
 			{
 				UE_LOGF(LogLocalFileReplay, Warning, "FLocalFileNetworkReplayStreamer::CleanUpOldReplays. Unable to delete old replay %ls.", *OldestReplay.Path);
 				return false;

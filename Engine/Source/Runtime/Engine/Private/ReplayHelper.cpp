@@ -151,10 +151,11 @@ FReplayCustomVersion::Type FReplayHelper::GetPlaybackReplayVersion() const
 
 void FReplayHelper::OnStartRecordingComplete(const FStartStreamingResult& Result)
 {
-	checkf(Result.bRecording, TEXT("FReplayRecordHelper::StartRecordingComplete: bRecording is false. You may need to enable localReplay.UsePlayerAccountIdPostfix."));
+	// Not fatal: two clients sharing a demo folder can collide on the same replay name.
+	UE_CLOGF(!Result.bRecording, LogDemo, Warning, "FReplayRecordHelper::StartRecordingComplete: bRecording is false. You may need to enable localReplay.UsePlayerAccountIdPostfix.");
 
 	bIsWaitingForStream = false;
-	bWasStartRecordingSuccessful = Result.WasSuccessful();
+	bWasStartRecordingSuccessful = Result.bRecording && Result.WasSuccessful();
 
 	if (!bWasStartRecordingSuccessful)
 	{
