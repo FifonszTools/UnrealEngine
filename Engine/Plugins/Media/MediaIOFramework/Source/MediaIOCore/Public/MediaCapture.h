@@ -810,7 +810,13 @@ protected:
 
 private:	
 	TPimplPtr<UE::MediaCaptureData::FFrameManager> FrameManager;
+
+	/** Frames requested since the capture object was created. It numbers the frames, so a new start does not reset it. */
 	int32 CaptureRequestCount = 0;
+
+	/** Frames requested on the game thread since the capture was last started. Auto-stop counts with it. */
+	int32 NumFramesRequestedSinceStart = 0;
+
 	std::atomic<EMediaCaptureState> MediaState = EMediaCaptureState::Stopped;
 
 	FCriticalSection AccessingCapturingSource;

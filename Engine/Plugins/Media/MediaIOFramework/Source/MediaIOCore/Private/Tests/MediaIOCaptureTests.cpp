@@ -7,6 +7,7 @@
 #include "FileMediaOutput.h"
 #include "HAL/PlatformTime.h"
 #include "Misc/AutomationTest.h"
+#include "RHI.h"
 #include "Templates/SharedPointer.h"
 #include "UObject/Package.h"
 #include "UObject/StrongObjectPtr.h"
@@ -69,6 +70,27 @@ namespace UE::MediaIOTests::Capture
 		bool Start()
 		{
 			return Capture->CaptureTextureRenderTarget2D(RenderTarget.Get(), FMediaCaptureOptions());
+		}
+
+		/** Starts a capture of one frame that stops by itself, and ends its preparation. */
+		bool StartOneFrame()
+		{
+			FMediaCaptureOptions Options;
+			Options.bAutostopOnCapture = true;
+			Options.NumberOfFramesToCapture = 1;
+			// Left on, this option holds frames back while Slate throttles.
+			Options.bSkipFrameWhenRunningExpensiveTasks = false;
+
+			const bool bStarted = Capture->CaptureTextureRenderTarget2D(RenderTarget.Get(), Options);
+			Capture->FinishPreparing();
+			Deadline = FPlatformTime::Seconds() + 5.0;
+			return bStarted;
+		}
+
+		/** @return Whether the capture is still capturing and the deadline has not passed. */
+		bool IsWaitingForAutostop() const
+		{
+			return Capture->GetState() == EMediaCaptureState::Capturing && FPlatformTime::Seconds() < Deadline;
 		}
 
 		/** Starts the capture while its previous stop is still in progress, then lets that stop complete. */
@@ -186,6 +208,57 @@ bool FMediaIOCaptureStartDuringStopTest::RunTest(const FString& Parameters)
 			TestTrue(TEXT("The capture is stopped at the end"), State->Capture->GetState() == EMediaCaptureState::Stopped);
 			return true;
 		}));
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMediaIOCaptureAutostopTest, "Plugins.MediaIO.Capture.AutostopOnSecondRun", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMediaIOCaptureAutostopTest::RunTest(const FString& Parameters)
+{
+	using namespace UE::MediaIOTests::Capture;
+
+	// A capturing capture reads its render target every frame, and the null RHI gives it none.
+	if (GUsingNullRHI)
+	{
+		AddInfo(TEXT("No RHI: the test is skipped."));
+		return true;
+	}
+
+	const TSharedRef<FTestState> State = MakeShared<FTestState>();
+
+	// The same capture object twice: each run stops by itself once its frame is requested.
+	for (int32 RunNumber = 1; RunNumber <= 2; ++RunNumber)
+	{
+		ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, State, RunNumber]() -> bool
+			{
+				TestTrue(FString::Printf(TEXT("Run %d: the start is accepted"), RunNumber), State->StartOneFrame());
+				TestTrue(FString::Printf(TEXT("Run %d: the capture is capturing"), RunNumber), State->Capture->GetState() == EMediaCaptureState::Capturing);
+				return true;
+			}));
+
+		ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, State, RunNumber]() -> bool
+			{
+				if (State->IsWaitingForAutostop())
+				{
+					return false;
+				}
+				// The test capture stops only when the test says so, so a capture that stopped by itself is still stopping.
+				TestTrue(FString::Printf(TEXT("Run %d: a capture of one frame stops by itself"), RunNumber), State->Capture->GetState() == EMediaCaptureState::StopRequested);
+				State->Stop();
+				return true;
+			}));
+
+		ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, State, RunNumber]() -> bool
+			{
+				if (State->IsWaitingForStop())
+				{
+					return false;
+				}
+				TestTrue(FString::Printf(TEXT("Run %d: the capture is stopped"), RunNumber), State->Capture->GetState() == EMediaCaptureState::Stopped);
+				return true;
+			}));
+	}
 
 	return true;
 }

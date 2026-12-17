@@ -368,6 +368,8 @@ bool UMediaCapture::StartSourceCapture(TSharedPtr<UE::MediaCapture::Private::FCa
 	// A restart requested by the previous capture may still be queued, and must not restart this one.
 	bIsAutoRestartRequired = false;
 
+	NumFramesRequestedSinceStart = 0;
+
 	SetState(EMediaCaptureState::Preparing);
 
 	bool bInitialized = InitializeCapture();
@@ -1341,8 +1343,8 @@ void UMediaCapture::PrepareAndDispatchCapture_GameThread(const TSharedPtr<UE::Me
 				--This->WaitingForRenderCommandExecutionCounter;
 			});
 
-			//If auto-stopping, count the number of frame captures requested and stop when reaching 0.
-			if (DesiredCaptureOptions.bAutostopOnCapture && GetState() == EMediaCaptureState::Capturing && CaptureRequestCount == DesiredCaptureOptions.NumberOfFramesToCapture)
+			// If auto-stopping, stop once the number of frames to capture has been requested since the start.
+			if (DesiredCaptureOptions.bAutostopOnCapture && GetState() == EMediaCaptureState::Capturing && NumFramesRequestedSinceStart == DesiredCaptureOptions.NumberOfFramesToCapture)
 			{
 				StopCapture(true);
 			}
@@ -1465,6 +1467,7 @@ void UMediaCapture::InitializeCaptureFrame(const TSharedPtr<UE::MediaCaptureData
 		CaptureFrame->CaptureBaseData.SourceFrameTimecodeFramerate = FApp::GetTimecodeFrameRate();
 		CaptureFrame->CaptureBaseData.SourceFrameNumberRenderThread = GFrameCounter;
 		CaptureFrame->CaptureBaseData.SourceFrameNumber = ++CaptureRequestCount;
+		++NumFramesRequestedSinceStart;
 		CaptureFrame->UserData = GetCaptureFrameUserData_GameThread();
 	}
 }
