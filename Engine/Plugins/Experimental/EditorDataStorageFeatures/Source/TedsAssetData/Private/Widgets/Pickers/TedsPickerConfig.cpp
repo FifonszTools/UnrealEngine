@@ -3,6 +3,8 @@
 
 #include "TedsPickerConfig.h"
 
+#include "UObject/UObjectBase.h"
+
 #include UE_INLINE_GENERATED_CPP_BY_NAME(TedsPickerConfig)
 
 TObjectPtr<UTedsPickerConfig> UTedsPickerConfig::Instance = nullptr;
@@ -31,11 +33,12 @@ void UTedsPickerConfig::Initialize()
 
 void UTedsPickerConfig::Shutdown()
 {
-	if (Instance)
+	// Module shutdown at engine exit runs after every UObject is purged, so Instance may already be destroyed.
+	if (Instance && UObjectInitialized())
 	{
 		Instance->RemoveFromRoot();
-		Instance = nullptr;
 	}
+	Instance = nullptr;
 }
 
 UTedsPickerConfig* UTedsPickerConfig::Get()
