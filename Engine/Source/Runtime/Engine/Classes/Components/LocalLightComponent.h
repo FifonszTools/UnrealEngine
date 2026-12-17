@@ -100,6 +100,8 @@ class ULocalLightComponent : public ULightComponent
 	UFUNCTION(BlueprintCallable, Category="Performance")
 	ENGINE_API void SetLightRenderingQuality(ELightRenderingQuality NewQuality);
 
+	virtual ELightRenderingQuality GetLightRenderingQuality() const override { return LightRenderingQuality; }
+
 	/** Set the world distance beyond which this light stops casting shadows. */
 	UFUNCTION(BlueprintCallable, Category="Performance")
 	ENGINE_API void SetShadowMaxDrawDistance(float NewValue);

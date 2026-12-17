@@ -40,7 +40,6 @@
 #include "UObject/Package.h"
 #include "WorldPartition/ActorInstanceGuids.h"
 #include "GameFramework/WorldSettings.h"
-#include "Materials/MaterialRenderProxyDependencies.h"
 #include "RenderUtils.h"
 #include "StateStream/LightStateStream.h"
 #include "Misc/ScopeExit.h"
@@ -1213,13 +1212,7 @@ void ULightComponent::SetLightFunctionMaterial(UMaterialInterface* NewLightFunct
 
 		PrecachePSOs();
 
-		FMaterialRenderProxy* MaterialProxy = nullptr;
-		if (LightFunctionMaterial && LightFunctionMaterial->GetMaterial()->MaterialDomain == MD_LightFunction)
-		{
-			// Cached for the proxy's lifetime with no dependent to refresh: a proxy-less material instance materializes instead of handing out its parent's proxy.
-			UE::MaterialInstance::FScopedRenderProxyDependent DependencyScope(UE::MaterialInstance::ForceMaterializeRenderProxies);
-			MaterialProxy = LightFunctionMaterial->GetRenderProxy();
-		}
+		FMaterialRenderProxy* MaterialProxy = FLightSceneProxy::GetLightFunctionRenderProxy(LightFunctionMaterial, GetLightRenderingQuality());
 		StateStreamHandle.SetComponentData(UE::StateStream::Light::FFunctionComponent{ .MaterialProxy = MaterialProxy });
 	}
 }

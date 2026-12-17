@@ -13,6 +13,7 @@
 
 class ULightComponent;
 class FMaterialRenderProxy;
+class UMaterialInterface;
 class FSceneView;
 class FSceneViewFamily;
 class FWholeSceneProjectedShadowInitializer;
@@ -51,6 +52,9 @@ public:
 	ENGINE_API FLightSceneProxy(const ULightComponent* InLightComponent);
 	ENGINE_API FLightSceneProxy(const FLightSceneProxyDesc& Desc);
 	ENGINE_API virtual ~FLightSceneProxy();
+
+	/** Shared by the constructor and the component's in-place update, so both gate alike. */
+	ENGINE_API static FMaterialRenderProxy* GetLightFunctionRenderProxy(const UMaterialInterface* Material, ELightRenderingQuality Quality);
 
 	/**
 	 * Tests whether the light affects the given bounding volume.

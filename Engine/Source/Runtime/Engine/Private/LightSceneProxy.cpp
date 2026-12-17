@@ -148,14 +148,7 @@ FLightSceneProxy::FLightSceneProxy(const FLightSceneProxyDesc& InLightDesc)
 	// Use the preview channel if valid, otherwise fallback to the lighting build channel
 	PreviewShadowMapChannel = InLightDesc.PreviewShadowMapChannel != INDEX_NONE ? InLightDesc.PreviewShadowMapChannel : ShadowMapChannel;
 
-	if (InLightDesc.LightRenderingQuality == ELightRenderingQuality::High &&
-		InLightDesc.LightFunctionMaterial &&
-		InLightDesc.LightFunctionMaterial->GetMaterial()->MaterialDomain == MD_LightFunction)
-	{
-		// Cached for the proxy's lifetime with no dependent to refresh: a proxy-less material instance materializes instead of handing out its parent's proxy.
-		UE::MaterialInstance::FScopedRenderProxyDependent DependencyScope(UE::MaterialInstance::ForceMaterializeRenderProxies);
-		LightFunctionMaterial = InLightDesc.LightFunctionMaterial->GetRenderProxy();
-	}
+	LightFunctionMaterial = GetLightFunctionRenderProxy(InLightDesc.LightFunctionMaterial, InLightDesc.LightRenderingQuality);
 
 	if (InLightDesc.LightRenderingQuality != ELightRenderingQuality::High)
 	{
@@ -182,6 +175,18 @@ FLightSceneProxy::FLightSceneProxy(const FLightSceneProxyDesc& InLightDesc)
 }
 
 FLightSceneProxy::~FLightSceneProxy() = default;
+
+FMaterialRenderProxy* FLightSceneProxy::GetLightFunctionRenderProxy(const UMaterialInterface* Material, ELightRenderingQuality Quality)
+{
+	// Concurrent: FastGeo builds proxies off the game thread.
+	if (Quality != ELightRenderingQuality::High || !Material || Material->GetMaterial_Concurrent()->MaterialDomain != MD_LightFunction)
+	{
+		return nullptr;
+	}
+	// Cached for the proxy's lifetime with no dependent to refresh: a proxy-less material instance materializes instead of handing out its parent's proxy.
+	UE::MaterialInstance::FScopedRenderProxyDependent DependencyScope(UE::MaterialInstance::ForceMaterializeRenderProxies);
+	return Material->GetRenderProxy();
+}
 
 bool FLightSceneProxy::ShouldCreatePerObjectShadowsForDynamicObjects() const
 {

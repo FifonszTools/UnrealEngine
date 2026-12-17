@@ -369,6 +369,39 @@ bool FLightStateStreamSeveralRemovedTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLightStateStreamLightFunctionQualityTest, UE_LIGHT_STATE_STREAM_TEST_ROOT ".LightFunctionQualityGate", LightStateStreamTests::TestFlags)
+bool FLightStateStreamLightFunctionQualityTest::RunTest(const FString& Parameters)
+{
+	using namespace LightStateStreamTests;
+
+	FLightWorld LightWorld;
+	if (!LightWorld.Initialize(*this))
+	{
+		return !HasAnyErrors();
+	}
+
+	UPointLightComponent* Light = LightWorld.NewLight<UPointLightComponent>(EComponentMobility::Movable);
+	Light->LightRenderingQuality = ELightRenderingQuality::Medium;
+	Light->RegisterComponentWithWorld(LightWorld.World.Get());
+	LightWorld.UpdateScene();
+	UTEST_TRUE(TEXT("The scene update adds the light"), LightWorld.IsLightAdded(*Light));
+	const FLightSceneProxy* Proxy = Light->SceneProxy;
+
+	// The in-place update must apply the same quality gate as the proxy constructor.
+	UMaterial* LightFunction = UMaterial::GetDefaultMaterial(MD_LightFunction);
+	Light->SetLightFunctionMaterial(LightFunction);
+	LightWorld.UpdateScene();
+	UTEST_EQUAL(TEXT("The light function updates in place"), static_cast<const FLightSceneProxy*>(Light->SceneProxy), Proxy);
+	TestNull(TEXT("A below-High light takes no light function in place"), Light->SceneProxy->GetLightFunctionMaterial());
+
+	// The quality change recreates the proxy, which takes the light function the component kept.
+	Light->SetLightRenderingQuality(ELightRenderingQuality::High);
+	LightWorld.UpdateScene();
+	UTEST_TRUE(TEXT("The recreated light is added"), LightWorld.IsLightAdded(*Light));
+	TestEqual(TEXT("A High light takes the light function"), Light->SceneProxy->GetLightFunctionMaterial(), static_cast<const FMaterialRenderProxy*>(LightFunction->GetRenderProxy()));
+	return true;
+}
+
 #if WITH_EDITOR
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLightStateStreamInvisibleLightTest, UE_LIGHT_STATE_STREAM_TEST_ROOT ".InvisibleStationaryLightAndDepthMap", LightStateStreamTests::TestFlags)
 bool FLightStateStreamInvisibleLightTest::RunTest(const FString& Parameters)
