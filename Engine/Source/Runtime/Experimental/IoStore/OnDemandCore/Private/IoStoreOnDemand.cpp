@@ -58,6 +58,46 @@ const TCHAR* LexToString(UE::IoStore::EOnDemandInstallPressure Pressure)
 	return TEXT("Unknown");
 }
 
+const TCHAR* LexToString(UE::IoStore::EOnDemandHostGroupConnectionState State)
+{
+	using namespace UE::IoStore;
+
+	switch (State)
+	{
+	case EOnDemandHostGroupConnectionState::Connected:
+		return TEXT("Connected");
+	case EOnDemandHostGroupConnectionState::Failed:
+		return TEXT("Failed");
+	case EOnDemandHostGroupConnectionState::Untested:
+		return TEXT("Untested");
+	}
+
+	return TEXT("Unknown");
+}
+
+const TCHAR* LexToString(UE::IoStore::EOnDemandHostGroupConnectionErrorType Type)
+{
+	using namespace UE::IoStore;
+
+	switch (Type)
+	{
+	case EOnDemandHostGroupConnectionErrorType::None:
+		return TEXT("None");
+	case EOnDemandHostGroupConnectionErrorType::Http:
+		return TEXT("Http");
+	case EOnDemandHostGroupConnectionErrorType::Resolve:
+		return TEXT("Resolve");
+	case EOnDemandHostGroupConnectionErrorType::Timeout:
+		return TEXT("Timeout");
+	case EOnDemandHostGroupConnectionErrorType::Socket:
+		return TEXT("Socket");
+	case EOnDemandHostGroupConnectionErrorType::Transport:
+		return TEXT("Transport");
+	}
+
+	return TEXT("Unknown");
+}
+
 void LexFromString(UE::IoStore::EOnDemandInstallCasType& CacheType, FStringView String)
 {
 	using namespace UE::IoStore;

@@ -2040,7 +2040,7 @@ private:
 	void							CompleteCancellationToken(FHttpRequest* RequestChain);
 
 	void							UpdateHostGroup(FOnDemandHostGroup& HostGroup, const FMultiEndpointHttpClientResponse& Response) const;
-	int32							TestHostGroupConnection(TConstArrayView<FAnsiString> Urls, FAnsiStringView TestPath);
+	int32							TestHostGroupConnection(TConstArrayView<FAnsiString> Urls, FAnsiStringView TestPath, FOnDemandHostGroupConnectionError& OutError);
 
 	void							SubscribeToBandwidthManager(const FName& FeatureName, IModularFeature* InFeature);
 	void							UnsubscribeFromBandwidthManager();
@@ -2476,9 +2476,9 @@ void FHttpDispatcher::Tick()
 	TRACE_CPUPROFILER_EVENT_SCOPE(FHttpDispatcher::Tick);
 
 	const int32 NumReconnected = FOnDemandHostGroupRegistry::Get().Tick(
-		[this](TConstArrayView<FAnsiString> Urls, FAnsiStringView TestPath)
+		[this](TConstArrayView<FAnsiString> Urls, FAnsiStringView TestPath, FOnDemandHostGroupConnectionError& OutError)
 		{
-			return TestHostGroupConnection(Urls, TestPath);
+			return TestHostGroupConnection(Urls, TestPath, OutError);
 		});
 
 	if (FOnDemandIoBackendStats* Stats = FOnDemandIoBackendStats::Get())
@@ -2621,9 +2621,9 @@ void FHttpDispatcher::GetHttpStats(FOnDemandHttpStats& Out) const
 	}
 }
 
-int32 FHttpDispatcher::TestHostGroupConnection(TConstArrayView<FAnsiString> Urls, FAnsiStringView TestPath)
+int32 FHttpDispatcher::TestHostGroupConnection(TConstArrayView<FAnsiString> Urls, FAnsiStringView TestPath, FOnDemandHostGroupConnectionError& OutError)
 {
-	return ConnectionTest(Urls, TestPath, GIasHttpTimeOutMs, bStopRequested);
+	return ConnectionTest(Urls, TestPath, GIasHttpTimeOutMs, bStopRequested, OutError);
 }
 
 FIoHttpRequest FHttpDispatcher::CreateRequest(
@@ -2886,10 +2886,11 @@ void FHttpDispatcher::PerformInitialConnectionCheck()
 	{
 		int32 NumReconnected = 0;
 		const bool bHasHostGroups = FOnDemandHostGroupRegistry::Get().ResolveInitialConnection(
-			[this](TConstArrayView<FAnsiString> Urls, FAnsiStringView TestPath)
+			[this](TConstArrayView<FAnsiString> Urls, FAnsiStringView TestPath, FOnDemandHostGroupConnectionError& OutError)
 			{
-				return TestHostGroupConnection(Urls, TestPath);
+				return TestHostGroupConnection(Urls, TestPath, OutError);
 			},
+			bStopRequested,
 			NumReconnected);
 
 		if (FOnDemandIoBackendStats* Stats = FOnDemandIoBackendStats::Get())

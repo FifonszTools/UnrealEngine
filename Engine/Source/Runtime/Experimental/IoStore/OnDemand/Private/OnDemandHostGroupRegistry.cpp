@@ -4,6 +4,7 @@
 #include "OnDemandHostGroupRegistry.h"
 
 #include "Algo/Sort.h"
+#include "Async/UniqueLock.h"
 #include "IO/HttpIoDispatcher.h"
 #include "IO/IoStoreOnDemand.h"
 #include "IO/IoStoreOnDemandInternals.h"
@@ -21,6 +22,7 @@
 #endif // !UE_BUILD_SHIPPING
 
 #if WITH_IOSTORE_ONDEMAND_TESTS
+#include "Algo/Find.h"
 #include "Async/ParallelFor.h"
 #include "Logging/LogScopedVerbosityOverride.h"
 #include "TestHarness.h"
@@ -435,7 +437,7 @@ int32 FOnDemandHostGroupRegistry::GetNumDisconnectedHostGroups() const
 	return NumDisconnected;
 }
 
-bool FOnDemandHostGroupRegistry::ResolveInitialConnection(FHostGroupConnectionTest ConnectionTest, int32& OutNumReconnected)
+bool FOnDemandHostGroupRegistry::ResolveInitialConnection(FHostGroupConnectionTest ConnectionTest, const std::atomic_bool& bCancel, int32& OutNumReconnected)
 {
 	OutNumReconnected = 0;
 
@@ -447,10 +449,32 @@ bool FOnDemandHostGroupRegistry::ResolveInitialConnection(FHostGroupConnectionTe
 
 	for (const FSharedOnDemandHostGroup& HostGroup : AllHostGroups)
 	{
-		if (HostGroup->AttemptReconnection(true, ConnectionTest) == FOnDemandHostGroup::EReconnectionResult::Reconnected)
+		const bool bHasTestPath = !HostGroup->GetTestPath().IsEmpty();
+
+		FOnDemandHostGroupConnectionError Error;
+		const FOnDemandHostGroup::EReconnectionResult Result = HostGroup->AttemptReconnection(true, ConnectionTest, &Error);
+		if (Result == FOnDemandHostGroup::EReconnectionResult::Reconnected)
 		{
 			++OutNumReconnected;
 		}
+
+		if (bCancel.load(std::memory_order_relaxed))
+		{
+			continue;
+		}
+
+		FOnDemandHostGroupConnectionResult ConnectionResult{ .HostGroupName = HostGroup->GetDebugName() };
+		if (Result == FOnDemandHostGroup::EReconnectionResult::FailedToConnect)
+		{
+			ConnectionResult.State = EOnDemandHostGroupConnectionState::Failed;
+			ConnectionResult.Error = Error;
+		}
+		else
+		{
+			ConnectionResult.State = bHasTestPath ? EOnDemandHostGroupConnectionState::Connected : EOnDemandHostGroupConnectionState::Untested;
+		}
+
+		ReportConnectionResult(MoveTemp(ConnectionResult));
 	}
 
 	return true;
@@ -477,6 +501,41 @@ void FOnDemandHostGroupRegistry::DisconnectAll()
 	for (const FSharedOnDemandHostGroup& HostGroup : GetHostGroups())
 	{
 		HostGroup->Disconnect();
+	}
+}
+
+void FOnDemandHostGroupRegistry::SetConnectionResultHandler(FOnDemandHostGroupConnectionResultHandler Handler)
+{
+	TUniqueLock Lock(ConnectionResultMutex);
+	ConnectionResultHandler = MoveTemp(Handler);
+
+	if (ConnectionResultHandler)
+	{
+		for (const FOnDemandHostGroupConnectionResult& Result : PendingConnectionResults)
+		{
+			ConnectionResultHandler(Result);
+		}
+
+		PendingConnectionResults.Empty();
+	}
+}
+
+void FOnDemandHostGroupRegistry::ReportConnectionResult(FOnDemandHostGroupConnectionResult Result)
+{
+	if (Result.State == EOnDemandHostGroupConnectionState::Failed)
+	{
+		UE_LOGF(LogIas, Warning, "[%ls] Failed the initial connection check on every url, error '%ls', error code %d, HTTP status %d",
+			*Result.HostGroupName.ToString(), LexToString(Result.Error.Type), Result.Error.ErrorCode, Result.Error.HttpStatusCode);
+	}
+
+	TUniqueLock Lock(ConnectionResultMutex);
+	if (ConnectionResultHandler)
+	{
+		ConnectionResultHandler(Result);
+	}
+	else
+	{
+		PendingConnectionResults.Add(MoveTemp(Result));
 	}
 }
 
@@ -733,17 +792,18 @@ TEST_CASE("IoStore::OnDemand::HostGroup::Registry", "[IoStoreOnDemand][HostGroup
 	SECTION("Reconnection")
 	{
 		int32 NumReconnected = 0;
-		auto AllUp = [](TConstArrayView<FAnsiString>, FAnsiStringView) -> int32
+		const std::atomic_bool bCancel = false;
+		auto AllUp = [](TConstArrayView<FAnsiString>, FAnsiStringView, FOnDemandHostGroupConnectionError&) -> int32
 		{
 			return 0;
 		};
 
-		CHECK(Registry.ResolveInitialConnection(AllUp, NumReconnected) == false);
+		CHECK(Registry.ResolveInitialConnection(AllUp, bCancel, NumReconnected) == false);
 
 		RequireRegister(Registry, Alice, AliceUrls, "test");
 		RequireRegister(Registry, Bob, OtherUrls, "");
 
-		CHECK(Registry.ResolveInitialConnection(AllUp, NumReconnected));
+		CHECK(Registry.ResolveInitialConnection(AllUp, bCancel, NumReconnected));
 		CHECK(NumReconnected == 2);
 		CHECK(Registry.GetNumDisconnectedHostGroups() == 0);
 		CHECK(Registry.IsConnected(Alice));
@@ -757,6 +817,82 @@ TEST_CASE("IoStore::OnDemand::HostGroup::Registry", "[IoStoreOnDemand][HostGroup
 		CHECK(Registry.IsConnected(Bob));
 		CHECK(Registry.Tick(AllUp) == 1);
 		CHECK(Registry.GetNumDisconnectedHostGroups() == 0);
+	}
+
+	SECTION("InitialConnectionResults")
+	{
+		const FName Carol("Carol");
+		const TArray<FAnsiString> CarolUrls = { "https://d.example.com" };
+
+		/** Alice's urls fail, Bob's connect and Carol has no test path */
+		RequireRegister(Registry, Alice, AliceUrls, "test");
+		RequireRegister(Registry, Bob, OtherUrls, "test");
+		RequireRegister(Registry, Carol, CarolUrls, "");
+
+		auto AliceDown = [](TConstArrayView<FAnsiString> Urls, FAnsiStringView, FOnDemandHostGroupConnectionError& OutError) -> int32
+		{
+			if (Urls[0] == "https://a.example.com")
+			{
+				OutError.Type = EOnDemandHostGroupConnectionErrorType::Timeout;
+				return INDEX_NONE;
+			}
+
+			return 0;
+		};
+
+		auto FindResult = [](TConstArrayView<FOnDemandHostGroupConnectionResult> Results, FName Name) -> const FOnDemandHostGroupConnectionResult*
+		{
+			return Algo::FindBy(Results, Name, &FOnDemandHostGroupConnectionResult::HostGroupName);
+		};
+
+		/** No handler is bound yet, so the results are kept until one is */
+		std::atomic_bool bCancel = false;
+		int32 NumReconnected = 0;
+		CHECK(Registry.ResolveInitialConnection(AliceDown, bCancel, NumReconnected));
+		CHECK(NumReconnected == 2);
+		CHECK(Registry.IsConnected(Alice) == false);
+		CHECK(Registry.IsConnected(Bob));
+		CHECK(Registry.IsConnected(Carol));
+
+		TArray<FOnDemandHostGroupConnectionResult> Results;
+		Registry.SetConnectionResultHandler([&Results](const FOnDemandHostGroupConnectionResult& Result)
+		{
+			Results.Add(Result);
+		});
+
+		REQUIRE(Results.Num() == 3);
+
+		const FOnDemandHostGroupConnectionResult* AliceResult = FindResult(Results, Alice);
+		REQUIRE(AliceResult != nullptr);
+		CHECK(AliceResult->State == EOnDemandHostGroupConnectionState::Failed);
+		CHECK(AliceResult->Error.Type == EOnDemandHostGroupConnectionErrorType::Timeout);
+		CHECK(AliceResult->Error.ErrorCode == -1);
+		CHECK(AliceResult->Error.HttpStatusCode == 0);
+
+		const FOnDemandHostGroupConnectionResult* BobResult = FindResult(Results, Bob);
+		REQUIRE(BobResult != nullptr);
+		CHECK(BobResult->State == EOnDemandHostGroupConnectionState::Connected);
+		CHECK(BobResult->Error.Type == EOnDemandHostGroupConnectionErrorType::None);
+
+		const FOnDemandHostGroupConnectionResult* CarolResult = FindResult(Results, Carol);
+		REQUIRE(CarolResult != nullptr);
+		CHECK(CarolResult->State == EOnDemandHostGroupConnectionState::Untested);
+		CHECK(CarolResult->Error.Type == EOnDemandHostGroupConnectionErrorType::None);
+
+		/** With a handler bound, the results are passed on as they happen */
+		Results.Reset();
+		CHECK(Registry.ResolveInitialConnection(AliceDown, bCancel, NumReconnected));
+		CHECK(Results.Num() == 3);
+
+		/** Later reconnection attempts report nothing */
+		Results.Reset();
+		CHECK(Registry.Tick(AliceDown) == 0);
+		CHECK(Results.IsEmpty());
+
+		/** A cancelled check reports nothing, because its tests did not try every url */
+		bCancel = true;
+		CHECK(Registry.ResolveInitialConnection(AliceDown, bCancel, NumReconnected));
+		CHECK(Results.IsEmpty());
 	}
 }
 

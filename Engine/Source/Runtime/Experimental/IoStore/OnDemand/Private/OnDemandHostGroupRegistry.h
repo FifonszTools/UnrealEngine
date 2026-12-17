@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "Async/Mutex.h"
 #include "Containers/AnsiString.h"
 #include "Containers/Array.h"
 #include "Containers/ArrayView.h"
@@ -16,6 +17,8 @@
 #include "OnDemandHostGroup.h"
 #include "Templates/Function.h"
 #include "UObject/NameTypes.h"
+
+#include <atomic>
 
 namespace UE::IoStore
 {
@@ -67,9 +70,11 @@ public:
 
 	/**
 	 * Tests every host group with a forced reconnection. Returns false if there are no host groups yet.
-	 * OutNumReconnected is the number of groups that connected.
+	 * OutNumReconnected is the number of groups that connected. Each group's result is reported to the
+	 * connection result handler, named by the group's debug name. Nothing is reported once bCancel is set,
+	 * because a cancelled test fails without trying every url.
 	 */
-	bool ResolveInitialConnection(FHostGroupConnectionTest ConnectionTest, int32& OutNumReconnected);
+	bool ResolveInitialConnection(FHostGroupConnectionTest ConnectionTest, const std::atomic_bool& bCancel, int32& OutNumReconnected);
 
 	/** Tries to reconnect disconnected groups. Returns the number of groups that connected. */
 	int32 Tick(FHostGroupConnectionTest ConnectionTest);
@@ -81,12 +86,23 @@ public:
 		return HostGroupRegistered;
 	}
 
+	/** Sets the handler and passes it every result reported before it was set. */
+	void SetConnectionResultHandler(FOnDemandHostGroupConnectionResultHandler Handler);
+
 private:
 	TArray<FSharedOnDemandHostGroup> GetHostGroups() const;
+
+	/** Passes the result to the handler, or keeps it until a handler is set. */
+	void ReportConnectionResult(FOnDemandHostGroupConnectionResult Result);
 
 	TMap<FName, FSharedOnDemandHostGroup> HostGroups;
 	FOnHostGroupRegistered HostGroupRegistered;
 	mutable FRWLock Mutex;
+
+	/** Guards ConnectionResultHandler and PendingConnectionResults. */
+	FMutex ConnectionResultMutex;
+	FOnDemandHostGroupConnectionResultHandler ConnectionResultHandler;
+	TArray<FOnDemandHostGroupConnectionResult> PendingConnectionResults;
 };
 
 namespace HostGroupUrls

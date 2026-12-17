@@ -8,6 +8,9 @@
 
 namespace UE::IoStore
 {
+
+struct FOnDemandHostGroupConnectionError;
+
 /**
  * Tests a single url.
  * 
@@ -15,8 +18,9 @@ namespace UE::IoStore
  * @param Path			The path on the CDN to be tested
  * @param TimeoutMs		How long to wait for a response (in ms) before timing out
  * @param OutResults	A pre-sized array to hold the results. One latency test will be made per element in this container.
+ * @param OutLastError	Optional, set to the error of the last test that failed.
  */
-void LatencyTest(FAnsiStringView Url, FAnsiStringView Path, uint32 TimeoutMs, TArrayView<int32> OutResults);
+void LatencyTest(FAnsiStringView Url, FAnsiStringView Path, uint32 TimeoutMs, TArrayView<int32> OutResults, FOnDemandHostGroupConnectionError* OutLastError = nullptr);
 
 /**
  * An easy way to test if a valid connection can be made to a CDN or not. Instead of returning the latency to the CDN this
@@ -38,8 +42,9 @@ bool ConnectionTest(FAnsiStringView Url, FAnsiStringView Path, uint32 TimeoutMs)
  * @param TimeoutMs		How long to wait for a response (in ms) before timing out
  * @param bCancel		Provides a way for the caller to cancel the tests. When this bool is set to true the test will
  *						attempt to exit as fast as possible, usually when the next latency test has completed.
+ * @param OutLastError	Set to the error of the last url that failed. Only meaningful when INDEX_NONE is returned.
  * @return				The index of the CDN that was successfully reached. INDEX_NONE will be returned if no CDN could be reached.
  */
-int32 ConnectionTest(TConstArrayView<FAnsiString> Urls, FAnsiStringView Path, uint32 TimeoutMs, std::atomic_bool& bCancel);
+int32 ConnectionTest(TConstArrayView<FAnsiString> Urls, FAnsiStringView Path, uint32 TimeoutMs, std::atomic_bool& bCancel, FOnDemandHostGroupConnectionError& OutLastError);
 
 } // namespace UE::IoStore

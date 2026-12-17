@@ -19,15 +19,16 @@ namespace UE::IoStore
 {
 
 class FOnDemandHostGroup;
+struct FOnDemandHostGroupConnectionError;
 
 using FSharedOnDemandHostGroup = TSharedPtr<FOnDemandHostGroup, ESPMode::ThreadSafe>;
 using FWeakOnDemandHostGroup = TWeakPtr<FOnDemandHostGroup, ESPMode::ThreadSafe>;
 
 /**
  * Tests the urls in order and returns the index of the first url that responds to the test path,
- * or INDEX_NONE if none do.
+ * or INDEX_NONE if none do. When none do, OutError is the error of the last url tested.
  */
-using FHostGroupConnectionTest = TFunctionRef<int32(TConstArrayView<FAnsiString> Urls, FAnsiStringView TestPath)>;
+using FHostGroupConnectionTest = TFunctionRef<int32(TConstArrayView<FAnsiString> Urls, FAnsiStringView TestPath, FOnDemandHostGroupConnectionError& OutError)>;
 
 /**
  * A set of CDN urls that serve the same content, plus the state of the connection to them.
@@ -92,9 +93,10 @@ public:
 
 	/**
 	 * Tries to connect a disconnected group, or to move a group connected on a fallback url back to the
-	 * first url. A forced attempt disconnects the group first.
+	 * first url. A forced attempt disconnects the group first. OutError is set when every url failed and
+	 * FailedToConnect is returned.
 	 */
-	EReconnectionResult AttemptReconnection(bool bForce, FHostGroupConnectionTest ConnectionTest);
+	EReconnectionResult AttemptReconnection(bool bForce, FHostGroupConnectionTest ConnectionTest, FOnDemandHostGroupConnectionError* OutError = nullptr);
 
 	void OnSuccessfulResponse();
 

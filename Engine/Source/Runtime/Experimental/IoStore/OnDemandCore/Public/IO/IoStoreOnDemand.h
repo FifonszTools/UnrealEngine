@@ -882,6 +882,61 @@ struct FOnDemandImmediateAnalyticHandler
 	TUniqueFunction<void(FOnDemandImmediateAnalytic)> EventHandler;
 };
 
+/** How a host group came out of the initial connection check. */
+enum class EOnDemandHostGroupConnectionState : uint8
+{
+	/** A url responded to the test path and the group is connected to it. */
+	Connected = 0,
+	/** Every url failed the test. */
+	Failed,
+	/** The group has no test path, so it was connected to its first url without a test. */
+	Untested,
+};
+
+/** What made a connection test fail. */
+enum class EOnDemandHostGroupConnectionErrorType : uint8
+{
+	/** Nothing failed. */
+	None = 0,
+	/** The url responded with a status other than 2xx. */
+	Http,
+	/** The host name could not be resolved. */
+	Resolve,
+	/** No response arrived before the timeout. */
+	Timeout,
+	/** A socket could not be created. */
+	Socket,
+	/** Any other transport error. */
+	Transport,
+};
+
+/** Why a connection test failed. */
+struct FOnDemandHostGroupConnectionError
+{
+	EOnDemandHostGroupConnectionErrorType Type = EOnDemandHostGroupConnectionErrorType::None;
+	/** The HTTP client's error code, or -1 when it gave none. Never set for an Http error. */
+	int32 ErrorCode = -1;
+	/** The response status of an Http error, 0 for any other type. */
+	int32 HttpStatusCode = 0;
+};
+
+/** The result of the initial connection check for one host group. */
+struct FOnDemandHostGroupConnectionResult
+{
+	/** First name the host group was registered with. Names registered with the same urls share the result. */
+	FName HostGroupName;
+	EOnDemandHostGroupConnectionState State = EOnDemandHostGroupConnectionState::Failed;
+	/** Set from the last url tested when State is Failed. Type is None otherwise. */
+	FOnDemandHostGroupConnectionError Error;
+};
+
+/**
+ * Called once for each host group in the initial connection check. Usually called on the HTTP dispatcher thread,
+ * but results reported before the handler was set are passed to it on the thread that sets it. The handler must
+ * not set a new handler and must not block, because it is called with the registry's handler lock held.
+ */
+using FOnDemandHostGroupConnectionResultHandler = TUniqueFunction<void(const FOnDemandHostGroupConnectionResult&)>;
+
 /** Streaming options (IAS). */
 enum class EOnDemandStreamingOptions : uint8
 {
@@ -1131,6 +1186,11 @@ public:
 	 * Useful for analytics that are better reported as single events.
 	 */
 	virtual void OnImmediateAnalytic(FOnDemandImmediateAnalyticHandler EventHandler) = 0;
+	/**
+	 * Set the handler for the result of each host group's initial connection check. Results reported before
+	 * a handler was set are passed to it when it is set. Only the initial check reports, later retries do not.
+	 */
+	virtual void OnInitialConnectionResult(FOnDemandHostGroupConnectionResultHandler Handler) = 0;
 	/** Set the development extension. */
 	virtual void SetDevelopmentExtension(FSharedOnDemandDevelopmentExtension Ctx) { }
 	/** Whether development mode is enabled or not. */
@@ -1183,6 +1243,8 @@ UE_API TIoStatusOr<EOnDemandTocContainerTypes> GetOnDemandTocContainerTypes(cons
 
 UE_API const TCHAR* LexToString(UE::IoStore::EOnDemandInstallCasType CacheType);
 UE_API const TCHAR* LexToString(UE::IoStore::EOnDemandInstallPressure Pressure);
+UE_API const TCHAR* LexToString(UE::IoStore::EOnDemandHostGroupConnectionState State);
+UE_API const TCHAR* LexToString(UE::IoStore::EOnDemandHostGroupConnectionErrorType Type);
 UE_API void LexFromString(UE::IoStore::EOnDemandInstallCasType& CacheType, FStringView String);
 ENUM_RANGE_BY_COUNT(UE::IoStore::EOnDemandInstallCasType, UE::IoStore::EOnDemandInstallCasType::Count);
 UE_API void LexFromString(UE::IoStore::EOnDemandInstallPressure& Pressure, FStringView String);

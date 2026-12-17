@@ -131,7 +131,7 @@ bool FOnDemandHostGroup::Disconnect()
 	return true;
 }
 
-FOnDemandHostGroup::EReconnectionResult FOnDemandHostGroup::AttemptReconnection(bool bForce, FHostGroupConnectionTest ConnectionTest)
+FOnDemandHostGroup::EReconnectionResult FOnDemandHostGroup::AttemptReconnection(bool bForce, FHostGroupConnectionTest ConnectionTest, FOnDemandHostGroupConnectionError* OutError)
 {
 	if (bForce)
 	{
@@ -151,11 +151,17 @@ FOnDemandHostGroup::EReconnectionResult FOnDemandHostGroup::AttemptReconnection(
 
 		UE_LOGF(LogIas, Log, "[%ls] Trying to reconnect to any available endpoint...", *DebugName.ToString());
 
-		if (const int32 Index = ConnectionTest(Urls, CurrentTestPath); Index != INDEX_NONE)
+		FOnDemandHostGroupConnectionError Error;
+		if (const int32 Index = ConnectionTest(Urls, CurrentTestPath, Error); Index != INDEX_NONE)
 		{
 			Connect(Index);
 			UE_LOGF(LogIas, Log, "[%ls] Successfully reconnected to '%s'", *DebugName.ToString(), *Urls[Index]);
 			return EReconnectionResult::Reconnected;
+		}
+
+		if (OutError != nullptr)
+		{
+			*OutError = Error;
 		}
 
 		return EReconnectionResult::FailedToConnect;
@@ -164,7 +170,8 @@ FOnDemandHostGroup::EReconnectionResult FOnDemandHostGroup::AttemptReconnection(
 	if (CurrentIndex != 0)
 	{
 		UE_LOGF(LogIas, Log, "[%ls] Trying to reconnect to primary endpoint...", *DebugName.ToString());
-		if (const int32 Index = ConnectionTest(TConstArrayView<FAnsiString>(Urls).Left(1), CurrentTestPath); Index != INDEX_NONE)
+		FOnDemandHostGroupConnectionError Error;
+		if (const int32 Index = ConnectionTest(TConstArrayView<FAnsiString>(Urls).Left(1), CurrentTestPath, Error); Index != INDEX_NONE)
 		{
 			PrimaryIndex.store(Index, std::memory_order_relaxed);
 			UE_LOGF(LogIas, Log, "[%ls] Reconnected to primary host '%s'", *DebugName.ToString(), *Urls[Index]);
@@ -312,7 +319,7 @@ TEST_CASE("IoStore::OnDemand::HostGroup::Group", "[IoStoreOnDemand][HostGroup]")
 	{
 		FSharedOnDemandHostGroup HostGroup = MakeTestGroup({ "http://a", "http://b" });
 		int32 NumTests = 0;
-		auto ConnectionTest = [&NumTests](TConstArrayView<FAnsiString>, FAnsiStringView) -> int32
+		auto ConnectionTest = [&NumTests](TConstArrayView<FAnsiString>, FAnsiStringView, FOnDemandHostGroupConnectionError&) -> int32
 		{
 			++NumTests;
 			return INDEX_NONE;
@@ -329,7 +336,7 @@ TEST_CASE("IoStore::OnDemand::HostGroup::Group", "[IoStoreOnDemand][HostGroup]")
 		HostGroup->TrySetTestPath("test");
 
 		int32 NumUrlsTested = 0;
-		auto FallbackOnly = [&NumUrlsTested](TConstArrayView<FAnsiString> Urls, FAnsiStringView TestPath) -> int32
+		auto FallbackOnly = [&NumUrlsTested](TConstArrayView<FAnsiString> Urls, FAnsiStringView TestPath, FOnDemandHostGroupConnectionError&) -> int32
 		{
 			CHECK(TestPath == "test");
 			NumUrlsTested = Urls.Num();
@@ -345,7 +352,7 @@ TEST_CASE("IoStore::OnDemand::HostGroup::Group", "[IoStoreOnDemand][HostGroup]")
 		CHECK(HostGroup->GetPrimaryIndex() == 1);
 		CHECK(NumUrlsTested == 1);
 
-		auto AllUp = [](TConstArrayView<FAnsiString> Urls, FAnsiStringView TestPath) -> int32
+		auto AllUp = [](TConstArrayView<FAnsiString> Urls, FAnsiStringView TestPath, FOnDemandHostGroupConnectionError&) -> int32
 		{
 			return 0;
 		};
@@ -359,13 +366,18 @@ TEST_CASE("IoStore::OnDemand::HostGroup::Group", "[IoStoreOnDemand][HostGroup]")
 		FSharedOnDemandHostGroup HostGroup = MakeTestGroup({ "http://a" });
 		HostGroup->TrySetTestPath("test");
 
-		auto AllDown = [](TConstArrayView<FAnsiString> Urls, FAnsiStringView TestPath) -> int32
+		auto AllDown = [](TConstArrayView<FAnsiString> Urls, FAnsiStringView TestPath, FOnDemandHostGroupConnectionError& OutError) -> int32
 		{
+			OutError.Type = EOnDemandHostGroupConnectionErrorType::Http;
+			OutError.HttpStatusCode = 403;
 			return INDEX_NONE;
 		};
 
-		CHECK(HostGroup->AttemptReconnection(true, AllDown) == FOnDemandHostGroup::EReconnectionResult::FailedToConnect);
+		FOnDemandHostGroupConnectionError Error;
+		CHECK(HostGroup->AttemptReconnection(true, AllDown, &Error) == FOnDemandHostGroup::EReconnectionResult::FailedToConnect);
 		CHECK(HostGroup->IsConnected() == false);
+		CHECK(Error.Type == EOnDemandHostGroupConnectionErrorType::Http);
+		CHECK(Error.HttpStatusCode == 403);
 	}
 
 	SECTION("ConnectedOnFirstUrlIsNotTested")
@@ -374,7 +386,7 @@ TEST_CASE("IoStore::OnDemand::HostGroup::Group", "[IoStoreOnDemand][HostGroup]")
 		HostGroup->TrySetTestPath("test");
 
 		int32 NumTests = 0;
-		auto ConnectionTest = [&NumTests](TConstArrayView<FAnsiString>, FAnsiStringView) -> int32
+		auto ConnectionTest = [&NumTests](TConstArrayView<FAnsiString>, FAnsiStringView, FOnDemandHostGroupConnectionError&) -> int32
 		{
 			++NumTests;
 			return 0;

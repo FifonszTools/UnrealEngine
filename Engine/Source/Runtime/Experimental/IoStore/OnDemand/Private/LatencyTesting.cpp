@@ -10,6 +10,7 @@
 #include "IO/Http/Client.h"
 #include "IO/IoStoreOnDemand.h"
 #include "Logging/StructuredLog.h"
+#include "Misc/CString.h"
 #include "Misc/StringBuilder.h"
 #include "Templates/Function.h"
 
@@ -18,7 +19,7 @@ namespace UE::IoStore
 
 extern int32 GIaxHttpVersion;
 
-void LatencyTest(FAnsiStringView InUrl, FAnsiStringView InPath, uint32 TimeOutMs, TArrayView<int32> OutResults)
+void LatencyTest(FAnsiStringView InUrl, FAnsiStringView InPath, uint32 TimeOutMs, TArrayView<int32> OutResults, FOnDemandHostGroupConnectionError* OutLastError)
 {
 	using namespace HTTP;
 
@@ -32,7 +33,7 @@ void LatencyTest(FAnsiStringView InUrl, FAnsiStringView InPath, uint32 TimeOutMs
 	}
 	
 	FConnectionPool Pool(PoolParams);
-	Pool.Resolve();
+	const bool bResolved = Pool.Resolve();
 
 	TAnsiStringBuilder<512> ConnectionDesc;
 	Pool.Describe(ConnectionDesc);
@@ -51,6 +52,7 @@ void LatencyTest(FAnsiStringView InUrl, FAnsiStringView InPath, uint32 TimeOutMs
 	for (int32& Result : OutResults)
 	{
 		bool Ok = false;
+		FOnDemandHostGroupConnectionError TestError;
 
 		FRequest Request = Loop.Request("HEAD", AnsiPath, Pool);
 		Loop.Send(MoveTemp(Request), [&](const FTicketStatus& Status)
@@ -59,6 +61,22 @@ void LatencyTest(FAnsiStringView InUrl, FAnsiStringView InPath, uint32 TimeOutMs
 				{
 					FTicketStatus::FError Error = Status.GetError();
 					UE_LOGFMT(LogIas, Warning, "LatencyTest Error: 'HEAD {Url}{Path}' {ErrorReason} ({ErrorCode})", InUrl, AnsiPath, Error.Reason, Error.Code);
+
+					/** HttpClient gives timeouts and socket creation failures no code, the reason text is the only thing that marks them */
+					if (Error.Reason != nullptr && FCStringAnsi::Strstr(Error.Reason, "FailTimeout") != nullptr)
+					{
+						TestError.Type = EOnDemandHostGroupConnectionErrorType::Timeout;
+					}
+					else if (Error.Reason != nullptr && FCStringAnsi::Strcmp(Error.Reason, "Failed to create socket") == 0)
+					{
+						TestError.Type = EOnDemandHostGroupConnectionErrorType::Socket;
+					}
+					else
+					{
+						TestError.Type = EOnDemandHostGroupConnectionErrorType::Transport;
+					}
+
+					TestError.ErrorCode = int32(Error.Code);
 					return;
 				}
 				else if (Status.GetId() != FTicketStatus::EId::Response)
@@ -76,6 +94,8 @@ void LatencyTest(FAnsiStringView InUrl, FAnsiStringView InPath, uint32 TimeOutMs
 				else
 				{
 					UE_LOGFMT(LogIas, Warning, "LatencyTest Failed: 'HEAD {Url}{Path}' HTTP response ({ResponseCode})", InUrl, AnsiPath, Response.GetStatusCode());
+					TestError.Type = EOnDemandHostGroupConnectionErrorType::Http;
+					TestError.HttpStatusCode = int32(Response.GetStatusCode());
 				}
 			});
 
@@ -88,6 +108,21 @@ void LatencyTest(FAnsiStringView InUrl, FAnsiStringView InPath, uint32 TimeOutMs
 
 		const int32 TimeMs = FMath::RoundToInt32((FPlatformTime::Seconds() - StartTime) * 1000.0);
 		Result = Ok ? TimeMs : -1;
+
+		if (!Ok && OutLastError != nullptr)
+		{
+			/** The request resolves the host name again, so a response means it resolved even if the resolve above failed */
+			if (!bResolved && TestError.Type != EOnDemandHostGroupConnectionErrorType::Http)
+			{
+				TestError.Type = EOnDemandHostGroupConnectionErrorType::Resolve;
+			}
+			else if (TestError.Type == EOnDemandHostGroupConnectionErrorType::None)
+			{
+				TestError.Type = EOnDemandHostGroupConnectionErrorType::Transport;
+			}
+
+			*OutLastError = TestError;
+		}
 	}
 }
 
@@ -113,14 +148,14 @@ bool ConnectionTest(FAnsiStringView Url, FAnsiStringView Path, uint32 TimeoutMs)
 	}
 }
 
-int32 ConnectionTest(TConstArrayView<FAnsiString> Urls, FAnsiStringView Path, uint32 TimeoutMs, std::atomic_bool& bCancel)
+int32 ConnectionTest(TConstArrayView<FAnsiString> Urls, FAnsiStringView Path, uint32 TimeoutMs, std::atomic_bool& bCancel, FOnDemandHostGroupConnectionError& OutLastError)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(IasBackend::ConnectionTest);
 
 	for (int32 Idx = 0; Idx < Urls.Num() && !bCancel.load(std::memory_order_relaxed); ++Idx)
 	{
 		int32 LatencyMs = -1;
-		LatencyTest(Urls[Idx], Path, TimeoutMs, MakeArrayView(&LatencyMs, 1));
+		LatencyTest(Urls[Idx], Path, TimeoutMs, MakeArrayView(&LatencyMs, 1), &OutLastError);
 		if (LatencyMs >= 0)
 		{
 			return Idx;

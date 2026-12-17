@@ -3493,6 +3493,11 @@ void FOnDemandIoStore::OnImmediateAnalytic(FOnDemandImmediateAnalyticHandler Eve
 	OnDemandSetImmediateAnalyticHandler(MoveTemp(EventHandler));
 }
 
+void FOnDemandIoStore::OnInitialConnectionResult(FOnDemandHostGroupConnectionResultHandler Handler)
+{
+	FOnDemandHostGroupRegistry::Get().SetConnectionResultHandler(MoveTemp(Handler));
+}
+
 bool FOnDemandIoStore::IsDevelopmentModeEnabled() const
 {
 	return IsDevModeEnabled();
