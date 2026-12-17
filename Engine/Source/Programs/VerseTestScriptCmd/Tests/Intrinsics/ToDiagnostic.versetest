@@ -103,6 +103,18 @@ assert{TestSignedFloatToDiagnosticString[1e100, "1e+100"]}
 assert{TestSignedFloatToDiagnosticString[12.34e100, "1.234e+101"]}
 assert{TestSignedFloatToDiagnosticString[FloatConstants.DoubleMax, "1.7976931348623157e+308"]}
 assert{TestSignedFloatToDiagnosticString[FloatConstants.SmallestSubnormal, "5e-324"]}
+# fmt and to_chars can choose different notation for the same float. Check both signs.
+TestFloatNotation(Value:float, Fixed:string, Scientific:string)<reads><decides>:void=
+    if (ToDiagnostic(Value).String = Fixed):
+        TestSignedFloatToDiagnosticString[Value, Fixed]
+    else:
+        TestSignedFloatToDiagnosticString[Value, Scientific]
+
+assert{TestFloatNotation[0.0005, "0.0005", "5e-04"]}
+assert{TestSignedFloatToDiagnosticString[0.00012, "0.00012"]}
+assert{TestSignedFloatToDiagnosticString[1e17, "1e+17"]}
+assert{TestFloatNotation[123456789012345678.0, "123456789012345680.0", "1.2345678901234568e+17"]}
+assert{TestFloatNotation[18446744073709551616.0, "18446744073709551616.0", "1.8446744073709552e+19"]}
 assert{TestSignedFloatToDiagnosticString[Inf, "Inf"]}
 
 # Characters and strings
