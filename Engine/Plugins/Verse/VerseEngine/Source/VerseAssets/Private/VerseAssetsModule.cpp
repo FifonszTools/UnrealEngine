@@ -66,7 +66,8 @@ void FVerseAssetsModule::StartupModule()
 
 			Handler.ClientSetObjectID = [](UObject* Obj, FVersePredictsManagedObjectClient& Info)
 			{
-				UVerseAssetPtr* AssetPtr = CastChecked<UVerseAssetPtr>(Obj);
+				UVerseAssetPtr* AssetPtr = Cast<UVerseAssetPtr>(Obj);
+				PREDICTS_DIE_UNLESS(AssetPtr, "VerseAssets predicts handler received unexpected object %s", *GetNameSafe(Obj));
 				FString AssetID;
 				Info.ManagedID << AssetID;
 				AssetPtr->SetAssetPath(AssetID);

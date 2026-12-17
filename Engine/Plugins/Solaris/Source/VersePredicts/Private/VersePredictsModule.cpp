@@ -3377,7 +3377,8 @@ struct IVersePredictsModule::FClientState final : public FGCObject
 	/** A pending class cell comes before a live one. */
 	FPredictsCell::FClass& FindPendingOrLiveClass(FVersePredictsID ClassCellID)
 	{
-		check(ClassCellID.Kind() == EPredictsKind::Class);
+		PREDICTS_DIE_UNLESS(ClassCellID.Kind() == EPredictsKind::Class,
+			"Expected predicts class cell, got kind %u", static_cast<uint32>(ClassCellID.Kind()));
 
 		FPredictsCell::FClass* PendingClass = PendingUpdate.Classes.Find(ClassCellID);
 		return PendingClass ? *PendingClass : Node.Cells.FindChecked(ClassCellID).Class;
@@ -3850,12 +3851,13 @@ struct IVersePredictsModule::FClientState final : public FGCObject
 		{
 			return;
 		}
-#if !(UE_BUILD_TEST || UE_BUILD_SHIPPING)
-		if (!CastChecked<UVerseClass>(SelfClass)->CanMemberFunctionBeCalledFromPredicts(FuncName))
+		UVerseClass* SelfVerseClass = Cast<UVerseClass>(SelfClass);
+		PREDICTS_DIE_UNLESS(SelfVerseClass, "Predicts call receiver %s has non-Verse class %s",
+			*Self->GetName(), *SelfClass->GetName());
+		if (!SelfVerseClass->CanMemberFunctionBeCalledFromPredicts(FuncName))
 		{
 			return;
 		}
-#endif
 
 		// CallWithFloat writes the parameter at offset 0.
 		check(CastFieldChecked<FProperty>(Function->ChildProperties)->GetOffset_ForUFunction() == 0);
@@ -4320,11 +4322,11 @@ static FProperty* VerseClassFPropertyFromFieldName(FVersePredictsNode Node, UVer
 	{
 		/** A field native code registered to travel with the payload (IVersePredictsModule::RegisterNativeReplicatedField). */
 		FProperty* NativeProp = GVersePredictsModule ? GVersePredictsModule->FindNativeReplicatedField(Class, FieldName) : nullptr;
-		checkf(NativeProp, TEXT("%s can't find FProperty for field `%hs` of class %s"), *DebugStr(Node), *FieldName, *DebugStr(Class));
+		PREDICTS_DIE_UNLESS(NativeProp, "%s can't find FProperty for field `%hs` of class %s", *DebugStr(Node), *FieldName, *DebugStr(Class));
 		return NativeProp;
 	}
 	FProperty* Prop = Class->FindPropertyByName(VarInfo->PropertyName);
-	check(Prop);
+	PREDICTS_DIE_UNLESS(Prop, "%s can't find FProperty for field `%hs` of class %s", *DebugStr(Node), *FieldName, *DebugStr(Class));
 	return Prop;
 }
 
@@ -6221,8 +6223,10 @@ void PredictsHooks::PreReplication(VersePredictsNet::FReplicationContext& RepCon
 		{
 			return;
 		}
-		FProperty* Prop = VerseClassFPropertyFromFieldName(RepContext->CallerNode, Cast<UVerseClass>(Obj->GetClass()), FieldName);
-		check(Prop);
+		UVerseClass* VerseClass = Cast<UVerseClass>(Obj->GetClass());
+		PREDICTS_DIE_UNLESS(VerseClass, "Predicts object %s has non-Verse class %s",
+			*Obj->GetName(), *Obj->GetClass()->GetName());
+		FProperty* Prop = VerseClassFPropertyFromFieldName(RepContext->CallerNode, VerseClass, FieldName);
 		Result.Prop = Prop;
 		Result.Data = Prop->ContainerPtrToValuePtr<void>(Obj);
 	};

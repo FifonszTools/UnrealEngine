@@ -11,6 +11,7 @@
 #include "VersePredictsFieldLayout.h"
 #include "VersePredictsLogging.h"
 #include "VersePredictsUtils.h"
+#include "VerseRuntimeType.h"
 #include "VerseVM/VVMRuntimeError.h"
 #include "VerseVM/VVMVerseClass.h"
 
@@ -724,6 +725,34 @@ static void PredictsSerializeObjectRefSave(FValueRef& Value, FRepContext& RepCon
 	PredictsSerializeObjectRefSave(Obj, RepContext);
 }
 
+static bool CanPropertyHoldVObjectStub(const FProperty& Property)
+{
+	// VVM emits a VObjectStub only for non-native Verse classes with no <predicts> vars;
+	// client stubs are UVerseClass shells, so never allow them into FClassProperty or native-backed slots.
+	const FObjectProperty* ObjectProperty = CastField<FObjectProperty>(&Property);
+	if (!ObjectProperty || CastField<FClassProperty>(&Property) != nullptr)
+	{
+		return false;
+	}
+
+	const UClass* ExpectedClass = ObjectProperty->PropertyClass;
+	if (!ExpectedClass)
+	{
+		return false;
+	}
+
+	for (const UClass* ChainClass = ExpectedClass; ChainClass != nullptr && ChainClass != UObject::StaticClass(); ChainClass = ChainClass->GetSuperClass())
+	{
+		const UVerseClass* VerseClass = Cast<UVerseClass>(ChainClass);
+		if (!VerseClass || VerseClass->IsNativeBound() || VerseClass->IsUHTNative() || !VerseClass->PredictsVars.IsEmpty())
+		{
+			return false;
+		}
+	}
+
+	return true;
+}
+
 static void PredictsSerializeObjectRefLoad(FValueRef& Value, FRepContext& RepContext)
 {
 	check(Value.IsValid());
@@ -737,27 +766,31 @@ static void PredictsSerializeObjectRefLoad(FValueRef& Value, FRepContext& RepCon
 		return;
 	}
 
-	UObject* Obj = RepContext.FindObjectWithID(ObjectCellID);
-	if (!Obj && ObjectCellID.Kind() == EPredictsKind::VObjectStub)
+	if (ObjectCellID.Kind() == EPredictsKind::VObjectStub)
 	{
-		Obj = RepContext.ClientNewVObjectStub(ObjectCellID);
-		check(Obj);
+		PREDICTS_DIE_UNLESS(CanPropertyHoldVObjectStub(*Value.Prop),
+			"Predicts VObjectStub 0x%llx does not fit property %s",
+			ObjectCellID.Value, *Value.Prop->GetName());
+		UObject* Stub = RepContext.ClientNewVObjectStub(ObjectCellID);
+		check(Stub);
+		*reinterpret_cast<TObjectPtr<UObject>*>(Value.Data) = Stub;
+		return;
 	}
 
-	if (Obj)
+	if (UObject* Obj = RepContext.FindObjectWithID(ObjectCellID))
 	{
+		PREDICTS_DIE_UNLESS(UE::Verse::DoesClassObjectFitProperty(*Value.Prop, Obj),
+			"Predicts object %s of class %s does not fit property %s",
+			*Obj->GetName(), *Obj->GetClass()->GetName(), *Value.Prop->GetName());
 		*reinterpret_cast<TObjectPtr<UObject>*>(Value.Data) = Obj;
 	}
-	else if (ObjectCellID.IsValid())
+	else if (RepContext.ClientObjectRelevancy && !RepContext.ClientObjectRelevancy->IsRelevant(ObjectCellID))
 	{
-		if (RepContext.ClientObjectRelevancy && !RepContext.ClientObjectRelevancy->IsRelevant(ObjectCellID))
-		{
-			RepContext.bClientIrrelevantRef = true;
-		}
-		else
-		{
-			RepContext.bClientUnresolvedRef = true;
-		}
+		RepContext.bClientIrrelevantRef = true;
+	}
+	else
+	{
+		RepContext.bClientUnresolvedRef = true;
 	}
 }
 

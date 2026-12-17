@@ -21,7 +21,21 @@
 #include "VersePredictsTesting.h"
 #endif
 
-#define PREDICTS_DIE(Message) checkf(false, TEXT("%s"), TEXT(Message))
+#define PREDICTS_DIE(Format, ...) \
+	do \
+	{ \
+		LowLevelFatalError(TEXT(Format), ##__VA_ARGS__); \
+	} \
+	while (false)
+#define PREDICTS_DIE_UNLESS(Condition, Format, ...) \
+	do \
+	{ \
+		if (UNLIKELY(!(Condition))) \
+		{ \
+			PREDICTS_DIE(Format, ##__VA_ARGS__); \
+		} \
+	} \
+	while (false)
 
 class FProperty;
 
@@ -105,15 +119,15 @@ inline uint32 GetTypeHash(const FVersePredictsID ID)
 
 inline FVersePredictsID ObjectCellIDFrom(FVersePredictsID HeaderCellID)
 {
-	checkf(HeaderCellID.Kind() == EPredictsKind::ObjectHeader, TEXT("expected ObjectHeader, got %d"),
-		static_cast<int32>(HeaderCellID.Kind()));
+	PREDICTS_DIE_UNLESS(HeaderCellID.Kind() == EPredictsKind::ObjectHeader,
+		"expected ObjectHeader, got %u", static_cast<uint32>(HeaderCellID.Kind()));
 	return FVersePredictsID{EPredictsKind::Object, HeaderCellID.Seq(), HeaderCellID.Gen()};
 }
 
 inline FVersePredictsID HeaderCellIDFrom(FVersePredictsID ObjectCellID)
 {
-	checkf(ObjectCellID.Kind() == EPredictsKind::Object, TEXT("expected Object, got %d"),
-		EnumToUnderlyingType(ObjectCellID.Kind()));
+	PREDICTS_DIE_UNLESS(ObjectCellID.Kind() == EPredictsKind::Object,
+		"expected Object, got %u", static_cast<uint32>(ObjectCellID.Kind()));
 	return FVersePredictsID{EPredictsKind::ObjectHeader, ObjectCellID.Seq(), ObjectCellID.Gen()};
 }
 

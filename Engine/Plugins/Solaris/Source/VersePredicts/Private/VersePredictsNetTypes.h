@@ -327,6 +327,8 @@ namespace VersePredictsNet
 
 		static int32 KindIndex(EPredictsKind Kind)
 		{
+			PREDICTS_DIE_UNLESS(static_cast<uint8>(Kind) < static_cast<uint8>(NumKinds),
+				"Invalid predicts cell kind %u", static_cast<uint32>(Kind));
 			return static_cast<int32>(Kind);
 		}
 
@@ -405,7 +407,7 @@ namespace VersePredictsNet
 		ValueType& FindChecked(FVersePredictsID ID)
 		{
 			ValueType* Result = Find(ID);
-			check(Result);
+			PREDICTS_DIE_UNLESS(Result, "Missing predicts cell 0x%llx", ID.Value);
 			return *Result;
 		}
 
@@ -477,8 +479,11 @@ namespace VersePredictsNet
 
 	inline FAnsiString& StringCellValue(TCellTable<FPredictsCell>& Cells, FVersePredictsID StringID)
 	{
+		PREDICTS_DIE_UNLESS(StringID.Kind() == EPredictsKind::String,
+			"Expected predicts string cell, got kind %u", static_cast<uint32>(StringID.Kind()));
 		FPredictsCell* StringCell = Cells.Find(StringID);
-		check(StringCell && StringCell->String);
+		PREDICTS_DIE_UNLESS(StringCell && StringCell->String,
+			"Missing predicts string cell 0x%llx", StringID.Value);
 		return *StringCell->String;
 	}
 
