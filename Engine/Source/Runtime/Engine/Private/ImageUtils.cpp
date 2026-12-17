@@ -1232,7 +1232,7 @@ bool FImageUtils::ExportRenderTarget2DAsHDR(UTextureRenderTarget2D* TexRT, FArch
 		return false;
 	}
 
-	Ar.Serialize((void*)CompressedData.GetData(), CompressedData.GetAllocatedSize());
+	Ar.Serialize((void*)CompressedData.GetData(), CompressedData.Num());
 
 	return true;
 }
@@ -1251,7 +1251,7 @@ bool FImageUtils::ExportRenderTarget2DAsPNG(UTextureRenderTarget2D* TexRT, FArch
 		return false;
 	}
 
-	Ar.Serialize((void*)CompressedData.GetData(), CompressedData.GetAllocatedSize());
+	Ar.Serialize((void*)CompressedData.GetData(), CompressedData.Num());
 
 	return true;
 }
@@ -1270,7 +1270,7 @@ bool FImageUtils::ExportRenderTarget2DAsEXR(UTextureRenderTarget2D* TexRT, FArch
 		return false;
 	}
 
-	Ar.Serialize((void*)CompressedData.GetData(), CompressedData.GetAllocatedSize());
+	Ar.Serialize((void*)CompressedData.GetData(), CompressedData.Num());
 
 	return true;
 }
@@ -1291,7 +1291,7 @@ bool FImageUtils::ExportTexture2DAsHDR(UTexture2D* Tex, FArchive& Ar)
 		return false;
 	}
 
-	Ar.Serialize((void*)CompressedData.GetData(), CompressedData.GetAllocatedSize());
+	Ar.Serialize((void*)CompressedData.GetData(), CompressedData.Num());
 
 	return true;
 }
