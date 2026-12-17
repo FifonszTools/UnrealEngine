@@ -1389,17 +1389,21 @@ void AInstancedActorsManager::SerializeInstancePersistenceData(FStructuredArchiv
 
 	if (UnderlyingArchive.IsLoading())
 	{
+		constexpr int32 MaxInstances = int32(FInstancedActorsInstanceIndex::INSTANCED_INDEX_MAX) + 1;
+		if (!ensureMsgf(NumDestroyedInstances >= 0 && NumDestroyedInstances <= MaxInstances,
+			TEXT("Invalid destroyed instance count (%d) in persistence archive for %s. Aborting corrupted persistence archive read. Persistence data may be lost as a result."),
+			NumDestroyedInstances, *GetPathName()))
+		{
+			UnderlyingArchive.SetError();
+			return;
+		}
+
+		// NumInstances preserves the slot count when SpawnEntities empties InstanceTransforms without spawning entities
+		const int32 NumInstances = InstanceData ? FMath::Max(InstanceData->GetNumInstances(), int32(InstanceData->NumInstances)) : 0;
+		int32 NumSkippedOutOfRange = 0;
+
 		for (int32 ArrayIndex = 0; ArrayIndex < NumDestroyedInstances; ++ArrayIndex)
 		{
-			const int32 NumInstances = InstanceData ? InstanceData->GetNumInstances() : 0;
-			if (InstanceData && !ensureMsgf(ArrayIndex < NumInstances,
-				TEXT("Attempting to destroy more instances (%d) than actually exist (%d). Aborting corrupted persistence archive read. Persistence data may be lost as a result."),
-				NumDestroyedInstances, NumInstances))
-			{
-				UnderlyingArchive.SetError();
-				return;
-			}
-
 			FInstancedActorsInstanceIndex DestroyedInstanceIndex;
 			DestroyedInstancesArray << DestroyedInstanceIndex;
 
@@ -1410,9 +1414,22 @@ void AInstancedActorsManager::SerializeInstancePersistenceData(FStructuredArchiv
 
 			if (InstanceData)
 			{
-				const bool bNewlyDestroyed = InstanceData->InstanceDeltas.SetInstanceDestroyed(DestroyedInstanceIndex);
-				ensure(bNewlyDestroyed);
+				if (DestroyedInstanceIndex.IsValid() && DestroyedInstanceIndex.GetIndex() < NumInstances)
+				{
+					const bool bNewlyDestroyed = InstanceData->InstanceDeltas.SetInstanceDestroyed(DestroyedInstanceIndex);
+					ensure(bNewlyDestroyed);
+				}
+				else
+				{
+					++NumSkippedOutOfRange;
+				}
 			}
+		}
+
+		if (NumSkippedOutOfRange > 0)
+		{
+			UE_LOGF(LogInstancedActors, Warning, "%ls - ignored %d out-of-range destroyed instance persistence entr%ls (saved count: %d, current NumInstances: %d) for %ls. Ignored entries will be expunged on re-save",
+				*GetPathName(), NumSkippedOutOfRange, NumSkippedOutOfRange == 1 ? TEXT("y") : TEXT("ies"), NumDestroyedInstances, NumInstances, *InstanceData->GetDebugName(/*bCompact*/ true));
 		}
 	}
 	else
@@ -1473,6 +1490,12 @@ void AInstancedActorsManager::SerializeInstancePersistenceData(FStructuredArchiv
 			InstancedActorComponentDataRecord << SA_VALUE(TEXT("IACPersistenceID"), IACPersistenceID);
 			InstancedActorComponentDataRecord << SA_VALUE(TEXT("IACPersistenceDataSize"), IACPersistenceDataSize);
 
+			if (!ensureMsgf(IACPersistenceDataSize >= 0, TEXT("Expected valid positive data size in bytes >= 0. Found: %d. Aborting persistence archive read. Persistence data may be lost as a result."), IACPersistenceDataSize))
+			{
+				UnderlyingArchive.SetError();
+				return;
+			}
+
 			// Read data block with matching IAC
 			if (UInstancedActorsComponent** InstancedActorComponent = IACsByPersistenceID.Find(IACPersistenceID))
 			{
@@ -1482,6 +1505,11 @@ void AInstancedActorsManager::SerializeInstancePersistenceData(FStructuredArchiv
 
 				// Deserialize IAC data
 				(*InstancedActorComponent)->SerializeInstancePersistenceData(InstancedActorComponentDataRecord, InstanceData, TimeDelta);
+
+				if (UnderlyingArchive.IsError())
+				{
+					return;
+				}
 
 				const int64 IACPersistenceDataEndOffset = UnderlyingArchive.Tell();
 				const int32 IACPersistenceDataSizeRead = IntCastChecked<int32>(IACPersistenceDataEndOffset - IACPersistenceDataStartOffset);
@@ -1494,12 +1522,6 @@ void AInstancedActorsManager::SerializeInstancePersistenceData(FStructuredArchiv
 			}
 			else
 			{
-				if (!ensureMsgf(IACPersistenceDataSize >= 0, TEXT("Expected valid positive data size in bytes >= 0. Found: %d. Aborting persistence archive read. Persistence data may be lost as a result."), IACPersistenceDataSize))
-				{
-					UnderlyingArchive.SetError();
-					return;
-				}
-
 				// Skip IAC data block which we no longer have a matching IAC to read with
 				UE_CLOGF(!InstanceData, LogInstancedActors, Error, "No UInstancedActorComponent with PersistenceID %u found due to no IAD found to get exemplar for! Skipping this IAC data block which will be lost on resave!", IACPersistenceID);
 				UE_CLOGF(InstanceData, LogInstancedActors, Error, "No UInstancedActorComponent with PersistenceID %u found in %ls ExemplarActor. Skipping this IAC data block which will be lost on resave!", IACPersistenceID, *InstanceData->ActorClass->GetPathName());
