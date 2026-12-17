@@ -329,7 +329,11 @@ namespace UE::Learning
 
 		if (Settings.bParallelEvaluation && BatchSize > Settings.MinParallelBatchSize)
 		{
-			const int32 IdealInferenceInstanceNum = ParallelForImpl::GetNumberOfThreadTasks(BatchSize, Settings.MinParallelBatchSize, EParallelForFlags::None);
+			// Rounding or a change in worker count can produce more slices than we have model instances.
+			// Limit the task count before sizing the slices so they still cover the entire batch.
+			const int32 IdealInferenceInstanceNum = FMath::Min(
+				ParallelForImpl::GetNumberOfThreadTasks(BatchSize, Settings.MinParallelBatchSize, EParallelForFlags::None),
+				ModelInstances.Num());
 			const int32 InferenceInstanceBatchSize = FMath::DivideAndRoundUp(BatchSize, IdealInferenceInstanceNum);
 			const int32 InferenceInstanceNum = FMath::DivideAndRoundUp(BatchSize, InferenceInstanceBatchSize);
 
