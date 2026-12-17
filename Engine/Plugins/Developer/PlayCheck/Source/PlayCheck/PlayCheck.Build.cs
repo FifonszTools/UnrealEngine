@@ -42,11 +42,9 @@ public class PlayCheck : ModuleRules
 				// Realtime path: the present hook lives on the Slate renderer, and the editor-throttle
 				// override consults Slate's throttle manager.
 				"Slate",
-				// Realtime path: backbuffer readback + render commands, and the hardware H.264 encoder.
+				// Realtime path: backbuffer readback + render commands, and the shared recorder.
 				"RHI",
 				"RenderCore",
-				"AVCodecsCore",
-				"AVCodecsCoreRHI",
 				"RealtimeRecorder",
 				// The input display burned into saved frames and the anti-aliased stamp glyphs are rendered offscreen
 				// through FWidgetRenderer.
@@ -54,7 +52,7 @@ public class PlayCheck : ModuleRules
 			}
 		);
 
-		// The mp4 encoder and the realtime muxer write through Media Foundation. Delay-loaded so the module
+		// The offline MP4 encoder and still extraction use Media Foundation. Delay-loaded so the module
 		// still loads where it is absent (Windows N, Server without the feature); IsPlayCheckMediaFoundationAvailable
 		// gates every call. mfuuid is GUIDs only, with no DLL.
 		if (Target.Platform.IsInGroup(UnrealPlatformGroup.Windows))

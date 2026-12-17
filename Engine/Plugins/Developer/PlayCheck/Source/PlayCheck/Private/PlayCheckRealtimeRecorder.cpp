@@ -383,10 +383,10 @@ void FPlayCheckRealtimeRecorder::EncodeAndDrain_RenderThread(FRHITexture* BackBu
 		{
 			// NVENC rejects the sRGB-typed backbuffer; allocate a non-sRGB B8G8R8A8_UNORM
 			// intermediate to copy into each frame.
-			// Shared = committed shared D3D12 resource so NVENC can register it as an input frame.
+			// RealtimeRecorder owns the encoder input. These intermediate textures stay local to the RHI.
 			const FRHITextureCreateDesc EncodeDesc =
 				FRHITextureCreateDesc::Create2D(TEXT("PlayCheckEncodeTarget"), EncodeWidth, EncodeHeight, PF_B8G8R8A8)
-				.SetFlags(ETextureCreateFlags::Shared | ETextureCreateFlags::ShaderResource | ETextureCreateFlags::RenderTargetable)
+				.SetFlags(ETextureCreateFlags::ShaderResource | ETextureCreateFlags::RenderTargetable)
 				.SetInitialState(ERHIAccess::SRVMask);
 			EncodeTexture = FRHICommandListExecutor::GetImmediateCommandList().CreateTexture(EncodeDesc);
 		}
@@ -904,7 +904,7 @@ void FPlayCheckRealtimeRecorder::EncodeRenderTarget_RenderThread(FRHITexture* co
 		OpenedExtentY = Region.Y;
 		const FRHITextureCreateDesc CompositeDesc =
 			FRHITextureCreateDesc::Create2D(TEXT("PlayCheckCompositeTarget"), Region.X, Region.Y, PF_B8G8R8A8)
-			.SetFlags(ETextureCreateFlags::Shared | ETextureCreateFlags::ShaderResource | ETextureCreateFlags::RenderTargetable)
+			.SetFlags(ETextureCreateFlags::ShaderResource | ETextureCreateFlags::RenderTargetable)
 			.SetInitialState(ERHIAccess::SRVMask);
 		CompositeTexture = FRHICommandListExecutor::GetImmediateCommandList().CreateTexture(CompositeDesc);
 		PublishedCompositeWidth.store(Region.X, std::memory_order_relaxed);

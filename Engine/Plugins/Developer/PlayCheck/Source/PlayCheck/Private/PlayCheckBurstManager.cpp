@@ -240,7 +240,7 @@ static constexpr int32 PlayCheckMp4KeyframeIntervalFrames = 10;
 static TAutoConsoleVariable<int32> CVarPlayCheckGpuRecorder(
 	TEXT("capture.GpuRecorder"),
 	1,
-	TEXT("1 (default): a Fixed or Dilation capture sends each frame to the recorder Realtime uses as it is drawn (hardware H.264, or CPU VP9 without one). The mp4 holds every frame at its exact time and waits up to 1 s for a busy encoder rather than dropping; with input_burn_in the live input display is filmed into the mp4, as a Realtime capture films it. 0: it writes a PNG per frame, burns the input display into them, encodes the mp4 afterwards and deletes the PNGs once the mp4 is ok. Read when a capture begins."),
+	TEXT("1 (default): a Fixed or Dilation capture sends each frame to the recorder Realtime uses as it is drawn (hardware H.264, or CPU VP9 without one). The mp4 holds every frame at its exact time and waits up to 1 s for a busy encoder rather than dropping; with input_burn_in the live input display is filmed into the mp4, as a Realtime capture films it. 0: it writes a PNG per frame, burns the input display into them, keeps the PNGs on Linux and Mac, and on Windows deletes them after a successful offline MP4 encode. Read when a capture begins."),
 	ECVF_Default);
 
 // Whether a recorder run's frame n is shown at exactly n / fps: Fixed, or any run that asked for a playback rate. A
@@ -1898,7 +1898,8 @@ uint64 FPlayCheckBurstManager::Begin(const FString& Tag, const FPlayCheckBurstOp
 	}
 
 	// Keep the existing PNG path on Windows installations without the Media Foundation decoder used for stills.
-	bGpuRecorderRun = !ActiveOptions.bRealtime && CVarPlayCheckGpuRecorder.GetValueOnGameThread() != 0 && IsPlayCheckMediaFoundationAvailable();
+	bGpuRecorderRun = !ActiveOptions.bRealtime && CVarPlayCheckGpuRecorder.GetValueOnGameThread() != 0
+		&& (!PLATFORM_WINDOWS || IsPlayCheckMediaFoundationAvailable());
 
 	// Realtime path: the recorders film each viewport's render target as it renders, or with bShowUI the presented window
 	// off the present hook; no slomo, no FScreenshotRequest.
@@ -2866,13 +2867,13 @@ void FPlayCheckBurstManager::Tick(const float /*DeltaTime*/)
 			Mp4NoteDuringRun = FilmedClient.RealtimeMp4Note;
 			if (ActiveOptions.bRealtime && FilmedClients.Num() > 1 && Mp4StatusDuringRun != TEXT("ok") && Mp4StatusDuringRun != TEXT("skipped:no_frames"))
 			{
-				// The NVENC wording only for an encoder that refused to open; skipped:no_encoder alone means the
+				// Report a refused session only when the encoder was asked to open. A skipped:no_encoder result alone can also mean the
 				// window never presented a frame, so no encoder was ever asked for.
 				FString Mp4Cause;
 				if (FilmedClient.bRealtimeEncoderFailedToOpen && Mp4ErrorDuringRun.IsEmpty())
 				{
-					Mp4Cause = TEXT("its NVENC session could not be opened");
-					Mp4ErrorDuringRun = FString::Printf(TEXT("NVENC session could not be opened for player %d"), FilmedClient.Player.Number);
+					Mp4Cause = TEXT("its hardware H.264 session could not be opened");
+					Mp4ErrorDuringRun = FString::Printf(TEXT("Hardware H.264 session could not be opened for player %d"), FilmedClient.Player.Number);
 				}
 				else if (Mp4StatusDuringRun == TEXT("skipped:no_encoder") && Mp4ErrorDuringRun.IsEmpty())
 				{
@@ -2958,6 +2959,13 @@ void FPlayCheckBurstManager::Tick(const float /*DeltaTime*/)
 		// Now decide on mp4 step.
 		ResolvedPlaybackFpsRequested = ActiveOptions.PlaybackFpsRequested;
 		ResolvedPlaybackFpsUsed = ComputePlaybackFps();
+		if (!PLATFORM_WINDOWS)
+		{
+			// The legacy screenshot path retains its PNGs when offline H.264 is unavailable.
+			Mp4StatusDuringRun = TEXT("skipped:no_encoder");
+			CompleteWithSuccess();
+			return;
+		}
 		LaunchMp4Encode();  // transitions to EncodingMp4
 		return;
 	}
