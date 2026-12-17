@@ -57,6 +57,7 @@ protected:
 	virtual TFuture<void> StopCapture_Future() override;
 	virtual bool ShouldCaptureRHIResource() const override;
 	virtual bool ShouldCaptureThisFrame(const FCaptureBaseData& InBaseData) const override;
+	virtual void GetCaptureInfoSections(TArray<FMediaPlaybackInfoSection>& OutSections) const override;
 	
 	virtual void OnFrameCaptured_RenderingThread(const FCaptureBaseData& InBaseData, TSharedPtr<FMediaCaptureUserData, ESPMode::ThreadSafe> InUserData, void* InBuffer, int32 Width, int32 Height, int32 BytesPerRow) override;
 	virtual void OnRHIResourceCaptured_RenderingThread(FRHICommandListImmediate& RHICmdList, const FCaptureBaseData& InBaseData, TSharedPtr<FMediaCaptureUserData, ESPMode::ThreadSafe> InUserData, FTextureRHIRef InTexture) override;
@@ -153,4 +154,7 @@ private:
 
 	/** Whether this capture uses GPUDirect, decided when it starts. Changing MediaIO.EnableGPUDirect affects the next start. */
 	std::atomic<bool> bUseGPUDirect = false;
+
+	/** Frames the card reported as dropped, as of the last frame it took; written on the AJA thread and cleared when the capture has stopped. */
+	std::atomic<uint32> NumFramesDroppedByCard = 0;
 };

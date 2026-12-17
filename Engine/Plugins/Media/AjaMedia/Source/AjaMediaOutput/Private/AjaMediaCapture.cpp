@@ -504,6 +504,7 @@ bool UAjaMediaCapture::InitAJA(UAjaMediaOutput* InAjaMediaOutput)
 	if (!MediaModule.CanBeUsed())
 	{
 		UE_LOGF(LogAjaMediaOutput, Warning, "The AjaMediaCapture can't open MediaOutput '%ls' because Aja card cannot be used. Are you in a Commandlet? You may override this behavior by launching with -ForceAjaUsage", *InAjaMediaOutput->GetName());
+		ReportCaptureError(EMediaErrorCode::DeviceUnavailable, TEXT("AJA cards cannot be used in this process, for example in a commandlet. Launching with -ForceAjaUsage overrides this."));
 		return false;
 	}
 
@@ -546,6 +547,7 @@ bool UAjaMediaCapture::InitAJA(UAjaMediaOutput* InAjaMediaOutput)
 	{
 		// The output asset rejects this pair, but it can be edited after the capture was created.
 		UE_LOGF(LogAjaMediaOutput, Error, "Can not start the capture. RGB 4:4:4 can't be used with Fill and Key.");
+		ReportCaptureError(EMediaErrorCode::InvalidSettings, TEXT("RGB 4:4:4 can't be used with Fill and Key."));
 		return false;
 	}
 	ChannelOptions.bUseAncillary = false;
@@ -592,6 +594,7 @@ bool UAjaMediaCapture::InitAJA(UAjaMediaOutput* InAjaMediaOutput)
 	if (!OutputChannel->Initialize(DeviceOptions, ChannelOptions))
 	{
 		UE_LOGF(LogAjaMediaOutput, Warning, "The AJA output port for '%ls' could not be opened.", *InAjaMediaOutput->GetName());
+		ReportCaptureError(EMediaErrorCode::DeviceUnavailable, FString::Printf(TEXT("The AJA output on %s could not be opened; the AJA lines in the log may have the cause."), *PortName));
 		OutputChannel.Reset();
 		OutputCallback.Reset();
 		return false;
@@ -760,6 +763,12 @@ void UAjaMediaCapture::FAjaOutputCallback::OnInitializationCompleted(bool bSucce
 	check(Owner);
 	if (Owner->GetState() != EMediaCaptureState::Stopped)
 	{
+		if (!bSucceed)
+		{
+			// The AJA library logs the cause and gives only the outcome here.
+			Owner->ReportCaptureError(EMediaErrorCode::DeviceUnavailable,
+				FString::Printf(TEXT("AJA could not start the output on %s. The port may already be in use; the AJA line in the log has the cause."), *Owner->PortName));
+		}
 		Owner->SetState(bSucceed ? EMediaCaptureState::Capturing : EMediaCaptureState::Error);
 	}
 
@@ -772,6 +781,7 @@ void UAjaMediaCapture::FAjaOutputCallback::OnInitializationCompleted(bool bSucce
 bool UAjaMediaCapture::FAjaOutputCallback::OnOutputFrameCopied(const AJA::AJAOutputFrameData& InFrameData)
 {
 	const uint32 FrameDropCount = InFrameData.FramesDropped;
+	Owner->NumFramesDroppedByCard.store(FrameDropCount, std::memory_order_relaxed);
 	if (Owner->bLogDropFrame)
 	{
 		if (FrameDropCount > LastFrameDropCount)
@@ -807,6 +817,8 @@ void UAjaMediaCapture::FAjaOutputCallback::OnCompletion(bool bSucceed)
 {
 	if (!bSucceed)
 	{
+		Owner->ReportCaptureError(EMediaErrorCode::DeviceUnavailable,
+			FString::Printf(TEXT("The AJA output on %s stopped with an error; the AJA line in the log has the cause."), *Owner->PortName));
 		Owner->SetState(EMediaCaptureState::Error);
 	}
 
@@ -960,10 +972,30 @@ void UAjaMediaCapture::OnAudioBufferReceived_AudioThread(Audio::FDeviceId Device
 	}
 }
 
+void UAjaMediaCapture::GetCaptureInfoSections(TArray<FMediaPlaybackInfoSection>& OutSections) const
+{
+	// The values are read from the output when a start succeeds. A capture that is preparing, or that is stopping
+	// after a start that failed, would show the values of its previous run.
+	const EMediaCaptureState State = GetState();
+	if (State != EMediaCaptureState::Capturing && State != EMediaCaptureState::Error)
+	{
+		return;
+	}
+
+	const uint32 NumDropped = NumFramesDroppedByCard.load(std::memory_order_relaxed);
+	FMediaPlaybackInfoSection& Section = OutSections.Emplace_GetRef(TEXT("AJA"));
+	Section.AddRow(TEXT("Port"), PortName);
+	Section.AddRow(TEXT("Dropped by the card"), FString::Printf(TEXT("%u"), NumDropped),
+		NumDropped > 0 ? EMediaPlaybackInfoStatus::Warning : EMediaPlaybackInfoStatus::Normal);
+	Section.AddRow(TEXT("GPU Direct"), bUseGPUDirect ? TEXT("On") : TEXT("Off"));
+	Section.AddRow(TEXT("Audio"), bOutputAudio ? TEXT("On") : TEXT("Off"));
+}
+
 void UAjaMediaCapture::PostCaptureCleanupImpl()
 {
 	OutputChannel.Reset();
 	OutputCallback.Reset();
+	NumFramesDroppedByCard = 0;
 	{
 		FScopeLock ScopeLock(&CopyingCriticalSection);
 		RGB444FrameBuffer.Empty();
