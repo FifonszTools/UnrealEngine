@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "Delegates/Delegate.h"
 #include "GameplayTagContainer.h"
 #include "Kismet/BlueprintFunctionLibrary.h"
 
@@ -125,71 +126,43 @@ struct FGameplayMessageReceiverParams
 	TWeakObjectPtr<AActor> ActorContext = nullptr;
 
 	/** If bound this callback will trigger when a message is broadcast on the specified channel. */
-	TFunction<void(FEventMessageTag, const FMessageStructType&)> OnMessageReceivedCallback;
+	TDelegate<void(FEventMessageTag, const FMessageStructType&), FTransactionallySafeDelegateUserPolicy> OnMessageReceivedCallback;
 
 	/** If bound this callback will trigger when a message is broadcast on the specified channel without a payload. */
-	TFunction<void(FEventMessageTag)> OnMessageReceivedNoPayloadCallback;
+	TDelegate<void(FEventMessageTag), FTransactionallySafeDelegateUserPolicy> OnMessageReceivedNoPayloadCallback;
 
 	/** If bound this callback will trigger during receiver registration if there is any already existing state saved to the specified channel. Can only occur once. */
-	TFunction<void(FEventMessageTag, const FMessageStructType&)> HandleSavedStateCallback;
+	TDelegate<void(FEventMessageTag, const FMessageStructType&), FTransactionallySafeDelegateUserPolicy> HandleSavedStateCallback;
 
 	/** If bound this callback will trigger when saved state is manually cleared from the specified channel. */
-	TFunction<void(FEventMessageTag)> HandleStateClearedCallback;
+	TDelegate<void(FEventMessageTag), FTransactionallySafeDelegateUserPolicy> HandleStateClearedCallback;
 
 	/** Helper to bind weak member function to OnMessageReceivedCallback */
 	template<typename TOwner = UObject>
-	void SetMessageReceivedCallback(TOwner* Object, void(TOwner::* Function)(FEventMessageTag, const FMessageStructType&))
+	void SetMessageReceivedCallback(TOwner* Object, AUTORTFM_ARG_MUST_BE_ENABLED void(TOwner::* Function)(FEventMessageTag, const FMessageStructType&))
 	{
-		TWeakObjectPtr<TOwner> WeakObject(Object);
-		OnMessageReceivedCallback = [WeakObject, Function](FEventMessageTag Channel, const FMessageStructType& Payload)
-		{
-			if (TOwner* StrongObject = WeakObject.Get())
-			{
-				(StrongObject->*Function)(Channel, Payload);
-			}
-		};
+		OnMessageReceivedCallback.BindUObject(Object, Function);
 	}
 
 	/** Helper to bind weak member function to OnMessageReceivedNoPayloadCallback */
 	template<typename TOwner = UObject>
-	void SetMessageReceivedNoPayloadCallback(TOwner* Object, void(TOwner::* Function)(FEventMessageTag))
+	void SetMessageReceivedNoPayloadCallback(TOwner* Object, AUTORTFM_ARG_MUST_BE_ENABLED void(TOwner::* Function)(FEventMessageTag))
 	{
-		TWeakObjectPtr<TOwner> WeakObject(Object);
-		OnMessageReceivedNoPayloadCallback = [WeakObject, Function](FEventMessageTag Channel)
-		{
-			if (TOwner* StrongObject = WeakObject.Get())
-			{
-				(StrongObject->*Function)(Channel);
-			}
-		};
+		OnMessageReceivedNoPayloadCallback.BindUObject(Object, Function);
 	}
 
 	/** Helper to bind weak member function to HandleSavedStateCallback */
 	template<typename TOwner = UObject>
-	void SetHandleSavedStateCallback(TOwner* Object, void(TOwner::* Function)(FEventMessageTag, const FMessageStructType&))
+	void SetHandleSavedStateCallback(TOwner* Object, AUTORTFM_ARG_MUST_BE_ENABLED void(TOwner::* Function)(FEventMessageTag, const FMessageStructType&))
 	{
-		TWeakObjectPtr<TOwner> WeakObject(Object);
-		HandleSavedStateCallback = [WeakObject, Function](FEventMessageTag Channel, const FMessageStructType& Payload)
-		{
-			if (TOwner* StrongObject = WeakObject.Get())
-			{
-				(StrongObject->*Function)(Channel, Payload);
-			}
-		};
+		HandleSavedStateCallback.BindUObject(Object, Function);
 	}
 
 	/** Helper to bind weak member function to HandleStateClearedCallback */
 	template<typename TOwner = UObject>
-	void SetHandleStateClearedCallback(TOwner* Object, void(TOwner::* Function)(FEventMessageTag))
+	void SetHandleStateClearedCallback(TOwner* Object, AUTORTFM_ARG_MUST_BE_ENABLED void(TOwner::* Function)(FEventMessageTag))
 	{
-		TWeakObjectPtr<TOwner> WeakObject(Object);
-		HandleStateClearedCallback = [WeakObject, Function](FEventMessageTag Channel)
-		{
-			if (TOwner* StrongObject = WeakObject.Get())
-			{
-				(StrongObject->*Function)(Channel);
-			}
-		};
+		HandleStateClearedCallback.BindUObject(Object, Function);
 	}
 };
 

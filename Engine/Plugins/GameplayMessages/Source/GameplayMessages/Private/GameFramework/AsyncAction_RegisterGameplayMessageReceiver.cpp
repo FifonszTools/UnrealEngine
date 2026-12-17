@@ -44,21 +44,9 @@ void UAsyncAction_RegisterGameplayMessageReceiver::Activate()
 
 			TWeakObjectPtr<UAsyncAction_RegisterGameplayMessageReceiver> WeakThis(this);
 			ReceiverHandle = Router.RegisterReceiverInternal(ChannelToRegister,
-				[WeakThis](FEventMessageTag Channel, const UScriptStruct* StructType, const void* Payload)
-				{
-					if (UAsyncAction_RegisterGameplayMessageReceiver* StrongThis = WeakThis.Get())
-					{
-						StrongThis->HandleMessageReceived(Channel, StructType, Payload);
-					}
-				}
+				FGameplayMessageReceivedDelegate::CreateUObject(this, &ThisClass::HandleMessageReceived)
 				, MessageStructType.Get(), MessageMatchType, false,
-				[WeakThis](FEventMessageTag Channel)
-				{
-					if (UAsyncAction_RegisterGameplayMessageReceiver* StrongThis = WeakThis.Get())
-					{
-						StrongThis->HandleMessageStateCleared(Channel);
-					}
-				});
+				FGameplayMessageClearedDelegate::CreateUObject(this, &ThisClass::HandleMessageStateCleared));
 
 			// Check for existing saved state
 			const UScriptStruct* SavedStruct = nullptr;

@@ -116,7 +116,7 @@ void UGameplayMessageRouter::BroadcastMessageInternal(FEventMessageTag Channel, 
 				{
 					if (Receiver.bIgnorePayload)
 					{
-						Receiver.ReceivedCallback(Channel, nullptr, nullptr);
+						Receiver.ReceivedCallback.ExecuteIfBound(Channel, nullptr, nullptr);
 						continue;
 					}
 
@@ -130,7 +130,7 @@ void UGameplayMessageRouter::BroadcastMessageInternal(FEventMessageTag Channel, 
 					// The receiving type must be either a parent of the sending type or completely ambiguous (for internal use)
 					if (!Receiver.bHadValidType || StructType->IsChildOf(Receiver.ReceiverStructType.Get()))
 					{
-						Receiver.ReceivedCallback(Channel, StructType, MessageBytes);
+						Receiver.ReceivedCallback.ExecuteIfBound(Channel, StructType, MessageBytes);
 					}
 					else
 					{
@@ -193,7 +193,7 @@ DEFINE_FUNCTION(UGameplayMessageRouter::execK2_BroadcastMessage)
 	}
 }
 
-FGameplayMessageReceiverHandle UGameplayMessageRouter::RegisterReceiverInternal(FEventMessageTag Channel, TFunction<void(FEventMessageTag, const UScriptStruct*, const void*)>&& Callback, const UScriptStruct* StructType, EGameplayMessageMatchType MatchType, bool bIgnorePayload, TFunction<void(FEventMessageTag)> ClearedCallback)
+FGameplayMessageReceiverHandle UGameplayMessageRouter::RegisterReceiverInternal(FEventMessageTag Channel, FGameplayMessageReceivedDelegate&& Callback, const UScriptStruct* StructType, EGameplayMessageMatchType MatchType, bool bIgnorePayload, FGameplayMessageClearedDelegate ClearedCallback)
 {
 	FChannelReceiverList& List = ReceiverMap.FindOrAdd(Channel);
 
@@ -255,12 +255,9 @@ void UGameplayMessageRouter::ClearSavedMessage(FEventMessageTag Channel)
 
 				for (const FGameplayMessageReceiverData& Receiver : ReceiverArray)
 				{
-					if (Receiver.ClearedCallback)
+					if (bOnInitialTag || (Receiver.MatchType == EGameplayMessageMatchType::PartialMatch))
 					{
-						if (bOnInitialTag || (Receiver.MatchType == EGameplayMessageMatchType::PartialMatch))
-						{
-							Receiver.ClearedCallback(Channel);
-						}
+						Receiver.ClearedCallback.ExecuteIfBound(Channel);
 					}
 				}
 			}

@@ -55,7 +55,10 @@ private:
 	FGameplayMessageReceiverHandle(UGameplayMessageRouter* InSubsystem, FEventMessageTag InChannel, int32 InID) : Subsystem(InSubsystem), Channel(InChannel), ID(InID) {}
 };
 
-/** 
+using FGameplayMessageReceivedDelegate = TDelegate<void(FEventMessageTag, const UScriptStruct*, const void*), FTransactionallySafeDelegateUserPolicy>;
+using FGameplayMessageClearedDelegate = TDelegate<void(FEventMessageTag), FTransactionallySafeDelegateUserPolicy>;
+
+/**
  * Entry information for a single registered receiver
  */
 USTRUCT()
@@ -64,10 +67,10 @@ struct FGameplayMessageReceiverData
 	GENERATED_BODY()
 
 	// Callback for when a message has been received
-	TFunction<void(FEventMessageTag, const UScriptStruct*, const void*)> ReceivedCallback;
+	FGameplayMessageReceivedDelegate ReceivedCallback;
 
 	// Optional callback for when state has been cleared from the registered channel
-	TFunction<void(FEventMessageTag)> ClearedCallback;
+	FGameplayMessageClearedDelegate ClearedCallback;
 
 	int32 HandleID;
 	EGameplayMessageMatchType MatchType;
@@ -183,16 +186,9 @@ public:
 	 * @return a handle that can be used to unregister this receiver (either by calling Unregister() on the handle or calling UnregisterReceiver on the router)
 	 */
 	template <typename TOwner = UObject>
-	FGameplayMessageReceiverHandle RegisterReceiverDynamic(FEventMessageTag Channel, const UScriptStruct* StructType, TOwner* Object, void(TOwner::* Function)(FEventMessageTag, const UScriptStruct* StructType, const void* ScriptPayload))
+	FGameplayMessageReceiverHandle RegisterReceiverDynamic(FEventMessageTag Channel, const UScriptStruct* StructType, TOwner* Object, AUTORTFM_ARG_MUST_BE_ENABLED void(TOwner::* Function)(FEventMessageTag, const UScriptStruct* StructType, const void* ScriptPayload))
 	{
-		TWeakObjectPtr<TOwner> WeakObject(Object);
-		return RegisterReceiverInternal(Channel, [WeakObject, Function](FEventMessageTag ActualTag, const UScriptStruct* SenderStructType, const void* SenderPayload)
-			{
-				if (TOwner* StrongObject = WeakObject.Get())
-				{
-					(StrongObject->*Function)(ActualTag, SenderStructType, SenderPayload);
-				}
-			}, StructType);
+		return RegisterReceiverInternal(Channel, FGameplayMessageReceivedDelegate::CreateUObject(Object, Function), StructType);
 	}
 	// END Dynamic Broadcast/Receive
 
@@ -207,15 +203,16 @@ public:
 	 // NOTE: The GameplayMessageRouter is deprecated, you should use the GameplayEventRouter instead
 	template <typename FMessageStructType>
 	UE_DEPRECATED(26.30, "Gameplay message router is now deprecated, please use the gameplay event router instead!")
-	FGameplayMessageReceiverHandle RegisterReceiver(FEventMessageTag Channel, TFunction<void(FEventMessageTag, const FMessageStructType&)>&& Callback)
+	FGameplayMessageReceiverHandle RegisterReceiver(FEventMessageTag Channel, TDelegate<void(FEventMessageTag, const FMessageStructType&), FTransactionallySafeDelegateUserPolicy>&& Callback)
 	{
-		auto ThunkCallback = [InnerCallback = MoveTemp(Callback)](FEventMessageTag ActualTag, const UScriptStruct* SenderStructType, const void* SenderPayload)
-		{
-			InnerCallback(ActualTag, *reinterpret_cast<const FMessageStructType*>(SenderPayload));
-		};
+		FGameplayMessageReceivedDelegate ThunkCallback = FGameplayMessageReceivedDelegate::CreateLambda(
+			[InnerCallback = MoveTemp(Callback)](FEventMessageTag ActualTag, const UScriptStruct* SenderStructType, const void* SenderPayload)
+			{
+				InnerCallback.ExecuteIfBound(ActualTag, *reinterpret_cast<const FMessageStructType*>(SenderPayload));
+			});
 
 		const UScriptStruct* StructType = TBaseStructure<FMessageStructType>::Get();
-		return RegisterReceiverInternal(Channel, ThunkCallback, StructType);
+		return RegisterReceiverInternal(Channel, MoveTemp(ThunkCallback), StructType);
 	}
 
 	/**
@@ -231,20 +228,12 @@ public:
 	// NOTE: The GameplayMessageRouter is deprecated, you should use the GameplayEventRouter instead
 	template <typename FMessageStructType, typename TOwner = UObject>
 	UE_DEPRECATED(26.30, "Gameplay message router is now deprecated, please use the gameplay event router instead!")
-	FGameplayMessageReceiverHandle RegisterReceiver(FEventMessageTag Channel, TOwner* Object, void(TOwner::* Function)(FEventMessageTag, const FMessageStructType&))
+	FGameplayMessageReceiverHandle RegisterReceiver(FEventMessageTag Channel, TOwner* Object, AUTORTFM_ARG_MUST_BE_ENABLED void(TOwner::* Function)(FEventMessageTag, const FMessageStructType&))
 	{
-		TWeakObjectPtr<TOwner> WeakObject(Object);
 		PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		return RegisterReceiver<FMessageStructType>(Channel,
-		                                            [WeakObject, Function](FEventMessageTag Channel, const FMessageStructType& Payload)
-		                                            {
-			                                            if (TOwner* StrongObject = WeakObject.Get())
-			                                            {
-				                                            (StrongObject->*Function)(Channel, Payload);
-			                                            }
-		                                            });
+			TDelegate<void(FEventMessageTag, const FMessageStructType&), FTransactionallySafeDelegateUserPolicy>::CreateUObject(Object, Function));
 		PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	
 	}
 
 	/**
@@ -264,34 +253,40 @@ public:
 		FGameplayMessageReceiverHandle Handle;
 
 		// Trigger immediately for any existing saved state
-		if (Params.HandleSavedStateCallback)
+		if (Params.HandleSavedStateCallback.IsBound())
 		{
 			const UScriptStruct* SavedStruct = nullptr;
 			const void* SavedPtr = nullptr;
 			if (GetSavedMessageInternal(Channel, SavedStruct, SavedPtr))
 			{
-				Params.HandleSavedStateCallback(Channel, *reinterpret_cast<const FMessageStructType*>(SavedPtr));
+				Params.HandleSavedStateCallback.ExecuteIfBound(Channel, *reinterpret_cast<const FMessageStructType*>(SavedPtr));
 			}
 		}
 
 		// Register to receive any future messages broadcast on this channel
-		if (Params.OnMessageReceivedCallback)
+		if (Params.OnMessageReceivedCallback.IsBound())
 		{
-			auto ThunkCallback = [InnerCallback = Params.OnMessageReceivedCallback](FEventMessageTag ActualTag, const UScriptStruct* SenderStructType, const void* SenderPayload)
-			{
-				InnerCallback(ActualTag, *reinterpret_cast<const FMessageStructType*>(SenderPayload));
-			};
+			FGameplayMessageReceivedDelegate ThunkCallback = FGameplayMessageReceivedDelegate::CreateLambda(
+				[InnerCallback = Params.OnMessageReceivedCallback](FEventMessageTag ActualTag, const UScriptStruct* SenderStructType, const void* SenderPayload)
+				{
+					InnerCallback.ExecuteIfBound(ActualTag, *reinterpret_cast<const FMessageStructType*>(SenderPayload));
+				});
 
 			const UScriptStruct* StructType = TBaseStructure<FMessageStructType>::Get();
-			Handle = RegisterReceiverInternal(Channel, ThunkCallback, StructType, Params.MatchType, false, Params.HandleStateClearedCallback);
+			Handle = RegisterReceiverInternal(Channel, MoveTemp(ThunkCallback), StructType, Params.MatchType, false, Params.HandleStateClearedCallback);
 		}
-		else if (Params.OnMessageReceivedNoPayloadCallback)
+		else if (Params.OnMessageReceivedNoPayloadCallback.IsBound())
 		{
-			auto ThunkCallback = [InnerCallback = Params.OnMessageReceivedNoPayloadCallback](FEventMessageTag ActualTag, const UScriptStruct* SenderStructType, const void* SenderPayload)
-			{
-				InnerCallback(ActualTag);
-			};
-			Handle = RegisterReceiverInternal(Channel, ThunkCallback, nullptr, Params.MatchType, true, Params.HandleStateClearedCallback);
+			FGameplayMessageReceivedDelegate ThunkCallback = FGameplayMessageReceivedDelegate::CreateLambda(
+				[InnerCallback = Params.OnMessageReceivedNoPayloadCallback](FEventMessageTag ActualTag, const UScriptStruct* SenderStructType, const void* SenderPayload)
+				{
+					InnerCallback.ExecuteIfBound(ActualTag);
+				});
+			Handle = RegisterReceiverInternal(Channel, MoveTemp(ThunkCallback), nullptr, Params.MatchType, true, Params.HandleStateClearedCallback);
+		}
+		else if (Params.HandleStateClearedCallback.IsBound())
+		{
+			Handle = RegisterReceiverInternal(Channel, FGameplayMessageReceivedDelegate(), nullptr, Params.MatchType, true, Params.HandleStateClearedCallback);
 		}
 
 		return Handle;
@@ -342,7 +337,7 @@ private:
 	UE_API void BroadcastMessageInternal(FEventMessageTag Channel, const UScriptStruct* StructType, const void* MessageBytes, bool bReplicate = false, bool bSaveToChannel = false);
 
 	// Internal helper for registering a message receiver
-	UE_API FGameplayMessageReceiverHandle RegisterReceiverInternal(FEventMessageTag Channel, TFunction<void(FEventMessageTag, const UScriptStruct*, const void*)>&& Callback, const UScriptStruct* StructType, EGameplayMessageMatchType MatchType = EGameplayMessageMatchType::ExactMatch, bool bIgnorePayload = false, TFunction<void(FEventMessageTag)> ClearedCallback = TFunction<void(FEventMessageTag)>());
+	UE_API FGameplayMessageReceiverHandle RegisterReceiverInternal(FEventMessageTag Channel, FGameplayMessageReceivedDelegate&& Callback, const UScriptStruct* StructType, EGameplayMessageMatchType MatchType = EGameplayMessageMatchType::ExactMatch, bool bIgnorePayload = false, FGameplayMessageClearedDelegate ClearedCallback = FGameplayMessageClearedDelegate());
 
 	UE_API void UnregisterReceiverInternal(FEventMessageTag Channel, int32 HandleID);
 
