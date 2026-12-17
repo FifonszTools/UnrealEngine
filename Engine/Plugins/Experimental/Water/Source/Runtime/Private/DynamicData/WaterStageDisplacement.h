@@ -22,6 +22,7 @@ class FSceneView;
 class FWaterDataAtlas;
 class FWaterInputProxy;
 class FWaterInputsProxy;
+class FWaterProfilingCollector;
 class FWaterStageDisplacement;
 class IWaterDataAtlasPageRequestor;
 
@@ -79,6 +80,8 @@ public:
 	FWaterStageDisplacement();
 	virtual ~FWaterStageDisplacement() override;
 
+	void RequestInputPageCounts_RT() { bDumpInputPages = true; }
+
 	/** Queue the current family's observer data and atlas sizing, or release the atlases when generation is disabled. */
 	virtual void Update_GameThread(const FWaterStageUpdateContext& Context) override;
 
@@ -131,9 +134,13 @@ private:
 	/** The game-thread delegate holds a weak reference so the render thread can release the stage safely. */
 	TSharedPtr<FZoneOverlapCache, ESPMode::ThreadSafe> ZoneOverlapCache;
 
+	struct FInputPageReadback;
+	TArray<TUniquePtr<FInputPageReadback>> InputPageReadbacks;
+	bool bDumpInputPages = false;
+
 	struct FFrame
 	{
-		explicit FFrame(FWaterFFTCache& InFFTCache) : FFTCache(InFFTCache) {}
+		explicit FFrame(const FWaterGenerationContext& Context) : FFTCache(Context.GetFFTCache()), TimingCollector(Context.GetTimingCollector()) {}
 
 		/** Orchestrate this family: populate view and query pages, generate both atlases, then queue readbacks. */
 		void Render_RT(FRDGBuilder& GraphBuilder, const FWaterGenerationContext& Context, TConstArrayView<FWaterZoneViewVisibility> ZoneViewVisibility);
@@ -186,6 +193,8 @@ private:
 		TArray<int32, TInlineAllocator<4>> VisibleZoneIndices;
 
 		FWaterFFTCache& FFTCache;
+		TSharedPtr<FWaterProfilingCollector> TimingCollector;
+		TArray<TUniquePtr<FInputPageReadback>>* RequestedReadbacks = nullptr;
 	};
 
 	TUniquePtr<FWaterDataAtlas> DisplacementAtlas;

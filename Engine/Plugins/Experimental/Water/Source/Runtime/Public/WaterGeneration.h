@@ -23,6 +23,7 @@ class FSceneViewFamily;
 class UWorld;
 class FSceneView;
 class FWaterFFTCache;
+class FWaterProfilingCollector;
 class FWaterInputProxy;
 class FWaterInputsProxy;
 class FWaterSceneExtension;
@@ -93,6 +94,7 @@ public:
 
 	/** Wave textures shared by the displacement and foam stages during generation. */
 	FWaterFFTCache& GetFFTCache() const { return FFTCache; }
+	const TSharedPtr<FWaterProfilingCollector>& GetTimingCollector() const;
 
 	/** Preparation only, after updating registered inputs' bounds or zones. */
 	WATER_API void RefreshInputBounds() const;

@@ -17,6 +17,7 @@ class FWaterFFTCache;
 class FWaterFFTSlopeVarianceCache;
 class FWaterInputsProxy;
 class FWaterInputProxy;
+class FWaterProfilingCollector;
 
 /** Reader views borrow atlas data but may be in a different zone from the writer. */
 struct FWaterReaderZones : ISceneViewFamilyExtentionData
@@ -78,6 +79,8 @@ public:
 	/** Returns null if the scene has no water extension. */
 	static FWaterSceneExtension* Get(FSceneInterface* SceneInterface);
 
+	const TSharedPtr<FWaterProfilingCollector>& GetTimingCollector() const { return TimingCollector; }
+
 	/** Fills one view block with safe divisors and disabled sampling flags. */
 	static void GetDisabledViewSlots(TArrayView<FVector4f> OutSlots);
 
@@ -111,6 +114,7 @@ private:
 	void RegisterStages();
 
 	FWaterRenderStageRegistry RenderStages;
+	const TSharedPtr<FWaterProfilingCollector> TimingCollector;
 
 	/** The game thread borrows the stage until unregistration queues its destruction on the render thread. */
 	struct FGameThreadStage

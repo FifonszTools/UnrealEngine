@@ -5,6 +5,7 @@
 
 #include "PixelFormat.h"
 #include "RenderGraphBuilder.h"
+#include "WaterProfiling.h"
 #include "DynamicData/WaterRenderTargetPlacement.h"
 #include "Inputs/WaterInputProxy.h"
 #include "Inputs/WaterInputTileCull.h"
@@ -51,7 +52,9 @@ TArray<FWaterRenderTargetVisibleInput> BuildWaterRenderTargetInputs(
 	uint32 Resolution,
 	uint32 ViewKey,
 	TConstArrayView<const FWaterInputProxy*> Inputs,
-	TConstArrayView<FVector> ObserverPositions)
+	TConstArrayView<FVector> ObserverPositions,
+	EWaterProfilingCategory InputCategory,
+	TSharedPtr<FWaterProfilingCollector> TimingCollector)
 {
 	check(Resolution > 0 && Resolution % WaterRenderTarget::TileSize == 0 && Placement.WorldExtent > 0.0f);
 
@@ -100,6 +103,7 @@ TArray<FWaterRenderTargetVisibleInput> BuildWaterRenderTargetInputs(
 
 	for (FWaterRenderTargetVisibleInput& Input : VisibleInputs)
 	{
+		WATER_GPU_PROFILING_SCOPE(GraphBuilder, TimingCollector, InputCategory, WaterProfiling::InputLabel(*Input.Proxy));
 		AddWaterRenderTargetTileCullPass(GraphBuilder, *Input.Proxy, Input.RenderTarget, WorldMin, TexelSize);
 	}
 

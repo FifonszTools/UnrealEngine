@@ -4,13 +4,17 @@
 #include "WaterInputsSubsystem.h"
 
 #include "RenderingThread.h"
+#include "SceneView.h"
 #include "SceneInterface.h"
 #include "WaterBodyManager.h"
+#include "WaterProfiling.h"
 #include "WaterSubsystem.h"
 #include "WaterViewDataDefinitions.h"
 #include "WaterModule.h"
 #include "WaterZoneActor.h"
 #include "Components/ActorComponent.h"
+#include "Debug/DebugDrawService.h"
+#include "Engine/Canvas.h"
 #include "DynamicData/WaterStageDisplacement.h"
 #include "WaterSceneExtension.h"
 #include "Engine/World.h"
@@ -27,14 +31,14 @@
 
 namespace WaterInputsSubsystem
 {
-	/** Owner actor label for debug display, falling back to the input object's own name. */
+	/** Distinguish sibling inputs on the same actor in the timing report. */
 	static FString GetOwnerLabel(const UObject* InputObject)
 	{
 		if (const UActorComponent* AsComponent = Cast<UActorComponent>(InputObject))
 		{
 			if (const AActor* Owner = AsComponent->GetOwner())
 			{
-				return Owner->GetActorNameOrLabel();
+				return Owner->GetActorNameOrLabel() + TEXT(".") + AsComponent->GetName();
 			}
 		}
 		else if (const AActor* AsActor = Cast<AActor>(InputObject))
@@ -45,7 +49,16 @@ namespace WaterInputsSubsystem
 		return InputObject ? InputObject->GetName() : FString(TEXT("<null>"));
 	}
 
-
+	static FAutoConsoleCommandWithWorld DumpInputs(
+		TEXT("r.Water.Inputs.DumpAll"),
+		TEXT("Log registered inputs and read back visible displacement input page counts for the next water view family."),
+		FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+		{
+			if (UWaterInputsSubsystem* Inputs = World ? World->GetSubsystem<UWaterInputsSubsystem>() : nullptr)
+			{
+				Inputs->DumpToLog();
+			}
+		}));
 }
 
 #if WITH_EDITOR
@@ -75,10 +88,21 @@ void UWaterInputsSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
 	Super::Initialize(Collection);
 	bAcceptingRegistrations = true;
+
+	const FDebugDrawDelegate Draw = FDebugDrawDelegate::CreateUObject(this, &UWaterInputsSubsystem::DrawTimingStats);
+	GameDrawHandle = UDebugDrawService::Register(TEXT("Game"), Draw);
+#if WITH_EDITOR
+	EditorDrawHandle = UDebugDrawService::Register(TEXT("Editor"), Draw);
+#endif
 }
 
 void UWaterInputsSubsystem::Deinitialize()
 {
+	UDebugDrawService::Unregister(GameDrawHandle);
+#if WITH_EDITOR
+	UDebugDrawService::Unregister(EditorDrawHandle);
+#endif
+
 	bAcceptingRegistrations = false;
 	UnregisterAllWaterInputs();
 	PendingZoneAssignments.Reset();
@@ -86,9 +110,57 @@ void UWaterInputsSubsystem::Deinitialize()
 	Super::Deinitialize();
 }
 
+void UWaterInputsSubsystem::DumpToLog() const
+{
+	UE_LOGF(LogWater, Display, "Water inputs [%ls] (%d ready, %d pending)", *GetWorld()->GetName(), Inputs.Num(), NotReadyInputs.Num());
+	for (const TPair<FObjectKey, uint64>& Registration : RegistrationIds)
+	{
+		if (const UObject* Input = Registration.Key.ResolveObjectPtr())
+		{
+			UE_LOGF(LogWater, Display, "  %ls (%ls) zone %d, %ls", *WaterInputsSubsystem::GetOwnerLabel(Input), *Input->GetClass()->GetName(),
+				ResolveInputZoneIndex(Input), PublishedInputIds.Contains(Registration.Value) ? TEXT("published") : TEXT("unpublished"));
+		}
+	}
+
+	if (FSceneInterface* Scene = GetWorld()->Scene)
+	{
+		ENQUEUE_RENDER_COMMAND(DumpWaterInputPages)([Scene](FRHICommandListImmediate&)
+		{
+			FWaterSceneExtension* Extension = FWaterSceneExtension::Get(Scene);
+			if (FWaterStageDisplacement* Stage = Extension ? Extension->FindStage_RT<FWaterStageDisplacement>() : nullptr)
+			{
+				Stage->RequestInputPageCounts_RT();
+			}
+		});
+	}
+}
+
+void UWaterInputsSubsystem::DrawTimingStats(UCanvas* Canvas, APlayerController*)
+{
+	if (!WaterProfiling::IsOverlayEnabled() || !Canvas || !Canvas->Canvas || !Canvas->SceneView || !Canvas->SceneView->Family
+		|| Canvas->SceneView->Family->Scene != GetWorld()->Scene)
+	{
+		return;
+	}
+
+	if (const FWaterSceneExtension* Scene = FWaterSceneExtension::Get(GetWorld()->Scene))
+	{
+		Scene->GetTimingCollector()->DrawTimings(*Canvas);
+	}
+}
+
 void UWaterInputsSubsystem::Tick(float DeltaTime)
 {
 	check(IsInGameThread());
+
+	if (WaterProfiling::IsLoggingEnabled())
+	{
+		if (const FWaterSceneExtension* Scene = FWaterSceneExtension::Get(GetWorld()->Scene))
+		{
+			Scene->GetTimingCollector()->LogTimings(*GetWorld());
+		}
+	}
+
 	TMap<TWeakObjectPtr<UWaterInputComponent>, bool> Assignments = MoveTemp(PendingZoneAssignments);
 	for (const TPair<TWeakObjectPtr<UWaterInputComponent>, bool>& Assignment : Assignments)
 	{

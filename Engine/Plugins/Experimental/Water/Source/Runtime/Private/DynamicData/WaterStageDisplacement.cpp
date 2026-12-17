@@ -5,16 +5,19 @@
 
 #include "SceneView.h"
 #include "ConvexVolume.h"
+#include "CoreGlobals.h"
 #include "GlobalShader.h"
 #include "RenderCaptureInterface.h"
 #include "RenderGraphBuilder.h"
 #include "RenderGraphUtils.h"
 #include "RHI.h"
+#include "RHIGPUReadback.h"
 #include "WaterBodyManager.h"
 #include "WaterCommon.h"
 #include "WaterInputsSubsystem.h"
 #include "WaterMeshComponent.h"
 #include "WaterModule.h"
+#include "WaterProfiling.h"
 #include "WaterSceneExtension.h"
 #include "RenderingThread.h"
 #include "WaterViewDataDefinitions.h"
@@ -23,11 +26,13 @@
 #include "DynamicData/WaterInputsProxy.h"
 #include "Engine/World.h"
 #include "HAL/IConsoleManager.h"
+#include "HAL/PlatformTime.h"
 #include "Inputs/WaterInputProxy.h"
 #include "Inputs/WaterInputTileCull.h"
 #include "Math/Box2D.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "ProfilingDebugging/RealtimeGPUProfiler.h"
+#include "Tasks/Task.h"
 #include "UObject/SoftObjectPath.h"
 
 // Log every CPU input cull: each input's visible/culled verdict and why (view frustum / request position /
@@ -298,6 +303,40 @@ FWaterDisplacementInputDispatchData::FWaterDisplacementInputDispatchData(
 {
 }
 
+/** One view's indirect args. Inputs can be destroyed before the copy finishes, so retain only their labels. */
+struct FWaterStageDisplacement::FInputPageReadback
+{
+	TSharedRef<FRHIGPUBufferReadback> Buffer = MakeShared<FRHIGPUBufferReadback>(FName("WaterInputPageCounts"));
+	TArray<FString> Labels;
+	uint32 ViewKey = 0;
+
+	bool TryLog() const
+	{
+		// RDG updates the readback fence while recording the copy.
+		if (!FRDGBuilder::GetAsyncExecuteTask().IsCompleted() || !Buffer->IsReady())
+		{
+			return false;
+		}
+
+		// Each indirect dispatch has four uints, with the overlapping page count in X.
+		constexpr uint32 ArgStride = 4;
+		const uint32 Size = Labels.Num() * WATER_PAGE_KIND_COUNT * ArgStride * sizeof(uint32);
+		if (const uint32* Args = static_cast<const uint32*>(Buffer->Lock(Size)))
+		{
+			UE_LOGF(LogWater, Display, "Water input page counts for view %u", ViewKey);
+			for (const FString& Label : Labels)
+			{
+				UE_LOGF(LogWater, Display, "  %ls  ShapePages %u  NormalsPages %u", *Label, Args[WATER_PAGE_KIND_SHAPE * ArgStride], Args[WATER_PAGE_KIND_NORMALS * ArgStride]);
+				Args += WATER_PAGE_KIND_COUNT * ArgStride;
+			}
+
+			Buffer->Unlock();
+		}
+
+		return true;
+	}
+};
+
 FWaterStageDisplacement::FWaterStageDisplacement() = default;
 FWaterStageDisplacement::~FWaterStageDisplacement() = default;
 
@@ -389,14 +428,23 @@ void FWaterStageDisplacement::Prepare_RenderThread(FRDGBuilder& GraphBuilder, co
 
 void FWaterStageDisplacement::Render_RenderThread(FRDGBuilder& GraphBuilder, const FWaterGenerationContext& Context, TConstArrayView<FWaterZoneViewVisibility> ZoneViewVisibility)
 {
+	InputPageReadbacks.RemoveAllSwap([](const TUniquePtr<FInputPageReadback>& Readback) { return Readback->TryLog(); });
+
 	if (!DisplacementAtlas || !NormalsAtlas || Context.GetWriterViews().IsEmpty())
 	{
 		return;
 	}
 
-	FFrame* Frame = GraphBuilder.AllocObject<FFrame>(Context.GetFFTCache());
+	FFrame* Frame = GraphBuilder.AllocObject<FFrame>(Context);
 	Frame->DisplacementAtlas = DisplacementAtlas.Get();
 	Frame->NormalsAtlas = NormalsAtlas.Get();
+
+	if (bDumpInputPages && InputPageReadbacks.IsEmpty())
+	{
+		Frame->RequestedReadbacks = &InputPageReadbacks;
+		bDumpInputPages = false;
+	}
+
 	Frame->Render_RT(GraphBuilder, Context, ZoneViewVisibility);
 }
 
@@ -426,6 +474,7 @@ void FWaterStageDisplacement::FFrame::Render_RT(FRDGBuilder& GraphBuilder, const
 		const FWaterDataAtlasData* NormalsAtlasData = NormalsAtlas->GetAtlasData_RT();
 		if (WaterStageDisplacement::bAtlasFullClear)
 		{
+			WATER_GPU_PROFILING_SCOPE(GraphBuilder, TimingCollector, EWaterProfilingCategory::AtlasClear);
 			AddClearUAVPass(GraphBuilder, ShapeAtlasData->AtlasRDGTextureUAV, FVector4f::Zero());
 			if (NormalsAtlasData)
 			{
@@ -452,10 +501,15 @@ void FWaterStageDisplacement::FFrame::Render_RT(FRDGBuilder& GraphBuilder, const
 
 			InputsCullData.Reset();
 			VisibleZoneIndices.Reset();
-			PopulateDisplacementPagesForView_RT(GraphBuilder, Visibility, *ViewShapeData);
+
+			{
+				WATER_GPU_PROFILING_SCOPE(GraphBuilder, TimingCollector, EWaterProfilingCategory::PageTableUpdate, {}, Visibility.View->PrimaryViewIndex);
+				PopulateDisplacementPagesForView_RT(GraphBuilder, Visibility, *ViewShapeData);
+			}
+
 			if (ViewKey == ShapeAtlasData->OwnerViewKey && DisplacementAtlas->HasPageRequestors_RT())
 			{
-
+				WATER_GPU_PROFILING_SCOPE(GraphBuilder, TimingCollector, EWaterProfilingCategory::PageRequests);
 				DisplacementAtlas->ProcessPageRequestors_RT(GraphBuilder, InputsCullData);
 			}
 
@@ -474,12 +528,13 @@ void FWaterStageDisplacement::FFrame::Render_RT(FRDGBuilder& GraphBuilder, const
 		FGlobalShaderMap* ShaderMap = GetGlobalShaderMap(GMaxRHIShaderPlatform);
 		if (!WaterStageDisplacement::bAtlasFullClear)
 		{
-
+			WATER_GPU_PROFILING_SCOPE(GraphBuilder, TimingCollector, EWaterProfilingCategory::AtlasClear);
 			AddAtlasIndirectClearPass(GraphBuilder, *ShapeAtlasData, ShaderMap, TEXT("Shape"));
 		}
 
 		for (FPreparedView* PreparedView : PreparedViews)
 		{
+			WATER_GPU_PROFILING_SCOPE(GraphBuilder, TimingCollector, EWaterProfilingCategory::WaterInputs);
 			PrepareInputs_RT(GraphBuilder, *PreparedView, Context.GetStaticInfo(), *InputList);
 			GeneratePhase_RT(GraphBuilder, *PreparedView, Context.GetStaticInfo(), EWaterPageKind::Shape);
 		}
@@ -490,6 +545,7 @@ void FWaterStageDisplacement::FFrame::Render_RT(FRDGBuilder& GraphBuilder, const
 			if (PreparedView->GenerateData.NormalsAtlasData && !PreparedView->VisibleInputs.IsEmpty())
 			{
 				VisibleZoneIndices = PreparedView->VisibleZoneIndices;
+				WATER_GPU_PROFILING_SCOPE(GraphBuilder, TimingCollector, EWaterProfilingCategory::PageTableUpdate, {}, PreparedView->Visibility->View->PrimaryViewIndex);
 				PopulateNormalsPages_RT(GraphBuilder, MakeArrayView(PreparedView->Visibility, 1),
 					PreparedView->GenerateData.ShapeAtlasData, Context.GetStaticInfo());
 			}
@@ -497,10 +553,37 @@ void FWaterStageDisplacement::FFrame::Render_RT(FRDGBuilder& GraphBuilder, const
 
 		if (NormalsAtlasData)
 		{
+			WATER_GPU_PROFILING_SCOPE(GraphBuilder, TimingCollector, EWaterProfilingCategory::WaterInputs);
 			NormalsDispatchArgs = AddAtlasDispatchArgsPass(GraphBuilder, *NormalsAtlasData, ShaderMap);
 			for (FPreparedView* PreparedView : PreparedViews)
 			{
 				GeneratePhase_RT(GraphBuilder, *PreparedView, Context.GetStaticInfo(), EWaterPageKind::Normals);
+			}
+		}
+
+		if (RequestedReadbacks)
+		{
+			for (const FPreparedView* PreparedView : PreparedViews)
+			{
+				if (PreparedView->VisibleInputs.IsEmpty())
+				{
+					continue;
+				}
+
+				FInputPageReadback& Readback = *RequestedReadbacks->Add_GetRef(MakeUnique<FInputPageReadback>());
+				Readback.ViewKey = PreparedView->Visibility->View->GetViewKey();
+				for (const FWaterInputProxy* Input : PreparedView->VisibleInputs)
+				{
+					Readback.Labels.Add(Input->GetDebugLabel());
+				}
+
+				FRDGBufferRef Args = PreparedView->GenerateData.GenerateArgsBuffer;
+				Readback.Buffer->ResetReady();
+				AddReadbackBufferPass(GraphBuilder, RDG_EVENT_NAME("WaterInputPageCounts"), Args,
+					[Buffer = Readback.Buffer, Args](FRDGAsyncTask, FRHICommandList& RHICmdList)
+					{
+						Buffer->EnqueueCopy(RHICmdList, Args->GetRHI(), Args->Desc.GetSize());
+					});
 			}
 		}
 
@@ -585,7 +668,13 @@ void FWaterStageDisplacement::FFrame::PrepareInputs_RT(FRDGBuilder& InGraphBuild
 	// CPU cull: inputs that can't contribute to any resident page this frame are dropped before any
 	// pass setup, so their generation dispatches never run.
 	FCullResults& CullResults = PreparedView.CullResults;
+	const bool bProfileCull = TimingCollector && WaterProfiling::IsEnabled();
+	const double StartSeconds = bProfileCull ? FPlatformTime::Seconds() : 0.0;
 	CullInputs(InputList, PreparedView.CullData, InShapeAtlasData.OwnerViewKey, CullResults);
+	if (bProfileCull)
+	{
+		TimingCollector->ReportTiming({EWaterProfilingCategory::CullInputsCPU}, (FPlatformTime::Seconds() - StartSeconds) * 1000.0, GFrameCounterRenderThread);
+	}
 
 	SET_DWORD_STAT(STAT_WaterInputsVisible, CullResults.VisibleInputIndices.Num());
 	SET_DWORD_STAT(STAT_WaterInputsCPUCulled, Inputs.Num() - CullResults.VisibleInputIndices.Num());
@@ -628,7 +717,9 @@ void FWaterStageDisplacement::FFrame::PrepareInputs_RT(FRDGBuilder& InGraphBuild
 		// Allocate buffer - indirect args, one entry per (input, kind).
 		// Input0 shape: ( OverlappingPageCount, GroupsPerPage, 1, 0 }; Input0 normals: ( ... }; Input1 shape: ...
 		{
-			GenerateData.GenerateArgsBuffer = InGraphBuilder.CreateBuffer(FRDGBufferDesc::CreateIndirectDesc(sizeof(uint32), NumPageLists * 4), TEXT("WaterInputs.GenerateArgs"));
+			FRDGBufferDesc ArgsDesc = FRDGBufferDesc::CreateIndirectDesc(sizeof(uint32), NumPageLists * 4);
+			ArgsDesc.Usage |= BUF_SourceCopy;
+			GenerateData.GenerateArgsBuffer = InGraphBuilder.CreateBuffer(ArgsDesc, TEXT("WaterInputs.GenerateArgs"));
 
 			// Groups-per-page of each kind's generation dispatch; a kind whose atlas is absent gets 0 (its lists are never dispatched).
 			uint32 PageGroupsXPerKind[WATER_PAGE_KIND_COUNT];
@@ -730,6 +821,7 @@ void FWaterStageDisplacement::FFrame::GeneratePhase_RT(FRDGBuilder& InGraphBuild
 
 			const FWaterDisplacementInputDispatchData Dispatch = MakeDispatch(*VisibleInputs[InputIndex]);
 
+			WATER_GPU_PROFILING_SCOPE(InGraphBuilder, TimingCollector, EWaterProfilingCategory::WaveInputShape, WaterProfiling::InputLabel(*VisibleInputs[InputIndex]));
 			VisibleInputs[InputIndex]->Generate_RenderThread(InGraphBuilder, Dispatch);
 		}
 	}
@@ -784,6 +876,7 @@ void FWaterStageDisplacement::FFrame::GeneratePhase_RT(FRDGBuilder& InGraphBuild
 
 			const FWaterDisplacementInputDispatchData Dispatch = MakeDispatch(*VisibleInputs[InputIndex]);
 
+			WATER_GPU_PROFILING_SCOPE(InGraphBuilder, TimingCollector, EWaterProfilingCategory::WaveInputNormals, WaterProfiling::InputLabel(*VisibleInputs[InputIndex]));
 			VisibleInputs[InputIndex]->Generate_RenderThread(InGraphBuilder, Dispatch);
 		}
 
@@ -827,7 +920,7 @@ void FWaterStageDisplacement::FFrame::AddZoneInputCullPasses(FRDGBuilder& InGrap
 	FRDGBufferRef ZoneArgsBuffer = InGraphBuilder.CreateBuffer(FRDGBufferDesc::CreateIndirectDesc(sizeof(uint32), WATER_MAX_ZONES * 3), TEXT("WaterInputs.ZoneInputCullArgs"));
 	const FRDGBufferSRVRef ZonePageCountSRV = InGraphBuilder.CreateSRV(FRDGBufferSRVDesc(AtlasData.ZonePageCountBuffer, PF_R32_UINT));
 	{
-
+		WATER_GPU_PROFILING_SCOPE(InGraphBuilder, TimingCollector, EWaterProfilingCategory::InputCull);
 		FWaterZonePageArgsCS::FParameters* ArgsParameters = InGraphBuilder.AllocParameters<FWaterZonePageArgsCS::FParameters>();
 		ArgsParameters->InZonePageCount = ZonePageCountSRV;
 		ArgsParameters->InAtlasPageCapacity = AtlasData.AtlasPageCapacity;
@@ -900,6 +993,9 @@ void FWaterStageDisplacement::FFrame::AddZoneInputCullPasses(FRDGBuilder& InGrap
 			Parameters.OutTileIndices = PageIndicesUAV;
 			Parameters.OutGenerateArgs = GenerateArgsUAV;
 
+			WATER_GPU_PROFILING_SCOPE(InGraphBuilder, TimingCollector,
+				InPageKindFilter == EWaterPageKind::Shape ? EWaterProfilingCategory::WaveInputShape : EWaterProfilingCategory::WaveInputNormals,
+				WaterProfiling::InputLabel(Input));
 			Input.CullTiles_RenderThread(InGraphBuilder, CullData);
 		}
 	}

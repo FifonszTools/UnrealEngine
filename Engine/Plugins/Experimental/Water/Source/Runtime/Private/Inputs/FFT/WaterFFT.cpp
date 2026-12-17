@@ -6,6 +6,7 @@
 #include "CoreGlobals.h"
 #include "DataDrivenShaderPlatformInfo.h"
 #include "GenerateMips.h"
+#include "WaterProfiling.h"
 #include "GlobalShader.h"
 #include "MultiGPU.h"
 #include "RenderCaptureInterface.h"
@@ -415,7 +416,8 @@ void FWaterFFTSlopeVarianceCache::BeginFrame(uint64 InFrameNumber)
 	Entries.RemoveAll([InFrameNumber](const FEntry& Entry) { return InFrameNumber > Entry.LastUsedFrame + 2; });
 }
 
-FRDGTextureRef FWaterFFTSlopeVarianceCache::GetOrCompute(FRDGBuilder& GraphBuilder, const FWaterFFTParams& Params, TConstArrayView<float> DomainSizes, float CascadeMultiplier, float& OutMinFootprintLog2)
+FRDGTextureRef FWaterFFTSlopeVarianceCache::GetOrCompute(FRDGBuilder& GraphBuilder, const FWaterFFTParams& Params, TConstArrayView<float> DomainSizes,
+	float CascadeMultiplier, float& OutMinFootprintLog2, const TSharedPtr<FWaterProfilingCollector>& TimingCollector, const FString& SpectrumLabel)
 {
 	FWaterFFTParams Key = Params;
 	Key.Time = 0.0f;
@@ -430,6 +432,8 @@ FRDGTextureRef FWaterFFTSlopeVarianceCache::GetOrCompute(FRDGBuilder& GraphBuild
 			return GraphBuilder.RegisterExternalTexture(Entry.Texture);
 		}
 	}
+
+	WATER_GPU_PROFILING_SCOPE(GraphBuilder, TimingCollector, EWaterProfilingCategory::FFTVariance, SpectrumLabel);
 
 	// A later view family can reuse this scene-wide lookup on a different GPU.
 	RDG_GPU_MASK_SCOPE(GraphBuilder, FRHIGPUMask::All());
@@ -479,7 +483,8 @@ static void AllocateWaveTextures(FRDGBuilder& InGraphBuilder, const FWaterFFTPar
 	}
 }
 
-static void GenerateWaves(FRDGBuilder& InGraphBuilder, const FWaterFFTParams& Params, float CascadeMultiplier, int32 FirstRung, FWaterFFTSlopeVarianceCache& VarianceCache, FWaterFFTData& Data)
+static void GenerateWaves(FRDGBuilder& InGraphBuilder, const FWaterFFTParams& Params, float CascadeMultiplier, int32 FirstRung,
+	FWaterFFTSlopeVarianceCache& VarianceCache, FWaterFFTData& Data, const TSharedPtr<FWaterProfilingCollector>& TimingCollector, const FString& SpectrumLabel)
 {
 	RDG_EVENT_SCOPE(InGraphBuilder, "WaterFFT");
 	RenderCaptureInterface::FScopedCapture RenderCapture(WaterFFT::bTriggerRenderCapture, InGraphBuilder, TEXT("WaterFFT"));
@@ -530,6 +535,7 @@ static void GenerateWaves(FRDGBuilder& InGraphBuilder, const FWaterFFTParams& Pa
 			TShaderMapRef<FWaterFFTSpectrumInitCS> ComputeShader(ShaderMap, PermutationDomain);
 
 			const FIntVector GroupCount = FComputeShaderUtils::GetGroupCount(FIntPoint(Params.Resolution, Params.Resolution), 8);
+			WATER_GPU_PROFILING_SCOPE(InGraphBuilder, TimingCollector, EWaterProfilingCategory::FFTSpectrumInit, SpectrumLabel);
 			FComputeShaderUtils::AddPass(InGraphBuilder, RDG_EVENT_NAME("WaterFFTSpectrumInit [pair %d]", PairIdx), ComputeShader, PassParameters, GroupCount);
 		}
 
@@ -537,6 +543,7 @@ static void GenerateWaves(FRDGBuilder& InGraphBuilder, const FWaterFFTParams& Pa
 		FRDGTextureRef WaveOutput_B = bHasRealCascadeB ? Data.WaveTextures[CascadeB] : InGraphBuilder.CreateTexture(Data.TextureDesc, TEXT("WaterFFTColDummyOutR_B"));
 
 		{
+			WATER_GPU_PROFILING_SCOPE(InGraphBuilder, TimingCollector, EWaterProfilingCategory::FFTInverse, SpectrumLabel);
 			FRDGTextureSRVRef SpectrumInitialSRV_A = InGraphBuilder.CreateSRV(FRDGTextureSRVDesc(SpectrumInitial_A));
 			FRDGTextureSRVRef SpectrumInitialSRV_B = InGraphBuilder.CreateSRV(FRDGTextureSRVDesc(SpectrumInitial_B));
 
@@ -612,6 +619,7 @@ static void GenerateWaves(FRDGBuilder& InGraphBuilder, const FWaterFFTParams& Pa
 		if (!bBatchMips)
 		{
 			// Generate mips for the compositing step. Only real cascade outputs need mips.
+			WATER_GPU_PROFILING_SCOPE(InGraphBuilder, TimingCollector, EWaterProfilingCategory::FFTMips, SpectrumLabel);
 			FGenerateMips::Execute(InGraphBuilder, GMaxRHIShaderPlatform, WaveOutput_A, TStaticSamplerState<SF_Bilinear>::GetRHI());
 			if (bHasRealCascadeB)
 			{
@@ -622,10 +630,12 @@ static void GenerateWaves(FRDGBuilder& InGraphBuilder, const FWaterFFTParams& Pa
 
 	if (bBatchMips)
 	{
+		WATER_GPU_PROFILING_SCOPE(InGraphBuilder, TimingCollector, EWaterProfilingCategory::FFTMips, SpectrumLabel);
 		WaterMipGeneration::Generate(InGraphBuilder, Data.WaveTextures);
 	}
 
-	Data.SlopeVarianceTexture = VarianceCache.GetOrCompute(InGraphBuilder, Params, Data.DomainSizes, CascadeMultiplier, Data.SlopeVarianceMinFootprintLog2);
+	Data.SlopeVarianceTexture = VarianceCache.GetOrCompute(InGraphBuilder, Params, Data.DomainSizes, CascadeMultiplier,
+		Data.SlopeVarianceMinFootprintLog2, TimingCollector, SpectrumLabel);
 }
 
 // Find the first domain that covers a wavelength or footprint without iterating through arbitrarily many fine rungs.
@@ -639,9 +649,10 @@ static int32 GetDomainRung(float TargetCm, float BaseDomainCm, float Multiplier)
 	return FMath::CeilToInt(FMath::Log2(TargetCm / BaseDomainCm) / FMath::Log2(Multiplier));
 }
 
-FWaterFFTCache::FWaterFFTCache(FRDGBuilder& InGraphBuilder, FWaterFFTSlopeVarianceCache& InVarianceCache)
+FWaterFFTCache::FWaterFFTCache(FRDGBuilder& InGraphBuilder, FWaterFFTSlopeVarianceCache& InVarianceCache, TSharedPtr<FWaterProfilingCollector> InCollector)
 	: GraphBuilder(InGraphBuilder)
 	, VarianceCache(InVarianceCache)
+	, TimingCollector(MoveTemp(InCollector))
 	, BaseDomainCm(FMath::Max(WaterFFT::CVarSmallestCascadeDomainCm.GetValueOnRenderThread(), 1.0f))
 	, CascadeMultiplier(WaterFFT::CVarCascadeMultiplier.GetValueOnRenderThread())
 {
@@ -694,7 +705,18 @@ const FWaterFFTData& FWaterFFTCache::GetOrCompute(const FWaterFFTParams& Params,
 		Data->DomainSizes.Add(Rung == 0 ? BaseDomainCm : BaseDomainCm * FMath::Pow(CascadeMultiplier, float(Rung)));
 	}
 
-	GenerateWaves(GraphBuilder, FrameParams, CascadeMultiplier, FirstRung, VarianceCache, *Data);
+	FString SpectrumLabel;
+#if HAS_GPU_STATS && RDG_EVENTS
+	if (TimingCollector && GSupportsTimestampRenderQueries && WaterProfiling::IsEnabled())
+	{
+		const TCHAR* Model = Params.SpectrumType == EWaterFFTSpectrum::Equalizer ? TEXT("Equalizer") : TEXT("JONSWAP");
+		SpectrumLabel = FString::Printf(TEXT("%d: %s Wind=%.1fkm/h %.0fcm (%d cascades)"), Entries.Num(), Model,
+			Params.WindSpeed * 3.6f, FrameParams.SmallestDomainCm, Data->DomainSizes.Num());
+	}
+#endif
+
+	WATER_GPU_PROFILING_SCOPE(GraphBuilder, TimingCollector, EWaterProfilingCategory::FFTSpectrum, SpectrumLabel);
+	GenerateWaves(GraphBuilder, FrameParams, CascadeMultiplier, FirstRung, VarianceCache, *Data, TimingCollector, SpectrumLabel);
 
 	return *Data;
 }

@@ -9,6 +9,7 @@
 #include "RenderingThread.h"
 #include "RHIStaticStates.h"
 #include "SceneView.h"
+#include "WaterProfiling.h"
 #include "ShaderCompilerCore.h"
 #include "ShaderPermutation.h"
 #include "ShaderParameterStruct.h"
@@ -345,7 +346,9 @@ void FWaterStageHeightfield::RenderView(FRDGBuilder& GraphBuilder, const FWaterG
 
 	// Catch-up steps share one output placement, so their input coverage and tile lists can be reused.
 	const uint32 SimResolution = Target.GetResolution();
-	const TArray<FWaterRenderTargetVisibleInput> VisibleInputs = BuildWaterRenderTargetInputs(GraphBuilder, Target.GetOutputPlacement(), SimResolution, View.GetViewKey(), Context.GetInputs<FWaterStageHeightfield>(), ObserverPositions);
+	const TArray<FWaterRenderTargetVisibleInput> VisibleInputs = BuildWaterRenderTargetInputs(
+		GraphBuilder, Target.GetOutputPlacement(), SimResolution, View.GetViewKey(),
+		Context.GetInputs<FWaterStageHeightfield>(), ObserverPositions, EWaterProfilingCategory::HeightfieldInput, Context.GetTimingCollector());
 
 	while (Target.GetNumPendingUpdates() > 0)
 	{
@@ -410,6 +413,7 @@ void FWaterStageHeightfield::SimulateStep(FRDGBuilder& GraphBuilder, const FWate
 
 	for (const FWaterRenderTargetVisibleInput& Input : VisibleInputs)
 	{
+		WATER_GPU_PROFILING_SCOPE(GraphBuilder, Context.GetTimingCollector(), EWaterProfilingCategory::HeightfieldInput, WaterProfiling::InputLabel(*Input.Proxy));
 		SetInputDispatchData(Input);
 		Input.Proxy->Generate_RenderThread(GraphBuilder, Dispatch);
 	}

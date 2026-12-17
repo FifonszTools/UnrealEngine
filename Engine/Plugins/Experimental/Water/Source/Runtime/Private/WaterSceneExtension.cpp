@@ -21,6 +21,7 @@
 #include "WaterCommon.h"
 #include "WaterGeneration.h"
 #include "WaterModule.h"
+#include "WaterProfiling.h"
 #include "WaterSceneParameters.h"
 #include "WaterSubsystem.h"
 #include "WaterViewDataDefinitions.h"
@@ -39,6 +40,28 @@
 #include "Inputs/FFT/WaterFFT.h"
 
 IMPLEMENT_SCENE_EXTENSION(FWaterSceneExtension);
+
+#if HAS_GPU_STATS && RDG_EVENTS
+static FWaterProfilingId GetStageTimingId(FWaterStageTypeId Type)
+{
+	if (Type == GetWaterStageTypeId<FWaterStageDisplacement>())
+	{
+		return {EWaterProfilingCategory::WaterDisplacements};
+	}
+
+	if (Type == GetWaterStageTypeId<FWaterStageHeightfield>())
+	{
+		return {EWaterProfilingCategory::HeightfieldUpdate};
+	}
+
+	if (Type == GetWaterStageTypeId<FWaterStageFoam>())
+	{
+		return {EWaterProfilingCategory::FoamUpdate};
+	}
+
+	return {EWaterProfilingCategory::UncategorizedInput, Type.GetName()};
+}
+#endif
 
 void FWaterViewSnapshot::BeginFamily(uint64 InFrameCounter)
 {
@@ -85,6 +108,7 @@ const FWaterAtlasViewParams* FWaterViewSnapshot::Find(uint32 ViewKey) const
 
 FWaterSceneExtension::FWaterSceneExtension(FScene& InScene)
 	: ISceneExtension(InScene)
+	, TimingCollector(MakeShared<FWaterProfilingCollector>())
 {
 	WaterInputsProxy = MakeShared<FWaterInputsProxy>();
 	FFTSlopeVarianceCache = MakeUnique<FWaterFFTSlopeVarianceCache>();
@@ -417,11 +441,12 @@ void FWaterSceneExtension::FRenderer::PreInitViews(FRDGBuilder& GraphBuilder)
 	if (!WriterViews.IsEmpty())
 	{
 		const FSceneView& AnchorView = *WriterViews[0];
-		FFTCache = GraphBuilder.AllocObject<FWaterFFTCache>(GraphBuilder, *Extension.FFTSlopeVarianceCache);
+		FFTCache = GraphBuilder.AllocObject<FWaterFFTCache>(GraphBuilder, *Extension.FFTSlopeVarianceCache, Extension.TimingCollector);
 		FWaterGenerationContext Context(WriterViews, Extension.StaticInfo, WriterParams, Extension.WaterInputsProxy, *FFTCache, Extension, FWaterGenerationContext::EPhase::Prepare);
 
 		for (const FWaterRenderStageRegistry::FStage& Stage : Extension.RenderStages.GetAllRegisteredStages())
 		{
+			WATER_GPU_PROFILING_SCOPE(GraphBuilder, Extension.TimingCollector, GetStageTimingId(Stage.TypeId));
 			Stage.Implementation->Prepare_RenderThread(GraphBuilder, Context);
 		}
 
@@ -729,6 +754,7 @@ void FWaterSceneExtension::FRenderer::PreRender(FRDGBuilder& GraphBuilder)
 
 		for (const FWaterRenderStageRegistry::FStage& Stage : Extension.RenderStages.GetAllRegisteredStages())
 		{
+			WATER_GPU_PROFILING_SCOPE(GraphBuilder, Extension.TimingCollector, GetStageTimingId(Stage.TypeId));
 			Stage.Implementation->Render_RenderThread(GraphBuilder, Context, ZoneViewVisibility);
 		}
 

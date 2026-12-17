@@ -20,6 +20,7 @@
 #include "RHIGPUReadback.h"
 #include "WaterFFTRoughnessDefinitions.h"
 #include "WaterGeneration.h"
+#include "WaterProfiling.h"
 #include "Sim/WaterHeightfieldSimulation.h"
 #include "Sim/WaterFoamSimulation.h"
 #include "DynamicData/WaterRenderTargetInputs.h"
@@ -57,6 +58,7 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "HAL/IConsoleManager.h"
+#include "HAL/PlatformTime.h"
 #include "HAL/UnrealMemory.h"
 #include "Inputs/FFTWaterWaves.h"
 #include "Inputs/WaterInputBounds.h"
@@ -1767,6 +1769,67 @@ bool FWaterInputPublicationTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWaterProfilingCollectorTest, "Water.Generation.ProfilingCollector", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FWaterProfilingCollectorTest::RunTest(const FString& Parameters)
+{
+	FWaterProfilingCollector Collector;
+	const double StartSeconds = FPlatformTime::Seconds();
+	Collector.ReportTiming({EWaterProfilingCategory::FoamUpdate}, 1.0, 10);
+	Collector.ReportTiming({EWaterProfilingCategory::FoamUpdate}, 0.5, 10);
+	Collector.ReportTiming({EWaterProfilingCategory::FoamUpdate}, 4.0, 9);
+	TArray<FWaterProfilingCollector::FEntry> Rows = Collector.GetEntries(StartSeconds);
+	if (TestEqual(TEXT("One row per timing scope"), Rows.Num(), 1))
+	{
+		TestEqual(TEXT("Only dispatches in the current frame accumulate"), Rows[0].BusyMs, 1.5);
+	}
+
+	Collector.ReportTiming({EWaterProfilingCategory::FoamUpdate}, 0.25, 11);
+	Rows = Collector.GetEntries(StartSeconds);
+	if (TestEqual(TEXT("The next frame reuses the row"), Rows.Num(), 1))
+	{
+		TestEqual(TEXT("The next frame starts a new sum"), Rows[0].BusyMs, 0.25);
+		TestTrue(TEXT("Inactive inputs expire"), Collector.GetEntries(Rows[0].LastUpdateSeconds + 2.0).IsEmpty());
+	}
+
+	// Both reports use this ordering. The pipeline is fixed, while inputs compete only within their own section.
+	using ECategory = EWaterProfilingCategory;
+	Collector.ReportTiming({ECategory::WaveInputNormals, TEXT("Lake")}, 5.0, 12);
+	Collector.ReportTiming({ECategory::WaveInputShape, TEXT("Lake")}, 1.0, 12);
+	Collector.ReportTiming({ECategory::WaveInputShape, TEXT("Ocean")}, 3.0, 12);
+	Collector.ReportTiming({ECategory::PageTableUpdate, {}, 1}, 0.8, 12);
+	Collector.ReportTiming({ECategory::PageTableUpdate, {}, 0}, 0.2, 12);
+	Collector.ReportTiming({ECategory::WaterDisplacements}, 0.1, 12);
+	Rows = Collector.GetEntries(StartSeconds);
+	if (TestEqual(TEXT("Keep separate views and phases even when labels match"), Rows.Num(), 6))
+	{
+		TestTrue(TEXT("Pipeline precedes inputs"), Rows[0].Id.Category == ECategory::WaterDisplacements);
+		TestEqual(TEXT("Page tables follow view order"), Rows[1].Id.ViewIndex, 0);
+		TestEqual(TEXT("Second view"), Rows[2].Id.ViewIndex, 1);
+		TestEqual(TEXT("Most expensive shape input first"), Rows[3].Id.Label, FString(TEXT("Ocean")));
+		TestTrue(TEXT("Shape precedes normals"), Rows[4].Id.Category == ECategory::WaveInputShape && Rows[5].Id.Category == ECategory::WaveInputNormals);
+	}
+
+	FWaterProfilingCollector Spectra;
+	for (const TCHAR* Label : {TEXT("A"), TEXT("B")})
+	{
+		Spectra.ReportTiming({ECategory::FFTSpectrum, Label}, 2.0, 20);
+		Spectra.ReportTiming({ECategory::FFTInverse, Label}, 1.0, 20);
+	}
+
+	Spectra.ReportTiming({ECategory::FFTVariance, TEXT("A")}, 0.5, 19);
+	Spectra.ReportTiming({ECategory::FFTVariance, TEXT("B")}, 0.3, 20);
+	Rows = Spectra.GetEntries(StartSeconds);
+	if (TestEqual(TEXT("One group per FFT spectrum"), Rows.Num(), 6))
+	{
+		TestTrue(TEXT("Keep subpasses with their spectrum"), Rows[1].Id.Label == TEXT("A") && Rows[1].Id.Category == ECategory::FFTInverse);
+		TestEqual(TEXT("Cached lookup hides the previous rebuild"), Rows[2].BusyMs, 0.0);
+		TestEqual(TEXT("Current rebuild is visible"), Rows[5].BusyMs, 0.3);
+	}
+
+	return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWaterGenerationContextTest, "Water.Generation.GenerationContext", EAutomationTestFlags::EditorContext | EAutomationTestFlags::NonNullRHI | EAutomationTestFlags::EngineFilter)
 

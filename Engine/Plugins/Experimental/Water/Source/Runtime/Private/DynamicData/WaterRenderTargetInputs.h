@@ -9,8 +9,11 @@
 #include "Containers/ArrayView.h"
 #include "DynamicData/WaterRenderTargetInputDispatch.h"
 #include "Math/Vector.h"
+#include "Templates/SharedPointer.h"
 
+enum class EWaterProfilingCategory : uint8;
 class FWaterInputProxy;
+class FWaterProfilingCollector;
 struct FWaterRenderTargetPlacement;
 
 namespace WaterRenderTarget
@@ -33,4 +36,6 @@ TArray<FWaterRenderTargetVisibleInput> BuildWaterRenderTargetInputs(
 	uint32 Resolution,
 	uint32 ViewKey,
 	TConstArrayView<const FWaterInputProxy*> Inputs,
-	TConstArrayView<FVector> ObserverPositions);
+	TConstArrayView<FVector> ObserverPositions,
+	EWaterProfilingCategory InputCategory = {},
+	TSharedPtr<FWaterProfilingCollector> TimingCollector = nullptr);

@@ -10,6 +10,7 @@
 #include "RHIStaticStates.h"
 #include "SceneView.h"
 #include "WaterFoamUpdateCS.h"
+#include "WaterProfiling.h"
 #include "WaterSceneExtension.h"
 #include "WaterSceneParameters.h"
 #include "WaterViewDataDefinitions.h"
@@ -240,11 +241,9 @@ void FWaterStageFoam::RenderView(FRDGBuilder& GraphBuilder, const FWaterGenerati
 
 	// Catch-up steps share one output placement, so their input coverage and tile lists can be reused.
 	const uint32 SimResolution = Target.GetResolution();
-	TArray<FWaterRenderTargetVisibleInput> VisibleInputs;
-	{
-
-		VisibleInputs = BuildWaterRenderTargetInputs(GraphBuilder, Target.GetOutputPlacement(), SimResolution, View.GetViewKey(), Context.GetInputs<FWaterStageFoam>(), ObserverPositions);
-	}
+	const TArray<FWaterRenderTargetVisibleInput> VisibleInputs = BuildWaterRenderTargetInputs(
+		GraphBuilder, Target.GetOutputPlacement(), SimResolution, View.GetViewKey(),
+		Context.GetInputs<FWaterStageFoam>(), ObserverPositions, EWaterProfilingCategory::FoamInput, Context.GetTimingCollector());
 
 	while (Target.GetNumPendingUpdates() > 0)
 	{
@@ -327,6 +326,7 @@ void FWaterStageFoam::SimulateStep(FRDGBuilder& GraphBuilder, const FWaterGenera
 
 	for (const FWaterRenderTargetVisibleInput& Input : VisibleInputs)
 	{
+		WATER_GPU_PROFILING_SCOPE(GraphBuilder, Context.GetTimingCollector(), EWaterProfilingCategory::FoamInput, WaterProfiling::InputLabel(*Input.Proxy));
 		SetInputDispatchData(Input);
 
 		Input.Proxy->Generate_RenderThread(GraphBuilder, Dispatch);

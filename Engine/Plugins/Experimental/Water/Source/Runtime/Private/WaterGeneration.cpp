@@ -95,3 +95,8 @@ void FWaterGenerationContext::RefreshInputBounds() const
 		Inputs->RefreshInputBounds();
 	}
 }
+
+const TSharedPtr<FWaterProfilingCollector>& FWaterGenerationContext::GetTimingCollector() const
+{
+	return Scene.GetTimingCollector();
+}

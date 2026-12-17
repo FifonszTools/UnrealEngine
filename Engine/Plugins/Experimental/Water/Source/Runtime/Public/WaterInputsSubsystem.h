@@ -9,6 +9,7 @@
 #include "Containers/ArrayView.h"
 #include "Containers/Map.h"
 #include "Containers/Set.h"
+#include "Debug/DebugDrawerHandle.h"
 #include "Inputs/WaterInputRegistration.h"
 #include "Math/Box.h"
 #include "Misc/Optional.h"
@@ -92,7 +93,14 @@ public:
 	/** Game thread. Maximum weighted height in cm from registered UWaterInputWavesComponent instances, including those awaiting resources. */
 	float GetMaxStandaloneWaveHeight();
 
+	/** Log registrations and request the next view family's GPU page counts. Game thread only. */
+	void DumpToLog() const;
+
 private:
+	void DrawTimingStats(class UCanvas* Canvas, class APlayerController* PlayerController);
+	FDebugDrawerHandle GameDrawHandle;
+	FDebugDrawerHandle EditorDrawHandle;
+
 	friend class FWaterGameThreadInputRegistrationTest;
 	friend class FWaterInputZoneSelectionTest;
 	friend class FWaterInputZonePersistenceTest;

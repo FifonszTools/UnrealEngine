@@ -9,8 +9,10 @@
 #include "Containers/Array.h"
 #include "Containers/ArrayView.h"
 #include "Inputs/FFTWaterWaves.h"
+#include "Templates/SharedPointer.h"
 
 class FRDGBuilder;
+class FWaterProfilingCollector;
 
 // Max cascades the composite shader consumes in a single dispatch (NUM_FFT_CASCADES: 1..4). Hard shader limit.
 // More cascades than this are composited in multiple accumulating dispatches.
@@ -96,7 +98,8 @@ public:
 	void BeginFrame(uint64 InFrameNumber);
 
 	/** Reuse the lookup while the spectrum, resolution and resolved cascade pairs match. */
-	FRDGTextureRef GetOrCompute(FRDGBuilder& GraphBuilder, const FWaterFFTParams& Params, TConstArrayView<float> DomainSizes, float CascadeMultiplier, float& OutMinFootprintLog2);
+	FRDGTextureRef GetOrCompute(FRDGBuilder& GraphBuilder, const FWaterFFTParams& Params, TConstArrayView<float> DomainSizes, float CascadeMultiplier, float& OutMinFootprintLog2,
+		const TSharedPtr<FWaterProfilingCollector>& TimingCollector, const FString& SpectrumLabel);
 
 private:
 	struct FEntry
@@ -117,7 +120,7 @@ private:
 class FWaterFFTCache
 {
 public:
-	FWaterFFTCache(FRDGBuilder& InGraphBuilder, FWaterFFTSlopeVarianceCache& InVarianceCache);
+	FWaterFFTCache(FRDGBuilder& InGraphBuilder, FWaterFFTSlopeVarianceCache& InVarianceCache, TSharedPtr<FWaterProfilingCollector> InCollector = nullptr);
 
 	/** Reuse matching spectra when the requested texel sizes resolve the same cascades. */
 	const FWaterFFTData& GetOrCompute(const FWaterFFTParams& Params, float Time, float FinestTexelCm);
@@ -131,6 +134,7 @@ private:
 
 	FRDGBuilder& GraphBuilder;
 	FWaterFFTSlopeVarianceCache& VarianceCache;
+	TSharedPtr<FWaterProfilingCollector> TimingCollector;
 	TArray<FEntry, TInlineAllocator<4>> Entries;
 	const float BaseDomainCm;
 	const float CascadeMultiplier;
