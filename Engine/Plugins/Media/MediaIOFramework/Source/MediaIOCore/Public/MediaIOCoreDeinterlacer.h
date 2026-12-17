@@ -192,7 +192,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 /**
  * Represents a deinterlacing algorithm. Will dictate how the incoming video signal is converted from interlace to a progressive signal.
  */
-UCLASS(MinimalAPI, Abstract, editinlinenew)
+UCLASS(MinimalAPI, Abstract, editinlinenew, meta = (PythonType))
 class UVideoDeinterlacer : public UObject
 {
 	GENERATED_BODY()
@@ -205,7 +205,7 @@ public:
 
 
 /** Doubles the frame rate by treating each field as its own moment. Smoothest motion when the engine can sustain the doubled rate. */
-UCLASS(MinimalAPI)
+UCLASS(MinimalAPI, meta = (PythonType))
 class UBobDeinterlacer : public UVideoDeinterlacer
 {
 	GENERATED_BODY()
@@ -217,7 +217,7 @@ public:
 };
 
 /** Combines both fields into a single full-resolution image. Moving objects appear slightly ghosted. */
-UCLASS(MinimalAPI)
+UCLASS(MinimalAPI, meta = (PythonType))
 class UBlendDeinterlacer : public UVideoDeinterlacer
 {
 	GENERATED_BODY()
@@ -229,7 +229,7 @@ public:
 };
 
 /** Keeps a single field and line-doubles it. Simple and clean, but with reduced vertical detail. */
-UCLASS(MinimalAPI)
+UCLASS(MinimalAPI, meta = (PythonType))
 class UDiscardDeinterlacer : public UVideoDeinterlacer
 {
 	GENERATED_BODY()

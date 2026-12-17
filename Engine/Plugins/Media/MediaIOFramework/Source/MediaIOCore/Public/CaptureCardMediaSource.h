@@ -159,8 +159,20 @@ public:
 	 */
 	UE_API void ClearLastDetectedConfiguration();
 
+	/**
+	 * Whether a player opened on this source with auto-detection has found the configuration of the signal. It is forgotten
+	 * when that player closes. Editor only.
+	 */
+	UFUNCTION(meta = (PythonCallable), Category = "Media")
 	bool HasLastDetectedConfiguration() const { return bHasLastDetectedConfiguration; }
 	const FMediaIOConfiguration& GetLastDetectedConfiguration() const { return LastDetectedConfiguration; }
+
+	/**
+	 * The configuration a player opened on this source found by auto-detection. A script error is raised when there is none:
+	 * check HasLastDetectedConfiguration first. Editor only.
+	 */
+	UFUNCTION(meta = (PythonCallable, ScriptName = "GetLastDetectedConfiguration"), Category = "Media")
+	UE_API FMediaIOConfiguration GetLastDetectedConfigurationOrRaise() const;
 
 	/** Broadcast on the game thread whenever the detected configuration is set or cleared, so editor UIs can refresh. */
 	FSimpleMulticastDelegate& OnLastDetectedConfigurationChanged() { return LastDetectedConfigurationChanged; }

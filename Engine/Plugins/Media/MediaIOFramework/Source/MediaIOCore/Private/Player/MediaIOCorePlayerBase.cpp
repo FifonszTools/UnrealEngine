@@ -24,6 +24,7 @@
 #include "MediaIOCoreSubtitleSampleBase.h"
 #include "MediaIOCoreTextureSampleBase.h"
 #include "MediaIOCoreTextureSampleConverter.h"
+#include "MediaPlayerPlaybackInfo.h"
 #include "Misc/App.h"
 #include "Misc/ScopeLock.h"
 #include "RenderingThread.h"
@@ -168,6 +169,64 @@ void FMediaIOCorePlayerBase::Close()
 	ITimeManagementModule::Get().GetTimedDataInputCollection().Remove(this);
 }
 
+void FMediaIOCorePlayerBase::GetPlaybackInfo(TArray<FMediaPlaybackInfoSection>& OutSections) const
+{
+	FMediaPlaybackInfoSection& Section = OutSections.Emplace_GetRef(TEXT("Media IO"));
+
+	switch (EvaluationType)
+	{
+	case EMediaIOSampleEvaluationType::Timecode:
+		Section.AddRow(TEXT("Evaluation"), TEXT("Timecode"));
+		break;
+	case EMediaIOSampleEvaluationType::PlatformTime:
+		Section.AddRow(TEXT("Evaluation"), TEXT("Platform time"));
+		break;
+	default:
+		Section.AddRow(TEXT("Evaluation"), TEXT("Latest"));
+		break;
+	}
+
+	const bool bJustInTimeRendering = IsJustInTimeRenderingEnabled();
+	Section.AddRow(TEXT("Just-in-time rendering"), bJustInTimeRendering ? TEXT("On") : TEXT("Off"));
+
+	// With just-in-time rendering the channels do not describe the queues in use: audio and data samples go to other queues,
+	// and a video sample that leaves a full buffer counts as dropped although it was shown.
+	if (!bJustInTimeRendering)
+	{
+		for (const ITimedDataInputChannel* Channel : Channels)
+		{
+			const FString ChannelName = Channel->GetDisplayName().ToString();
+			Section.AddRow(ChannelName + TEXT(" buffer"), FString::Printf(TEXT("%d"), Channel->GetNumberOfSamples()));
+
+			if (Channel->IsBufferStatsEnabled())
+			{
+				// No warning status: an input slower than the engine underflows on every engine frame without a new sample.
+				Section.AddRow(ChannelName + TEXT(" underflow / overflow / dropped"),
+					FString::Printf(TEXT("%d / %d / %d"), Channel->GetBufferUnderflowStat(), Channel->GetBufferOverflowStat(), Channel->GetFrameDroppedStat()));
+			}
+		}
+	}
+
+	switch (LastSynchronizationProblem.load())
+	{
+	case ESynchronizationProblem::IncompatibleFrameRate:
+		Section.AddRow(TEXT("Synchronization"), TEXT("The video's frame rate is incompatible with the engine's"), EMediaPlaybackInfoStatus::Warning);
+		break;
+	case ESynchronizationProblem::NoEngineTimecode:
+		Section.AddRow(TEXT("Synchronization"), TEXT("No timecode is available on the engine"), EMediaPlaybackInfoStatus::Warning);
+		break;
+	case ESynchronizationProblem::NoTimeSynchronization:
+		Section.AddRow(TEXT("Synchronization"), TEXT("Timecode evaluation needs time synchronization; using platform time"), EMediaPlaybackInfoStatus::Warning);
+		break;
+	case ESynchronizationProblem::NoSampleToRender:
+		Section.AddRow(TEXT("Synchronization"), TEXT("No sample was found to render"), EMediaPlaybackInfoStatus::Warning);
+		break;
+	default:
+		Section.AddRow(TEXT("Synchronization"), TEXT("No problem since the media was opened"));
+		break;
+	}
+}
+
 FString FMediaIOCorePlayerBase::GetInfo() const
 {
 	FString Info;
@@ -254,6 +313,11 @@ bool FMediaIOCorePlayerBase::Open(const FString& Url, const IMediaOptions* Optio
 {
 	Close();
 	CurrentState = EMediaState::Error;
+
+	// Here and not in Close, which some players also call to reopen on a format change without reading the options again.
+	LastSynchronizationProblem = ESynchronizationProblem::None;
+	bWarnedIncompatibleFrameRate = false;
+
 	ITimeManagementModule::Get().GetTimedDataInputCollection().Add(this);
 
 	OpenUrl = Url;
@@ -309,6 +373,7 @@ void FMediaIOCorePlayerBase::TickTimeManagement()
 				if (!CurrentFrameTime->Rate.IsMultipleOf(VideoFrameRate) && !VideoFrameRate.IsMultipleOf(CurrentFrameTime->Rate))
 				{
 					bWarnedIncompatibleFrameRate = true;
+					LastSynchronizationProblem = ESynchronizationProblem::IncompatibleFrameRate;
 					UE_LOGF(LogMediaIOCore, Warning, "The video's frame rate is incompatible with engine's frame rate. %ls", *OpenUrl);
 				}
 			}
@@ -324,6 +389,7 @@ void FMediaIOCorePlayerBase::TickTimeManagement()
 		}
 		else
 		{
+			LastSynchronizationProblem = ESynchronizationProblem::NoEngineTimecode;
 			UE_LOGF(LogMediaIOCore, Warning, "The video '%ls' is configured to use timecode but none is available on the engine.", *OpenUrl);
 		}
 	}
@@ -641,6 +707,7 @@ bool FMediaIOCorePlayerBase::ReadMediaOptions(const IMediaOptions* Options)
 	{
 		if (EvaluationType == EMediaIOSampleEvaluationType::Timecode)
 		{
+			LastSynchronizationProblem = ESynchronizationProblem::NoTimeSynchronization;
 			UE_LOGF(LogMediaIOCore, Warning, "Timecode sample evaluation requires Time Synchronization, which is disabled. Falling back to Platform Time.");
 			EvaluationType = EMediaIOSampleEvaluationType::PlatformTime;
 		}
@@ -1322,6 +1389,7 @@ bool FMediaIOCorePlayerBase::JustInTimeSampleRender_RenderThread(FRHICommandList
 
 	if (!SourceSample)
 	{
+		LastSynchronizationProblem = ESynchronizationProblem::NoSampleToRender;
 		UE_LOGF(LogMediaIOCore, Warning, "JustInTimeSampleRender couldn't find a sample to render");
 		return false;
 	}

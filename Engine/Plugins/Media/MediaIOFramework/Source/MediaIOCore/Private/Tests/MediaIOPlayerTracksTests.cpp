@@ -5,6 +5,7 @@
 #include "MediaIOCoreBinarySampleBase.h"
 #include "MediaIOCorePlayerBase.h"
 #include "MediaIOCoreSamples.h"
+#include "MediaPlayerPlaybackInfo.h"
 #include "Misc/AutomationTest.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -249,6 +250,65 @@ bool FMediaIOPlayerCloseClearsSelectionTest::RunTest(const FString&)
 		Player.Capture(EMediaIOSampleType::Metadata);
 		Player.ReceiveMetadata();
 		TestEqual(TEXT("metadata dropped after closing until the track is selected again") + Mode, Samples.NumMetadataSamples(), 0);
+	}
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMediaIOPlayerPlaybackInfoTest, "Plugins.MediaIO.PlayerTracks.PlaybackInfo",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FMediaIOPlayerPlaybackInfoTest::RunTest(const FString&)
+{
+	UE::MediaIOTests::FNullMediaEventSink EventSink;
+	UE::MediaIOTests::FTestTracksPlayer Player(EventSink);
+
+	const auto CountBufferRows = [](const FMediaPlaybackInfoSection& InSection)
+	{
+		int32 NumBufferRows = 0;
+		for (const FMediaPlaybackInfoRow& Row : InSection.Rows)
+		{
+			NumBufferRows += Row.Label.EndsWith(TEXT(" buffer")) ? 1 : 0;
+		}
+		return NumBufferRows;
+	};
+	const auto HasRow = [](const FMediaPlaybackInfoSection& InSection, const TCHAR* InLabel, EMediaPlaybackInfoStatus InStatus)
+	{
+		return InSection.Rows.ContainsByPredicate([InLabel, InStatus](const FMediaPlaybackInfoRow& Row)
+		{
+			return Row.Label == InLabel && Row.Status == InStatus && !Row.Value.IsEmpty();
+		});
+	};
+
+	TArray<FMediaPlaybackInfoSection> Sections;
+	Player.GetPlaybackInfo(Sections);
+	TestEqual(TEXT("sections before capture"), Sections.Num(), 1);
+	if (Sections.Num() != 1)
+	{
+		return false;
+	}
+	TestEqual(TEXT("section title"), Sections[0].Title, FString(TEXT("Media IO")));
+	TestTrue(TEXT("evaluation row"), HasRow(Sections[0], TEXT("Evaluation"), EMediaPlaybackInfoStatus::Normal));
+	TestTrue(TEXT("just-in-time rendering row"), HasRow(Sections[0], TEXT("Just-in-time rendering"), EMediaPlaybackInfoStatus::Normal));
+	TestTrue(TEXT("no synchronization problem on a new player"), HasRow(Sections[0], TEXT("Synchronization"), EMediaPlaybackInfoStatus::Normal));
+	TestEqual(TEXT("buffer rows before capture"), CountBufferRows(Sections[0]), 0);
+
+	Player.Capture(EMediaIOSampleType::Video | EMediaIOSampleType::Metadata);
+	Sections.Reset();
+	Player.GetPlaybackInfo(Sections);
+	TestEqual(TEXT("sections while capturing"), Sections.Num(), 1);
+	if (Sections.Num() == 1)
+	{
+		TestEqual(TEXT("one buffer row per captured channel"), CountBufferRows(Sections[0]), 2);
+	}
+
+	// The channels do not describe the queues just-in-time rendering uses.
+	Player.bJustInTimeRendering = true;
+	Sections.Reset();
+	Player.GetPlaybackInfo(Sections);
+	TestEqual(TEXT("sections with just-in-time rendering"), Sections.Num(), 1);
+	if (Sections.Num() == 1)
+	{
+		TestEqual(TEXT("no buffer rows with just-in-time rendering"), CountBufferRows(Sections[0]), 0);
 	}
 
 	return true;

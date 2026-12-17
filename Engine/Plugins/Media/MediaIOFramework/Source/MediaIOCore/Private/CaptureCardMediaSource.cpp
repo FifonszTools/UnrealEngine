@@ -3,6 +3,7 @@
 
 #include "CaptureCardMediaSource.h"
 
+#include "Kismet/KismetSystemLibrary.h"
 #include "UObject/FortniteMainBranchObjectVersion.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(CaptureCardMediaSource)
@@ -192,6 +193,15 @@ void UCaptureCardMediaSource::SetLastDetectedConfiguration(const FMediaIOConfigu
 	LastDetectedConfiguration = InConfiguration;
 	bHasLastDetectedConfiguration = true;
 	LastDetectedConfigurationChanged.Broadcast();
+}
+
+FMediaIOConfiguration UCaptureCardMediaSource::GetLastDetectedConfigurationOrRaise() const
+{
+	if (!bHasLastDetectedConfiguration)
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("No configuration was detected for media source %s. A player has to be open on it with auto-detection on."), *GetPathName()));
+	}
+	return LastDetectedConfiguration;
 }
 
 void UCaptureCardMediaSource::ClearLastDetectedConfiguration()

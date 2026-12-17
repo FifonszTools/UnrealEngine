@@ -191,6 +191,8 @@ FGuid FAjaMediaPlayer::GetPlayerPluginGUID() const
 
 void FAjaMediaPlayer::GetPlaybackInfo(TArray<FMediaPlaybackInfoSection>& OutSections) const
 {
+	Super::GetPlaybackInfo(OutSections);
+
 	// The media player's own sections already show the input, its video format and the queued video frames.
 	FMediaPlaybackInfoSection& Section = OutSections.Emplace_GetRef(TEXT("AJA"));
 

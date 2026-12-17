@@ -110,6 +110,9 @@ public:
 	UE_API virtual bool Open(const TSharedRef<FArchive, ESPMode::ThreadSafe>& Archive, const FString& OriginalUrl, const IMediaOptions* Options) override;
 
 	UE_API FString GetInfo() const override;
+
+	/** Adds the "Media IO" section. A player that adds its own sections calls this one first. */
+	UE_API virtual void GetPlaybackInfo(TArray<FMediaPlaybackInfoSection>& OutSections) const override;
 	UE_API virtual IMediaCache& GetCache() override;
 	UE_API virtual IMediaControls& GetControls() override;
 	UE_API virtual bool GetPlayerFeatureFlag(EFeatureFlag Flag) const override;
@@ -333,6 +336,19 @@ protected:
 
 	/** Warn when the video frame rate is not the same as the engine's frame rate. */
 	bool bWarnedIncompatibleFrameRate = false;
+
+	/** A problem with the timing of the samples that the player logs. */
+	enum class ESynchronizationProblem : uint8
+	{
+		None,
+		IncompatibleFrameRate,
+		NoEngineTimecode,
+		NoTimeSynchronization,
+		NoSampleToRender,
+	};
+
+	/** The most recent synchronization problem since Open was called, for the playback info. Set from any thread. */
+	std::atomic<ESynchronizationProblem> LastSynchronizationProblem = ESynchronizationProblem::None;
 
 	/** Whether we are using autodetection. */
 	bool bAutoDetect = false;

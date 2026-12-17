@@ -521,6 +521,8 @@ void FNDIMediaStreamPlayer::Close()
 
 void FNDIMediaStreamPlayer::GetPlaybackInfo(TArray<FMediaPlaybackInfoSection>& OutSections) const
 {
+	Super::GetPlaybackInfo(OutSections);
+
 	if (!Receiver)
 	{
 		return;
