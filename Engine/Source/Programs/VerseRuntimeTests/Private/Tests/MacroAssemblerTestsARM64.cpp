@@ -2700,7 +2700,9 @@ void FVerseVMMacroAssemblerARM64AtomicsSpec::Define()
 			{
 				auto Fn = CompileFramed<uint32(void*, uint64, uint64)>("scas", [EmitCAS](FMasm& M) {
 					M.move(Arg1, Temp0);
-					EmitCAS(M, FMasm::Success, Temp0, Arg2, Addr(Arg0, 0), ReturnReg);
+					// ReturnReg aliases Arg0, which must survive a failed store-exclusive for the retry.
+					EmitCAS(M, FMasm::Success, Temp0, Arg2, Addr(Arg0, 0), Temp1);
+					M.move(Temp1, ReturnReg);
 				});
 				uint32 Ok = Fn(&Slot, static_cast<uint64>(Expected), static_cast<uint64>(Desired));
 				TestEqual(Name, Ok, bShouldSucceed ? 1u : 0u);
