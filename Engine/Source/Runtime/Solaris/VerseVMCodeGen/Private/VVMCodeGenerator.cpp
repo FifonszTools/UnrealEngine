@@ -5262,10 +5262,6 @@ public:
 			{
 				EnumAddFlags(Flags, VClass::EFlags::FinalSuper);
 			}
-			if (Class.IsParametric())
-			{
-				EnumAddFlags(Flags, VClass::EFlags::Parametric);
-			}
 			if (Class.IsPersonaConstructible())
 			{
 				EnumAddFlags(Flags, VClass::EFlags::PersonaConstructible);
@@ -5289,6 +5285,10 @@ public:
 			}
 		}
 
+		if (Class.IsParametric())
+		{
+			EnumAddFlags(Flags, VClass::EFlags::Parametric);
+		}
 		if (Class.IsCastable())
 		{
 			EnumAddFlags(Flags, VClass::EFlags::Castable);

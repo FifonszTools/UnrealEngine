@@ -41,6 +41,7 @@
 #include "VerseVM/VVMGlobalProgram.h"
 #include "VerseVM/VVMNames.h"
 #include "VerseVM/VVMNativeProcedure.h"
+#include "VerseVM/VVMNativeType.h"
 #include "VerseVM/VVMPackage.h"
 #include "VerseVM/VVMPackageName.h"
 #include "VerseVM/VVMProcedure.h"
@@ -3599,6 +3600,91 @@ void FExecutionResultTestFixture::Define()
 					}
 				}
 			}
+		});
+	});
+
+	Describe("TNativeSubtype::TryCreate", [this] {
+		It("should validate castable subtypes without asserting on invalid, unlinked, or parametric classes", [this] {
+			using FObjectSubtype = Verse::TNativeCastableSubtype<UObject>;
+			using FBaseSubtype = Verse::TNativeCastableSubtype<verse::test_inheritance_object_vni>;
+
+			// Null class -> unset
+			SOL_TEST_TRUE(!FObjectSubtype::TryCreate(nullptr).IsSet());
+			SOL_TEST_TRUE(!FBaseSubtype::TryCreate(nullptr).IsSet());
+
+			// Non-child class -> unset
+			SOL_TEST_TRUE(!FBaseSubtype::TryCreate(verse::my_class::StaticClass()).IsSet());
+
+			// Valid non-parametric UVerseClass child -> set on both BPVM and VVM
+			UClass* ValidChildClass = verse::test_inheritance_object_child_vni::StaticClass();
+			SOL_TEST_NOT_NULL(Cast<UVerseClass>(ValidChildClass));
+			{
+				TOptional<FObjectSubtype> AsObject = FObjectSubtype::TryCreate(ValidChildClass);
+				SOL_TEST_TRUE(AsObject.IsSet());
+				if (AsObject.IsSet())
+				{
+					SOL_TEST_TRUE(AsObject->IsValid());
+					SOL_TEST_EQUAL(AsObject->AsUEClassChecked(), ValidChildClass);
+				}
+
+				TOptional<FBaseSubtype> AsBase = FBaseSubtype::TryCreate(ValidChildClass);
+				SOL_TEST_TRUE(AsBase.IsSet());
+				if (AsBase.IsSet())
+				{
+					SOL_TEST_TRUE(AsBase->IsValid());
+					SOL_TEST_EQUAL(AsBase->AsUEClassChecked(), ValidChildClass);
+				}
+			}
+
+			// Transient unlinked UVerseClass child (Class.Get() == nullptr on VVM)
+			UVerseClass* UnlinkedChild = NewObject<UVerseClass>(GetTransientPackage());
+			UnlinkedChild->SetSuperStruct(verse::test_inheritance_object_vni::StaticClass());
+			{
+				TOptional<FObjectSubtype> AsObject = FObjectSubtype::TryCreate(UnlinkedChild);
+				TOptional<FBaseSubtype> AsBase = FBaseSubtype::TryCreate(UnlinkedChild);
+#if WITH_VERSE_BPVM
+				SOL_TEST_TRUE(AsObject.IsSet());
+				SOL_TEST_TRUE(AsBase.IsSet());
+				if (AsBase.IsSet())
+				{
+					SOL_TEST_EQUAL(AsBase->AsUEClassChecked(), static_cast<UClass*>(UnlinkedChild));
+				}
+#else
+				SOL_TEST_TRUE(!AsObject.IsSet());
+				SOL_TEST_TRUE(!AsBase.IsSet());
+#endif
+			}
+
+			// Parametric UVerseClass children -> unset without hitting check(IsValid()) on both BPVM and VVM
+			UVerseClass* ParametricChild = NewObject<UVerseClass>(GetTransientPackage());
+			ParametricChild->SetSuperStruct(verse::test_inheritance_object_vni::StaticClass());
+			ParametricChild->SolClassFlags |= VCLASS_Parametric;
+			SOL_TEST_TRUE(!FObjectSubtype::TryCreate(ParametricChild).IsSet());
+			SOL_TEST_TRUE(!FBaseSubtype::TryCreate(ParametricChild).IsSet());
+
+			UVerseClass* CastableParametricChild = NewObject<UVerseClass>(GetTransientPackage());
+			CastableParametricChild->SetSuperStruct(verse::test_inheritance_object_vni::StaticClass());
+			CastableParametricChild->SolClassFlags |= VCLASS_Castable | VCLASS_Parametric;
+			SOL_TEST_TRUE(!FObjectSubtype::TryCreate(CastableParametricChild).IsSet());
+			SOL_TEST_TRUE(!FBaseSubtype::TryCreate(CastableParametricChild).IsSet());
+
+			// Un-imported non-Verse UClass* -> unset on VVM without V_DIE_UNLESS(ImportedType)
+			{
+				TOptional<FObjectSubtype> Unimported = FObjectSubtype::TryCreate(UPackage::StaticClass());
+#if WITH_VERSE_BPVM
+				SOL_TEST_TRUE(Unimported.IsSet());
+				if (Unimported.IsSet())
+				{
+					SOL_TEST_EQUAL(Unimported->AsUEClassChecked(), UPackage::StaticClass());
+				}
+#else
+				SOL_TEST_TRUE(!Unimported.IsSet());
+#endif
+			}
+
+			UnlinkedChild->MarkAsGarbage();
+			ParametricChild->MarkAsGarbage();
+			CastableParametricChild->MarkAsGarbage();
 		});
 	});
 

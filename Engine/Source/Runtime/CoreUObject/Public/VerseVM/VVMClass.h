@@ -227,6 +227,7 @@ struct AUTORTFM_DISABLE VClass : VNamedType
 	bool IsNativeStruct() const { return UsesNativeRepresentation() && IsStruct(); }
 	bool IsNativeStructWithObjectReferences() const { return EnumHasAllFlags(Flags, EFlags::NativeStructWithObjectReferences); }
 	bool IsPredicts() const { return EnumHasAllFlags(Flags, EFlags::Predicts); }
+	AUTORTFM_ENABLE bool IsParametric() const { return EnumHasAllFlags(Flags, EFlags::Parametric); }
 	bool IsPersonaConstructible() const { return EnumHasAllFlags(Flags, EFlags::PersonaConstructible); }
 	bool IsUnique() const { return EnumHasAllFlags(Flags, EFlags::Unique); }
 	bool IsEpicInternal() const { return EnumHasAllFlags(Flags, EFlags::EpicInternal); }

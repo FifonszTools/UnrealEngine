@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "Misc/Optional.h"
 #include "Templates/Casts.h"
 #include "UObject/Class.h"
 #include "UObject/Object.h"
@@ -12,6 +13,8 @@
 #include "VerseVM/VVMRuntimeError.h"
 #include "VerseVM/VVMVerseClass.h"
 #include "VerseVM/VVMWriteBarrier.h"
+
+struct FVerseValue;
 
 namespace Verse
 {
@@ -36,6 +39,38 @@ enum class EDefaultConstructNativeType
 	UnsafeDoNotUse
 }; // So we can construct FNativeTypes
 
+// Every instantiation of a parametric class, interface, or struct shares one runtime type without
+// type arguments, so it cannot answer runtime type-membership queries.
+inline bool IsParametricType(const UClass* Class)
+{
+	const UVerseClass* VerseClass = ExactCast<UVerseClass>(Class);
+	return UNLIKELY(VerseClass && VerseClass->IsParametric());
+}
+
+inline bool IsParametricType(const UStruct* Struct)
+{
+	if (const UVerseClass* VerseClass = ExactCast<UVerseClass>(Struct))
+	{
+		return UNLIKELY(VerseClass->IsParametric());
+	}
+	if (const UVerseStruct* VerseStruct = ExactCast<UVerseStruct>(Struct))
+	{
+		return UNLIKELY(VerseStruct->IsParametric());
+	}
+	return false;
+}
+
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+inline bool IsParametricType(const VType* Type)
+{
+	if (Type && Type->GetCppClassInfo()->IsA(&VClass::StaticCppClassInfo))
+	{
+		return UNLIKELY(static_cast<const VClass*>(Type)->IsParametric());
+	}
+	return false;
+}
+#endif
+
 #if WITH_VERSE_BPVM
 // Opaque wrapper around VM-specific type representation
 class FNativeType
@@ -51,11 +86,22 @@ public:
 
 	bool IsNullUnsafeDoNotUse() const { return !Type; }
 	bool IsEqualUnsafeDoNotUse(const FNativeType& Other) const { return Type == Other.Type; }
+	bool IsParametric() const { return IsParametricType(Type.Get()); }
 	UStruct* AsUEStructNullableUnsafeDoNotUse() const { return Type.Get(); }
 	UClass* AsUEClassNullableUnsafeDoNotUse() const { return Cast<UClass>(AsUEStructNullableUnsafeDoNotUse()); }
 	UClass* AsUEClassCheckedUnsafeDoNotUse() const { return AsUEClassChecked(); }
 
 protected:
+	bool TryInit(UStruct* InType)
+	{
+		if (!InType)
+		{
+			return false;
+		}
+		Type = InType;
+		return true;
+	}
+
 	UClass* AsUEClassChecked() const
 	{
 		return CastChecked<UClass>(Type);
@@ -63,9 +109,19 @@ protected:
 
 	bool IsTypeOf(const UObject* Obj) const
 	{
+		if (!Obj)
+		{
+			return false;
+		}
 		if (const UClass* Class = Cast<const UClass>(Type))
 		{
-			return Obj->IsA(Class);
+			if (IsParametricType(Class))
+			{
+				return false;
+			}
+			return Class->HasAnyClassFlags(CLASS_Interface)
+				? Obj->GetClass()->ImplementsInterface(Class)
+				: Obj->IsA(Class);
 		}
 		return false;
 	}
@@ -108,6 +164,7 @@ public:
 
 	bool IsNullUnsafeDoNotUse() const { return !Type; }
 	bool IsEqualUnsafeDoNotUse(const FNativeType& Other) const { return Type == Other.Type; }
+	bool IsParametric() const { return IsParametricType(Type.Get()); }
 
 	UStruct* AsUEStructNullableUnsafeDoNotUse() const
 	{
@@ -173,6 +230,27 @@ public:
 	}
 
 protected:
+	bool TryInit(UStruct* InType)
+	{
+		if (!InType)
+		{
+			return false;
+		}
+		FAllocationContext Context = FAllocationContextPromise{};
+		// Even with UE storage, a later GetType must be able to resolve the class.
+		VType* ResolvedType = GetType(Context, InType, /*bRequireImport*/ false);
+		if (!ResolvedType)
+		{
+			return false;
+		}
+#if WITH_VERSE_VM_LAYOUT
+		Type.SetTransactionallyIfClosed(Context, ResolvedType);
+#else
+		Type = InType;
+#endif
+		return true;
+	}
+
 	UClass* AsUEClassChecked() const
 	{
 		UClass* Result = AsUEClassNullableUnsafeDoNotUse();
@@ -182,16 +260,27 @@ protected:
 
 	bool IsTypeOf(const UObject* Obj) const
 	{
-		return Obj->IsA(AsUEClassNullableUnsafeDoNotUse());
+		if (!Obj || IsParametric())
+		{
+			return false;
+		}
+		if (const UClass* Class = AsUEClassNullableUnsafeDoNotUse())
+		{
+			return Class->HasAnyClassFlags(CLASS_Interface)
+				? Obj->GetClass()->ImplementsInterface(Class)
+				: Obj->IsA(Class);
+		}
+		return false;
 	}
 
 private:
+	friend struct ::FVerseValue;
 	friend class ::FVRestValueProperty;
 	friend struct Verse::FNativeConverter;
 	template <typename NativeType, typename>
 	friend struct Verse::TToVValue;
 
-	static VType* GetType(FAllocationContext Context, UStruct* InType)
+	static VType* GetType(FAllocationContext Context, UStruct* InType, bool bRequireImport = true)
 	{
 		if (!InType)
 		{
@@ -208,9 +297,12 @@ private:
 		else
 		{
 			VNamedType* ImportedType = AutoRTFM::Open([Context, InType] {
-				return GlobalProgram->LookupImport(Context, InType);
+				return GlobalProgram ? GlobalProgram->LookupImport(Context, InType) : nullptr;
 			});
-			V_DIE_UNLESS(ImportedType);
+			if (bRequireImport)
+			{
+				V_DIE_UNLESS(ImportedType);
+			}
 			return ImportedType;
 		}
 	}
@@ -258,6 +350,10 @@ public:
 		CheckValid();
 	}
 
+	static TOptional<TNativeSubtype> TryCreate(UClass* InType);
+
+	bool IsValid() const;
+
 	bool ValidateOrRaiseRuntimeError() const
 	{
 		if (!IsValid())
@@ -269,7 +365,6 @@ public:
 	}
 
 private:
-	bool IsValid() const;
 	void CheckValid() const
 	{
 		if constexpr (!bAllowInvalid)
@@ -305,19 +400,47 @@ using TNativeConcreteSubtype = TNativeSubtype<T, FNativeConcreteType, true>;
 
 // Support for castable and concrete types
 
-class FNativeCastableConcreteType : public FNativeType
+class FNativeCastableConcreteType : public FNativeCastableType
 {
 public:
-	using FNativeType::FNativeType;
-	using FNativeType::IsTypeOf;
+	using FNativeCastableType::FNativeCastableType;
 };
 
 template <class T>
 using TNativeCastableConcreteSubtype = TNativeSubtype<T, FNativeCastableConcreteType, true>;
 
 template <class T, class BaseType, bool bAllowInvalid>
+inline TOptional<TNativeSubtype<T, BaseType, bAllowInvalid>> TNativeSubtype<T, BaseType, bAllowInvalid>::TryCreate(UClass* InType)
+{
+	if (!InType || !InType->IsChildOf(T::StaticClass()))
+	{
+		return {};
+	}
+	if constexpr (std::is_base_of_v<FNativeCastableType, BaseType>)
+	{
+		if (IsParametricType(InType))
+		{
+			return {};
+		}
+	}
+	TNativeSubtype Result(EDefaultConstructNativeType::UnsafeDoNotUse);
+	if (!Result.TryInit(InType) || !Result.IsValid())
+	{
+		return {};
+	}
+	return Result;
+}
+
+template <class T, class BaseType, bool bAllowInvalid>
 inline bool TNativeSubtype<T, BaseType, bAllowInvalid>::IsValid() const
 {
+	if constexpr (std::is_base_of_v<FNativeCastableType, BaseType>)
+	{
+		if (this->IsParametric())
+		{
+			return false;
+		}
+	}
 	UClass* UEClass = this->AsUEClassNullableUnsafeDoNotUse();
 	return UEClass && UEClass->IsChildOf(T::StaticClass());
 }

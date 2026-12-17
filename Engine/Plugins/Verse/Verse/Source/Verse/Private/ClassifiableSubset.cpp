@@ -74,8 +74,8 @@ static bool IsOfTypeInternal(FVerseValue const& InInstance, castable_type query_
 	{
 		return false;
 	}
-	
-	return InInstance.AsUObjectChecked()->IsA(query_type.AsUEClassCheckedUnsafeDoNotUse());
+
+	return query_type.IsTypeOf(InInstance.AsUObjectChecked());
 #endif
 }
 

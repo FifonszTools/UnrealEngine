@@ -797,6 +797,7 @@ void FSolClassGenerator::Prepare(const Verse::FInitOrValidateUVerseStruct& InitO
 	InitOrValidate.SetMetaData(true, TEXT("IsBlueprintBase"), TEXT("false"));
 #endif
 
+	InitOrValidate.ForceVerseClassFlags(VCLASS_Parametric, FQuery::IsParametric(SemanticType));
 	InitOrValidate.ForceVerseClassFlags(VCLASS_PersonaConstructible, FQuery::IsPersonaConstructible(SemanticType));
 
 	if constexpr (FQuery::bIsClass)

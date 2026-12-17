@@ -16,6 +16,7 @@
 #if WITH_VERSE_BPVM
 #include "UObject/VerseStringProperty.h"
 #include "VerseVM/VVMNativeFunction.h"
+#include "VerseVM/VVMNativeType.h"
 #include "VerseVM/VVMRuntimeError.h"
 #include "VerseVM/VVMVerseStruct.h"
 #include "VerseVM/VVMVerseClass.h"
@@ -57,9 +58,9 @@ DEFINE_FUNCTION(USolarisUtilLibrary::execDynamicCastClassOrInterfaceType)
 
 	UObject* ResultObject = nullptr;
 
-	UClass* TargetClassType = CastChecked<UClass>(TargetClassObj);
+	UClass* TargetClassType = Cast<UClass>(TargetClassObj);
 
-	if (Object && TargetClassType)
+	if (Object && TargetClassType && !Verse::IsParametricType(TargetClassType))
 	{
 		if (TargetClassType->HasAnyClassFlags(CLASS_Interface)
 			? Object->GetClass()->ImplementsInterface(TargetClassType)

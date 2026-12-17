@@ -926,6 +926,7 @@ void VClass::Prepare(FAllocationContext Context, FInitOrValidateUVerseStruct& In
 	AppendQualifiedName(QualifiedName);
 
 	InitOrValidate.SetValue(Type->Guid, FGuid(FCrc::Strihash_DEPRECATED(*Type->GetName()), GetTypeHash(Type->GetPackage()->GetName()), 0, 0), TEXT("Guid"));
+	InitOrValidate.ForceVerseClassFlags(VCLASS_Parametric, IsParametric());
 	//??? InitOrValidate.ForceValue(VerseStruct->ConstructorEffects, MakeEffectSet(SemanticType->_ConstructorEffects));
 	InitOrValidate.SetValue(Type->QualifiedName, QualifiedName.ToString(), TEXT("QualifiedName")); // TODO - Enable move temp???
 }
@@ -1478,6 +1479,11 @@ FOpResult VClass::InitSuperDefaultObject(FRunningContext Context, VValue Self, T
 
 bool VClass::SubsumesImpl(FAllocationContext Context, VValue Value)
 {
+	if (UNLIKELY(IsParametric()))
+	{
+		return false;
+	}
+
 	VClass* InputType = nullptr;
 	if (VObject* Object = Value.DynamicCast<VObject>())
 	{

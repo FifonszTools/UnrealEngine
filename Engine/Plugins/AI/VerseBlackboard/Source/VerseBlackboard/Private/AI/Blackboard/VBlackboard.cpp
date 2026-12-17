@@ -358,22 +358,27 @@ namespace verse
 			return {};
 		}
 
-		// castable_subtype checks that the class is a child of entity, and Verse can only name Verse classes
-		if (Value && Value->IsChildOf(entity::StaticClass()) && Cast<UVerseClass>(Value))
+		// Verse can only name Verse classes; castable_subtype enforces a non-parametric child of entity
+		if (!Cast<UVerseClass>(Value))
 		{
-			return castable_subtype<entity>(Value);
+			return {};
 		}
-		return {};
+		return castable_subtype<entity>::TryCreate(Value);
 	}
 
 	TOptional<EVerseTrue> blackboard::SetEntityClass(verse::string const& Key, castable_subtype<entity> Value)
 	{
 		FName KeyName;
 		UBlackboardComponent* Component = VerseBlackboardPrivate::ResolveKey(*this, Key, KeyName);
-		UClass* ClassToStore = Value.AsUEClassChecked();
+		if (!Component || !Value.IsValid())
+		{
+			return {};
+		}
 
+		UClass* ClassToStore = Value.AsUEClassChecked();
+		const UVerseClass* VerseClass = Cast<UVerseClass>(ClassToStore);
 		// Refuses what GetEntityClass would refuse, so that a stored class always reads back
-		if (!Component || !Cast<UVerseClass>(ClassToStore))
+		if (!VerseClass || VerseClass->IsParametric())
 		{
 			return {};
 		}

@@ -303,8 +303,8 @@ namespace verse
 				// Found the base type, so return the last class we looked at assuming it is marked both direct and castable
 				if (UVerseClass* VerseClassResult = Cast<UVerseClass>(SubVerseClass))
 				{
-					// We found a result, but we can only use it if it's both castable and direct
-					if (VerseClassResult->IsFinalSuper() && VerseClassResult->IsCastable())
+					// Serialized UVerseClass assets can carry both VCLASS_Castable and VCLASS_Parametric.
+					if (VerseClassResult->IsFinalSuper() && VerseClassResult->IsCastable() && !VerseClassResult->IsParametric())
 					{
 						// Success
 						ResultType = VerseClassResult;

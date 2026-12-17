@@ -134,7 +134,8 @@ bool FVerseClassProperty::StaticIsClassCastable(const UClass* Class)
 {
 	if (const UVerseClass* VerseClass = GetVerseClass(Class))
 	{
-		return VerseClass->IsCastable();
+		// Serialized UVerseClass assets can carry both VCLASS_Castable and VCLASS_Parametric.
+		return VerseClass->IsCastable() && !VerseClass->IsParametric();
 	}
 	return false;
 }

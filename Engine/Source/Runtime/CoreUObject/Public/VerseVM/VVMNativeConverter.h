@@ -494,6 +494,14 @@ struct AUTORTFM_DISABLE FNativeConverter
 			Context.RaiseVerseRuntimeError(ERuntimeDiagnostic::ErrRuntime_GeneratedNativeInternal, FText::FromString("Attempted to assign an incompatible type to a native function parameter or native field."));
 			return {FOpResult::Error};
 		}
+		if constexpr (std::is_convertible_v<NativeType*, FNativeCastableType*>)
+		{
+			if (UNLIKELY(IsParametricType(Type)))
+			{
+				Context.RaiseVerseRuntimeError(ERuntimeDiagnostic::ErrRuntime_GeneratedNativeInternal, FText::FromString("Attempted to pass a parametric type as a castable type parameter."));
+				return {FOpResult::Error};
+			}
+		}
 
 		OutNative.Value.Type.Set(Context, Type);
 		return {FOpResult::Return};
@@ -503,6 +511,14 @@ struct AUTORTFM_DISABLE FNativeConverter
 		{
 			Context.RaiseVerseRuntimeError(ERuntimeDiagnostic::ErrRuntime_GeneratedNativeInternal, FText::FromString("Attempted to assign an incompatible type to a native function parameter or native field."));
 			return {FOpResult::Error};
+		}
+		if constexpr (std::is_convertible_v<NativeType*, FNativeCastableType*>)
+		{
+			if (UNLIKELY(IsParametricType(Class)))
+			{
+				Context.RaiseVerseRuntimeError(ERuntimeDiagnostic::ErrRuntime_GeneratedNativeInternal, FText::FromString("Attempted to pass a parametric type as a castable type parameter."));
+				return {FOpResult::Error};
+			}
 		}
 
 		UStruct* UEType = Class->GetOrCreateNativeType(Context);

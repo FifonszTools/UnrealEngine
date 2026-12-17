@@ -646,3 +646,19 @@ assert:
     not ToJson[Uninhabited.in_map]
     not ToJson[Uninhabited.in_nested]
     not Uninhabited.SchemaOf[false]
+
+# Persona.Cast rejects parametric classes and structs whose runtime type arguments are erased.
+ParametricCast := module:
+    box_class<public>(t:type) := class:
+        Data<public>:t
+    box_struct<public>(t:type) := struct:
+        Data<public>:t
+
+assert:
+    ClassObj := ParametricCast.box_class(int){Data := 42}
+    not Cast[ClassObj, ParametricCast.box_class(float)]
+    not Cast[ClassObj, ParametricCast.box_class(int)]
+    StructVal := ParametricCast.box_struct(int){Data := 42}
+    not Cast[StructVal, ParametricCast.box_struct(float)]
+    not Cast[StructVal, ParametricCast.box_struct(int)]
+    Cast[int_wrapper{Data := 7}, int_wrapper].Data = 7
