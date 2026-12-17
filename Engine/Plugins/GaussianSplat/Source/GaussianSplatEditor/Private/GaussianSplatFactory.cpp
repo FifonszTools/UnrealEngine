@@ -11,21 +11,22 @@
 #include "GaussianSplatLevelOfDetailBuilder.h"
 #include "GaussianSplatMortonOrder.h"
 #include "GaussianSplatRenderResource.h"
+#include "Widgets/SGaussianSplatImportDialog.h"
 
 #include "Async/ParallelFor.h"
 #include "Internationalization/Text.h"
 #include "EditorFramework/AssetImportData.h"
+#include "HAL/FileManager.h"
 #include "Misc/App.h"
 #include "Misc/FeedbackContext.h"
 #include "Misc/FileHelper.h"
 #include "Misc/MessageDialog.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
-#include "Modules/ModuleManager.h"
-#include "Widgets/Input/SButton.h"
+#include "Serialization/Archive.h"
+#include "Templates/UniquePtr.h"
+#include "Widgets/SWindow.h"
 #include "Editor.h"
-#include "PropertyEditorModule.h"
-#include "IDetailsView.h"
 
 THIRD_PARTY_INCLUDES_START
 #include "zlib.h"
@@ -96,6 +97,111 @@ namespace GaussianSplatFactoryPrivate
 		}
 		inflateEnd(&Stream);
 		return UncompressedData;
+	}
+
+	// Decompresses the start of a gzip stream into OutData. Returns false if the stream ends or fails before OutData is full.
+	bool DecompressPrefix(TConstArrayView<uint8> CompressedData, TArrayView<uint8> OutData)
+	{
+		const int32 WindowSize = 16 + MAX_WBITS;
+
+		z_stream Stream = {};
+		Stream.next_in = const_cast<Bytef*>(CompressedData.GetData());
+		Stream.avail_in = CompressedData.Num();
+
+		if (inflateInit2(&Stream, WindowSize) != Z_OK)
+		{
+			return false;
+		}
+
+		Stream.next_out = OutData.GetData();
+		Stream.avail_out = OutData.Num();
+
+		int32 InflateResult = Z_OK;
+		while (Stream.avail_out > 0 && InflateResult == Z_OK)
+		{
+			InflateResult = inflate(&Stream, Z_NO_FLUSH);
+		}
+		inflateEnd(&Stream);
+		return Stream.avail_out == 0;
+	}
+
+	bool HasSPZv4Magic(TConstArrayView64<uint8> Data)
+	{
+		return Data.Num() >= 4 && Data[0] == 0x4e && Data[1] == 0x47 && Data[2] == 0x53 && Data[3] == 0x50;
+	}
+
+	// Limit the amount of bytes read to determine splat count to 64 KB
+	constexpr int64 SplatCountReadSize = 64 * 1024;
+
+	TOptional<int64> ReadSPZSplatCount(TConstArrayView<uint8> Data)
+	{
+		// Magic, Version and NumSplats lead the header of every SPZ version
+		struct FSPZCommonHeader
+		{
+			uint32	Magic;
+			uint32	Version;
+			uint32	NumSplats;
+		};
+
+		FSPZCommonHeader Header;
+		constexpr int32 HeaderSize = int32(sizeof(Header));
+		if (HasSPZv4Magic(Data))
+		{
+			if (Data.Num() < HeaderSize)
+			{
+				return {};
+			}
+			FMemory::Memcpy(&Header, Data.GetData(), HeaderSize);
+		}
+		else if (!DecompressPrefix(Data, MakeArrayView(reinterpret_cast<uint8*>(&Header), HeaderSize)))
+		{
+			return {};
+		}
+
+		if (Header.Magic != 0x5053474e)
+		{
+			return {};
+		}
+		return int64(Header.NumSplats);
+	}
+
+	TOptional<int64> ReadPLYSplatCount(TConstArrayView<uint8> Data)
+	{
+		constexpr FAnsiStringView VertexElementPrefix = ANSITEXTVIEW("element vertex ");
+
+		FAnsiStringView Remaining(reinterpret_cast<const ANSICHAR*>(Data.GetData()), Data.Num());
+		bool bIsFirstLine = true;
+		int32 LineEnd = INDEX_NONE;
+		while (Remaining.FindChar('\n', LineEnd))
+		{
+			const FAnsiStringView Line = Remaining.Left(LineEnd);
+			Remaining.RightChopInline(LineEnd + 1);
+
+			if (bIsFirstLine)
+			{
+				if (Line != "ply")
+				{
+					return {};
+				}
+				bIsFirstLine = false;
+			}
+			else if (Line == "end_header")
+			{
+				break;
+			}
+			else if (Line.StartsWith(VertexElementPrefix))
+			{
+				const FAnsiString CountText(Line.RightChop(VertexElementPrefix.Len()));
+				ANSICHAR* CountEnd = nullptr;
+				const int64 NumSplats = FCStringAnsi::Strtoi64(*CountText, &CountEnd, 10);
+				if (CountEnd == *CountText || *CountEnd != '\0' || NumSplats < 0)
+				{
+					return {};
+				}
+				return NumSplats;
+			}
+		}
+		return {};
 	}
 
 	// Resolve which coordinate space we are going to import into
@@ -174,9 +280,10 @@ namespace GaussianSplatFactoryPrivate
 		}
 
 		// Set the SH degree we should use
-		if (ImportOptions->SHMaxDegree.IsSet())
+		const TOptional<int32> SHDegree = UE::GaussianSplatImport::GetSHDegree(ImportOptions->SHMaxDegree);
+		if (SHDegree.IsSet())
 		{
-			SplatBuilder.SetSHDegree(ImportOptions->SHMaxDegree.GetValue());
+			SplatBuilder.SetSHDegree(SHDegree.GetValue());
 		}
 	}
 
@@ -543,7 +650,7 @@ namespace GaussianSplatFactoryPrivate
 	bool ReadSPZFile(const UGaussianSplatImportOptions* ImportOptions, FGaussianSplatBuilder& SplatBuilder, TConstArrayView64<uint8> InRawData, FFeedbackContext* FeedbackContext)
 	{
 		// Detect SPZ4 format
-		if (InRawData.Num() >= 4 && InRawData[0] == 0x4e && InRawData[1] == 0x47 && InRawData[2] == 0x53 && InRawData[3] == 0x50)
+		if (HasSPZv4Magic(InRawData))
 		{
 			return ReadSPZv4File(ImportOptions, SplatBuilder, InRawData, FeedbackContext);
 		}
@@ -581,7 +688,7 @@ namespace GaussianSplatFactoryPrivate
 		bool bFoundFormat = false;
 		bool bFoundVertexElement = false;
 		bool bFoundEndHeader = false;
-		int32 NumSplats = 0;
+		int64 NumSplats = 0;
 		TMap<FAnsiString, uint64> PropertyDataOffsets;
 		uint64 PropertyDataStride = 0;
 		while (CurrentOffset < InData.Num())
@@ -598,7 +705,8 @@ namespace GaussianSplatFactoryPrivate
 			}
 			else if (Line.RemoveFromStart("element vertex "))
 			{
-				NumSplats = FCStringAnsi::Atoi(*Line);
+				ANSICHAR* CountEnd = nullptr;
+				NumSplats = FCStringAnsi::Strtoi64(*Line, &CountEnd, 10);
 				bFoundVertexElement = true;
 			}
 			else if (Line.RemoveFromStart("property float "))
@@ -798,6 +906,35 @@ bool GaussianSplat::ValidateImportSize(const FGaussianSplatImportSize& ImportSiz
 	return true;
 }
 
+TOptional<int64> GaussianSplat::ReadSplatCount(const FString& Filename)
+{
+	using namespace GaussianSplatFactoryPrivate;
+
+	const FString Extension = FPaths::GetExtension(Filename);
+	const bool bIsSPZ = Extension.Equals(TEXT("spz"), ESearchCase::IgnoreCase);
+	const bool bIsPLY = Extension.Equals(TEXT("ply"), ESearchCase::IgnoreCase);
+	if (!bIsSPZ && !bIsPLY)
+	{
+		return {};
+	}
+
+	TUniquePtr<FArchive> Reader(IFileManager::Get().CreateFileReader(*Filename));
+	if (!Reader)
+	{
+		return {};
+	}
+
+	TArray<uint8> Data;
+	Data.SetNumUninitialized(int32(FMath::Min(Reader->TotalSize(), SplatCountReadSize)));
+	Reader->Serialize(Data.GetData(), Data.Num());
+	if (Reader->IsError())
+	{
+		return {};
+	}
+
+	return bIsSPZ ? ReadSPZSplatCount(Data) : ReadPLYSplatCount(Data);
+}
+
 UGaussianSplatFactory::UGaussianSplatFactory(const FObjectInitializer& ObjectInitializer)
 {
 	bCreateNew = false;
@@ -814,9 +951,24 @@ UGaussianSplatFactory::UGaussianSplatFactory(const FObjectInitializer& ObjectIni
 
 UObject* UGaussianSplatFactory::FactoryCreateBinary(UClass* InClass, UObject* InParent, FName InName, EObjectFlags Flags, UObject* Context, const TCHAR* Type, const uint8*& Buffer, const uint8* BufferEnd, FFeedbackContext* Warn)
 {
-	const UGaussianSplatImportOptions* Options = ImportOptions ? ImportOptions.Get() : GetDefault<UGaussianSplatImportOptions>();
-	GaussianSplatAnalytics::FImportEvent Event(GaussianSplatAnalytics::EImportOperation::Import, Type, *Options);
-	return ImportBuffer(InClass, InParent, InName, Flags, GetCurrentFilename(), Type, MakeArrayView64(Buffer, BufferEnd - Buffer), Warn, Event);
+	const FString Filename = GetCurrentFilename();
+	GaussianSplatAnalytics::FImportEvent Event(GaussianSplatAnalytics::EImportOperation::Import, Type, *GetImportOptions(Filename));
+	return ImportBuffer(InClass, InParent, InName, Flags, Filename, Type, MakeArrayView64(Buffer, BufferEnd - Buffer), Warn, Event);
+}
+
+void UGaussianSplatFactory::CleanUp()
+{
+	FileImportOptions.Empty();
+	Super::CleanUp();
+}
+
+const UGaussianSplatImportOptions* UGaussianSplatFactory::GetImportOptions(const FString& Filename) const
+{
+	if (const TObjectPtr<UGaussianSplatImportOptions>* FileOptions = FileImportOptions.Find(Filename))
+	{
+		return FileOptions->Get();
+	}
+	return ImportOptions ? ImportOptions.Get() : GetDefault<UGaussianSplatImportOptions>();
 }
 
 UObject* UGaussianSplatFactory::ImportBuffer(
@@ -836,7 +988,7 @@ UObject* UGaussianSplatFactory::ImportBuffer(
 
 	SplatData->GetAssetImportData()->Update(Filename);
 
-	const UGaussianSplatImportOptions* Options = ImportOptions ? ImportOptions.Get() : GetDefault<UGaussianSplatImportOptions>();
+	const UGaussianSplatImportOptions* Options = GetImportOptions(Filename);
 
 	// SPZ format
 	FGaussianSplatBuilder SplatBuilder;
@@ -925,9 +1077,8 @@ EReimportResult::Type UGaussianSplatFactory::Reimport(UObject* InObject)
 	NewSourceFileObject.Reset();
 
 	const FString Filename = SplatData->GetAssetImportData()->GetFirstFilename();
-	const UGaussianSplatImportOptions* Options = ImportOptions ? ImportOptions.Get() : GetDefault<UGaussianSplatImportOptions>();
 	GaussianSplatAnalytics::FImportEvent Event(
-		GaussianSplatAnalytics::EImportOperation::Reimport, FPaths::GetExtension(Filename), *Options
+		GaussianSplatAnalytics::EImportOperation::Reimport, FPaths::GetExtension(Filename), *GetImportOptions(Filename)
 	);
 	if (Filename.IsEmpty() || !FPaths::FileExists(Filename))
 	{
@@ -969,87 +1120,48 @@ bool UGaussianSplatFactory::IsNonInteractive() const
 	return IsAutomatedImport() || IsAutomatedReimport() || IsRunningCommandlet() || UE::IsRunningUnattendedScript() || FApp::IsUnattended();
 }
 
-bool UGaussianSplatFactory::ConfigureProperties()
+bool UGaussianSplatFactory::FactoryCanImportFiles(TConstArrayView<FString> Filenames) const
 {
-	// Create options if we don't have them
-	if (!ImportOptions)
-	{
-		ImportOptions = NewObject<UGaussianSplatImportOptions>(this);
-	}
+	return true;
+}
 
+bool UGaussianSplatFactory::ConfigurePropertiesForFiles(TConstArrayView<FString> Filenames)
+{
 	// Automated / unattended import
 	if (IsNonInteractive())
 	{
 		return true;
 	}
 
-	// Create details view
-	FPropertyEditorModule& PropertyEditorModule = FModuleManager::GetModuleChecked<FPropertyEditorModule>("PropertyEditor");
+	// Starting size of the import dialog. The height fits between MinDialogRows and MaxDialogRows file rows; the user can resize it afterwards.
+	constexpr float DialogWidth = 512.0f;
+	constexpr float DialogBaseHeight = 200.0f;
+	constexpr float DialogRowHeight = 16.0f;
+	constexpr int32 MinDialogRows = 3;
+	constexpr int32 MaxDialogRows = 10;
 
-	FDetailsViewArgs DetailsViewArgs;
-	DetailsViewArgs.bAllowSearch = false;
-	DetailsViewArgs.NameAreaSettings = FDetailsViewArgs::HideNameArea;
-
-	TSharedPtr<IDetailsView> DetailsView = PropertyEditorModule.CreateDetailView(DetailsViewArgs);
-	DetailsView->SetObject(ImportOptions);
-
-	// Create dialog window
-	bool bDoImport = false;
+	const int32 NumDialogRows = FMath::Clamp(Filenames.Num(), MinDialogRows, MaxDialogRows);
+	const float DialogHeight = DialogBaseHeight + NumDialogRows * DialogRowHeight;
 
 	TSharedRef<SWindow> Window =
 		SNew(SWindow)
-		.Title(FText::FromString("Gaussian Splat Import Options"))
-		.SizingRule(ESizingRule::Autosized)
+		.Title(FText::FromString("Import Gaussian Splat"))
+		.ClientSize(FVector2f(DialogWidth, DialogHeight))
+		.SizingRule(ESizingRule::UserSized)
 		.SupportsMaximize(false)
 		.SupportsMinimize(false);
 
+	TSharedPtr<SGaussianSplatImportDialog> Dialog;
 	Window->SetContent(
-		SNew(SVerticalBox)
-		+ SVerticalBox::Slot()
-		.Padding(5)
-		[
-			DetailsView.ToSharedRef()
-		]
-		+ SVerticalBox::Slot()
-		.AutoHeight()
-		.HAlign(HAlign_Right)
-		.Padding(5)
-		[
-			SNew(SHorizontalBox)
-			+ SHorizontalBox::Slot()
-			.AutoWidth()
-			.Padding(5, 0)
-			[
-				SNew(SButton)
-				.Text(FText::FromString("Import"))
-				.OnClicked_Lambda(
-					[&bDoImport, &Window]()
-					{
-						bDoImport = true;
-						Window->RequestDestroyWindow();
-						return FReply::Handled();
-					}
-				)
-			]
-			+ SHorizontalBox::Slot()
-			.AutoWidth()
-			.Padding(5, 0)
-			[
-				SNew(SButton)
-				.Text(FText::FromString("Cancel"))
-				.OnClicked_Lambda(
-					[&bDoImport, &Window]()
-					{
-						bDoImport = false;
-						Window->RequestDestroyWindow();
-						return FReply::Handled();
-					}
-				)
-			]
-		]
+		SAssignNew(Dialog, SGaussianSplatImportDialog)
+		.Filenames(TArray<FString>(Filenames))
+		.ParentWindow(Window)
 	);
 
 	GEditor->EditorAddModalWindow(Window);
 
-	return bDoImport;
+	const bool bAccepted = Dialog->ShouldImport();
+	FileImportOptions = bAccepted ? Dialog->GetImportOptions() : TMap<FString, TObjectPtr<UGaussianSplatImportOptions>>();
+
+	return bAccepted;
 }

@@ -62,8 +62,8 @@ namespace GaussianSplatAnalytics
 		Attributes.Emplace(TEXT("Format"), Format);
 		Attributes.Emplace(TEXT("CoordinateSpace"), GetCoordinateSpaceName(Options.CoordinateSpace));
 		Attributes.Emplace(TEXT("ImportScale"), Options.ImportScale);
-		Attributes.Emplace(TEXT("SHDegreeLimit"), Options.SHMaxDegree.IsSet()
-			? LexToString(Options.SHMaxDegree.GetValue()) : FString(TEXT("Unlimited")));
+		const TOptional<int32> SHDegree = UE::GaussianSplatImport::GetSHDegree(Options.SHMaxDegree);
+		Attributes.Emplace(TEXT("SHDegreeLimit"), SHDegree.IsSet() ? LexToString(SHDegree.GetValue()) : FString(TEXT("Unlimited")));
 	}
 
 	FImportEvent::~FImportEvent()

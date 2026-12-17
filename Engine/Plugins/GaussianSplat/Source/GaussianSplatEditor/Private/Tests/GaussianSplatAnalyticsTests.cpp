@@ -132,7 +132,7 @@ bool FGaussianSplatAnalyticsOptionsTest::RunTest(const FString& Parameters)
 	{
 		Factory->ImportOptions->CoordinateSpace = Spaces[Index];
 		Factory->ImportOptions->ImportScale = 2.5f;
-		Factory->ImportOptions->SHMaxDegree = Index;
+		Factory->ImportOptions->SHMaxDegree = static_cast<EGaussianSplatSHDegree>(Index);
 		TStrongObjectPtr<UGaussianSplat> Asset(Cast<UGaussianSplat>(ImportBytes(*Factory, Bytes, TEXT("PLY"))));
 		if (!TestNotNull(TEXT("Import succeeded"), Asset.Get()) || !TestEqual(TEXT("Exactly one event per attempt"), Capture.Events.Num(), Index + 1))
 		{

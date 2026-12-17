@@ -4436,6 +4436,45 @@ TArray<UObject*> UAssetToolsImpl::ImportAssetsInternal(const TArray<FString>& Fi
 		}
 	}
 
+	// Helper that queries if InFactoryCDO can batch import any subset of files from Imports, and if so, creates a single instance of that factory for the whole batch
+	const auto TryAddBatchFactory = [&Imports, &ExtensionToFactoriesMap](const UFactory& InFactoryCDO, const TArray<FString>& FactoryExtensions) -> bool
+	{
+		// Grab all the file paths from the import batch whose extension the factory supports
+		TArray<FString> BatchFilenames;
+		for (const FImportItem& ImportItem : Imports)
+		{
+			if (!ImportItem.bIsDirectory && FactoryExtensions.Contains(FPaths::GetExtension(ImportItem.SourcePath)))
+			{
+				BatchFilenames.Add(ImportItem.SourcePath);
+			}
+		}
+		
+		// Return false if no files are supported or the factory does not support batch import
+		if (BatchFilenames.IsEmpty() || !InFactoryCDO.FactoryCanImportFiles(BatchFilenames))
+		{
+			return false;
+		}
+
+		UFactory* NewFactory = NewObject<UFactory>(GetTransientPackage(), InFactoryCDO.GetClass());
+		const bool bConfigured = NewFactory->ConfigurePropertiesForFiles(BatchFilenames);
+		if (bConfigured)
+		{
+			// AddToRoot to prevent GC until cleanup
+			NewFactory->AddToRoot();
+		}
+
+		for (const FString& Filename : BatchFilenames)
+		{
+			// Add the extension even when the user opted out, so its files are skipped without an unknown extension error
+			TArray<UFactory*>& ExistingFactories = ExtensionToFactoriesMap.FindOrAdd(FPaths::GetExtension(Filename));
+			if (bConfigured)
+			{
+				ExistingFactories.AddUnique(NewFactory);
+			}
+		}
+		return true;
+	};
+
 	if(SpecifiedFactory == nullptr)
 	{
 		// First instantiate one factory for each file extension encountered that supports the extension
@@ -4457,8 +4496,15 @@ TArray<UObject*> UAssetToolsImpl::ImportAssetsInternal(const TArray<FString>& Fi
 			TArray<FString> FactoryExtensions;
 			Factory->GetSupportedFileExtensions(FactoryExtensions);
 
+			const bool bImportsFilesAsBatch = TryAddBatchFactory(*Factory, FactoryExtensions);
+
 			for(const FImportItem& ImportItem : Imports)
 			{
+				if (bImportsFilesAsBatch && !ImportItem.bIsDirectory)
+				{
+					continue;
+				}
+
 				const FString FileExtension = FPaths::GetExtension(ImportItem.SourcePath);
 
 				// Case insensitive string compare with supported formats of this factory
@@ -4500,13 +4546,15 @@ TArray<UObject*> UAssetToolsImpl::ImportAssetsInternal(const TArray<FString>& Fi
 		TArray<FString> FactoryExtensions;
 		SpecifiedFactory->GetSupportedFileExtensions(FactoryExtensions);
 
+		const bool bImportsFilesAsBatch = TryAddBatchFactory(*SpecifiedFactory, FactoryExtensions);
+
 		for(auto FileIt = ValidFiles.CreateConstIterator(); FileIt; ++FileIt)
 		{
 			const FString FileExtension = FPaths::GetExtension(*FileIt);
 			const bool bIsDirectory = FPaths::DirectoryExists(*FileIt);
 
 			// Case insensitive string compare with supported formats of this factory
-			if (bIsDirectory ? !SpecifiedFactory->FactoryCanImportDirectory(*FileIt) : !FactoryExtensions.Contains(FileExtension))
+			if ((bImportsFilesAsBatch && !bIsDirectory) || (bIsDirectory ? !SpecifiedFactory->FactoryCanImportDirectory(*FileIt) : !FactoryExtensions.Contains(FileExtension)))
 			{
 				continue;
 			}
@@ -5176,13 +5224,16 @@ TArray<UObject*> UAssetToolsImpl::ImportAssetsInternal(const TArray<FString>& Fi
 	}
 
 	// Clean up and remove the factories we created from the root set
-	for(TMap<FString, TArray<UFactory*>>::TConstIterator ExtensionIt = ExtensionToFactoriesMap.CreateConstIterator(); ExtensionIt; ++ExtensionIt)
+	// Since a batch factory is mapped to several extensions, use a set to extract unique factory instances from the map
+	TSet<UFactory*> CreatedFactories;
+	for(const TPair<FString, TArray<UFactory*>>& ExtensionToFactories : ExtensionToFactoriesMap)
 	{
-		for(TArray<UFactory*>::TConstIterator FactoryIt = ExtensionIt.Value().CreateConstIterator(); FactoryIt; ++FactoryIt)
-		{
-			(*FactoryIt)->CleanUp();
-			(*FactoryIt)->RemoveFromRoot();
-		}
+		CreatedFactories.Append(ExtensionToFactories.Value);
+	}
+	for(UFactory* CreatedFactory : CreatedFactories)
+	{
+		CreatedFactory->CleanUp();
+		CreatedFactory->RemoveFromRoot();
 	}
 
 	// Sync content browser to the newly created assets

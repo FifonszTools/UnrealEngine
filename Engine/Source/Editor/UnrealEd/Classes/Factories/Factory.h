@@ -84,6 +84,18 @@ public:
 	}
 
 	/**
+	 * Whether all the specified files can be imported by this factory. When true, a single instance of the factory
+	 * is used to import all files, and a single call to ConfigurePropertiesForFiles is used to configure all files
+	 * at once instead of calling ConfigureProperties for each file.
+	 * 
+	 * @return true if all files are supported, false otherwise
+	 */
+	virtual bool FactoryCanImportFiles(TConstArrayView<FString> Filenames) const
+	{
+		return false;
+	}
+
+	/**
 	 * Whether the factory is checking for SlowTask::ShouldCancel()
 	 * while importing and aborting the import when appropriate.
 	 *
@@ -239,6 +251,17 @@ public:
 	virtual bool ConfigureProperties()
 	{
 		return true;
+	}
+
+	/**
+	 * Opens a dialog to configure the factory properties of all the specified files at once. Called instead of ConfigureProperties() when
+	 * FactoryCanImportFiles returned true for them. The default implementation calls ConfigureProperties().
+	 *
+	 * @return false if the user opted out of configuring properties.
+	 */
+	virtual bool ConfigurePropertiesForFiles(TConstArrayView<FString> Filenames)
+	{
+		return FactoryCanImportFiles(Filenames) ? ConfigureProperties() : false;
 	}
 
 	/**

@@ -4,6 +4,8 @@
 #pragma once
 
 #include "CoreTypes.h"
+#include "Containers/UnrealString.h"
+#include "Misc/Optional.h"
 #include "UObject/NameTypes.h"
 
 class FFeedbackContext;
@@ -19,4 +21,7 @@ namespace GaussianSplat
 {
 	/** Checks the factory's LOD-inclusive buffer budget and reports an actionable error on rejection. */
 	GAUSSIANSPLATEDITOR_API bool ValidateImportSize(const FGaussianSplatImportSize& ImportSize, FName AssetName, FFeedbackContext& FeedbackContext);
+
+	/** Gets the splat count from the header of the supplied file, or unset of the file could not be read */
+	TOptional<int64> ReadSplatCount(const FString& Filename);
 }
