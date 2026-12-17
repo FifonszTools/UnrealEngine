@@ -37,6 +37,9 @@
 //   UAFSyncTests              SynchronizationModifier_BakesPhaseTrack_AndPhaseSyncUsesIt        part   G2-121 phase sync on baked phase tracks resets both clips to phase 0
 //                                                                                                       at the last marker, so the shared phase does not advance one cycle
 //                                                                                                       per cycle period (UE-415797)
+//   UAFTransitionsTests       BlendProfileTransition_NoProfile_HonoursPhaseSync_KnownBug        whole  G2-129 Blend Profile Transition ignores its Phase Sync setting (UE-415795)
+//   UAFWarpingTests (Warping CL)  WarpToTarget_RootMotionReachesTarget                          part   G2-070 Warp To Target emits the whole offset on the first frame instead
+//                                                                                                       of spreading it over the clip (UE-415796)
 //   UAFGASPTests (AnimSandbox CL)  MovementModeNameToEnumMap_AnimSandbox                        part   content: UAF_SYS_Main movement mode map off by one (DOC-341)
 //   UAFLayeringTests (A2 CL)  ExternalPoseLayer_PlaysPoseFromAnotherUAFComponent                whole  UNRESOLVED: not yet attributed to product vs harness. Triage, then
 //                                                                                                       fix the harness or keep it here as a bug
