@@ -17,6 +17,7 @@
 #include "RigVM/Public/RigVMCore/RigVMDrawInterface.h"
 #include "Engine/StaticMesh.h"
 #include "Debug/DebugDrawService.h"
+#include "EngineDefines.h"
 #include "Engine/Canvas.h"
 #include "Engine/Engine.h"
 
@@ -859,6 +860,7 @@ FDebugDrawer FDebugDrawer::MakeVisualLoggerDebugDrawer(
 
 FDebugDrawer FDebugDrawer::MakeScreenDebugDrawer(const float Scale)
 {
+#if UE_ENABLE_DEBUG_DRAW_SERVICE
 	if (!IsInGameThread())
 	{
 		return FDebugDrawer();
@@ -888,6 +890,10 @@ FDebugDrawer FDebugDrawer::MakeScreenDebugDrawer(const float Scale)
 	}
 
 	return FDebugDrawer();
+#else
+	// Its canvas buffer is only flushed by its UDebugDrawService drawer, which never runs
+	return FDebugDrawer();
+#endif // UE_ENABLE_DEBUG_DRAW_SERVICE
 }
 
 FDebugDrawer FDebugDrawer::MakeMergedDebugDrawer(const TArrayView<const FDebugDrawer> DebugDrawers)

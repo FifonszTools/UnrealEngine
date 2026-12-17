@@ -3,13 +3,14 @@
 
 #include "Debug/DebugDrawService.h"
 #include "Engine/Canvas.h"
+#include "EngineDefines.h"
 #include "Misc/AutomationTest.h"
 #include "AutoRTFM.h"
 #include "UnrealClient.h"
 #include "HitProxies.h"
 #include "ShowFlags/PostProcessShowFlags.h"
 
-#if WITH_DEV_AUTOMATION_TESTS
+#if WITH_DEV_AUTOMATION_TESTS && UE_ENABLE_DEBUG_DRAW_SERVICE
 
 #define CHECK_EQ(A, B) \
 	UTEST_EQUAL(TEXT(__FILE__ ":" UE_STRINGIZE(__LINE__) ": UTEST_EQUAL_EXPR(" #A ", " #B ")"), A, B)
@@ -145,4 +146,4 @@ bool FAutoRTFMDebugDrawServiceTest::RunTest(const FString & Parameters)
 
 #undef CHECK_EQ
 
-#endif //WITH_DEV_AUTOMATION_TESTS
+#endif // WITH_DEV_AUTOMATION_TESTS && UE_ENABLE_DEBUG_DRAW_SERVICE

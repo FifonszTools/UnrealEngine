@@ -88,7 +88,10 @@ class UDebugDrawService : public UBlueprintFunctionLibrary
 		});
 	}
 
-	/** Registers a delegate for the show flag called Name: a drawer that only draws. Must not be called while drawers are called. */
+	/**
+	 * Registers a delegate for the show flag called Name: a drawer that only draws. Must not be called while drawers are called.
+	 * Returns an invalid handle if there's no such show flag. Otherwise, when UE_ENABLE_DEBUG_DRAW_SERVICE is 0, returns a valid handle that never draws.
+	 */
 	static ENGINE_API FDebugDrawerHandle Register(const TCHAR* Name, const FDebugDrawDelegate& NewDelegate);
 
 	/** Unregisters a drawer or delegate and destroys its instances. Must not be called while drawers are called. */
@@ -118,7 +121,8 @@ private:
 
 	/**
 	 * Registers a drawer for the show flag called Name: viewports with the show flag set create an instance with Factory.
-	 * Returns an invalid handle if there's no such show flag. Must not be called while drawers are called.
+	 * Returns an invalid handle if there's no such show flag. Otherwise, when UE_ENABLE_DEBUG_DRAW_SERVICE is 0, returns a valid handle that never draws.
+	 * Must not be called while drawers are called.
 	 */
 	static ENGINE_API FDebugDrawerHandle RegisterDrawer(const TCHAR* Name, FDebugDrawerFactory Factory);
 

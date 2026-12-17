@@ -20,6 +20,12 @@
 	#define UE_ENABLE_STATS_HUD 1
 #endif
 
+#ifndef UE_ENABLE_DEBUG_DRAW_SERVICE
+	// UDebugDrawService drawers. Set to 0 only in targets that never show them, such as Shipping; at 0, the API stays declared,
+	// registering returns a handle that never draws, Setup does nothing, and Draw only creates DebugCanvasObject if it's missing.
+	#define UE_ENABLE_DEBUG_DRAW_SERVICE 1
+#endif
+
 #ifndef ENABLE_VISUAL_LOG
 	// Deliberately not derived from UE_ENABLE_DEBUG_DRAWING: visual-log recording stays available on dedicated servers.
 	// Only the rendering path (UE_DEBUG_RENDERING_ENABLED) is gone there.

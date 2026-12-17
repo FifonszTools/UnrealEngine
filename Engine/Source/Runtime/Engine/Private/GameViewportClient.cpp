@@ -8,6 +8,7 @@
 #include "ShowFlags/EditorShowFlags.h"
 #include "ShowFlags/PostProcessShowFlags.h"
 #include "Engine/GameInstance.h"
+#include "EngineDefines.h"
 #include "EngineGlobals.h"
 #include "GameFramework/ActorPrimitiveColorHandler.h"
 #include "GameFramework/Pawn.h"
@@ -2048,8 +2049,10 @@ void UGameViewportClient::Draw(const FViewportDrawContext& DrawContext)
 	ViewFamily.bSplitScreenDebugAllowed = true;
 	ViewFamily.bIsMainViewFamily = true;
 
+#if UE_ENABLE_DEBUG_DRAW_SERVICE
 	// Also when the renderer is skipped, so drawers whose show flag got cleared are destroyed, releasing the responses they hold.
 	UDebugDrawService::Setup(DebugDrawContext, ViewFamily);
+#endif // UE_ENABLE_DEBUG_DRAW_SERVICE
 
 	// Draw the player views.
 	if (!bDisableWorldRendering && PlayerViewMap.Num() > 0 && FSlateApplication::Get().GetPlatformApplication()->IsAllowedToRender())
@@ -2151,12 +2154,21 @@ void UGameViewportClient::Draw(const FViewportDrawContext& DrawContext)
 							}
 						}
 
+#if UE_ENABLE_DEBUG_DRAW_SERVICE
 						if (DebugCanvas != nullptr)
 						{
 							DebugCanvas->PushAbsoluteTransform(FTranslationMatrix(CanvasOrigin));
 							UDebugDrawService::Draw(ViewFamily.EngineShowFlags, DebugDrawContext, InViewport, View, DebugCanvas, DebugCanvasObject, PlayerController);
 							DebugCanvas->PopTransform();
 						}
+#else
+						// Sized to this view for the next player's HUD, as UDebugDrawService::Draw does when it's compiled in
+						if (DebugCanvas != nullptr && PlayerViewMap.Num() > 1)
+						{
+							DebugCanvasObject->Init(View->UnscaledViewRect.Width(), View->UnscaledViewRect.Height(), View, DebugCanvas);
+							DebugCanvasObject->SetView(View);
+						}
+#endif // UE_ENABLE_DEBUG_DRAW_SERVICE
 
 						CanvasObject->PopSafeZoneTransform();
 						SceneCanvas->PopTransform();
