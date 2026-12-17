@@ -115,7 +115,7 @@ void FGetCollectionFromAssetDataflowNode::Evaluate(UE::Dataflow::FContext& Conte
 	{
 		if (CollectionAsset)
 		{
-			if (const TSharedPtr<FGeometryCollection, ESPMode::ThreadSafe> AssetCollection = CollectionAsset->GetGeometryCollection())
+			if (const TSharedPtr<FGeometryCollection> AssetCollection = CollectionAsset->GetGeometryCollection())
 			{
 				SetValue(Context, (const FManagedArrayCollection&)(*AssetCollection), &Collection);
 			}

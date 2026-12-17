@@ -616,7 +616,7 @@ FORCEINLINE FArchive& operator<<(FArchive& Ar, FImplicitObject& Value)
 }
 
 typedef FImplicitObject FImplicitObject3;
-typedef TSharedPtr<Chaos::FImplicitObject, ESPMode::ThreadSafe> ThreadSafeSharedPtr_FImplicitObject;
+typedef TSharedPtr<Chaos::FImplicitObject> ThreadSafeSharedPtr_FImplicitObject;
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
 using NotThreadSafeSharedPtr_FImplicitObject UE_DEPRECATED(6.0, "Not-thread-safe shared pointers are being phased out. Please use ThreadSafeSharedPtr_FImplicitObject instead.") = TSharedPtr<Chaos::FImplicitObject, ESPMode::NotThreadSafe>;
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
