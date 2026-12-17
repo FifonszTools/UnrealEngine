@@ -49,6 +49,8 @@
 #include UE_INLINE_GENERATED_CPP_BY_NAME(ControlRigEditorAsset)
 
 #if WITH_EDITOR
+#include "Cooker/CookDependency.h"
+#include "Cooker/CookEvents.h"
 #include "ControlRigEditorAssetUndoClient.h"
 #include "IControlRigEditorModule.h"
 #include "Kismet2/WatchedPin.h"
@@ -195,6 +197,8 @@ void IControlRigEditorAssetInterface::PostEditChangeChainProperty(FPropertyChang
 	// Propagate shape libraries
 	if (PropertyChangedEvent.Property && PropertyChangedEvent.Property->GetFName() == TEXT("ShapeLibraries"))
 	{
+		UpdateCachedShapeLibraryNames(/*bAllowLoad=*/true);
+
 		TArray<UObject*> ArchetypeInstances = GetRigVMAssetInterface()->GetArchetypeInstances(true, true);
 
 		// Propagate libraries to archetypes
@@ -1099,6 +1103,8 @@ void IControlRigEditorAssetInterface::PreSave(FObjectPreSaveContext ObjectSaveCo
 		SetItemTypeDisplayName(TEXT("Control Rig"));
 	}
 
+	UpdateCachedShapeLibraryNames(/*bAllowLoad=*/true);
+
 	if (IsModularRig())
 	{
 		GetModuleReferenceData() = GetModuleReferenceDataImpl();
@@ -1106,6 +1112,36 @@ void IControlRigEditorAssetInterface::PreSave(FObjectPreSaveContext ObjectSaveCo
 	}
 }
 
+#if WITH_EDITOR
+void IControlRigEditorAssetInterface::OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext)
+{
+	if (CookEvent != UE::Cook::ECookEvent::PlatformCookDependencies || !CookContext.IsCooking())
+	{
+		return;
+	}
+
+	const FName OwnPackageName = GetObject()->GetPackage()->GetFName();
+
+	// PreSave caches shape names from each shape library so runtime OnShapeExists does not need to load them.
+	{
+		TArray<FName> ShapeLibraryPackageNames;
+		for (const TSoftObjectPtr<UControlRigShapeLibrary>& ShapeLibrary : GetShapeLibraries())
+		{
+			const FName ShapeLibraryPackageName = ShapeLibrary.ToSoftObjectPath().GetLongPackageFName();
+			if (!ShapeLibraryPackageName.IsNone() && ShapeLibraryPackageName != OwnPackageName)
+			{
+				ShapeLibraryPackageNames.AddUnique(ShapeLibraryPackageName);
+			}
+		}
+		ShapeLibraryPackageNames.Sort(FNameLexicalLess());
+
+		for (const FName ShapeLibraryPackageName : ShapeLibraryPackageNames)
+		{
+			CookContext.AddSaveBuildDependency(UE::Cook::FCookDependency::Package(ShapeLibraryPackageName));
+		}
+	}
+}
+#endif
 #if WITH_EDITORONLY_DATA
 void IControlRigEditorAssetInterface::AppendToClassSchema(FAppendToClassSchemaContext& Context)
 {
@@ -2203,6 +2239,42 @@ TArray<FControlRigAssetInterfacePtr> IControlRigEditorAssetInterface::GetCurrent
 {
 	return sCurrentlyOpenedRigBlueprints;
 }
+
+#if WITH_EDITORONLY_DATA
+void IControlRigEditorAssetInterface::UpdateCachedShapeLibraryNames(bool bAllowLoad)
+{
+	TScriptInterface<IControlRigRuntimeAssetInterface> RuntimeAsset = GetRuntimeAssetInterface();
+	UControlRig* CDO = nullptr;
+	if (UClass* GeneratedClass = GetControlRigAssetReference().GetBlueprintClass())
+	{
+		CDO = Cast<UControlRig>(GeneratedClass->GetDefaultObject(false));
+	}
+
+	TArray<FControlRigCachedShapeLibraryNames> CachedNames;
+	if (RuntimeAsset)
+	{
+		CachedNames = RuntimeAsset->GetCachedShapeLibraryNames();
+	}
+	else if (CDO)
+	{
+		CachedNames = CDO->CachedShapeLibraryNames;
+	}
+
+	const FString OwnerPath = GetObject() ? GetObject()->GetPathName() : FString();
+	UControlRigShapeLibrary::BuildCachedShapeLibraryNames(GetShapeLibraries(), CachedNames, bAllowLoad, OwnerPath.IsEmpty() ? nullptr : *OwnerPath);
+
+	if (RuntimeAsset)
+	{
+		RuntimeAsset->SetCachedShapeLibraryNames(CachedNames);
+	}
+
+	if (CDO)
+	{
+		CDO->CachedShapeLibraryNames = MoveTemp(CachedNames);
+		CDO->bHasCachedShapeLibraryNames = true;
+	}
+}
+#endif
 
 #if WITH_EDITOR
 
@@ -3865,6 +3937,14 @@ void UControlRigEditorAsset::PreSave(FObjectPreSaveContext SaveContext)
 	URigVMEditorAsset::PreSave(SaveContext);
 	IControlRigEditorAssetInterface::PreSave(SaveContext);
 }
+
+#if WITH_EDITOR
+void UControlRigEditorAsset::OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext)
+{
+	URigVMEditorAsset::OnCookEvent(CookEvent, CookContext);
+	IControlRigEditorAssetInterface::OnCookEvent(CookEvent, CookContext);
+}
+#endif
 
 #if WITH_EDITORONLY_DATA
 void UControlRigEditorAsset::AppendToClassSchema(FAppendToClassSchemaContext& Context)

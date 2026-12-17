@@ -19,6 +19,7 @@
 #include "ModularRigModel.h"
 
 #if WITH_EDITOR
+#include "Cooker/CookEvents.h"
 #include "Overrides/SOverrideListWidget.h"
 #endif
 
@@ -119,6 +120,7 @@ public:
 	virtual void GetTypeActions(FBlueprintActionDatabaseRegistrar& ActionRegistrar) const;
 	virtual void GetInstanceActions(FBlueprintActionDatabaseRegistrar& ActionRegistrar) const;
 	virtual void PreSave(FObjectPreSaveContext ObjectSaveContext);
+	virtual void OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext);
 #if WITH_EDITORONLY_DATA
 	UE_API static void AppendToClassSchema(FAppendToClassSchemaContext& Context);
 #endif
@@ -240,6 +242,9 @@ public:
 	const TArray<TSoftObjectPtr<UControlRigShapeLibrary>>& GetShapeLibraries() const { return const_cast<IControlRigEditorAssetInterface*>(this)->GetShapeLibraries(); }
 
 	UE_API const FControlRigShapeDefinition* GetControlShapeByName(const FName& InName) const;
+
+	/** Refresh the cached shape library names on the runtime asset and generated CDO. */
+	UE_API void UpdateCachedShapeLibraryNames(bool bAllowLoad = true);
 
 #endif
 
@@ -596,6 +601,9 @@ public:
 protected:
 	
 	virtual void PreSave(FObjectPreSaveContext SaveContext) override;
+#if WITH_EDITOR
+	virtual void OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext) override;
+#endif
 #if WITH_EDITORONLY_DATA
 	UE_API static void AppendToClassSchema(FAppendToClassSchemaContext& Context);
 #endif
