@@ -420,7 +420,11 @@ namespace HarmonixMetasound::MusicClock::TriggersTests
 		Clock.Maps.AddTimeSignatureAtBarIncludingCountIn(0, 3, 4);
 
 		Clock.MoveTo(Clock.TickInBeat(5));
-		UTEST_EQUAL("A replaced meter restarts the grid where the clock is, as the MIDI clock does", Count, 2);
+		Clock.MoveTo(Clock.TickInBeat(6));
+		UTEST_EQUAL("A replaced meter doesn't fire on beat 6, where the old meter's bar 3 now falls", Count, 1);
+
+		Clock.MoveTo(Clock.TickInBeat(8));
+		UTEST_EQUAL("A replaced meter moves the grid onto the new song's beats, which reach beat 8", Count, 2);
 		return true;
 	}
 
@@ -530,7 +534,7 @@ namespace HarmonixMetasound::MusicClock::TriggersTests
 		return true;
 	}
 
-	// Matches the node, which restarts its grid where the MIDI clock reports a change of meter, as it does for song maps
+	// Matches the node, which realigns its grid where the MIDI clock reports a change of meter, as it does for song maps
 	// replaced while paused.
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMusicClockTriggersTimeSignatureChangeAfterPausedSeekTest, "Harmonix.Metasound.MusicClock.Triggers.Subdivision.TimeSignatureChangeAfterPausedSeek", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 	bool FMusicClockTriggersTimeSignatureChangeAfterPausedSeekTest::RunTest(const FString&)
@@ -552,13 +556,91 @@ namespace HarmonixMetasound::MusicClock::TriggersTests
 		Clock.Maps.AddTimeSignatureAtBarIncludingCountIn(0, 3, 4);
 
 		Clock.MoveTo(LandingTick);
-		UTEST_EQUAL("Continuing in a new meter fires the grid restarted on the landing tick", Count, 1);
+		UTEST_EQUAL("Continuing in a new meter doesn't fire on the landing tick, between beats", Count, 0);
 
 		Clock.MoveTo(Clock.TickInBeat(9, 0.1f));
-		UTEST_EQUAL("The grid lined up at the seek is gone", Count, 1);
+		UTEST_EQUAL("The grid fires on beat 9 of the new song", Count, 1);
 
 		Clock.MoveTo(Clock.TickInBeat(9, 0.5f));
-		UTEST_EQUAL("The next beat is one on from the landing tick", Count, 2);
+		UTEST_EQUAL("Not again until beat 10", Count, 1);
+		return true;
+	}
+
+	// As the beat events do, the grid fires on the song's beats after a loop that starts mid-beat.
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMusicClockTriggersMidBeatLoopTest, "Harmonix.Metasound.MusicClock.Triggers.Subdivision.MidBeatLoop", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+	bool FMusicClockTriggersMidBeatLoopTest::RunTest(const FString&)
+	{
+		FTriggerTestClock Clock;
+		// From halfway through beat 2 to the end of bar 1.
+		Clock.LoopRegion = Harmonix::FMusicTimeRange(FMusicTimestamp(1, 2.5f), FMusicTimestamp(2, 1.0f));
+
+		int32 Count = 0;
+		const bool bRepeating = true;
+		Clock.Triggers.AddSubdivisionTrigger(MakeBeatInterval(), bRepeating, Clock.MakeCounter(Count));
+
+		Clock.MoveTo(Clock.TickInBeat(1, 0.75f));
+		Clock.MoveTo(Clock.TickInBeat(3));
+		UTEST_EQUAL("Fires before the loop", Count, 1);
+
+		const bool bSeeked = false;
+		const bool bLooped = true;
+		Clock.MoveTo(Clock.TickInBeat(1, 0.75f), bSeeked, bLooped);
+		UTEST_EQUAL("Doesn't fire on the mid-beat loop start", Count, 1);
+
+		Clock.MoveTo(Clock.TickInBeat(2, 0.25f));
+		UTEST_EQUAL("Fires on the beat", Count, 2);
+
+		Clock.MoveTo(Clock.TickInBeat(2, 0.75f));
+		UTEST_EQUAL("Doesn't fire halfway through the beat", Count, 2);
+		return true;
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMusicClockTriggersSeekAcrossMetersTest, "Harmonix.Metasound.MusicClock.Triggers.Subdivision.SeekAcrossMeters", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+	bool FMusicClockTriggersSeekAcrossMetersTest::RunTest(const FString&)
+	{
+		FTriggerTestClock Clock;
+		// Bar 1 is 4/4, bar 2 is 3/4, and bar 3 on beat 7 is 4/4 again, so bar 4 starts on beat 11. A three beat grid
+		// played through restarts at bar 3 and falls on beats 7, 10, 13 and 16.
+		Clock.Maps.AddTimeSignatureAtBarIncludingCountIn(1, 3, 4);
+		Clock.Maps.AddTimeSignatureAtBarIncludingCountIn(2, 4, 4);
+
+		int32 Count = 0;
+		const bool bRepeating = true;
+		const FMusicTimeInterval ThreeBeatInterval(EMidiClockSubdivisionQuantization::Beat, EMidiClockSubdivisionQuantization::Beat, 3, 0);
+		Clock.Triggers.AddSubdivisionTrigger(ThreeBeatInterval, bRepeating, Clock.MakeCounter(Count));
+
+		const bool bSeeked = true;
+		Clock.MoveTo(Clock.TickInBeat(0));
+		Clock.MoveTo(Clock.TickInBeat(11), bSeeked);
+		UTEST_EQUAL("Doesn't fire on a seek that lands off the grid, though it lands on bar 4", Count, 0);
+
+		Clock.MoveTo(Clock.TickInBeat(13));
+		UTEST_EQUAL("Fires on beat 13, three beats on from bar 3", Count, 1);
+
+		Clock.MoveTo(Clock.TickInBeat(15));
+		UTEST_EQUAL("Doesn't fire again until beat 16", Count, 1);
+		return true;
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMusicClockTriggersRejectsInvalidIntervalTest, "Harmonix.Metasound.MusicClock.Triggers.Subdivision.RejectsInvalidInterval", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+	bool FMusicClockTriggersRejectsInvalidIntervalTest::RunTest(const FString&)
+	{
+		using EUnit = EMidiClockSubdivisionQuantization;
+		AddExpectedMessage(TEXT("Subdivision trigger not added"), ELogVerbosity::Error, EAutomationExpectedMessageFlags::Contains, 5);
+		FTriggerTestClock Clock;
+		int32 Count = 0;
+		int32 LongestCount = 0;
+		const bool bRepeating = true;
+		UTEST_FALSE("An interval of None is rejected", Clock.Triggers.AddSubdivisionTrigger({ EUnit::None, EUnit::Beat, 1, 0 }, bRepeating, Clock.MakeCounter(Count)).IsValid());
+		UTEST_FALSE("An interval multiplier below 1 is rejected", Clock.Triggers.AddSubdivisionTrigger({ EUnit::Beat, EUnit::Beat, 0, 0 }, bRepeating, Clock.MakeCounter(Count)).IsValid());
+		UTEST_FALSE("An interval multiplier above 255 is rejected", Clock.Triggers.AddSubdivisionTrigger({ EUnit::Beat, EUnit::Beat, 256, 0 }, bRepeating, Clock.MakeCounter(Count)).IsValid());
+		UTEST_FALSE("An offset multiplier above 127 is rejected", Clock.Triggers.AddSubdivisionTrigger({ EUnit::Beat, EUnit::Beat, 1, 128 }, bRepeating, Clock.MakeCounter(Count)).IsValid());
+		UTEST_FALSE("An offset multiplier below -128 is rejected", Clock.Triggers.AddSubdivisionTrigger({ EUnit::Beat, EUnit::Beat, 1, -129 }, bRepeating, Clock.MakeCounter(Count)).IsValid());
+		UTEST_TRUE("The ends of both ranges are accepted", Clock.Triggers.AddSubdivisionTrigger({ EUnit::Beat, EUnit::Beat, 255, -128 }, bRepeating, Clock.MakeCounter(LongestCount)).IsValid());
+
+		Clock.MoveTo(Clock.TickInBeat(0));
+		Clock.MoveTo(Clock.TickInBeat(2));
+		UTEST_EQUAL("A rejected trigger never fires", Count, 0);
 		return true;
 	}
 }

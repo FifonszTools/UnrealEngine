@@ -223,13 +223,17 @@ public:
 	UE_API const ISongMapEvaluator& GetSongMaps() const;
 
 	/**
-	 * Add a trigger that fires each time the clock passes a subdivision of Interval in Timebase. The grid
-	 * starts on the bar, and triggers with the same interval and timebase share it.
+	 * Add a trigger that fires each time the clock passes a position on Interval's grid in Timebase. The grid stays on
+	 * the song's bars through loops and seeks, restarting only where the time signature changes, and triggers with the
+	 * same interval and timebase share it.
+	 * The interval can't be None, its multiplier must be 1 to 255 and the offset multiplier -128 to 127. A pattern outside
+	 * those ranges may be better suited to timestamp triggers at each position it needs.
 	 *
-	 * @param Interval   The grid's subdivision and its offset from the bar.
+	 * @param Interval   The grid's spacing and offset.
 	 * @param Timebase   The timebase whose position is tested.
 	 * @param bRepeating Whether the trigger stays after it fires. If false, it fires once.
 	 * @param Delegate   Called with the clock's position in Timebase, at most once a frame.
+	 * @return A handle for RemoveSubdivisionTrigger, or an invalid handle, with an error logged, if Interval breaks these rules.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Music|Triggers", meta = (DisplayName = "Add Subdivision Trigger"))
 	UE_API FMusicSubdivisionTriggerHandle BP_AddSubdivisionTrigger(const FMusicTimeInterval& Interval, ECalibratedMusicTimebase Timebase, bool bRepeating, FOnMusicTrigger Delegate);
