@@ -597,6 +597,20 @@ namespace UE::SceneGraphEditorUtil::Private
 			return Verdict->bPassed;
 		});
 	}
+
+	// The prefab editor's preview world is in the transient package, which is no place to save; start next to the prefab being edited.
+	// GetOutermostObject skips the external package of an entity saved as its own file.
+	static FString GetDefaultNewPrefabPath(TNotNull<const verse::entity*> Entity)
+	{
+		const UWorld* const World = Entity->GetWorld();
+		if (World == nullptr)
+		{
+			return FString();
+		}
+
+		const UPackage* const WorldPackage = World->GetPackage();
+		return WorldPackage == GetTransientPackage() ? FPackageName::GetLongPackagePath(Entity->GetOutermostObject()->GetPackage()->GetName()) : WorldPackage->GetName();
+	}
 }
 
 void UE::SceneGraphEditorUtil::CreatePrefabFromEntity_UIAction(TNotNull<verse::entity*> Entity, const FString* InitialPath)
@@ -694,7 +708,7 @@ void UE::SceneGraphEditorUtil::CreatePrefabFromEntities_UIAction(TArrayView<cons
 		DefaultClassName = UE::EntityNameHelpers::MakeValidEntityName(FName(DefaultClassName)).ToString();
 	}
 
-	FString InitialPathToUse = InitialPath ? *InitialPath : Entities[0]->GetWorld()->GetPackage()->GetName();
+	FString InitialPathToUse = InitialPath ? *InitialPath : UE::SceneGraphEditorUtil::Private::GetDefaultNewPrefabPath(Entities[0]);
 	if (FPackageName::IsTempPackage(InitialPathToUse))
 	{
 		InitialPathToUse = TEXT("/Game");
@@ -756,9 +770,9 @@ void UE::SceneGraphEditorUtil::CreatePrefabSubclass(const UBlueprint* Prefab, co
 	{
 		InitialPathToUse = *InitialPath;
 	}
-	else if (PrefabDefaultEntity->GetWorld() && PrefabDefaultEntity->GetWorld()->GetPackage())
+	else
 	{
-		InitialPathToUse = PrefabDefaultEntity->GetWorld()->GetPackage()->GetName();
+		InitialPathToUse = UE::SceneGraphEditorUtil::Private::GetDefaultNewPrefabPath(PrefabDefaultEntity);
 	}
 
 	if (InitialPathToUse.IsEmpty() || FPackageName::IsTempPackage(InitialPathToUse))
