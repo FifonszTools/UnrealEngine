@@ -551,8 +551,6 @@ $ bPGOOptimize (Boolean): Whether to optimize this build with Profile Guided Opt
 
 $ bCSPGOProfile (Boolean): Add context-sensitive instrumentation for a second training run. Requires -PGOOptimize and instrumented PGO with Clang.
 
-$ bCSPGOOptimize (Boolean): Apply context-sensitive profile records at link time. Requires -PGOOptimize and a merged context-sensitive profile.
-
 $ PGODirectoryOverride (DirectoryReference): Directory with the PGO profile data of this target, in place of (project)/Platforms/(platform)/Build/PGO. A build can then use profiles that are not in the workspace.
 
 $ PGOProfileName (String): Base name of the PGO profile data of this target, in place of the target name. Targets with another name for the same code can then use the same profiles.
