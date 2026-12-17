@@ -11,12 +11,13 @@ namespace UE::UAF
 {
 	FUAFAnimNodePtr FUAFInertialBlendTransitionDesc::CreateInstance(FUAFAnimGraphUpdateContext& Context, FUAFAnimNodePtr Source, FUAFAnimNodePtr Target) const
 	{
-		if (Duration <= 0.0f)
+		const float ResolvedDuration = Duration.GetValue(Context.GetVariablesOwner());
+		if (ResolvedDuration <= 0.0f)
 		{
 			return Target;
 		}
 
-		return MakeAnimNode<FUAFInertialBlendTransitionNode>(Context, Source, Target, Duration, PhaseSync);
+		return MakeAnimNode<FUAFInertialBlendTransitionNode>(Context, Source, Target, ResolvedDuration, PhaseSync);
 	}
 
 	FUAFInertialBlendTransitionNode::FUAFInertialBlendTransitionNode(
