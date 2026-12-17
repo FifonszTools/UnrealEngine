@@ -587,8 +587,12 @@ public:
 	static WATER_API const FName GlobalOceanHeightName;
 	static WATER_API const FName MaxFlowVelocityParamName;
 
+	/** Sets the wave attenuation depth in cm and refreshes the rendered waves. */
+	UFUNCTION(BlueprintSetter, Category = Wave)
+	WATER_API void SetTargetWaveMaskDepth(float InTargetWaveMaskDepth);
+
 	/** Water depth at which waves start being attenuated. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Wave, DisplayName = "Wave Attenuation Water Depth", meta = (UIMin = 0, ClampMin = 0, UIMax = 10000.0))
+	UPROPERTY(EditAnywhere, BlueprintSetter = SetTargetWaveMaskDepth, Category = Wave, DisplayName = "Wave Attenuation Water Depth", meta = (UIMin = 0, ClampMin = 0, UIMax = 10000.0))
 	float TargetWaveMaskDepth;
 
 	/** Offset added to the automatically calculated max wave height bounds. Use this in case the automatically calculated max height bounds don't match your waves. This can happen if the water surface is manually altered through World Position Offset or other means.*/
@@ -740,6 +744,8 @@ protected:
 #endif // WITH_EDITORONLY_DATA
 
 private:
+	void OnTargetWaveMaskDepthChanged();
+
 	/** Boolean to keep track of whether the water body is visible in the water mesh. This avoids unnecessary calls to rebuild the water mesh whenever UpdateComponentVisibility is called */
 	bool bIsRenderedByWaterMeshAndVisible = false;
 

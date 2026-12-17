@@ -17,6 +17,7 @@
 #include "Spatial/MeshAABBTree3.h"
 #include "WaterModule.h"
 #include "WaterBodyActor.h"
+#include "WaterCommon.h"
 #include "WaterSubsystem.h"
 #include "WaterBodyExclusionVolume.h"
 #include "WaterBodyIslandActor.h"
@@ -167,7 +168,7 @@ UWaterBodyComponent::UWaterBodyComponent(const FObjectInitializer& ObjectInitial
 	WaterMID = nullptr;
 	WaterInfoMID = nullptr;
 
-	TargetWaveMaskDepth = 2048.f;
+	TargetWaveMaskDepth = UE::Water::DefaultTargetWaveMaskDepth;
 
 	bFillCollisionUnderneathForNavmesh = false;
 	bCanEverAffectNavigation = false;
@@ -1324,7 +1325,7 @@ void UWaterBodyComponent::OnPostEditChangeProperty(FOnWaterBodyChangedParams& In
 	}
 	else if (PropertyName == GET_MEMBER_NAME_CHECKED(UWaterBodyComponent, TargetWaveMaskDepth))
 	{
-		RequestGPUWaveDataUpdate();
+		OnTargetWaveMaskDepthChanged();
 	}
 	else if (PropertyName == GET_MEMBER_NAME_CHECKED(UWaterBodyComponent, MaxWaveHeightOffset))
 	{
@@ -1595,6 +1596,25 @@ void UWaterBodyComponent::ApplyNavigationSettings()
 	for (UPrimitiveComponent* CollisionComponent : CollisionComponents)
 	{
 		CopySharedNavigationSettingsToComponent(CollisionComponent);
+	}
+}
+
+void UWaterBodyComponent::SetTargetWaveMaskDepth(float InTargetWaveMaskDepth)
+{
+	if (TargetWaveMaskDepth != InTargetWaveMaskDepth)
+	{
+		TargetWaveMaskDepth = InTargetWaveMaskDepth;
+		OnTargetWaveMaskDepthChanged();
+	}
+}
+
+void UWaterBodyComponent::OnTargetWaveMaskDepthChanged()
+{
+	RequestGPUWaveDataUpdate();
+
+	if (UWaterInputsSubsystem* InputsSubsystem = UWorld::GetSubsystem<UWaterInputsSubsystem>(GetWorld()))
+	{
+		InputsSubsystem->DirtyRenderState(GetWaterBodyActor());
 	}
 }
 

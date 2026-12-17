@@ -23,6 +23,9 @@ public:
 	void SetFlipDirection(bool bInFlipDirection) { bFlipDirection = bInFlipDirection; }
 
 public:
+	/** Gerstner attenuation depth in cm, overridden by the owning water body. */
+	float TargetWaveMaskDepth = UE::Water::DefaultTargetWaveMaskDepth;
+
 	/** Zero excludes this wave input from foam generation. */
 	float FoamGenerationStrength = 1.0f;
 

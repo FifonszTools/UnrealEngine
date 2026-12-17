@@ -66,6 +66,7 @@ public:
 	}
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
+		SHADER_PARAMETER_STRUCT_INCLUDE(FWaterWaveInfoParameters, WaterInfo)
 		SHADER_PARAMETER_STRUCT_INCLUDE(FWaterWaveFoamParameters, Foam)
 		RDG_BUFFER_ACCESS(GenerateArgsBuffer, ERHIAccess::IndirectArgs)
 		SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer<uint32>, InPageIndicesPerInput)
@@ -86,12 +87,6 @@ public:
 		SHADER_PARAMETER(FVector4f, InFFTLodBiases)       // one entry per cascade: log2(0.25 * TexRes / DomainSize); SampleLevel mip = log2(TexelWidth) + bias
 		SHADER_PARAMETER(FUintVector4, InFFTLastMips)
 		SHADER_PARAMETER_SAMPLER(SamplerState, InFFTSampler)
-		SHADER_PARAMETER_TEXTURE(Texture2DArray<float4>, InWaterInfoTexture)
-		SHADER_PARAMETER(FVector2f, InWaterInfoTextureSize)
-		SHADER_PARAMETER_ARRAY(FVector4f, InWaterInfoAABBsViewRelative, [WATER_INFO_MAX_SLICES])
-		SHADER_PARAMETER(uint32, InWaterInfoNumSlices)
-		SHADER_PARAMETER(FVector2f, InWaterInfoHeightExtent)
-		SHADER_PARAMETER(float, InWaterInfoGroundZMin)
 		SHADER_PARAMETER(float, InMaxFlowVelocity)
 		SHADER_PARAMETER_TEXTURE(Texture2D<float2>, InDirectionTexture)
 		SHADER_PARAMETER_SAMPLER(SamplerState, InDirectionTextureSampler)
@@ -167,28 +162,8 @@ public:
 		FRDGTextureSRVRef BlackDummy = InGraphBuilder.CreateSRV(FRDGTextureSRVDesc(GSystemTextures.GetBlackDummy(InGraphBuilder)));
 		Parameters->InFFTSampler = TStaticSamplerState<SF_Trilinear, AM_Wrap, AM_Wrap, AM_Wrap>::GetRHI();
 
-		const FWaterZoneStaticInfo& WaterZoneInfo = *WaveContext.Zone;
-		FRHITexture* InfoTextureRHI = WaterZoneInfo.TextureArray;
-		Parameters->InWaterInfoTexture = InfoTextureRHI ? InfoTextureRHI : GBlackArrayTexture->TextureRHI.GetReference();
-		const FIntPoint InfoExtent = WaterZoneInfo.TextureArray ? WaterZoneInfo.TextureArray->GetDesc().Extent : FIntPoint(1, 1);
-		Parameters->InWaterInfoTextureSize = FVector2f(InfoExtent);
-		// The AABBs move into the atlas snapshot's translated space in double, matching WaterResolveInputData positions.
-		Parameters->InWaterInfoNumSlices = InfoTextureRHI ? static_cast<uint32>(WaterZoneInfo.NumSlices) : 0u;
-
-		for (int32 SliceIndex = 0; SliceIndex < WATER_INFO_MAX_SLICES; ++SliceIndex)
-		{
-			const FVector4d& SliceAABB = WaterZoneInfo.SliceAABBs[SliceIndex];
-			Parameters->InWaterInfoAABBsViewRelative[SliceIndex] = FVector4f(
-				static_cast<float>(SliceAABB.X + PreViewTranslation.X),
-				static_cast<float>(SliceAABB.Y + PreViewTranslation.Y),
-				static_cast<float>(SliceAABB.Z + PreViewTranslation.X),
-				static_cast<float>(SliceAABB.W + PreViewTranslation.Y));
-		}
-
-		Parameters->InWaterInfoHeightExtent = WaterZoneInfo.HeightExtents;
-		Parameters->InWaterInfoGroundZMin = WaterZoneInfo.GroundZMin;
 		// Zero when falling back to the black dummy so FlowAligned decodes zero flow rather than garbage.
-		Parameters->InMaxFlowVelocity = WaterZoneInfo.TextureArray ? FWaterUtils::GetWaterMaxFlowVelocity(true) : 0.0f;
+		Parameters->InMaxFlowVelocity = WaveContext.Zone->TextureArray ? FWaterUtils::GetWaterMaxFlowVelocity(true) : 0.0f;
 
 		FRHITexture* DirectionTextureRHI = GetDirectionTexture_RenderThread();
 		const bool bHasDirectionTexture = DirectionTextureRHI && DirectionTextureRHI->GetDesc().Dimension == ETextureDimension::Texture2D;

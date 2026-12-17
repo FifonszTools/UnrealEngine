@@ -306,8 +306,13 @@ FWaterInputProxy* AWaterBody::CreateWaterInputProxy() const
 
 	Proxy->ScaleWeight(Weight);
 
-	// Collision volumes extend below the water; only the displaced surface band needs atlas pages.
 	const UWaterBodyComponent* Component = GetWaterBodyComponent();
+	if (Component)
+	{
+		Proxy->TargetWaveMaskDepth = Component->TargetWaveMaskDepth;
+	}
+
+	// Collision volumes extend below the water; only the displaced surface band needs atlas pages.
 	const FFloatInterval SurfaceZ = Component ? Component->GetSurfaceZRange() : FFloatInterval(GetActorLocation().Z, GetActorLocation().Z);
 	const double WaveMargin = double(WaterWaves->GetMaxWaveHeight()) * FMath::Abs(Proxy->GetWeight()) + (Component ? Component->MaxWaveHeightOffset : 0.0f);
 	UE::Geometry::FOrientedBox3d Bounds = UE::Water::MakeInputBoundsFromActor(*this);

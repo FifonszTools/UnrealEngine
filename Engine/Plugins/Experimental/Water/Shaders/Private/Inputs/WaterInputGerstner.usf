@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "../DynamicData/WaterPageHashTable.ush"
+#include "WaterWaveInfo.ush"
 
 #include "/Engine/Private/Common.ush"
 
@@ -35,6 +36,7 @@ float InPageExtentLOD0;
 uint InPageResTotal;
 // Gravity in cm/s^2; the FFT path works in m/s^2.
 float InGravity;
+float InDepthExponentScale;
 // Pages per ring side of the ladder this phase writes (shape ClipmapRes or NormalsLadder.ClipmapRes), for
 // the ring-edge footprint/step blend in GetTexelSizeWithLOD.
 float InPageLadderClipmapRes;
@@ -135,7 +137,21 @@ void MainCS(const uint3 GroupID : SV_GroupID, const uint GroupThreadID : SV_Grou
 	}
 
 	float UnusedSplinePointIndex;
-	const float Weight = GetWaterInputWeight(InputData.PosViewRelativeXY, UnusedSplinePointIndex);
+	float Weight = GetWaterInputWeight(InputData.PosViewRelativeXY, UnusedSplinePointIndex);
+	if (Weight < 0.001f)
+	{
+		return;
+	}
+
+	float WaterDepth;
+	float2 UnusedFlow;
+	if (!TryGetWaterDepthAndFlow(InputData.PosViewRelativeXY, WaterDepth, UnusedFlow))
+	{
+		return;
+	}
+
+	// Apply the same attenuation to every wave and reuse the center depth for both foam derivatives.
+	Weight *= 1.0f - exp(WaterDepth * InDepthExponentScale);
 	if (Weight < 0.001f)
 	{
 		return;

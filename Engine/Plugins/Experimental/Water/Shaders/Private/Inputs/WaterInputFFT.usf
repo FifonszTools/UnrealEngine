@@ -3,7 +3,7 @@
 
 #include "../DynamicData/WaterPageHashTable.ush"
 #include "../DynamicData/WaterPageCoord.ush"
-#include "../WaterCommon.ush"
+#include "WaterWaveInfo.ush"
 
 #include "/Engine/Private/Common.ush"
 #include "/Plugin/Water/Shared/WaterFFTRoughnessDefinitions.h"
@@ -59,13 +59,6 @@ RWStructuredBuffer<float4> FoamDerivatives;
 // the ring-edge footprint/step blend in GetTexelSizeWithLOD.
 float InPageLadderClipmapRes;
 
-Texture2DArray<float4> InWaterInfoTexture; // One slice per view
-float2 InWaterInfoTextureSize;
-// Per-slice XY coverage windows, atlas snapshot translated space.
-float4 InWaterInfoAABBsViewRelative[WATER_INFO_MAX_SLICES];
-uint InWaterInfoNumSlices;
-float2 InWaterInfoHeightExtent;
-float InWaterInfoGroundZMin;
 // 0 when no water info texture is bound, so decoded flow velocity is 0.
 float InMaxFlowVelocity;
 
@@ -244,32 +237,6 @@ float WaveSlopeVariance(float2 OceanWaveDir, float TexelWidth)
 	return Variance;
 }
 
-bool TryGetWaterDepthAndFlow(float2 PosViewRelativeXY, out float OutWaterDepth, out float2 OutFlowVelocity)
-{
-	float2 UV;
-	bool bHasWaterInfo;
-	const uint Slice = SelectWaterInfoSlice(PosViewRelativeXY, InWaterInfoAABBsViewRelative, InWaterInfoNumSlices, UV, bHasWaterInfo);
-	const float4 WaterInfo = SampleManualBilinear(InWaterInfoTexture, InWaterInfoTextureSize, Slice, UV);
-
-	// Atlas pages can extend beyond the water info coverage. Assume deep water there, but never extend shoreline flow past the boundary.
-	if (!bHasWaterInfo)
-	{
-		OutWaterDepth = 1e8f;
-		OutFlowVelocity = float2(0.0f, 0.0f);
-		return DIRECTION_MODE != DIRECTION_MODE_FLOWALIGNED;
-	}
-
-	const float WaterZ = WaterInfo.z * (InWaterInfoHeightExtent.y - InWaterInfoHeightExtent.x) + InWaterInfoHeightExtent.x;
-	const float GroundZ = WaterInfo.w * (InWaterInfoHeightExtent.y - InWaterInfoGroundZMin) + InWaterInfoGroundZMin;
-	OutWaterDepth = WaterZ - GroundZ;
-
-	// Matches DecodeWaterInfoVelocity in WaterDataFunctions.ush.
-	OutFlowVelocity = (WaterInfo.xy - 0.5f) * 2.0f * InMaxFlowVelocity;
-
-	// WaterInfoMerge writes zero for missing water, even where the ground is below the zone minimum.
-	return WaterInfo.z > 0.0f && OutWaterDepth >= 0.0f;
-}
-
 #if DIRECTION_MODE == DIRECTION_MODE_SPLINE
 float2 GetSplineWaveDirection(float SplinePointIndex)
 {
@@ -343,8 +310,8 @@ void MainCS(const uint3 GroupID : SV_GroupID, const uint GroupThreadID : SV_Grou
 	}
 
 	float WaterDepth;
-	float2 FlowVelocity;
-	if (!TryGetWaterDepthAndFlow(InputData.PosViewRelativeXY, WaterDepth, FlowVelocity))
+	float2 NormalizedFlow;
+	if (!TryGetWaterDepthAndFlow(InputData.PosViewRelativeXY, WaterDepth, NormalizedFlow))
 	{
 		return;
 	}
@@ -355,7 +322,7 @@ void MainCS(const uint3 GroupID : SV_GroupID, const uint GroupThreadID : SV_Grou
 	const float TexelWidthLog2 = log2(GetTexelSizeWithLOD(InputData.PosViewRelativeXY, InputData.PageScale, InPageLadderClipmapRes));
 #endif
 
-	const float2 OceanWaveDir = GetWaveDirection(InputData.PosViewRelativeXY, SplinePointIndex, FlowVelocity, Weight);
+	const float2 OceanWaveDir = GetWaveDirection(InputData.PosViewRelativeXY, SplinePointIndex, NormalizedFlow * InMaxFlowVelocity, Weight);
 #if DIRECTION_MODE != DIRECTION_MODE_DIRECTIONAL
 	// An empty direction texture or a degenerate tangent has no heading to bracket.
 	if (Weight < 0.001f || dot(OceanWaveDir, OceanWaveDir) < 1.e-10f)

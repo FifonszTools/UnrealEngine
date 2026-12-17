@@ -8,6 +8,12 @@
 
 #include "WaterCommon.generated.h"
 
+namespace UE::Water
+{
+	/** Wave attenuation depth in cm for new water bodies and standalone wave inputs. */
+	inline constexpr float DefaultTargetWaveMaskDepth = 2048.0f;
+}
+
 UENUM()
 enum class EWaterWaveDirectionMode
 {

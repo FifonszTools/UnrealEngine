@@ -49,6 +49,7 @@ public:
 	using FPermutationDomain = TShaderPermutationDomain<FFoam, FRadial, FPackedDisplacement>;
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
+		SHADER_PARAMETER_STRUCT_INCLUDE(FWaterWaveInfoParameters, WaterInfo)
 		SHADER_PARAMETER_STRUCT_INCLUDE(FWaterWaveFoamParameters, Foam)
 		RDG_BUFFER_ACCESS(GenerateArgsBuffer, ERHIAccess::IndirectArgs)
 		SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer<uint32>, InPageIndicesPerInput)
@@ -64,6 +65,7 @@ public:
 		SHADER_PARAMETER(float, InTime)
 		SHADER_PARAMETER(float, InPageExtentLOD0)
 		SHADER_PARAMETER(float, InGravity)
+		SHADER_PARAMETER(float, InDepthExponentScale)
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D, OutDisplacements)
 		SHADER_PARAMETER(uint32, InPageListStride)
 		SHADER_PARAMETER(uint32, InPageResTotal)
@@ -191,6 +193,8 @@ public:
 
 		Parameters->InTime = GlobalInfo.Time;
 		Parameters->InGravity = Gravity;
+		// Match GetWaveAttenuationFactor. A zero mask depth gives full strength at any positive water depth.
+		Parameters->InDepthExponentScale = -2.0f / FMath::Max(TargetWaveMaskDepth, UE_SMALL_NUMBER);
 
 		const bool bFoam = WaveContext.Foam != nullptr;
 		FWaterInputGerstnerCS::FPermutationDomain PermutationDomain;

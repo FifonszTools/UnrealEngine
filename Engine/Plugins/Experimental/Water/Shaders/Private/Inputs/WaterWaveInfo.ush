@@ -1,0 +1,37 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+// Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
+
+#pragma once
+
+#include "../WaterCommon.ush"
+
+Texture2DArray<float4> InWaterInfoTexture; // One slice per view
+float2 InWaterInfoTextureSize;
+// Per-slice XY coverage windows, atlas snapshot translated space.
+float4 InWaterInfoAABBsViewRelative[WATER_INFO_MAX_SLICES];
+uint InWaterInfoNumSlices;
+float2 InWaterInfoHeightExtent;
+float InWaterInfoGroundZMin;
+
+// Outside the zone's coverage, assume deep water with no flow. Inside it, reject dry ground and missing water.
+bool TryGetWaterDepthAndFlow(float2 PosViewRelativeXY, out float OutWaterDepth, out float2 OutNormalizedFlow)
+{
+	float2 UV;
+	bool bHasWaterInfo;
+	const uint Slice = SelectWaterInfoSlice(PosViewRelativeXY, InWaterInfoAABBsViewRelative, InWaterInfoNumSlices, UV, bHasWaterInfo);
+	if (!bHasWaterInfo)
+	{
+		OutWaterDepth = 1e8f;
+		OutNormalizedFlow = 0.0f;
+		return true;
+	}
+
+	const float4 WaterInfo = SampleManualBilinear(InWaterInfoTexture, InWaterInfoTextureSize, Slice, UV);
+	const float WaterZ = WaterInfo.z * (InWaterInfoHeightExtent.y - InWaterInfoHeightExtent.x) + InWaterInfoHeightExtent.x;
+	const float GroundZ = WaterInfo.w * (InWaterInfoHeightExtent.y - InWaterInfoGroundZMin) + InWaterInfoGroundZMin;
+	OutWaterDepth = WaterZ - GroundZ;
+	OutNormalizedFlow = (WaterInfo.xy - 0.5f) * 2.0f;
+
+	// WaterInfoMerge writes zero for missing water, even where the ground is below the zone minimum.
+	return WaterInfo.z > 0.0f && OutWaterDepth >= 0.0f;
+}
