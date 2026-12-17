@@ -54,13 +54,13 @@ public:
 	inline bool IsInitialized() const { return bIsInitialized; }
 
 	/** Get the display name of a named mode from the available mode map. **/
-	ENGINE_API FText GetModeDisplayName(const FName& InModeName) const;
+	RENDERSCENE_API FText GetModeDisplayName(const FName& InModeName) const;
 
-	ENGINE_API FSubstrateViewMode GetViewMode(const FName& InModeName) const;
+	RENDERSCENE_API FSubstrateViewMode GetViewMode(const FName& InModeName) const;
 
-	ENGINE_API static uint32 GetViewMode();
+	RENDERSCENE_API static uint32 GetViewMode();
 
-	ENGINE_API bool GetModeDefaultComposited(const FName& InModeName) const;
+	RENDERSCENE_API bool GetModeDefaultComposited(const FName& InModeName) const;
 
 	inline const TModeMap& GetModeMap() const
 	{
@@ -88,4 +88,4 @@ private:
 	IConsoleVariable* CVarViewModes = nullptr;
 };
 
-ENGINE_API FSubstrateVisualizationData& GetSubstrateVisualizationData();
+RENDERSCENE_API FSubstrateVisualizationData& GetSubstrateVisualizationData();

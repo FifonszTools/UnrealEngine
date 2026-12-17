@@ -62,14 +62,14 @@ public:
 	inline bool IsInitialized() const { return bIsInitialized; }
 
 	/** Check if visualization is active. */
-	ENGINE_API bool IsActive() const;
+	RENDERSCENE_API bool IsActive() const;
 
 	/** Get the display name of a named mode from the available mode map. **/
-	ENGINE_API FText GetModeDisplayName(const FName& InModeName) const;
+	RENDERSCENE_API FText GetModeDisplayName(const FName& InModeName) const;
 
-	ENGINE_API EModeID GetModeID(const FName& InModeName) const;
+	RENDERSCENE_API EModeID GetModeID(const FName& InModeName) const;
 
-	ENGINE_API bool GetModeDefaultComposited(const FName& InModeName) const;
+	RENDERSCENE_API bool GetModeDefaultComposited(const FName& InModeName) const;
 
 	inline const TModeMap& GetModeMap() const
 	{
@@ -108,4 +108,4 @@ private:
 	bool bIsInitialized;
 };
 
-ENGINE_API FMegaLightsVisualizationData& GetMegaLightsVisualizationData();
+RENDERSCENE_API FMegaLightsVisualizationData& GetMegaLightsVisualizationData();

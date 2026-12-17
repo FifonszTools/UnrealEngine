@@ -4,17 +4,15 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Async/Mutex.h"
 
-class FGPUSkinCacheVisualizationData
+class FLumenVisualizationData
 {
 public:
 	enum class FModeType : uint8
 	{
 		Overview,
-		Memory,
-		RayTracingLODOffset,
-		Num
+		General,
+		Performance
 	};
 
 	/** Describes a single available visualization mode. */
@@ -25,78 +23,69 @@ public:
 		FText     ModeText;
 		FText     ModeDesc;
 		FModeType ModeType;
+		int32     ModeID;
+
+		// Whether or not this mode (by default) composites with regular scene depth.
+		bool      DefaultComposited;
 	};
 
 	/** Mapping of FName to a visualization mode record. */
-	typedef TMap<FName, FModeRecord> TModeMap;
+	typedef TMultiMap<FName, FModeRecord> TModeMap;
 
 public:
+	FLumenVisualizationData()
+	: bIsInitialized(false)
+	{
+	}
 
 	/** Initialize the system. */
 	void Initialize();
 
 	/** Check if system was initialized. */
-	inline bool IsInitialized() const { return bIsInitialized.load(std::memory_order_relaxed); }
-
-	/** Check if visualization is active. */
-	ENGINE_API bool IsActive() const;
-
-	/** Update visualization state. */
-	ENGINE_API bool Update(const FName& InViewMode);
+	inline bool IsInitialized() const { return bIsInitialized; }
 
 	/** Get the display name of a named mode from the available mode map. **/
-	ENGINE_API FText GetModeDisplayName(const FName& InModeName) const;
+	RENDERSCENE_API FText GetModeDisplayName(const FName& InModeName) const;
 
-	FModeType GetModeType(const FName& InModeName) const;
+	RENDERSCENE_API int32 GetModeID(const FName& InModeName) const;
+
+	RENDERSCENE_API bool GetModeDefaultComposited(const FName& InModeName) const;
 
 	inline const TModeMap& GetModeMap() const
 	{
 		return ModeMap;
 	}
 
-	inline FModeType GetActiveModeType() const
-	{
-		return ActiveVisualizationModeType;
-	}
-
-	inline const FName& GetActiveModeName() const
-	{
-		return ActiveVisualizationModeName;
-	}
-
 	/** Return the console command name for enabling single mode visualization. */
 	static const TCHAR* GetVisualizeConsoleCommandName()
 	{
-		return TEXT("r.SkinCache.Visualize");
+		return TEXT("r.Lumen.Visualize.ViewMode");
 	}
 
 private:
-	/** Internal helper function for creating the VirtualShadowMap visualization system console commands. */
+	/** Internal helper function for creating the Lumen visualization system console commands. */
 	void ConfigureConsoleCommand();
 
 	void AddVisualizationMode(
 		const TCHAR* ModeString,
 		const FText& ModeText,
 		const FText& ModeDesc,
-		const FModeType ModeType
+		const FModeType ModeType,
+		int32 ModeID,
+		bool DefaultComposited
 	);
 
-	void SetActiveMode(FModeType ModeType, const FName& ModeName);
+	void SetActiveMode(int32 ModeID, const FName& ModeName, bool bDefaultComposited);
 
 private:
-	UE::FMutex Mutex;
-
 	/** The name->mode mapping table */
 	TModeMap ModeMap;
-
-	FModeType ActiveVisualizationModeType = FModeType::Num;
-	FName ActiveVisualizationModeName = NAME_None;
 
 	/** Storage for console variable documentation strings. **/
 	FString ConsoleDocumentationVisualizationMode;
 
 	/** Flag indicating if system is initialized. **/
-	std::atomic_bool bIsInitialized = { false };
+	bool bIsInitialized;
 };
 
-ENGINE_API FGPUSkinCacheVisualizationData& GetGPUSkinCacheVisualizationData();
+RENDERSCENE_API FLumenVisualizationData& GetLumenVisualizationData();

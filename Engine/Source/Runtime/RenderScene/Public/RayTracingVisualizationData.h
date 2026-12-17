@@ -37,15 +37,15 @@ public:
 public:
 	FRayTracingVisualizationData();
 
-	ENGINE_API bool HasOverrides() const;
-	ENGINE_API FName ApplyOverrides(const FName& InModeName) const;
+	RENDERSCENE_API bool HasOverrides() const;
+	RENDERSCENE_API FName ApplyOverrides(const FName& InModeName) const;
 
 	/** Get the display name of a named mode from the available mode map. **/
-	ENGINE_API FText GetModeDisplayName(const FName& InModeName) const;
+	RENDERSCENE_API FText GetModeDisplayName(const FName& InModeName) const;
 
-	ENGINE_API int32 GetModeID(const FName& InModeName) const;
+	RENDERSCENE_API int32 GetModeID(const FName& InModeName) const;
 
-	ENGINE_API bool GetModeTonemapped(const FName& InModeName) const;
+	RENDERSCENE_API bool GetModeTonemapped(const FName& InModeName) const;
 
 	inline const TModeMap& GetModeMap() const
 	{
@@ -74,4 +74,4 @@ private:
 	FString ConsoleDocumentationVisualizationMode;
 };
 
-ENGINE_API FRayTracingVisualizationData& GetRayTracingVisualizationData();
+RENDERSCENE_API FRayTracingVisualizationData& GetRayTracingVisualizationData();

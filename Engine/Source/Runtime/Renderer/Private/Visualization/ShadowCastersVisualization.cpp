@@ -10,7 +10,7 @@
 #include "SceneRendering.h"
 #include "SceneUniformBuffer.h"
 #include "VirtualShadowMaps/VirtualShadowMapArray.h"
-#include "VisualizationData/VisualizationDataShared.h"
+#include "VisualizationDataLegendEntry.h"
 
 namespace UE::Renderer::ShadowCasters
 {

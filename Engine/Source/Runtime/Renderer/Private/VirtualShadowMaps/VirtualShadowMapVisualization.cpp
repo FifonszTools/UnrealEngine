@@ -21,7 +21,7 @@
 #include "ShaderPrintParameters.h"
 #include "SystemTextures.h"
 #include "UnrealEngine.h"
-#include "VisualizationData/VisualizationDataShared.h"
+#include "VisualizationDataLegendEntry.h"
 #include "VirtualShadowMapDefinitions.h"
 #include "VirtualShadowMapVisualizationData.h"
 #include "VirtualShadowMaps/VirtualShadowMapArray.h"

@@ -4,7 +4,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "VisualizationData/VisualizationDataShared.h"
+#include "VisualizationDataLegendEntry.h"
 
 class UWorld;
 struct FMaterialShaderPermutationParameters;
