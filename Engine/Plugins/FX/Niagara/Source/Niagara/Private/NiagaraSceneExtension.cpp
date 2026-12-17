@@ -233,7 +233,7 @@ FNiagaraGpuComputeDispatch* FNiagaraSceneExtension::FindDispatcher(FSceneInterfa
 		return nullptr;
 	}
 	// Rendering reads the flag set in queue order, so frames queued before the detach still find the dispatcher.
-	const bool bIsDetached = IsInParallelRenderingThread() ? Extension->bRenderDetached : Extension->bDetached.load(std::memory_order_acquire);
+	const bool bIsDetached = IsInAnyRenderingThread() ? Extension->bRenderDetached : Extension->bDetached.load(std::memory_order_acquire);
 	return bIsDetached ? nullptr : Extension->Dispatcher;
 }
 
