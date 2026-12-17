@@ -49,7 +49,7 @@ AUTORTFM_DISABLE int main(int ArgC, char* ArgV[])
         // Unload modules before static destructors tear down uLang's CModularFeatureManager.
         FModuleManager::Get().UnloadModulesAtShutdown();
 
-        // Set GIsRequestingExit flag so that static dtors don't crash
+        // Set the GIsRequestingExit flag so that static destructors don't crash.
         if (!IsEngineExitRequested())
         {
             RequestEngineExit(TEXT("VerseCompilerCmd completed"));
