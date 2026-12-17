@@ -1422,7 +1422,7 @@ private:
 	{
 		FBoxNode& Node = Nodes[NodeIndex];
 		Node.Center[Slot] = Box.Center();
-		Node.Extents[Slot] = Box.Extents();
+		Node.Extents[Slot] = Box.ContainingExtents(Node.Center[Slot]);
 		Node.Child[Slot] = Child;
 		Node.NumTris[Slot] = NumTris;
 	}

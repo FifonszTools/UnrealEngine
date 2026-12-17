@@ -8,6 +8,9 @@
 #include "VectorTypes.h"
 #include "TransformTypes.h"
 
+#include <cmath>
+#include <limits>
+
 namespace UE
 {
 namespace Geometry
@@ -57,6 +60,16 @@ struct TInterval1
 		// Halve before subtracting to stay finite for Empty()
 		return Max * (RealType).5 - Min * (RealType).5;
 	}
+
+	/** Returns a half-width E such that Center - E <= Min and Center + E >= Max in floating point */
+	RealType ContainingExtent(RealType Center) const
+	{
+		const RealType E = FMath::Max(Center - Min, Max - Center);
+		// One ulp covers the rounding in either difference.
+		// Don't gate the step on a containment test. Fast math can fold that test away.
+		return (E > 0 && E < TNumericLimits<RealType>::Max()) ? std::nextafter(E, std::numeric_limits<RealType>::infinity()) : E;
+	}
+
 	RealType Length() const
 	{
 		return Max - Min;
@@ -428,6 +441,15 @@ struct TAxisAlignedBox3
 		return Max * (RealType).5 - Min * (RealType).5;
 	}
 
+	/** Returns half-widths such that Center - Extents <= Min and Center + Extents >= Max in floating point */
+	TVector<RealType> ContainingExtents(const TVector<RealType>& Center) const
+	{
+		return TVector<RealType>(
+			TInterval1<RealType>(Min.X, Max.X).ContainingExtent(Center.X),
+			TInterval1<RealType>(Min.Y, Max.Y).ContainingExtent(Center.Y),
+			TInterval1<RealType>(Min.Z, Max.Z).ContainingExtent(Center.Z));
+	}
+
 	void Contain(const TVector<RealType>& V)
 	{
 		// New value first, to skip NaNs
@@ -697,6 +719,14 @@ struct TAxisAlignedBox2
 	{
 		// Halve before subtracting to stay finite for Empty()
 		return Max * (RealType).5 - Min * (RealType).5;
+	}
+
+	/** Returns half-widths such that Center - Extents <= Min and Center + Extents >= Max in floating point */
+	TVector2<RealType> ContainingExtents(const TVector2<RealType>& Center) const
+	{
+		return TVector2<RealType>(
+			TInterval1<RealType>(Min.X, Max.X).ContainingExtent(Center.X),
+			TInterval1<RealType>(Min.Y, Max.Y).ContainingExtent(Center.Y));
 	}
 
 	/**
