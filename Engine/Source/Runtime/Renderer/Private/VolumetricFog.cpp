@@ -32,7 +32,7 @@ VolumetricFog.cpp
 #include "LightFunctionRendering.h"
 #include "LightRendering.h"
 #include "LightSceneInfo.h"
-#include "LightSceneProxy.h"
+#include "Lights/LightSceneProxy.h"
 #include "LocalFogVolumeRendering.h"
 #include "Logging/LogMacros.h"
 #include "Lumen/LumenTranslucencyVolumeLighting.h"

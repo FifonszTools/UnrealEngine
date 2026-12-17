@@ -19,7 +19,7 @@
 #include "HeterogeneousVolumes/HeterogeneousVolumes.h"
 #include "LightRendering.h"
 #include "LightSceneInfo.h"
-#include "LightSceneProxy.h"
+#include "Lights/LightSceneProxy.h"
 #include "LocalVertexFactory.h"
 #include "Logging/LogMacros.h"
 #include "Lumen/LumenTranslucencyVolumeLighting.h"

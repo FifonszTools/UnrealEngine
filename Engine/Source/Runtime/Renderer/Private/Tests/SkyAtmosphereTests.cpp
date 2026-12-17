@@ -24,7 +24,7 @@
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformProcess.h"
 #include "LightSceneInfo.h"
-#include "LightSceneProxy.h"
+#include "Lights/LightSceneProxy.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialBuildData.h"
 #include "Misc/AutomationTest.h"

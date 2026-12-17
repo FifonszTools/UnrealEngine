@@ -16,7 +16,7 @@
 #include "Async/ParallelFor.h"
 #include "Misc/DelayedAutoRegister.h"
 #include "LightMap.h"
-#include "LightSceneProxy.h"
+#include "Lights/LightSceneProxy.h"
 #include "ShadowMap.h"
 #include "RayTracingInstance.h"
 #include "Materials/MaterialRenderProxy.h"

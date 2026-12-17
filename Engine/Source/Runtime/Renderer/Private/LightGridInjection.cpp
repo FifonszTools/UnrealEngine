@@ -18,7 +18,7 @@ LightGridInjection.cpp
 #include "PostProcess/SceneRenderTargets.h"
 #include "LightSceneInfo.h"
 #include "ShadowRendering.h"
-#include "RectLightSceneProxy.h"
+#include "Lights/RectLightSceneProxy.h"
 #include "GlobalShader.h"
 #include "SceneRendering.h"
 #include "DeferredShadingRenderer.h"

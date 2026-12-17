@@ -10,7 +10,7 @@
 
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 #include "DynamicPrimitiveDrawing.h"
-#include "LightSceneProxy.h"
+#include "Lights/LightSceneProxy.h"
 #endif
 
 TAutoConsoleVariable<int32> CVarDebugDrawLightActiveStateTracking(

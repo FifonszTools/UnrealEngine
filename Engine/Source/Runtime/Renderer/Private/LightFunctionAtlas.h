@@ -4,7 +4,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "LightSceneProxy.h"
+#include "Lights/LightSceneProxy.h"
 #include "RenderGraphFwd.h"
 #include "ShaderParameterMacros.h"
 #include "SceneExtensions.h"

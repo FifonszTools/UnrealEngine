@@ -14,7 +14,7 @@
 #include "PrimitiveOctreeExtension.h"
 #include "DistanceFieldLightingShared.h"
 #include "Misc/LargeWorldRenderPosition.h"
-#include "LocalLightSceneProxy.h"
+#include "Lights/LocalLightSceneProxy.h"
 #include "ShadowRendering.h"
 #include "Shadows/LightPrimitivePairSceneExtension.h"
 

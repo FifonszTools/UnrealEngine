@@ -6,7 +6,7 @@
 #include "HairStrandsUtils.h"
 #include "HairStrandsData.h"
 #include "LightSceneInfo.h"
-#include "LightSceneProxy.h"
+#include "Lights/LightSceneProxy.h"
 #include "ScenePrivate.h"
 #include "SystemTextures.h"
 

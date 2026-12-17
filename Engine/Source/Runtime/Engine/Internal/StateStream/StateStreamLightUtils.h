@@ -4,7 +4,7 @@
 #pragma once
 
 #include "LightComponentId.h"
-#include "LightSceneProxy.h"
+#include "Lights/LightSceneProxy.h"
 #include "StateStream/StateStreamGameInterface.h"
 #include "StateStream/StateStreamSceneProxyUtils.h"
 #include "StateStream/LightStateStream.h"

@@ -6,7 +6,7 @@
 #include "FastGeoWorldSubsystem.h"
 #include "FastGeoPSOWeakPtrTraits.h"
 #include "Components/LocalLightComponent.h"
-#include "PointLightSceneProxy.h"
+#include "Lights/PointLightSceneProxy.h"
 #include "PointLightSceneProxyDesc.h"
 #include "LightComponentId.h"
 #include "PSOPrecacheParams.h"

@@ -8,7 +8,7 @@
 #include "AutoRTFM/Testing.h"
 #include "Components/PointLightComponent.h"
 #include "Engine/World.h"
-#include "LightSceneProxy.h"
+#include "Lights/LightSceneProxy.h"
 #include "Misc/ScopedCVar.h"
 #include "RenderGraphBuilder.h"
 #include "RenderingThread.h"

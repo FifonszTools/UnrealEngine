@@ -39,7 +39,7 @@
 #include "HitProxies.h"
 #include "InstanceCulling/InstanceCullingManager.h"
 #include "LightFunctionAtlas.h"
-#include "LightSceneProxy.h"
+#include "Lights/LightSceneProxy.h"
 #include "LocalFogVolumeRendering.h"
 #include "AmbientLightingVolumeRendering.h"
 #include "Logging/LogMacros.h"

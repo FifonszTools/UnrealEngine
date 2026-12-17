@@ -5,7 +5,7 @@
 #include "ShowFlags/LightingShowFlags.h"
 #include "ShowFlags/VisualizeShowFlags.h"
 #include "DataDrivenShaderPlatformInfo.h"
-#include "LightSceneProxy.h"
+#include "Lights/LightSceneProxy.h"
 #include "ScreenPass.h"
 #include "PipelineStateCache.h"
 #include "PostProcess/SceneRenderTargets.h"

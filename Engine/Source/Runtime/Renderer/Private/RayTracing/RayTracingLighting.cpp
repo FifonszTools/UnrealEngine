@@ -8,7 +8,7 @@
 
 #include "LightFunctionRendering.h"
 #include "LightRendering.h"
-#include "LightSceneProxy.h"
+#include "Lights/LightSceneProxy.h"
 #include "ShadowRendering.h"
 #include "SceneRendering.h"
 #include "RayTracingMaterialHitShaders.h"

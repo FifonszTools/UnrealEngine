@@ -22,7 +22,7 @@
 #include "ShaderPrint.h"
 #include "RenderCore.h"
 #include "LightSceneData.h"
-#include "LightSceneProxy.h"
+#include "Lights/LightSceneProxy.h"
 #include "SystemTextures.h"
 #include "SceneDefinitions.h"
 #include "PrimitiveSceneShaderData.h"

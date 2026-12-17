@@ -64,7 +64,7 @@
 #include "HairStrands/HairStrandsRendering.h"
 #include "HairStrands/HairStrandsData.h"
 #include "HairStrands/HairStrandsSceneExtension.h"
-#include "RectLightSceneProxy.h"
+#include "Lights/RectLightSceneProxy.h"
 #include "Math/Halton.h"
 #include "ProfilingDebugging/CountersTrace.h"
 #include "Algo/Unique.h"

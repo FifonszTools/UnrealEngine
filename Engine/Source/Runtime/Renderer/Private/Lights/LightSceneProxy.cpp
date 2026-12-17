@@ -1,7 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
-#include "LightSceneProxy.h"
+#include "Lights/LightSceneProxy.h"
 
 #include "Components/LightComponent.h"
 #include "DataDrivenShaderPlatformInfo.h"
@@ -10,10 +10,6 @@
 #include "Engine/TextureLightProfile.h"
 #include "EngineDefines.h"
 #include "LightSceneProxyDesc.h"
-#include "MaterialDomain.h"
-#include "Materials/Material.h"
-#include "Materials/MaterialInterface.h"
-#include "Materials/MaterialRenderProxyDependencies.h"
 #include "RenderUtils.h"
 #include "SceneInterface.h"
 #include "TextureResource.h"
@@ -148,7 +144,7 @@ FLightSceneProxy::FLightSceneProxy(const FLightSceneProxyDesc& InLightDesc)
 	// Use the preview channel if valid, otherwise fallback to the lighting build channel
 	PreviewShadowMapChannel = InLightDesc.PreviewShadowMapChannel != INDEX_NONE ? InLightDesc.PreviewShadowMapChannel : ShadowMapChannel;
 
-	LightFunctionMaterial = GetLightFunctionRenderProxy(InLightDesc.LightFunctionMaterial, InLightDesc.LightRenderingQuality);
+	LightFunctionMaterial = UE::Lights::GetLightFunctionRenderProxy(InLightDesc.LightFunctionMaterial, InLightDesc.LightRenderingQuality);
 
 	if (InLightDesc.LightRenderingQuality != ELightRenderingQuality::High)
 	{
@@ -175,18 +171,6 @@ FLightSceneProxy::FLightSceneProxy(const FLightSceneProxyDesc& InLightDesc)
 }
 
 FLightSceneProxy::~FLightSceneProxy() = default;
-
-FMaterialRenderProxy* FLightSceneProxy::GetLightFunctionRenderProxy(const UMaterialInterface* Material, ELightRenderingQuality Quality)
-{
-	// Concurrent: FastGeo builds proxies off the game thread.
-	if (Quality != ELightRenderingQuality::High || !Material || Material->GetMaterial_Concurrent()->MaterialDomain != MD_LightFunction)
-	{
-		return nullptr;
-	}
-	// Cached for the proxy's lifetime with no dependent to refresh: a proxy-less material instance materializes instead of handing out its parent's proxy.
-	UE::MaterialInstance::FScopedRenderProxyDependent DependencyScope(UE::MaterialInstance::ForceMaterializeRenderProxies);
-	return Material->GetRenderProxy();
-}
 
 bool FLightSceneProxy::ShouldCreatePerObjectShadowsForDynamicObjects() const
 {

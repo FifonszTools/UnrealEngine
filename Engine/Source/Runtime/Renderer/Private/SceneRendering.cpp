@@ -97,7 +97,7 @@
 #include "LegacyScreenPercentageDriver.h"
 #include "LightFunctionAtlas.h"
 #include "LightSceneInfo.h"
-#include "LightSceneProxy.h"
+#include "Lights/LightSceneProxy.h"
 #include "LocalFogVolumeRendering.h"
 #include "Logging/LogMacros.h"
 #include "LogRenderer.h"

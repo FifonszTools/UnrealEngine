@@ -4,7 +4,7 @@
 #include "DirectionalLightSceneExtension.h"
 
 #include "LightSceneInfo.h"
-#include "LightSceneProxy.h"
+#include "Lights/LightSceneProxy.h"
 #include "LogRenderer.h"
 #include "RenderUtils.h"
 #include "ScenePrivate.h"

@@ -3,7 +3,7 @@
 
 #include "Shadows/LightPrimitivePairSceneExtension.h"
 #include "Algo/Count.h"
-#include "LightSceneProxy.h"
+#include "Lights/LightSceneProxy.h"
 #include "LogRenderer.h"
 #include "PrimitiveOctreeExtension.h"
 #include "PrimitiveSceneProxy.h"

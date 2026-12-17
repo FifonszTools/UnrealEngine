@@ -16,7 +16,7 @@
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "LightSceneInfo.h"
-#include "LightSceneProxy.h"
+#include "Lights/LightSceneProxy.h"
 #include "Math/RandomStream.h"
 #include "Misc/App.h"
 #include "PrimitiveOctreeExtension.h"

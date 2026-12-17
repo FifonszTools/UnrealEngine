@@ -47,7 +47,7 @@ TAutoConsoleVariable<int32> CVarPathTracing(
 #include "LightFunctionRendering.h"
 #include "LightMapRendering.h"
 #include "LightSceneInfo.h"
-#include "LightSceneProxy.h"
+#include "Lights/LightSceneProxy.h"
 #include "LocalVertexFactory.h"
 #include "Logging/LogMacros.h"
 #include "MaterialDomain.h"

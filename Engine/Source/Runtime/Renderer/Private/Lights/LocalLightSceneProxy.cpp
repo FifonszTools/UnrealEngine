@@ -5,7 +5,7 @@
 	LocalLightSceneProxy.cpp: Local light scene info implementation.
 =============================================================================*/
 
-#include "LocalLightSceneProxy.h"
+#include "Lights/LocalLightSceneProxy.h"
 #include "LocalLightSceneProxyDesc.h"
 #include "Components/LocalLightComponent.h"
 #include "Math/InverseRotationMatrix.h"

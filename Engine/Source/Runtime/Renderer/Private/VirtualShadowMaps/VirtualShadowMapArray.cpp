@@ -32,7 +32,7 @@
 #include "InstanceCulling/InstanceCullingMergedContext.h"
 #include "LightComponentId.h"
 #include "LightSceneInfo.h"
-#include "LightSceneProxy.h"
+#include "Lights/LightSceneProxy.h"
 #include "Logging/LogMacros.h"
 #include "Math/Color.h"
 #include "MegaLights/MegaLights.h"

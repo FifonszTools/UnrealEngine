@@ -9,7 +9,7 @@
 #include "Math/NumericLimits.h"
 #include "Templates/UnrealTemplate.h"
 #include "HAL/IConsoleManager.h"
-#include "LightSceneProxy.h"
+#include "Lights/LightSceneProxy.h"
 #include "LightSceneInfo.h"
 #include "LightRendering.h"
 #include "LogRenderer.h"
@@ -28,7 +28,7 @@
 #include "Containers/HashTable.h"
 #include "RenderUtils.h"
 #include "VolumetricFog.h"
-#include "RectLightSceneProxy.h"
+#include "Lights/RectLightSceneProxy.h"
 #include "ScenePrivate.h"
 
 DECLARE_GPU_STAT(LightFunctionAtlasGeneration);

@@ -20,7 +20,7 @@
 #include "HAL/Platform.h"
 #include "LightRendering.h"
 #include "LightSceneInfo.h"
-#include "LightSceneProxy.h"
+#include "Lights/LightSceneProxy.h"
 #include "Math/MathFwd.h"
 #include "Math/Plane.h"
 #include "Math/Sphere.h"

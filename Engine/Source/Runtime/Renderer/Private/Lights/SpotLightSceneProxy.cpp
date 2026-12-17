@@ -1,9 +1,10 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
-#include "SpotLightSceneProxy.h"
+#include "Lights/SpotLightSceneProxy.h"
 #include "SpotLightSceneProxyDesc.h"
 #include "Components/SpotLightComponent.h"
+#include "Lights/LightUnitConversion.h"
 #include "SceneInterface.h"
 #include "SceneManagement.h"
 #include "SceneView.h"
@@ -16,7 +17,7 @@ FSpotLightSceneProxy::FSpotLightSceneProxy(const USpotLightComponent* Component)
 FSpotLightSceneProxy::FSpotLightSceneProxy(const FSpotLightSceneProxyDesc& LightDesc)
 	: FPointLightSceneProxy(LightDesc)
 {
-	const FVector2f ClampedConeAngles = USpotLightComponent::GetClampedConeAngles(LightDesc.InnerConeAngle, LightDesc.OuterConeAngle);
+	const FVector2f ClampedConeAngles = UE::Lights::ClampSpotConeAngles(LightDesc.InnerConeAngle, LightDesc.OuterConeAngle);
 	OuterConeAngle = ClampedConeAngles.Y;
 	CosOuterCone = FMath::Cos(ClampedConeAngles.Y);
 	SinOuterCone = FMath::Sin(ClampedConeAngles.Y);

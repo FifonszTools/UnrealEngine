@@ -3,7 +3,7 @@
 
 #include "DynamicShadowMapChannelBindingHelper.h"
 #include "LightSceneInfo.h"
-#include "LightSceneProxy.h"
+#include "Lights/LightSceneProxy.h"
 #include "ScenePrivate.h"
 
 void FDynamicShadowMapChannelBindingHelper::DisableChannel(int32 ChannelIndex)

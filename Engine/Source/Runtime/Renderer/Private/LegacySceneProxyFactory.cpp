@@ -2,10 +2,10 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "LegacySceneProxyFactory.h"
-#include "Components/DirectionalLightSceneProxy.h"
-#include "PointLightSceneProxy.h"
-#include "RectLightSceneProxy.h"
-#include "SpotLightSceneProxy.h"
+#include "Lights/DirectionalLightSceneProxy.h"
+#include "Lights/PointLightSceneProxy.h"
+#include "Lights/RectLightSceneProxy.h"
+#include "Lights/SpotLightSceneProxy.h"
 
 FLightSceneProxy* FLegacySceneProxyFactory::CreatePointLightSceneProxy(const FPointLightSceneProxyDesc& Desc)
 {

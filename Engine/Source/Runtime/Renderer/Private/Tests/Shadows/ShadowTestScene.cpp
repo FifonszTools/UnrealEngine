@@ -10,7 +10,7 @@
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "LightSceneInfo.h"
-#include "LightSceneProxy.h"
+#include "Lights/LightSceneProxy.h"
 #include "PrimitiveSceneInfo.h"
 #include "RenderGraphBuilder.h"
 #include "RenderingThread.h"

@@ -19,7 +19,7 @@
 #include "LightFunctionAtlas.h"
 #include "LightRendering.h"
 #include "MobileLightRendering.h"
-#include "LocalLightSceneProxy.h"
+#include "Lights/LocalLightSceneProxy.h"
 #include "Materials/MaterialRenderProxy.h"
 #include "MobileSSR.h"
 #include "DistanceFieldLightingShared.h"

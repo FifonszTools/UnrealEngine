@@ -3,12 +3,12 @@
 
 #include "LightSceneExtension.h"
 
-#include "Components/DirectionalLightSceneProxy.h"
+#include "Lights/DirectionalLightSceneProxy.h"
 #include "Components/LightComponent.h"
 #include "GPUScene.h"
 #include "LightSceneInfo.h"
-#include "LightSceneProxy.h"
-#include "LocalLightSceneProxy.h"
+#include "Lights/LightSceneProxy.h"
+#include "Lights/LocalLightSceneProxy.h"
 #include "LogRenderer.h"
 #include "RenderCore.h"
 #include "RenderUtils.h"

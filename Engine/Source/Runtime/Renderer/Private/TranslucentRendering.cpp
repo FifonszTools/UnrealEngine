@@ -29,7 +29,7 @@
 #include "InstanceCulling/InstanceCullingContext.h"
 #include "InstanceCulling/InstanceCullingManager.h"
 #include "LightSceneInfo.h"
-#include "LightSceneProxy.h"
+#include "Lights/LightSceneProxy.h"
 #include "LogRenderer.h"
 #include "Logging/LogMacros.h"
 #include "Lumen/LumenTranslucencyVolumeLighting.h"

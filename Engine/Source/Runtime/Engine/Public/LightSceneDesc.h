@@ -3,7 +3,9 @@
 
 #pragma once
 
-#include "LightSceneProxy.h"
+#include "Math/Color.h"
+
+class FLightSceneProxy;
 
 /**
  * One light's in-place colour and brightness update, built by the Mass light builder (FMassLocalLightProxyBuilder::TryBuildRadianceUpdate).

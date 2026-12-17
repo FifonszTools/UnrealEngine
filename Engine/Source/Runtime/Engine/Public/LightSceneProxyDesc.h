@@ -10,8 +10,10 @@
 #include "Math/Color.h"
 #include "UObject/ObjectPtr.h"
 
+class FMaterialRenderProxy;
 class FSceneInterface;
 class ULightComponent;
+class UMaterialInterface;
 class FStaticShadowDepthMap;
 
 struct FLightSceneProxyDesc
@@ -219,3 +221,9 @@ struct FLightSceneProxyDesc
 	/** Deep shadow layer distribution. */
 	float DeepShadowLayerDistribution = 0.5f;
 };
+
+namespace UE::Lights
+{
+	/** Shared by the proxy constructor and the component's in-place update, so both gate alike. */
+	ENGINE_API FMaterialRenderProxy* GetLightFunctionRenderProxy(const UMaterialInterface* Material, ELightRenderingQuality Quality);
+}

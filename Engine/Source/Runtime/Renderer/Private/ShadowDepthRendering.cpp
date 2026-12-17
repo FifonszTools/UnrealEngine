@@ -22,7 +22,7 @@
 #include "InstanceCulling/InstanceCullingManager.h"
 #include "LightRendering.h"
 #include "LightSceneInfo.h"
-#include "LightSceneProxy.h"
+#include "Lights/LightSceneProxy.h"
 #include "Logging/LogMacros.h"
 #include "MaterialDomain.h"
 #include "Materials/Material.h"

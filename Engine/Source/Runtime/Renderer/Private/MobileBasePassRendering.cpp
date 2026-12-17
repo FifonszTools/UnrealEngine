@@ -24,7 +24,7 @@
 #include "FramePro/FrameProProfiler.h"
 #include "Engine/SubsurfaceProfile.h"
 #include "Engine/SpecularProfile.h"
-#include "LocalLightSceneProxy.h"
+#include "Lights/LocalLightSceneProxy.h"
 #include "ReflectionEnvironment.h"
 #include "RenderCore.h"
 #include "LocalFogVolumeRendering.h"

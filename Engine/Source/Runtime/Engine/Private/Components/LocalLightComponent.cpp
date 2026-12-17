@@ -3,7 +3,6 @@
 
 #include "Components/LocalLightComponent.h"
 #include "Engine/Scene.h"
-#include "LocalLightSceneProxy.h"
 #include "StateStream/LightStateStream.h"
 #include "UObject/UnrealType.h"
 

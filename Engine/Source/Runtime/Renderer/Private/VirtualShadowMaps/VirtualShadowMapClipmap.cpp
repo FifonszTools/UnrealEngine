@@ -13,7 +13,7 @@ VirtualShadowMapClipmap.cpp
 #include "Engine/World.h"
 #include "HAL/IConsoleManager.h"
 #include "LightSceneInfo.h"
-#include "LightSceneProxy.h"
+#include "Lights/LightSceneProxy.h"
 #include "Logging/LogMacros.h"
 #include "Math/DoubleFloat.h"
 #include "Math/Plane.h"

@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include "LightSceneProxy.h"
+#include "Lights/LightSceneProxy.h"
 #include "SceneInterface.h"
 #include "SceneView.h"
 #include "SceneManagement.h"
@@ -116,7 +116,7 @@ public:
 	uint32 bPerPixelAtmosphereTransmittance : 1;
 
 	/** Initialization constructor. */
-	ENGINE_API FDirectionalLightSceneProxy(const UDirectionalLightComponent* Component);
+	FDirectionalLightSceneProxy(const UDirectionalLightComponent* Component);
 
 	void SetAtmosphereSunDiskColorScale(FLinearColor NewValue)
 	{
@@ -124,7 +124,7 @@ public:
 	}
 
 	/** Accesses parameters needed for rendering the light. */
-	ENGINE_API virtual void GetLightShaderParameters(FLightRenderParameters& LightParameters, uint32 Flags = 0) const override;
+	virtual void GetLightShaderParameters(FLightRenderParameters& LightParameters, uint32 Flags = 0) const override;
 
 	virtual float GetLightSourceAngle() const override
 	{
@@ -148,11 +148,11 @@ public:
 		return bEnableLightShaftOcclusion;
 	}
 
-	ENGINE_API virtual FVector GetLightPositionForLightShafts(FVector ViewOrigin) const override;
+	virtual FVector GetLightPositionForLightShafts(FVector ViewOrigin) const override;
 
 	// FLightSceneInfo interface.
 
-	ENGINE_API virtual bool ShouldCreatePerObjectShadowsForDynamicObjects() const override;
+	virtual bool ShouldCreatePerObjectShadowsForDynamicObjects() const override;
 
 	/** Whether this light should create CSM for dynamic objects only (mobile renderer) */
 	virtual bool UseCSMForDynamicObjects() const override
@@ -167,7 +167,7 @@ public:
 		return ForwardShadingPriority;
 	}
 
-	ENGINE_API virtual bool GetPerObjectProjectedShadowInitializer(const FBoxSphereBounds& SubjectBounds, FPerObjectProjectedShadowInitializer& OutInitializer) const override;
+	virtual bool GetPerObjectProjectedShadowInitializer(const FBoxSphereBounds& SubjectBounds, FPerObjectProjectedShadowInitializer& OutInitializer) const override;
 
 	virtual void SetAtmosphereRelatedProperties(FLinearColor TransmittanceTowardSunIn, FLinearColor SunDiscOuterSpaceLuminanceIn) override
 	{

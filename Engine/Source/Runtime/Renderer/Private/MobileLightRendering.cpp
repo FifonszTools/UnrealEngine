@@ -8,7 +8,7 @@
 #include "ScenePrivate.h"
 #include "SceneView.h"
 #include "SceneManagement.h"
-#include "LightSceneProxy.h"
+#include "Lights/LightSceneProxy.h"
 #include "LightRendering.h"
 #include "MobileBasePassRendering.h"
 #include "PostProcess/SceneRenderTargets.h"

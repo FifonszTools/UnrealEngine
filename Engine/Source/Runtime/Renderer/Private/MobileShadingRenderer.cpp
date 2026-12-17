@@ -61,7 +61,7 @@
 #include "LightFunctionAtlas.h"
 #include "LightGrid.h"
 #include "LightSceneInfo.h"
-#include "LightSceneProxy.h"
+#include "Lights/LightSceneProxy.h"
 #include "LocalFogVolumeRendering.h"
 #include "LogRenderer.h"
 #include "Logging/LogMacros.h"

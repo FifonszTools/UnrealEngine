@@ -23,7 +23,7 @@
 #include "GlobalShader.h"
 #include "HAL/IConsoleManager.h"
 #include "LightSceneInfo.h"
-#include "LightSceneProxy.h"
+#include "Lights/LightSceneProxy.h"
 #include "Logging/LogMacros.h"
 #include "Math/Color.h"
 #include "Math/RandomStream.h"

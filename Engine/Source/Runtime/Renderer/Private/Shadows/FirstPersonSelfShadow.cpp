@@ -3,7 +3,7 @@
 
 #include "FirstPersonSelfShadow.h"
 #include "ShowFlags/LightingShowFlags.h"
-#include "LightSceneProxy.h"
+#include "Lights/LightSceneProxy.h"
 #include "SceneTextures.h"
 #include "../LightRendering.h"
 #include "../ShadowRendering.h"

@@ -365,5 +365,11 @@ private:
 	void PushDirectionalToStateStream() const;
 };
 
+namespace UE::Lights
+{
+	/** CSM radius for the light's mobility; shared by the editor's property gating and the scene proxy. */
+	ENGINE_API float ComputeWholeSceneDynamicShadowRadius(EComponentMobility::Type Mobility, float DynamicShadowDistanceMovableLight, float DynamicShadowDistanceStationaryLight);
+}
+
 
 

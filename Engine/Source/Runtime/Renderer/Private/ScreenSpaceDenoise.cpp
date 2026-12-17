@@ -7,7 +7,7 @@
 
 #include "ScreenSpaceDenoise.h"
 #include "DataDrivenShaderPlatformInfo.h"
-#include "LightSceneProxy.h"
+#include "Lights/LightSceneProxy.h"
 #include "LightComponentId.h"
 #include "StaticBoundShaderState.h"
 #include "SceneUtils.h"

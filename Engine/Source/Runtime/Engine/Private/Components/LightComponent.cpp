@@ -15,7 +15,7 @@
 #include "MaterialDomain.h"
 #include "UObject/ObjectSaveContext.h"
 #include "SceneInterface.h"
-#include "LightSceneProxy.h"
+#include "LightSceneProxyDesc.h"
 #include "Lights/LightUnitConversion.h"
 #include "UObject/RenderingObjectVersion.h"
 #include "UObject/UE5MainStreamObjectVersion.h"
@@ -1212,7 +1212,7 @@ void ULightComponent::SetLightFunctionMaterial(UMaterialInterface* NewLightFunct
 
 		PrecachePSOs();
 
-		FMaterialRenderProxy* MaterialProxy = FLightSceneProxy::GetLightFunctionRenderProxy(LightFunctionMaterial, GetLightRenderingQuality());
+		FMaterialRenderProxy* MaterialProxy = UE::Lights::GetLightFunctionRenderProxy(LightFunctionMaterial, GetLightRenderingQuality());
 		StateStreamHandle.SetComponentData(UE::StateStream::Light::FFunctionComponent{ .MaterialProxy = MaterialProxy });
 	}
 }

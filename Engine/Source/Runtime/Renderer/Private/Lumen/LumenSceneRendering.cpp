@@ -7,7 +7,7 @@
 #include "SceneUtils.h"
 #include "PipelineStateCache.h"
 #include "ShaderParameterStruct.h"
-#include "LightSceneProxy.h"
+#include "Lights/LightSceneProxy.h"
 #include "GPUScene.h"
 #include "Rendering/NaniteResources.h"
 #include "Nanite/Nanite.h"

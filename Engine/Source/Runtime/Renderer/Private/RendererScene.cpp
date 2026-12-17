@@ -100,7 +100,7 @@
 #include "VT/VirtualTextureSystem.h"
 #include "HairStrandsInterface.h"
 #include "VelocityRendering.h"
-#include "RectLightSceneProxy.h"
+#include "Lights/RectLightSceneProxy.h"
 #include "RectLightTextureManager.h"
 #include "RenderCore.h"
 #include "SceneRenderBuilder.h"

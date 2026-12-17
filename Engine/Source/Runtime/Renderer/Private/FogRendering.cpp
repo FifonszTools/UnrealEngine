@@ -8,7 +8,7 @@
 #include "DataDrivenShaderPlatformInfo.h"
 #include "VolumetricFog.h"
 #include "DeferredShadingRenderer.h"
-#include "LightSceneProxy.h"
+#include "Lights/LightSceneProxy.h"
 #include "ScenePrivate.h"
 #include "ReflectionEnvironmentSceneExtension.h"
 #include "DirectionalLightSceneExtension.h"

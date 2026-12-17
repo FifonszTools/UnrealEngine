@@ -11,7 +11,7 @@
 #include "ShowFlags/LightingShowFlags.h"
 
 #include "LightSceneInfo.h"
-#include "LightSceneProxy.h"
+#include "Lights/LightSceneProxy.h"
 #include "ShadowRendering.h"
 #include "SceneRendering.h"
 #include "RenderGraphUtils.h"

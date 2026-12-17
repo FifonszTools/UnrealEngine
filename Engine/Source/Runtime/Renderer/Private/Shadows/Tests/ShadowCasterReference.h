@@ -8,7 +8,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "LightSceneInfo.h"
-#include "LightSceneProxy.h"
+#include "Lights/LightSceneProxy.h"
 #include "PrimitiveOctreeExtension.h"
 #include "PrimitiveSceneInfo.h"
 #include "PrimitiveSceneProxy.h"
