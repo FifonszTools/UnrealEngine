@@ -7,9 +7,11 @@
 #include "Containers/StringConv.h"
 #include "Containers/StringView.h"
 #include "Math/Color.h"
+#include "Math/UnrealMathUtility.h"
 #include "ILoreSourceControlBranchExplorerController.h"
 #include "LoreSourceControlStyle.h"
 #include "Misc/DateTime.h"
+#include "Misc/Timespan.h"
 #include "RevisionControlStyle/RevisionControlStyle.h"
 #include "SAvatar.h"
 #include "Styling/AppStyle.h"
@@ -19,6 +21,7 @@
 #include "Styling/StyleColors.h"
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Images/SThrobber.h"
+#include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SHyperlink.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
@@ -89,6 +92,56 @@ namespace BranchExplorerRevisionHistoryDefs
 		return InBranchData.IsValid() && InBranchData->IsPersonal()
 			? FSlateColor(FLinearColor::FromSRGBColor(PersonalBranchColor))
 			: GetBranchColor(InBranchId);
+	}
+
+	/** The same day and time the given number of months earlier, on the last day of that month when it is shorter */
+	FDateTime SubtractMonths(const FDateTime& InDateTime, int32 InMonths)
+	{
+		const int32 MonthIndex = InDateTime.GetYear() * 12 + (InDateTime.GetMonth() - 1) - InMonths;
+		const int32 Year = MonthIndex / 12;
+		const int32 Month = MonthIndex % 12 + 1;
+		return FDateTime(Year, Month, FMath::Min(InDateTime.GetDay(), FDateTime::DaysInMonth(Year, Month))) + InDateTime.GetTimeOfDay();
+	}
+
+	/** The oldest time the range lists, included: whole local days counted back from the start of today, so Last day is yesterday and today; in UTC like the revision dates, unset for all dates */
+	TOptional<FDateTime> GetDateRangeStart(ELoreBranchExplorerDateRange InDateRange, const FDateTime& InToday)
+	{
+		FDateTime Start;
+		switch (InDateRange)
+		{
+		case ELoreBranchExplorerDateRange::LastDay:
+			Start = InToday - FTimespan::FromDays(1);
+			break;
+		case ELoreBranchExplorerDateRange::Last2Days:
+			Start = InToday - FTimespan::FromDays(2);
+			break;
+		case ELoreBranchExplorerDateRange::Last3Days:
+			Start = InToday - FTimespan::FromDays(3);
+			break;
+		case ELoreBranchExplorerDateRange::LastWeek:
+			Start = InToday - FTimespan::FromDays(7);
+			break;
+		case ELoreBranchExplorerDateRange::Last2Weeks:
+			Start = InToday - FTimespan::FromDays(14);
+			break;
+		case ELoreBranchExplorerDateRange::LastMonth:
+			Start = SubtractMonths(InToday, 1);
+			break;
+		case ELoreBranchExplorerDateRange::Last3Months:
+			Start = SubtractMonths(InToday, 3);
+			break;
+		case ELoreBranchExplorerDateRange::Last6Months:
+			Start = SubtractMonths(InToday, 6);
+			break;
+		case ELoreBranchExplorerDateRange::LastYear:
+			Start = SubtractMonths(InToday, 12);
+			break;
+		case ELoreBranchExplorerDateRange::AllDates:
+		default:
+			return {};
+		}
+
+		return Start - (FDateTime::Now() - FDateTime::UtcNow());
 	}
 }
 
@@ -423,6 +476,8 @@ void SLoreSourceControlBranchExplorerRevisionHistory::Construct(const FArguments
 	Controller = InArgs._Controller;
 	check(Controller.IsValid());
 	Layout = InArgs._Layout;
+	DateRange = Controller->GetViewFilter()->DateRange;
+	ApplyDateRange();
 
 	Controller->OnBranchSwitched().AddSP(this, &SLoreSourceControlBranchExplorerRevisionHistory::OnBranchSwitched);
 	Controller->OnBranchSynced().AddSP(this, &SLoreSourceControlBranchExplorerRevisionHistory::OnBranchSynced);
@@ -486,6 +541,10 @@ void SLoreSourceControlBranchExplorerRevisionHistory::Construct(const FArguments
 					SNew(SThrobber)
 					.Visibility(this, &SLoreSourceControlBranchExplorerRevisionHistory::GetThrobberVisibility)
 				]
+				+ SOverlay::Slot()
+				[
+					MakeEmptyDateRangeMessage()
+				]
 			]
 		]
 	];
@@ -514,6 +573,42 @@ void SLoreSourceControlBranchExplorerRevisionHistory::Tick(const FGeometry& Allo
 	{
 		RefreshColumns();
 		ListView->RebuildList();
+	}
+
+	// Polled as the filter is shared by every explorer instance and no event reports its changes; the range also moves on at midnight
+	const ELoreBranchExplorerDateRange NewDateRange = Controller->GetViewFilter()->DateRange;
+	if (NewDateRange != DateRange || (IsDateFiltered() && FDateTime::Today() != DateRangeDay))
+	{
+		DateRange = NewDateRange;
+		ApplyDateRange();
+		ListView->RebuildList();
+		ListView->ScrollToTop();
+
+		// Looked for again, as the new range may list it
+		if (!UnlistedRevisionId.IsEmpty())
+		{
+			const FString RevisionId = MoveTemp(UnlistedRevisionId);
+			ShowRevision(SelectionBranchId, RevisionId);
+		}
+
+		// The highlighted row stays while listed, otherwise the default one takes its place, unless a pending or unlisted revision holds it
+		const TArray<TSharedPtr<FLoreBranchExplorerRevisionData>> SelectedItems = ListView->GetSelectedItems();
+		if (!HasPendingRevision() && UnlistedRevisionId.IsEmpty() && (SelectedItems.IsEmpty() || !Items.Contains(SelectedItems[0])))
+		{
+			bHasUserSelection = false;
+			if (Items.IsEmpty())
+			{
+				ListView->ClearSelection();
+				if (IsShown())
+				{
+					Controller->SelectRevision(FString(), FString());
+				}
+			}
+			else
+			{
+				SelectDefaultRevision();
+			}
+		}
 	}
 
 	// Polled as no event reports conflicts or pending changes, the rows are rebuilt so the local revision's node follows
@@ -552,13 +647,13 @@ void SLoreSourceControlBranchExplorerRevisionHistory::Tick(const FGeometry& Allo
 	if (bPageRequestInFlight
 		|| bReachedLastRevision
 		|| Controller->IsBranchHistoryLoading()
-		|| Items.IsEmpty())
+		|| LoadedItems.IsEmpty())
 	{
 		return;
 	}
 
 	// The scroll event needs a scrollbar, so pages are requested here until the list can scroll, or until the pending revision is listed; it is outdated until the list builds the new rows
-	if (!HasPendingRevision() && (ListView->IsPendingRefresh() || ListView->IsScrollbarNeeded()))
+	if (!HasPendingRevision() && (ListView->IsPendingRefresh() || ListView->IsScrollbarNeeded() || IsDateRangeLoaded()))
 	{
 		return;
 	}
@@ -575,7 +670,7 @@ void SLoreSourceControlBranchExplorerRevisionHistory::ShowRevision(const FString
 {
 	PendingRevisionBranchId = InBranchId;
 	PendingRevisionId = InRevisionId;
-	bIsPendingRevisionUnlisted = false;
+	UnlistedRevisionId.Empty();
 	ResolvePendingRevision();
 }
 
@@ -595,7 +690,7 @@ void SLoreSourceControlBranchExplorerRevisionHistory::SyncDetailsWithSelection()
 	}
 
 	// The rows of another branch are replaced, and the default row selected, once the history of this one is requested
-	if (HasPendingRevision() || bIsPendingRevisionUnlisted || GetBranchId() != ItemsBranchId)
+	if (HasPendingRevision() || !UnlistedRevisionId.IsEmpty() || GetBranchId() != ItemsBranchId)
 	{
 		return;
 	}
@@ -860,25 +955,28 @@ void SLoreSourceControlBranchExplorerRevisionHistory::ResolvePendingRevision()
 	{
 		return InItem->Id == PendingRevisionId;
 	});
-	// An empty history that is not loading failed to load its first page
-	const bool bIsHistoryOver = bReachedLastRevision || (Items.IsEmpty() && !Controller->IsBranchHistoryLoading());
+	// An empty history that is not loading failed to load its first page; a revision not listed once the date range is loaded is out of it
+	const bool bIsHistoryOver = bReachedLastRevision
+		|| (LoadedItems.IsEmpty() && !Controller->IsBranchHistoryLoading())
+		|| IsDateRangeLoaded()
+		|| LoadedItems.ContainsByPredicate([this](const TSharedPtr<FLoreBranchExplorerRevisionData>& InItem) { return InItem->Id == PendingRevisionId; });
 	if (PendingItem == nullptr && !bIsHistoryOver)
 	{
 		return;
 	}
 
-	PendingRevisionId.Empty();
 	SelectionBranchId = PendingRevisionBranchId;
 	bHasUserSelection = true;
 
 	// If we finished loading all revisions and don't find it, select nothing; the revision details keep showing it
 	if (PendingItem == nullptr)
 	{
-		bIsPendingRevisionUnlisted = true;
+		UnlistedRevisionId = MoveTemp(PendingRevisionId);
 		ListView->ClearSelection();
 		return;
 	}
 
+	PendingRevisionId.Empty();
 	ListView->SetSelection(*PendingItem, ESelectInfo::Direct);
 	ListView->RequestScrollIntoView(*PendingItem);
 }
@@ -893,7 +991,7 @@ void SLoreSourceControlBranchExplorerRevisionHistory::OnSelectionChanged(TShared
 	// One row is always highlighted, so clearing the selection brings back the default one, unless the pending revision was not listed
 	if (!InItem.IsValid())
 	{
-		if (!bIsPendingRevisionUnlisted)
+		if (UnlistedRevisionId.IsEmpty())
 		{
 			bHasUserSelection = false;
 			SelectDefaultRevision();
@@ -901,7 +999,7 @@ void SLoreSourceControlBranchExplorerRevisionHistory::OnSelectionChanged(TShared
 		return;
 	}
 
-	bIsPendingRevisionUnlisted = false;
+	UnlistedRevisionId.Empty();
 	if (InSelectInfo != ESelectInfo::Direct)
 	{
 		bHasUserSelection = true;
@@ -915,7 +1013,7 @@ void SLoreSourceControlBranchExplorerRevisionHistory::OnSelectionChanged(TShared
 
 void SLoreSourceControlBranchExplorerRevisionHistory::OnListViewScrolled(double InScrollOffset)
 {
-	if (!bPageRequestInFlight && ListView->GetScrollDistanceRemaining().Y < BranchExplorerRevisionHistoryDefs::PaginationThreshold)
+	if (!bPageRequestInFlight && !IsDateRangeLoaded() && ListView->GetScrollDistanceRemaining().Y < BranchExplorerRevisionHistoryDefs::PaginationThreshold)
 	{
 		bPageRequestInFlight = Controller->RequestNextBranchHistoryPage();
 	}
@@ -1038,12 +1136,149 @@ void SLoreSourceControlBranchExplorerRevisionHistory::UnarchiveBranch()
 
 EVisibility SLoreSourceControlBranchExplorerRevisionHistory::GetThrobberVisibility() const
 {
-	return Controller->IsBranchHistoryLoading() || HasPendingRevision() ? EVisibility::Visible : EVisibility::Collapsed;
+	return Controller->IsBranchHistoryLoading() || HasPendingRevision() || IsSearchingDateRange() ? EVisibility::Visible : EVisibility::Collapsed;
 }
 
 EVisibility SLoreSourceControlBranchExplorerRevisionHistory::GetListVisibility() const
 {
-	return Controller->IsBranchHistoryLoading() || HasPendingRevision() ? EVisibility::Collapsed : EVisibility::Visible;
+	return Controller->IsBranchHistoryLoading() || HasPendingRevision() || IsSearchingDateRange() ? EVisibility::Collapsed : EVisibility::Visible;
+}
+
+EVisibility SLoreSourceControlBranchExplorerRevisionHistory::GetEmptyDateRangeMessageVisibility() const
+{
+	// A history with no revision loaded failed to load, which is not an empty range; clicks outside the button reach the header below
+	return IsDateFiltered() && Items.IsEmpty() && !LoadedItems.IsEmpty() && GetListVisibility() == EVisibility::Visible ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
+}
+
+FText SLoreSourceControlBranchExplorerRevisionHistory::GetDateRangeLabel(ELoreBranchExplorerDateRange InDateRange)
+{
+	switch (InDateRange)
+	{
+	case ELoreBranchExplorerDateRange::LastDay:
+		return LOCTEXT("DateRange_LastDay", "Last day");
+	case ELoreBranchExplorerDateRange::Last2Days:
+		return LOCTEXT("DateRange_Last2Days", "Last 2 days");
+	case ELoreBranchExplorerDateRange::Last3Days:
+		return LOCTEXT("DateRange_Last3Days", "Last 3 days");
+	case ELoreBranchExplorerDateRange::LastWeek:
+		return LOCTEXT("DateRange_LastWeek", "Last week");
+	case ELoreBranchExplorerDateRange::Last2Weeks:
+		return LOCTEXT("DateRange_Last2Weeks", "Last 2 weeks");
+	case ELoreBranchExplorerDateRange::LastMonth:
+		return LOCTEXT("DateRange_LastMonth", "Last month");
+	case ELoreBranchExplorerDateRange::Last3Months:
+		return LOCTEXT("DateRange_Last3Months", "Last 3 months");
+	case ELoreBranchExplorerDateRange::Last6Months:
+		return LOCTEXT("DateRange_Last6Months", "Last 6 months");
+	case ELoreBranchExplorerDateRange::LastYear:
+		return LOCTEXT("DateRange_LastYear", "Last year");
+	case ELoreBranchExplorerDateRange::AllDates:
+	default:
+		return LOCTEXT("DateRange_AllDates", "All dates");
+	}
+}
+
+void SLoreSourceControlBranchExplorerRevisionHistory::ApplyDateRange()
+{
+	DateRangeDay = FDateTime::Today();
+	DateRangeStart = BranchExplorerRevisionHistoryDefs::GetDateRangeStart(DateRange, DateRangeDay);
+	if (!DateRangeStart.IsSet())
+	{
+		Items = LoadedItems;
+		return;
+	}
+
+	const FDateTime Start = DateRangeStart.GetValue();
+	Items = LoadedItems.FilterByPredicate([&Start](const TSharedPtr<FLoreBranchExplorerRevisionData>& InItem)
+		{
+			return InItem->CreatedAt >= Start;
+		});
+}
+
+bool SLoreSourceControlBranchExplorerRevisionHistory::IsDateFiltered() const
+{
+	return DateRangeStart.IsSet();
+}
+
+bool SLoreSourceControlBranchExplorerRevisionHistory::IsDateRangeLoaded() const
+{
+	// Revisions come newest first, so one older than the range means every later page is too
+	return DateRangeStart.IsSet() && !LoadedItems.IsEmpty() && LoadedItems.Last()->CreatedAt < DateRangeStart.GetValue();
+}
+
+bool SLoreSourceControlBranchExplorerRevisionHistory::IsSearchingDateRange() const
+{
+	return IsDateFiltered() && Items.IsEmpty() && !LoadedItems.IsEmpty() && !IsDateRangeLoaded() && !bReachedLastRevision;
+}
+
+TSharedRef<SWidget> SLoreSourceControlBranchExplorerRevisionHistory::MakeEmptyDateRangeMessage()
+{
+	// Fills the uncovered width and centers its rows there, as centering the box itself would shift it by the whole right padding
+	return SNew(SBox)
+		.Visibility(this, &SLoreSourceControlBranchExplorerRevisionHistory::GetEmptyDateRangeMessageVisibility)
+		.VAlign(VAlign_Top)
+		.Padding_Lambda([this]()
+			{
+				// 32 below the header row; open Revision Details overlay the columns from Date on in the vertical layout
+				const bool bIsCovered = Layout.Get() == ELoreBranchExplorerLayout::Vertical && Controller->IsRevisionDetailsExpanded();
+				return FMargin(0.f, 64.f, bIsCovered ? GetDateColumnToEdgeWidth().Get(0.f) : 0.f, 0.f);
+			})
+		[
+			SNew(SVerticalBox)
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			.HAlign(HAlign_Center)
+			[
+				SNew(STextBlock)
+				.Text(this, &SLoreSourceControlBranchExplorerRevisionHistory::GetEmptyDateRangeMessage)
+				.ColorAndOpacity(FStyleColors::Hover2)
+			]
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			.HAlign(HAlign_Center)
+			.Padding(0.f, 8.f, 0.f, 0.f)
+			[
+				SNew(SButton)
+				.ButtonStyle(FAppStyle::Get(), "SecondaryButton")
+				.Text(LOCTEXT("ResetFilters_Label", "Reset filters"))
+				.OnClicked(this, &SLoreSourceControlBranchExplorerRevisionHistory::OnResetDateRangeClicked)
+			]
+		];
+}
+
+FText SLoreSourceControlBranchExplorerRevisionHistory::GetEmptyDateRangeMessage() const
+{
+	switch (DateRange)
+	{
+	case ELoreBranchExplorerDateRange::LastDay:
+		return LOCTEXT("NoRevisions_LastDay", "No revisions in the last day");
+	case ELoreBranchExplorerDateRange::Last2Days:
+		return LOCTEXT("NoRevisions_Last2Days", "No revisions in the last 2 days");
+	case ELoreBranchExplorerDateRange::Last3Days:
+		return LOCTEXT("NoRevisions_Last3Days", "No revisions in the last 3 days");
+	case ELoreBranchExplorerDateRange::LastWeek:
+		return LOCTEXT("NoRevisions_LastWeek", "No revisions in the last week");
+	case ELoreBranchExplorerDateRange::Last2Weeks:
+		return LOCTEXT("NoRevisions_Last2Weeks", "No revisions in the last 2 weeks");
+	case ELoreBranchExplorerDateRange::LastMonth:
+		return LOCTEXT("NoRevisions_LastMonth", "No revisions in the last month");
+	case ELoreBranchExplorerDateRange::Last3Months:
+		return LOCTEXT("NoRevisions_Last3Months", "No revisions in the last 3 months");
+	case ELoreBranchExplorerDateRange::Last6Months:
+		return LOCTEXT("NoRevisions_Last6Months", "No revisions in the last 6 months");
+	case ELoreBranchExplorerDateRange::LastYear:
+		return LOCTEXT("NoRevisions_LastYear", "No revisions in the last year");
+	case ELoreBranchExplorerDateRange::AllDates:
+	default:
+		return FText::GetEmpty();
+	}
+}
+
+FReply SLoreSourceControlBranchExplorerRevisionHistory::OnResetDateRangeClicked()
+{
+	// The list follows on the next tick, like every explorer sharing the filter
+	Controller->GetViewFilter()->DateRange = ELoreBranchExplorerDateRange::AllDates;
+	return FReply::Handled();
 }
 
 void SLoreSourceControlBranchExplorerRevisionHistory::OnBranchHistoryChanged(const FString& InBranchId, const TArray<TSharedPtr<FLoreBranchExplorerRevisionData>>& InRevisions)
@@ -1053,10 +1288,12 @@ void SLoreSourceControlBranchExplorerRevisionHistory::OnBranchHistoryChanged(con
 		return;
 	}
 
-	Items = InRevisions;
+	LoadedItems = InRevisions;
+	ApplyDateRange();
 	ItemsBranchId = InBranchId;
-	// A branch whose history is still loading has no revision to show, unless one was asked for
-	if (Items.IsEmpty() && !HasPendingRevision() && IsShown())
+	// A branch whose history is still loading, or has no revision in the date range, has none to show, unless one was asked for
+	const bool bKeepsUnlistedRevision = !UnlistedRevisionId.IsEmpty() && InBranchId == SelectionBranchId;
+	if (Items.IsEmpty() && !HasPendingRevision() && !bKeepsUnlistedRevision && IsShown())
 	{
 		Controller->SelectRevision(FString(), FString());
 	}
@@ -1068,16 +1305,26 @@ void SLoreSourceControlBranchExplorerRevisionHistory::OnBranchHistoryChanged(con
 
 	// The default follows the synced revision as pages load in, until the user picks another one in this branch
 	const TArray<TSharedPtr<FLoreBranchExplorerRevisionData>> SelectedItems = ListView->GetSelectedItems();
-	const bool bIsSelectionLost = !bIsPendingRevisionUnlisted && (SelectedItems.IsEmpty() || !Items.Contains(SelectedItems[0]));
+	const bool bIsSelectionLost = UnlistedRevisionId.IsEmpty() && (SelectedItems.IsEmpty() || !Items.Contains(SelectedItems[0]));
 	if (InBranchId != SelectionBranchId || bIsSelectionLost)
 	{
 		SelectionBranchId = InBranchId;
 		bHasUserSelection = false;
-		bIsPendingRevisionUnlisted = false;
+		UnlistedRevisionId.Empty();
 	}
+
+	// A revision opened while the history was refreshing is judged against the cached one, so the refresh may list it
+	const TSharedPtr<FLoreBranchExplorerRevisionData>* UnlistedItem = UnlistedRevisionId.IsEmpty()
+		? nullptr
+		: Items.FindByPredicate([this](const TSharedPtr<FLoreBranchExplorerRevisionData>& InItem) { return InItem->Id == UnlistedRevisionId; });
 	if (HasPendingRevision())
 	{
 		ResolvePendingRevision();
+	}
+	else if (UnlistedItem != nullptr)
+	{
+		ListView->SetSelection(*UnlistedItem, ESelectInfo::Direct);
+		ListView->RequestScrollIntoView(*UnlistedItem);
 	}
 	else if (!bHasUserSelection)
 	{

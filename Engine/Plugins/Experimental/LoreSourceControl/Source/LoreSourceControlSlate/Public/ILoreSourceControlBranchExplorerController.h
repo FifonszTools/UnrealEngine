@@ -134,10 +134,27 @@ struct FLoreBranchExplorerRevisionData
 	TOptional<TArray<TSharedPtr<FLoreBranchExplorerRevisionFileData>>> Files;
 };
 
+/** How far back Revision History lists revisions, counted from today */
+enum class ELoreBranchExplorerDateRange : uint8
+{
+	AllDates,
+	LastDay,
+	Last2Days,
+	Last3Days,
+	LastWeek,
+	Last2Weeks,
+	LastMonth,
+	Last3Months,
+	Last6Months,
+	LastYear,
+};
+
 struct FLoreBranchExplorerFilter
 {
 	bool bShowAllPersonalBranches = false;
 	TArray<FLoreBranchExplorerUserData> ShownPersonalBranchOwners;
+	/** Applies to Revision History only, and is kept for the session */
+	ELoreBranchExplorerDateRange DateRange = ELoreBranchExplorerDateRange::AllDates;
 };
 
 DECLARE_MULTICAST_DELEGATE(FLoreSourceControlAvailable)

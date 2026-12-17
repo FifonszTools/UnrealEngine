@@ -12,6 +12,7 @@
 #include "SLoreSourceControlBranchExplorerSidebar.h"
 #include "SLoreSourceControlBranchTree.h"
 #include "SWebBrowser.h"
+#include "Brushes/SlateRoundedBoxBrush.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "Widgets/Layout/SSplitter.h"
 #include "Widgets/Layout/SSeparator.h"
@@ -1421,19 +1422,39 @@ private:
 
 	TSharedRef<SWidget> MakeFilterDropDown()
 	{
+		static const FSlateRoundedBoxBrush FilterActiveDotBrush(FStyleColors::AccentRed, 3.f);
+
 		return SNew(SComboButton)
 			.ButtonStyle(FAppStyle::Get(), "SimpleButton")
 			// Only ever an icon, so its tooltip names it
 			.ToolTipText(LOCTEXT("FilterButton_Tooltip", "Filter"))
 			.ButtonContent()
 			[
-				SNew(SImage)
-				.Image(FAppStyle::Get().GetBrush("Icons.filter"))
+				SNew(SOverlay)
+				+ SOverlay::Slot()
+				[
+					SNew(SImage)
+					.Image(FAppStyle::Get().GetBrush("Icons.filter"))
+				]
+				+ SOverlay::Slot()
+				.HAlign(HAlign_Right)
+				.VAlign(VAlign_Top)
+				[
+					SNew(SImage)
+					.Visibility_Lambda([this]() { return IsHistoryDateFiltered() ? EVisibility::HitTestInvisible : EVisibility::Collapsed; })
+					.Image(&FilterActiveDotBrush)
+					.DesiredSizeOverride(FVector2D(6.f, 6.f))
+				]
 			]
-			.MenuContent()
-			[
-				GenerateFilterMenuContent()
-			];
+			// Built on open, as each view has its own filters
+			.OnGetMenuContent(this, &SLoreSourceControlBranchExplorerWidget::GenerateFilterMenuContent);
+	}
+
+	/** Only the filters of the view shown count, the date range applies to Revision History alone */
+	bool IsHistoryDateFiltered() const
+	{
+		return Controller->GetCurrentView() == ELoreBranchExplorerView::RevisionHistory
+			&& Controller->GetViewFilter()->DateRange != ELoreBranchExplorerDateRange::AllDates;
 	}
 
 	TSharedRef<SWidget> MakeDockInLayoutButton()
@@ -1614,6 +1635,15 @@ private:
 
 	TSharedRef<SWidget> GenerateFilterMenuContent()
 	{
+		if (Controller->GetCurrentView() == ELoreBranchExplorerView::RevisionHistory)
+		{
+			return GenerateHistoryFilterMenuContent();
+		}
+		return GenerateGraphFilterMenuContent();
+	}
+
+	TSharedRef<SWidget> GenerateGraphFilterMenuContent()
+	{
 		FMenuBuilder MenuBuilder(true, nullptr);
 		TSharedRef<FLoreBranchExplorerFilter> ViewFilter = Controller->GetViewFilter();
 		const TArray<FLoreBranchExplorerUserData> PersonalBranchOwners = Controller->GetPersonalBranchOwners();
@@ -1673,6 +1703,79 @@ private:
 		MenuBuilder.EndSection();
 
 		return MenuBuilder.MakeWidget();
+	}
+
+	TSharedRef<SWidget> GenerateHistoryFilterMenuContent()
+	{
+		FMenuBuilder MenuBuilder(/*bInShouldCloseWindowAfterMenuSelection=*/true, nullptr);
+		const TSharedRef<FLoreBranchExplorerFilter> ViewFilter = Controller->GetViewFilter();
+
+		MenuBuilder.BeginSection(NAME_None, LOCTEXT("DateRange_SectionHeader", "Date range"));
+
+		MenuBuilder.AddMenuEntry(
+			LOCTEXT("ResetFilters_Label", "Reset filters"),
+			LOCTEXT("ResetDateRange_Tooltip", "Show revisions of all dates"),
+			FSlateIcon(FRevisionControlStyleManager::Get().GetStyleSetName(), "RevisionControl.Filter.ResetToDefault"),
+			FUIAction(FExecuteAction::CreateSPLambda(this, [ViewFilter]()
+				{
+					ViewFilter->DateRange = ELoreBranchExplorerDateRange::AllDates;
+				})),
+			NAME_None,
+			EUserInterfaceActionType::CollapsedButton);
+
+		// Bound, as a click on the radio button itself keeps the menu open
+		MenuBuilder.AddSubMenu(
+			TAttribute<FText>::CreateSPLambda(this, [ViewFilter]()
+				{
+					return SLoreSourceControlBranchExplorerRevisionHistory::GetDateRangeLabel(ViewFilter->DateRange);
+				}),
+			LOCTEXT("DateRange_Tooltip", "Show only the revisions made in a date range"),
+			FNewMenuDelegate::CreateSP(this, &SLoreSourceControlBranchExplorerWidget::GenerateDateRangeSubmenu),
+			/*bInOpenSubMenuOnClick=*/false,
+			FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Calendar"));
+
+		MenuBuilder.EndSection();
+
+		return MenuBuilder.MakeWidget();
+	}
+
+	void GenerateDateRangeSubmenu(FMenuBuilder& MenuBuilder)
+	{
+		const TSharedRef<FLoreBranchExplorerFilter> ViewFilter = Controller->GetViewFilter();
+
+		MenuBuilder.BeginSection(NAME_None, LOCTEXT("DateRange_SectionHeader", "Date range"));
+
+		// All dates is left out, Reset filters brings it back
+		for (const ELoreBranchExplorerDateRange Range : {
+			ELoreBranchExplorerDateRange::LastDay,
+			ELoreBranchExplorerDateRange::Last2Days,
+			ELoreBranchExplorerDateRange::Last3Days,
+			ELoreBranchExplorerDateRange::LastWeek,
+			ELoreBranchExplorerDateRange::Last2Weeks,
+			ELoreBranchExplorerDateRange::LastMonth,
+			ELoreBranchExplorerDateRange::Last3Months,
+			ELoreBranchExplorerDateRange::Last6Months,
+			ELoreBranchExplorerDateRange::LastYear })
+		{
+			MenuBuilder.AddMenuEntry(
+				SLoreSourceControlBranchExplorerRevisionHistory::GetDateRangeLabel(Range),
+				FText::GetEmpty(),
+				FSlateIcon(),
+				FUIAction(
+					FExecuteAction::CreateSPLambda(this, [ViewFilter, Range]()
+						{
+							ViewFilter->DateRange = Range;
+						}),
+					FCanExecuteAction(),
+					FIsActionChecked::CreateSPLambda(this, [ViewFilter, Range]()
+						{
+							return ViewFilter->DateRange == Range;
+						})),
+				NAME_None,
+				EUserInterfaceActionType::RadioButton);
+		}
+
+		MenuBuilder.EndSection();
 	}
 
 	/** The Personal branches submenu, opening to the right where there is room and to the left otherwise */

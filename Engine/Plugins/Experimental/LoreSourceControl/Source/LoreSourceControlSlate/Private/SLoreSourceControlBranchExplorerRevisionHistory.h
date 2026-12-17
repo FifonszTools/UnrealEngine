@@ -4,8 +4,11 @@
 #pragma once
 
 #include "Containers/UnrealString.h"
+#include "Input/Reply.h"
+#include "Internationalization/Text.h"
 #include "Layout/Visibility.h"
 #include "Misc/Attribute.h"
+#include "Misc/DateTime.h"
 #include "Misc/Optional.h"
 #include "Styling/SlateTypes.h"
 #include "Templates/SharedPointer.h"
@@ -15,6 +18,7 @@
 
 class ILoreSourceControlBranchExplorerController;
 class SHeaderRow;
+enum class ELoreBranchExplorerDateRange : uint8;
 enum class ELoreBranchExplorerLayout : uint8;
 struct FLoreBranchExplorerRevisionData;
 
@@ -39,6 +43,9 @@ public:
 	void OnShown();
 	/** Width from the Date column to the right edge, which Revision Details covers in the vertical layout; unset until those columns are laid out */
 	TOptional<float> GetDateColumnToEdgeWidth() const;
+
+	/** The range as the Filter menu names it */
+	static FText GetDateRangeLabel(ELoreBranchExplorerDateRange InDateRange);
 
 private:
 	bool IsShown() const;
@@ -73,14 +80,34 @@ private:
 	bool CanUnarchiveBranch() const;
 	void UnarchiveBranch();
 
+	/** Lists the loaded revisions that fall in the date range of the view filter */
+	void ApplyDateRange();
+	bool IsDateFiltered() const;
+	/** Whether the loaded revisions reach past the start of the date range, so later pages add no rows */
+	bool IsDateRangeLoaded() const;
+	/** Whether pages are still being loaded to find a revision in the date range */
+	bool IsSearchingDateRange() const;
+	TSharedRef<SWidget> MakeEmptyDateRangeMessage();
+	FText GetEmptyDateRangeMessage() const;
+	FReply OnResetDateRangeClicked();
+
 	EVisibility GetThrobberVisibility() const;
 	EVisibility GetListVisibility() const;
+	EVisibility GetEmptyDateRangeMessageVisibility() const;
 
 	TSharedPtr<ILoreSourceControlBranchExplorerController> Controller;
 	TAttribute<ELoreBranchExplorerLayout> Layout;
 
-	/** Revisions listed, must be kept alive for SListView */
+	/** Every revision loaded for the branch, newest first */
+	TArray<TSharedPtr<FLoreBranchExplorerRevisionData>> LoadedItems;
+	/** Revisions listed, the loaded ones in the date range; must be kept alive for SListView */
 	TArray<TSharedPtr<FLoreBranchExplorerRevisionData>> Items;
+	/** The range the listed revisions were picked with */
+	ELoreBranchExplorerDateRange DateRange{};
+	/** The oldest time the date range lists, unset for all dates */
+	TOptional<FDateTime> DateRangeStart;
+	/** The local day the range start was counted from, it moves on at midnight */
+	FDateTime DateRangeDay;
 	/** The branch the listed revisions belong to, which may differ from the one the controller holds for another explorer instance */
 	FString ItemsBranchId;
 
@@ -112,8 +139,8 @@ private:
 	FString PendingRevisionId;
 	/** The branch whose history lists the pending revision, which is dropped if another branch is shown */
 	FString PendingRevisionBranchId;
-	/** Set when the history ends without the pending revision, no row is highlighted then until the user picks one */
-	bool bIsPendingRevisionUnlisted = false;
+	/** The pending revision the history ended without, which Revision Details keep showing with no row highlighted until the user picks one; empty for none */
+	FString UnlistedRevisionId;
 	bool bIsDetailsSyncPending = false;
 	/** The selection in Revision Details when the view was shown */
 	FString ShownRevisionBranchId;
