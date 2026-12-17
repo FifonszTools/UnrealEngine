@@ -5,7 +5,9 @@
 #include "Profile/MediaProfilePlaybackManager.h"
 
 #include "IMediaProfileModule.h"
+#include "AsyncFunctionResult/AsyncFunctionResultVoid.h"
 #include "Engine/TextureRenderTarget2D.h"
+#include "Kismet/KismetSystemLibrary.h"
 #include "MediaCapture.h"
 #include "MediaOutput.h"
 #include "MediaPlayer.h"
@@ -35,6 +37,17 @@ namespace MediaProfilePlaybackManager
 {
 	const FString DefaultMediaTexturesPath = TEXT("/MediaFrameworkUtilities/DefaultMediaTextures");
 	const FString DefaultMediaTextureName = TEXT("MediaProfileTexture");
+
+	/** The options every media source of a profile is opened with. */
+	FMediaPlayerOptions MakeSourcePlayerOptions()
+	{
+		FMediaPlayerOptions Options;
+		Options.PlayOnOpen = EMediaPlayerOptionBooleanOverride::Enabled;
+		Options.Loop = EMediaPlayerOptionBooleanOverride::Enabled;
+		// The default options select no metadata track. The player only selects it once something consumes metadata.
+		Options.Tracks.Metadata = 0;
+		return Options;
+	}
 
 	/** Common interface for all types of media capture viewport clients */
 	class IMediaCaptureViewportClient : public TSharedFromThis<IMediaCaptureViewportClient>
@@ -656,13 +669,7 @@ UMediaTexture* UMediaProfilePlaybackManager::OpenSourceFromIndex(int32 InMediaSo
 		}
 	}
 
-	FMediaPlayerOptions Options;
-	Options.PlayOnOpen = EMediaPlayerOptionBooleanOverride::Enabled;
-	Options.Loop = EMediaPlayerOptionBooleanOverride::Enabled;
-	// The default options select no metadata track. The player only selects it once something consumes metadata.
-	Options.Tracks.Metadata = 0;
-	
-	if (MediaSourcePlayer->OpenSourceWithOptions(MediaSource, Options))
+	if (MediaSourcePlayer->OpenSourceWithOptions(MediaSource, MediaProfilePlaybackManager::MakeSourcePlayerOptions()))
 	{
 		RegisterMediaSourceConsumer(MediaSourcePlayer, InConsumer);
 		return MediaTexture;
@@ -782,6 +789,131 @@ void UMediaProfilePlaybackManager::CloseSource(UMediaSource* InMediaSource, cons
 	
 	int32 MediaSourceIndex = MediaProfile->FindMediaSourceIndex(InMediaSource);
 	CloseSourceFromIndex(MediaSourceIndex, InArgs);
+}
+
+UAsyncFunctionResultVoid* UMediaProfilePlaybackManager::OpenSourceAsync(UMediaSource* InMediaSource)
+{
+	const int32 MediaSourceIndex = FindMediaSourceIndexForScript(InMediaSource);
+	if (MediaSourceIndex == INDEX_NONE)
+	{
+		return nullptr;
+	}
+
+	UMediaTexture* MediaTexture = GetSourceMediaTextureFromIndex(MediaSourceIndex);
+	UMediaPlayer* MediaSourcePlayer = MediaTexture ? FindOrCreateMediaPlayerForIndex(MediaSourceIndex) : nullptr;
+	if (!MediaSourcePlayer)
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("Media source %s, at index %d of its media profile, has no media texture to play in."), *InMediaSource->GetName(), MediaSourceIndex));
+		return nullptr;
+	}
+
+	MediaTexture->SetMediaPlayer(MediaSourcePlayer);
+
+	const FString Url = InMediaSource->GetUrl();
+	const FScriptOpen* LastScriptOpen = ScriptOpens.Find(MediaSourcePlayer);
+	UAsyncFunctionResultVoid* PendingResult = LastScriptOpen && LastScriptOpen->Url == Url ? LastScriptOpen->Result.Get() : nullptr;
+
+	UAsyncFunctionResultVoid* Result = nullptr;
+	if (MediaSourcePlayer->IsReady() && MediaSourcePlayer->GetUrl() == Url)
+	{
+		// It is open already. An earlier call that fails from here on must not end the use this call makes of it.
+		ScriptOpens.Remove(MediaSourcePlayer);
+		Result = NewObject<UAsyncFunctionResultVoid>();
+		Result->SetCompleted();
+	}
+	else if (PendingResult && !PendingResult->bIsComplete)
+	{
+		// Opening it again would fail the call that is still waiting for it.
+		Result = PendingResult;
+	}
+	else
+	{
+		Result = MediaSourcePlayer->OpenSourceWithOptionsAsync(InMediaSource, MediaProfilePlaybackManager::MakeSourcePlayerOptions());
+		ScriptOpens.Add(MediaSourcePlayer, FScriptOpen{ Result, Url });
+		if (Result)
+		{
+			Result->OnCompleted.AddDynamic(this, &UMediaProfilePlaybackManager::OnScriptOpenCompleted);
+		}
+	}
+
+	// The manager stands for every script: a script has no object of its own to be a consumer.
+	if (Result)
+	{
+		RegisterMediaSourceConsumer(MediaSourcePlayer, this);
+	}
+	else
+	{
+		// An open that could not start ends the use an earlier call made of the media source.
+		UnregisterMediaSourceConsumer(MediaSourcePlayer, this);
+	}
+	return Result;
+}
+
+void UMediaProfilePlaybackManager::CloseSourceForScript(UMediaSource* InMediaSource)
+{
+	const int32 MediaSourceIndex = FindMediaSourceIndexForScript(InMediaSource);
+	if (MediaSourceIndex != INDEX_NONE)
+	{
+		// A call that is still opening the media source fails if this closes it, so a later call must not wait for it.
+		if (const UMediaPlayer* MediaSourcePlayer = MediaSourcePlayers.FindRef(MediaSourceIndex))
+		{
+			ScriptOpens.Remove(MediaSourcePlayer);
+		}
+
+		FCloseSourceArgs Args;
+		Args.Consumer = this;
+		CloseSourceFromIndex(MediaSourceIndex, Args);
+	}
+}
+
+bool UMediaProfilePlaybackManager::IsSourceOpenForScript(UMediaSource* InMediaSource) const
+{
+	const int32 MediaSourceIndex = FindMediaSourceIndexForScript(InMediaSource);
+	if (MediaSourceIndex == INDEX_NONE || !IsSourceOpenFromIndex(MediaSourceIndex))
+	{
+		return false;
+	}
+
+	// A media player keeps media that failed to open until it is closed.
+	const UMediaPlayer* MediaSourcePlayer = MediaSourcePlayers.FindRef(MediaSourceIndex);
+	return MediaSourcePlayer && !MediaSourcePlayer->HasError();
+}
+
+UMediaPlayer* UMediaProfilePlaybackManager::GetSourceMediaPlayerForScript(UMediaSource* InMediaSource) const
+{
+	const int32 MediaSourceIndex = FindMediaSourceIndexForScript(InMediaSource);
+	return MediaSourceIndex != INDEX_NONE ? MediaSourcePlayers.FindRef(MediaSourceIndex).Get() : nullptr;
+}
+
+void UMediaProfilePlaybackManager::OnScriptOpenCompleted(UAsyncFunctionResult* InResult)
+{
+	if (!InResult || InResult->Error.IsEmpty())
+	{
+		return;
+	}
+
+	for (const TPair<int32, TObjectPtr<UMediaPlayer>>& MediaSourcePlayer : MediaSourcePlayers)
+	{
+		// A newer open of the same player has its own result, and keeps the use.
+		const FScriptOpen* ScriptOpen = ScriptOpens.Find(MediaSourcePlayer.Value);
+		if (ScriptOpen && ScriptOpen->Result.Get() == InResult)
+		{
+			UnregisterMediaSourceConsumer(MediaSourcePlayer.Value, this);
+			break;
+		}
+	}
+}
+
+int32 UMediaProfilePlaybackManager::FindMediaSourceIndexForScript(UMediaSource* InMediaSource) const
+{
+	const UMediaProfile* MediaProfile = GetOwningMediaProfile();
+	// A profile can have empty slots, which a null media source would match.
+	const int32 MediaSourceIndex = MediaProfile && InMediaSource ? MediaProfile->FindMediaSourceIndex(InMediaSource) : INDEX_NONE;
+	if (MediaSourceIndex == INDEX_NONE)
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("%s is not a media source of media profile %s."), *GetNameSafe(InMediaSource), *GetNameSafe(MediaProfile)));
+	}
+	return MediaSourceIndex;
 }
 
 void UMediaProfilePlaybackManager::CloseSourcesForConsumer(const FCloseSourceArgs& InArgs)

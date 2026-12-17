@@ -301,6 +301,7 @@ public:
 	UE_API void FixNumSourcesAndOutputs();
 
 	/** Gets the playback manager to use for playback of this profile's media sources and outputs */
+	UFUNCTION(meta = (PythonCallable), Category = "Media Profile")
 	UE_API UMediaProfilePlaybackManager* GetPlaybackManager() const;
 	
 private:

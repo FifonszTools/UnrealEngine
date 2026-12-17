@@ -7,7 +7,9 @@
 #include "Engine/EngineBaseTypes.h"
 #include "Engine/TimerHandle.h"
 #include "Tickable.h"
+#include "UObject/ObjectKey.h"
 #include "UObject/SoftObjectPtr.h"
+#include "UObject/WeakObjectPtrTemplates.h"
 
 #include "MediaProfilePlaybackManager.generated.h"
 
@@ -18,6 +20,8 @@ struct FMediaCaptureOptions;
 struct FMediaCaptureTransform;
 class FSceneViewport;
 class FViewportClient;
+class UAsyncFunctionResult;
+class UAsyncFunctionResultVoid;
 class UMediaOutput;
 class UMediaCapture;
 class UMediaSource;
@@ -81,6 +85,7 @@ public:
 	 * @param InMediaSource The media source within the media profile
 	 * @return The media texture for the specified media source, or null if the media source is not a valid member of the media profile
 	 */
+	UFUNCTION(meta = (PythonCallable), Category = "Media Profile")
 	UE_API UMediaTexture* GetSourceMediaTexture(UMediaSource* InMediaSource) const;
 
 	/**
@@ -167,6 +172,47 @@ public:
 	 * @param InArgs Arguments that control what happens when the media source is closed
 	 */
 	UE_API void CloseSourcesForConsumer(const FCloseSourceArgs& InArgs);
+
+	/**
+	 * Opens and begins playing the specified media source, for scripts, and completes once the media is open. The media
+	 * source then stays open until CloseSourceForScript is called for it. It plays in the media texture of its index,
+	 * which every media profile uses for that index: opening it takes that texture from a source of another profile.
+	 * A script error is raised if the media source is not in the media profile, has no media texture to play in, or
+	 * cannot start to open.
+	 * @param InMediaSource The media source within the media profile
+	 * @return Completes when the media is open, at once if it already is. Fails as UMediaPlayer::OpenSourceWithOptionsAsync does. Null when a script error is raised.
+	 *   A call made while an earlier call is still opening the media source returns the result of that call.
+	 */
+	UFUNCTION(meta = (PythonCallable), Category = "Media Profile")
+	UE_API UAsyncFunctionResultVoid* OpenSourceAsync(UMediaSource* InMediaSource);
+
+	/**
+	 * Ends the use a script made of the specified media source with OpenSourceAsync. The media source is closed unless
+	 * something else that opened it still uses it.
+	 * A script error is raised if the media source is not in the media profile.
+	 * @param InMediaSource The media source within the media profile
+	 */
+	UFUNCTION(meta = (PythonCallable, ScriptName = "CloseSource"), Category = "Media Profile")
+	UE_API void CloseSourceForScript(UMediaSource* InMediaSource);
+
+	/**
+	 * Gets whether a media source is currently open, for scripts, whoever opened it. A media source whose media player
+	 * has an error is not open.
+	 * A script error is raised if the media source is not in the media profile.
+	 * @param InMediaSource The media source within the media profile
+	 */
+	UFUNCTION(meta = (PythonCallable, ScriptName = "IsSourceOpen"), Category = "Media Profile")
+	UE_API bool IsSourceOpenForScript(UMediaSource* InMediaSource) const;
+
+	/**
+	 * Gets the media player the specified media source is played with, for scripts. Unlike GetSourceMediaPlayerFromIndex,
+	 * the player is also returned once its media is closed or failed to open, so that its errors can be read.
+	 * A script error is raised if the media source is not in the media profile.
+	 * @param InMediaSource The media source within the media profile
+	 * @return The media player, or null if the media source was never opened
+	 */
+	UFUNCTION(meta = (PythonCallable, ScriptName = "GetSourceMediaPlayer"), Category = "Media Profile")
+	UE_API UMediaPlayer* GetSourceMediaPlayerForScript(UMediaSource* InMediaSource) const;
 
 	/**
 	 * Finds an existing or creates a new viewport to use for capture for a specified media output
@@ -404,6 +450,13 @@ private:
 	/** Gets the media profile that owns this playback manager */
 	UE_API UMediaProfile* GetOwningMediaProfile() const;
 
+	/** Gets the index of a media source in the media profile, and raises a script error if it is not in it. */
+	int32 FindMediaSourceIndexForScript(UMediaSource* InMediaSource) const;
+
+	/** Raised when an OpenSourceAsync call completes. A media source that failed to open is not in use by scripts. */
+	UFUNCTION()
+	void OnScriptOpenCompleted(UAsyncFunctionResult* InResult);
+
 	/** Registers a consumer with a specific media player */ 
 	UE_API void RegisterMediaSourceConsumer(UMediaPlayer* InMediaPlayer, void* InConsumer);
 
@@ -470,6 +523,19 @@ private:
 	
 	/** Keeps track of registered consumers that are actively using an open media source */
 	TMap<TObjectPtr<UMediaPlayer>, TSet<void*>> SourceConsumers;
+
+	/** An OpenSourceAsync call that opened a media player */
+	struct FScriptOpen
+	{
+		/** The result of the call, to return again while it is not complete */
+		TWeakObjectPtr<UAsyncFunctionResultVoid> Result;
+
+		/** The URL the call opened. The media player only has it once the open is under way. */
+		FString Url;
+	};
+
+	/** The last OpenSourceAsync call that opened each media player, forgotten once its media is seen open */
+	TMap<TObjectKey<UMediaPlayer>, FScriptOpen> ScriptOpens;
 	
 	/** A list of viewports being managed by the playback manager,  */
 	TArray<TSharedPtr<MediaProfilePlaybackManager::FManagedViewport>> ManagedOutputViewports;

@@ -9,7 +9,9 @@
 #include "Editor.h"
 #include "FileMediaOutput.h"
 #include "FileMediaSource.h"
+#include "MediaPlayer.h"
 #include "Profile/MediaProfile.h"
+#include "Profile/MediaProfilePlaybackManager.h"
 #include "Templates/Function.h"
 #include "UObject/Package.h"
 #include "UObject/StrongObjectPtr.h"
@@ -110,6 +112,59 @@ bool FMediaProfileScriptEditsTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Labelling an output past the end raises"), RaisedErrors.Contains(TEXT("is out of range")));
 	RaisedErrors = CaptureRaisedErrors([&Profile, FirstOutput]() { Profile->SetMediaOutputWithUndo(FirstOutput, nullptr); });
 	TestTrue(TEXT("Setting no output raises"), RaisedErrors.Contains(TEXT("No media output was given.")));
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMediaProfileScriptPlaybackTest, "Plugins.MediaProfile.ScriptPlayback", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMediaProfileScriptPlaybackTest::RunTest(const FString& Parameters)
+{
+	using namespace UE::MediaProfile::Tests;
+
+	// A raised script error is also logged.
+	AddExpectedErrorPlain(TEXT("is not a media source of media profile"), EAutomationExpectedErrorFlags::Contains, 5);
+
+	const TStrongObjectPtr<UMediaProfile> Profile(NewObject<UMediaProfile>(GetTransientPackage()));
+	UFileMediaSource* Source = NewObject<UFileMediaSource>(Profile.Get(), TEXT("Source"));
+	UFileMediaSource* OtherSource = NewObject<UFileMediaSource>(GetTransientPackage(), TEXT("OtherSource"));
+	Profile->AddMediaSource(Source);
+
+	UMediaProfilePlaybackManager* Manager = Profile->GetPlaybackManager();
+	if (Manager == nullptr)
+	{
+		AddError(TEXT("The profile has no playback manager."));
+		return false;
+	}
+
+	// A source of the profile that was never opened
+	bool bIsOpen = true;
+	UMediaPlayer* Player = nullptr;
+	FString RaisedErrors = CaptureRaisedErrors([Manager, Source, &bIsOpen, &Player]()
+	{
+		bIsOpen = Manager->IsSourceOpenForScript(Source);
+		Player = Manager->GetSourceMediaPlayerForScript(Source);
+		Manager->CloseSourceForScript(Source);
+	});
+	TestTrue(TEXT("Asking about a source that was never opened, and closing it, raise nothing"), RaisedErrors.IsEmpty());
+	TestFalse(TEXT("A source that was never opened is not open"), bIsOpen);
+	TestTrue(TEXT("A source that was never opened has no media player"), Player == nullptr);
+
+	// A source that is not in the profile, and no source
+	for (UMediaSource* NotInProfile : { static_cast<UMediaSource*>(OtherSource), static_cast<UMediaSource*>(nullptr) })
+	{
+		UAsyncFunctionResultVoid* Result = nullptr;
+		RaisedErrors = CaptureRaisedErrors([Manager, NotInProfile, &Result]() { Result = Manager->OpenSourceAsync(NotInProfile); });
+		TestTrue(TEXT("Opening a source that is not in the profile raises"), RaisedErrors.Contains(TEXT("is not a media source of media profile")));
+		TestTrue(TEXT("and returns nothing to wait for"), Result == nullptr);
+	}
+	RaisedErrors = CaptureRaisedErrors([Manager, OtherSource]() { Manager->CloseSourceForScript(OtherSource); });
+	TestTrue(TEXT("Closing a source that is not in the profile raises"), RaisedErrors.Contains(OtherSource->GetName()));
+	RaisedErrors = CaptureRaisedErrors([Manager, OtherSource]() { Manager->IsSourceOpenForScript(OtherSource); });
+	TestTrue(TEXT("Asking whether a source that is not in the profile is open raises"), RaisedErrors.Contains(OtherSource->GetName()));
+	RaisedErrors = CaptureRaisedErrors([Manager, OtherSource]() { Manager->GetSourceMediaPlayerForScript(OtherSource); });
+	TestTrue(TEXT("Asking for the media player of a source that is not in the profile raises"), RaisedErrors.Contains(OtherSource->GetName()));
+	TestTrue(TEXT("A source that is not in the profile has no media texture"), Manager->GetSourceMediaTexture(OtherSource) == nullptr);
 
 	return true;
 }
