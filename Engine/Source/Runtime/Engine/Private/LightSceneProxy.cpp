@@ -126,9 +126,9 @@ FLightSceneProxy::FLightSceneProxy(const FLightSceneProxyDesc& InLightDesc)
 {
 	check(SceneInterface);
 	check(LightComponentId.IsValid());
-
+	const EShaderPlatform ShaderPlatform = SceneInterface->GetShaderPlatform();
 	// Currently we use virtual shadows maps for all lights when the global setting is enabled
-	bUseVirtualShadowMaps = ::UseVirtualShadowMaps(SceneInterface->GetShaderPlatform(), SceneInterface->GetFeatureLevel());
+	bUseVirtualShadowMaps = ::UseVirtualShadowMaps(ShaderPlatform, SceneInterface->GetFeatureLevel());
 	
 	// Treat stationary lights as movable when VSMs are enabled
 	if (bUseVirtualShadowMaps || !IsStaticLightingAllowed())
@@ -161,11 +161,11 @@ FLightSceneProxy::FLightSceneProxy(const FLightSceneProxyDesc& InLightDesc)
 		CastRaytracedShadow = ECastRayTracedShadow::Disabled;
 	}
 
-	if (bCastDynamicShadow && IsMobilePlatform(SceneInterface->GetShaderPlatform()))
+	if (bCastDynamicShadow && IsMobilePlatform(ShaderPlatform))
 	{
-		if ((GetLightType() == LightType_Point && !DoesRuntimeSupportOnePassPointLightShadows(SceneInterface->GetShaderPlatform()))
+		if ((GetLightType() == LightType_Point && !DoesRuntimeSupportPointLightShadows(ShaderPlatform))
 			|| GetLightType() == LightType_Rect
-			|| (GetLightType() == LightType_Spot && !IsMobileMovableSpotlightShadowsEnabled(SceneInterface->GetShaderPlatform())))
+			|| (GetLightType() == LightType_Spot && !IsMobileMovableSpotlightShadowsEnabled(ShaderPlatform)))
 		{
 			bCastDynamicShadow = false;
 		}

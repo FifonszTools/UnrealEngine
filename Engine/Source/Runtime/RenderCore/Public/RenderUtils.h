@@ -741,6 +741,9 @@ RENDERCORE_API bool AreBufferSRVsAlwaysCreatedByDefault(EShaderPlatform ShaderPl
  */
 RENDERCORE_API bool DoesRuntimeSupportOnePassPointLightShadows(EShaderPlatform Platform);
 
+/** Detect (at runtime) if the runtime supports rendering point light shadow maps, in one pass or face by face */
+RENDERCORE_API bool DoesRuntimeSupportPointLightShadows(EShaderPlatform Platform);
+
 /**
  * Read-only switch to check if translucency per object shadows are enabled.
  */

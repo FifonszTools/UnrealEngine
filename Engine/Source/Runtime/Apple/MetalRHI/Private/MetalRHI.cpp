@@ -278,7 +278,6 @@ FMetalDynamicRHI::FMetalDynamicRHI(ERHIFeatureLevel::Type RequestedFeatureLevel)
 	GRHIVendorId = 1; // non-zero to avoid asserts
 
 	bool const bRequestedFeatureLevel = (RequestedFeatureLevel != ERHIFeatureLevel::Num);
-	bool bSupportsPointLights = false;
 	
 	// get the device to ask about capabilities?
 	MTL::Device* MTLDevice = Device->GetDevice();
@@ -339,7 +338,6 @@ FMetalDynamicRHI::FMetalDynamicRHI(ERHIFeatureLevel::Type RequestedFeatureLevel)
 	}
 		
 	GSupportsVolumeTextureRendering = Device->SupportsFeature(EMetalFeaturesLayeredRendering);
-	bSupportsPointLights = GSupportsVolumeTextureRendering;
 	GSupportsTimestampRenderQueries = Device->SupportsFeature(EMetalFeaturesStageCounterSampling);
         
 	bool bProjectSupportsMetalMobileSM5 = false;
@@ -440,7 +438,6 @@ FMetalDynamicRHI::FMetalDynamicRHI(ERHIFeatureLevel::Type RequestedFeatureLevel)
 	// At this point this should be valid because we checked it while creating the FMetalDevice
 	check(MTLDevice->supportsFamily(MTL::GPUFamilyApple7));
 	
-	bSupportsPointLights = true;
 	GRHIVendorId = (uint32)EGpuVendorId::Apple;
 	GSupportsTimestampRenderQueries = Device->SupportsFeature(EMetalFeaturesStageCounterSampling);
 	GSupportsParallelOcclusionQueries = true;
@@ -546,7 +543,6 @@ FMetalDynamicRHI::FMetalDynamicRHI(ERHIFeatureLevel::Type RequestedFeatureLevel)
 	
 	// Mac GPUs support layer indexing.
 	GSupportsVolumeTextureRendering = true;
-	bSupportsPointLights = true;
 	
 	GRHIDeviceId = GPUDesc.GPUDeviceId;
 	MemoryStats.DedicatedVideoMemory = (int64)GPUDesc.GPUMemoryMB * 1024 * 1024;
@@ -579,8 +575,6 @@ FMetalDynamicRHI::FMetalDynamicRHI(ERHIFeatureLevel::Type RequestedFeatureLevel)
 		// Int64 atomic support was introduced with M2 devices.
 		GRHISupportsAtomicUInt64 = true;
 		GRHIPersistentThreadGroupCount = 1024;
-	
-		bSupportsPointLights = true;
 	}
 	else
 	{
@@ -650,17 +644,6 @@ FMetalDynamicRHI::FMetalDynamicRHI(ERHIFeatureLevel::Type RequestedFeatureLevel)
 		GEmitMeshDrawEvent = 1;
 #endif
 		SetEmitDrawEvents(true);
-	}
-	
-	// Force disable vertex-shader-layer point light rendering on GPUs that don't support it properly yet.
-	if(!bSupportsPointLights && !FParse::Param(FCommandLine::Get(),TEXT("metalpointlights")))
-	{
-		// Disable point light cubemap shadows on Mac Metal as currently they aren't supported.
-		static auto CVarCubemapShadows = IConsoleManager::Get().FindConsoleVariable(TEXT("r.AllowPointLightCubemapShadows"));
-		if(CVarCubemapShadows && CVarCubemapShadows->GetInt() != 0)
-		{
-			CVarCubemapShadows->Set(0);
-		}
 	}
 	
 	if (!GSupportsVolumeTextureRendering && !FParse::Param(FCommandLine::Get(),TEXT("metaltlv")))

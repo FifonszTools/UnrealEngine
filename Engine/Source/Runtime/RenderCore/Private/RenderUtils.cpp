@@ -2168,6 +2168,13 @@ RENDERCORE_API bool DoesRuntimeSupportOnePassPointLightShadows(EShaderPlatform P
 	return Support == ERHIFeatureSupport::RuntimeGuaranteed || (Support == ERHIFeatureSupport::RuntimeDependent && GRHISupportsArrayIndexFromAnyShader);
 }
 
+RENDERCORE_API bool DoesRuntimeSupportPointLightShadows(EShaderPlatform Platform)
+{
+	// The mobile renderer draws the cube faces one by one on devices that can't render the cube map in one pass
+	return DoesRuntimeSupportOnePassPointLightShadows(Platform)
+		|| (IsMobilePlatform(Platform) && FReadOnlyCVARCache::EnablePointLightShadows(Platform));
+}
+
 bool IsForwardShadingEnabled(const FStaticShaderPlatform Platform)
 {
 	return (GForwardShadingPlatformMask[(int)Platform])

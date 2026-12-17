@@ -288,6 +288,28 @@ void SetupShadowDepthPassUniformBuffer(
 	}
 }
 
+// Changes the pass uniform buffer to draw one face of a point light shadow atlas with the directional depth shaders.
+// They output z = 1 - ProjectionMatrix.z * ShadowParams.w + bias and keep w, so the face projection with z replaced by 1 - z ends up as the hardware depth of that projection.
+// Like cube shadow maps, the depth is biased when it is sampled and not here.
+static void SetupPointLightShadowAtlasFaceUniformBuffer(
+	const FProjectedShadowInfo* ShadowInfo,
+	const FViewInfo& View,
+	int32 FaceIndex,
+	FMobileShadowDepthPassUniformParameters& ShadowDepthPassParameters)
+{
+	FMatrix FaceProjection = FTranslationMatrix(ShadowInfo->PreShadowTranslation - View.ViewMatrices.GetPreViewTranslation()) * ShadowInfo->OnePassShadowViewProjectionMatrices[FaceIndex];
+	for (int32 RowIndex = 0; RowIndex < 4; RowIndex++)
+	{
+		FaceProjection.M[RowIndex][2] = -FaceProjection.M[RowIndex][2];
+	}
+	FaceProjection.M[3][2] += 1.0;
+
+	ShadowDepthPassParameters.ProjectionMatrix = FMatrix44f(FaceProjection);		// LWC_TODO: Precision loss
+	ShadowDepthPassParameters.ViewMatrix = FMatrix44f(ShadowInfo->OnePassShadowViewMatrices[FaceIndex]);
+	ShadowDepthPassParameters.ShadowParams = FVector4f(0.0f, 0.0f, 0.0f, 1.0f);
+	ShadowDepthPassParameters.bClampToNearPlane = 0.0f;
+}
+
 void AddClearShadowDepthPass(FRDGBuilder& GraphBuilder, FRDGTextureRef Texture)
 {
 	// Clear atlas depth, but ignore stencil.
@@ -679,6 +701,14 @@ bool GetShadowDepthPassShaders(
 
 	const EShaderPlatform Platform = GShaderPlatformForFeatureLevel[FeatureLevel];
 
+	// These vertex shaders write the render target layer. A device that can't do that never draws with them, and its driver may fail to create their PSOs
+	if (EnumHasAnyFlags(ShadowDepthType, EShadowDepthType::OnePassPoint)
+		&& !EnumHasAnyFlags(ShadowDepthType, EShadowDepthType::VSM)
+		&& !DoesRuntimeSupportOnePassPointLightShadows(Platform))
+	{
+		return false;
+	}
+
 	FMaterialShaderTypes ShaderTypes;
 
 	const bool bUseCombinedMode = IsShadowDepthTypeInCombinedMode(ShadowDepthType);
@@ -841,12 +871,14 @@ void FProjectedShadowInfo::SetStateForView(FRHICommandList& RHICmdList, bool bRe
 {
 	check(bAllocated);
 
+	const FIntPoint ViewSize = bPointLightShadowAtlas ? GetPointLightShadowAtlasSize() : FIntPoint(ResolutionX + 2 * BorderSize, ResolutionY + 2 * BorderSize);
+
 	RHICmdList.SetViewport(
 		X,
 		Y,
 		0.0f,
-		X + ResolutionX + 2 * BorderSize,
-		Y + ResolutionY + 2 * BorderSize,
+		X + ViewSize.X,
+		Y + ViewSize.Y,
 		1.0f
 	);
 
@@ -1009,7 +1041,7 @@ void FProjectedShadowInfo::CopyCachedShadowMap(
 
 		if (CacheMode == SDCM_MovablePrimitivesOnly)
 		{
-			if (bOnePassPointLightShadow)
+			if (bOnePassPointLightShadow && !bPointLightShadowAtlas)
 			{
 				TShaderRef<FScreenVS> ScreenVertexShader;
 				TShaderMapRef<FCopyShadowMapsCubePS> PixelShader(View.ShaderMap);
@@ -1091,7 +1123,7 @@ void FProjectedShadowInfo::CopyCachedShadowMap(
 					SetGraphicsPipelineState(RHICmdList, GraphicsPSOInit, StencilRef);
 					SetShaderParameters(RHICmdList, PixelShader, PixelShader.GetPixelShader(), *PassParameters);
 
-					FIntPoint ResolutionWithBorder = FIntPoint(ResolutionX + 2 * BorderSize, ResolutionY + 2 * BorderSize);
+					FIntPoint ResolutionWithBorder = bPointLightShadowAtlas ? GetPointLightShadowAtlasSize() : FIntPoint(ResolutionX + 2 * BorderSize, ResolutionY + 2 * BorderSize);
 
 					DrawRectangle(
 						RHICmdList,
@@ -1345,6 +1377,42 @@ void FProjectedShadowInfo::RenderDepth(
 	}
 
 	PassParameters->VirtualShadowMap = SceneRenderer->VirtualShadowMapArray.GetUniformBuffer(0);
+
+	if (bPointLightShadowAtlas)
+	{
+		// One pass per face, they draw the same commands with their own projection and viewport
+		ShadowDepthPass.BuildRenderingCommands(GraphBuilder, Scene->GPUScene, PassParameters->InstanceCullingDrawParams);
+
+		// Deferred instance culling writes the offsets into these parameters later, so the copies below don't have them
+		const FInstanceCullingDrawParams* InstanceCullingDrawParams = &PassParameters->InstanceCullingDrawParams;
+
+		for (int32 FaceIndex = 0; FaceIndex < 6; FaceIndex++)
+		{
+			FShadowDepthPassParameters* FacePassParameters = PassParameters;
+			if (FaceIndex > 0)
+			{
+				FacePassParameters = GraphBuilder.AllocParameters<FShadowDepthPassParameters>();
+				*FacePassParameters = *PassParameters;
+			}
+
+			auto* ShadowDepthPassParameters = GraphBuilder.AllocParameters<FMobileShadowDepthPassUniformParameters>();
+			SetupShadowDepthPassUniformBuffer(this, GraphBuilder, MainView, *ShadowDepthPassParameters);
+			SetupPointLightShadowAtlasFaceUniformBuffer(this, MainView, FaceIndex, *ShadowDepthPassParameters);
+			FacePassParameters->MobilePassUniformBuffer = GraphBuilder.CreateUniformBuffer(ShadowDepthPassParameters);
+
+			GraphBuilder.AddPass(
+				RDG_EVENT_NAME("ShadowDepthPass Face%d", FaceIndex),
+				FacePassParameters,
+				ERDGPassFlags::Raster,
+				[this, InstanceCullingDrawParams, FaceRect = GetPointLightShadowAtlasFaceRect(FaceIndex)](FRDGAsyncTask, FRHICommandList& RHICmdList)
+			{
+				RHICmdList.SetViewport(FaceRect.Min.X, FaceRect.Min.Y, 0.0f, FaceRect.Max.X, FaceRect.Max.Y, 1.0f);
+				ShadowDepthPass.Draw(RHICmdList, InstanceCullingDrawParams);
+			});
+		}
+
+		return;
+	}
 
 	switch (GetFeatureLevelShadingPath(FeatureLevel))
 	{

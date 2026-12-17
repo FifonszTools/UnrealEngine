@@ -312,8 +312,9 @@ public:
 	class FLightClipPlanesDim				: SHADER_PERMUTATION_BOOL("USE_LIGHT_CLIP_PLANES");
 	class FSimpleShadingDim					: SHADER_PERMUTATION_BOOL("MOBILE_LOCAL_LIGHT_SIMPLE_SHADING");
 	class FLightFunctionAtlasDim			: SHADER_PERMUTATION_BOOL("MOBILE_USE_LIGHT_FUNCTION_ATLAS"); // Samples the light function atlas, only compiled for the default light function material.
-	class FShadowQualityDim : SHADER_PERMUTATION_RANGE_INT("SHADOW_QUALITY", 2, 2); // Filter of shadows filtered in this shader, 3 at r.ShadowQuality 3 and above
-	using FPermutationDomain = TShaderPermutationDomain<FEnableShadingModelSupport, FRadialLightTypeDim, FIESProfileDim, FSupportRadialLightShadowDim, FCapsuleLightDim, FLightClipPlanesDim, FSimpleShadingDim, FLightFunctionAtlasDim, FShadowQualityDim>;
+	class FShadowQualityDim					: SHADER_PERMUTATION_RANGE_INT("SHADOW_QUALITY", 2, 2); // Filter of shadows filtered in this shader, 3 at r.ShadowQuality 3 and above
+	class FPointLightShadowAtlasDim : SHADER_PERMUTATION_BOOL("POINT_LIGHT_SHADOW_ATLAS"); // Point light shadow is a 2D atlas of cube faces
+	using FPermutationDomain = TShaderPermutationDomain<FEnableShadingModelSupport, FRadialLightTypeDim, FIESProfileDim, FSupportRadialLightShadowDim, FCapsuleLightDim, FLightClipPlanesDim, FSimpleShadingDim, FLightFunctionAtlasDim, FShadowQualityDim, FPointLightShadowAtlasDim>;
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		SHADER_PARAMETER_STRUCT(FLightShaderParameters, Light)
@@ -322,6 +323,7 @@ public:
 		SHADER_PARAMETER_STRUCT_INCLUDE(FMobileDeferredCommonParameters, MobileDeferredCommonParameters)
 		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(LightFunctionAtlas::FLightFunctionAtlasGlobalParameters, LightFunctionAtlas)
 		SHADER_PARAMETER_TEXTURE(TextureCube, ShadowDepthCubeTexture)
+		SHADER_PARAMETER_TEXTURE(Texture2D, ShadowDepthAtlasTexture)
 		SHADER_PARAMETER_SAMPLER(SamplerComparisonState, ShadowDepthCubeTextureSampler)
 		SHADER_PARAMETER_ARRAY(FMatrix44f, ShadowViewProjectionMatrices, [6])
 		SHADER_PARAMETER(float, InvShadowmapResolution)
@@ -380,6 +382,19 @@ public:
 		if (!PermutationVector.Get<FSupportRadialLightShadowDim>() || GetMobileLocalLightShadowMethod(Platform) != EMobileLocalLightShadowMethod::Inline)
 		{
 			PermutationVector.Set<FShadowQualityDim>(2);
+		}
+
+		// The atlas only exists for point light shadows filtered in this shader. It is the only variant on platforms that can't render cube shadow maps
+		const bool bFilteredPointLightShadow = PermutationVector.Get<FSupportRadialLightShadowDim>()
+			&& PermutationVector.Get<FRadialLightTypeDim>() == LIGHT_TYPE_POINT
+			&& GetMobileLocalLightShadowMethod(Platform) == EMobileLocalLightShadowMethod::Inline;
+		if (!bFilteredPointLightShadow || !DoesPlatformSupportPointLightShadowAtlas(Platform))
+		{
+			PermutationVector.Set<FPointLightShadowAtlasDim>(false);
+		}
+		else if (!RHISupportsVertexShaderLayer(Platform))
+		{
+			PermutationVector.Set<FPointLightShadowAtlasDim>(true);
 		}
 
 		if (!MobileUsesGBufferCustomData(Platform))
@@ -1220,11 +1235,18 @@ static void CollectLocalLightDrawCommands(
 	if (OnePassPointLightShadow)
 	{
 		const FProjectedShadowInfo* ShadowInfo = OnePassPointLightShadow;
-		PassParameters.ShadowDepthCubeTexture = ShadowInfo->RenderTargets.DepthTarget->GetRHI();
+		if (ShadowInfo->bPointLightShadowAtlas)
+		{
+			PassParameters.ShadowDepthAtlasTexture = ShadowInfo->RenderTargets.DepthTarget->GetRHI();
+		}
+		else
+		{
+			PassParameters.ShadowDepthCubeTexture = ShadowInfo->RenderTargets.DepthTarget->GetRHI();
+		}
 		PassParameters.ShadowDepthCubeTextureSampler = TStaticSamplerState<SF_Bilinear, AM_Clamp, AM_Clamp, AM_Clamp, 0, 0, 0, SCF_Less>::GetRHI();
 		for (int32 FaceIndex = 0; FaceIndex < 6; ++FaceIndex)
 		{
-			PassParameters.ShadowViewProjectionMatrices[FaceIndex] = FMatrix44f(ShadowInfo->OnePassShadowViewProjectionMatrices[FaceIndex]);
+			PassParameters.ShadowViewProjectionMatrices[FaceIndex] = FMatrix44f(ShadowInfo->bPointLightShadowAtlas ? ShadowInfo->GetPointLightShadowAtlasMatrix(FaceIndex) : ShadowInfo->OnePassShadowViewProjectionMatrices[FaceIndex]);
 		}
 		PassParameters.InvShadowmapResolution = 1.0f / ShadowInfo->ResolutionX;
 		PassParameters.PointLightDepthBias = FVector3f(ShadowInfo->GetShaderDepthBias(), ShadowInfo->GetShaderSlopeDepthBias(), ShadowInfo->GetShaderMaxSlopeDepthBias());
@@ -1288,6 +1310,7 @@ static void CollectLocalLightDrawCommands(
 		PermutationVector.Set<FMobileRadialLightFunctionPS::FSimpleShadingDim>(bSimplified);
 		PermutationVector.Set<FMobileRadialLightFunctionPS::FLightFunctionAtlasDim>(bUseLightFunctionAtlas);
 		PermutationVector.Set<FMobileRadialLightFunctionPS::FShadowQualityDim>(bHighQualityShadowFilter ? 3 : 2);
+		PermutationVector.Set<FMobileRadialLightFunctionPS::FPointLightShadowAtlasDim>(OnePassPointLightShadow && OnePassPointLightShadow->bPointLightShadowAtlas);
 
 		FCachedLightMaterial LightMaterial;
 		GetLightMaterial(DefaultLightMaterial, LightFunctionMaterialProxy, PermutationVector.ToDimensionValueId(), LightMaterial, PixelShader[PassIndex]);
@@ -1753,6 +1776,8 @@ void FDeferredMobileLightMaterialPSOCollector::CollectPSOInitializersLocal(
 	// The wider shadow filter permutation only exists where shadows are filtered in the light shader
 	bool bHighQualityShadowFilter = false;
 
+	const bool bPointLightShadowAtlas = GetMobileLocalLightShadowMethod(ShaderPlatform) == EMobileLocalLightShadowMethod::Inline && UsePointLightShadowAtlas(ShaderPlatform);
+
 	auto AddPSOInitializer =
 		[&](int32 PassIndex, uint8 LightType, bool bUseIESTexture, bool bCameraInsideLightGeometry, bool bCapsuleLight, bool bClipPlanes, bool bShouldCastShadow, bool bSimpleShading)
 		{
@@ -1770,6 +1795,7 @@ void FDeferredMobileLightMaterialPSOCollector::CollectPSOInitializersLocal(
 			PermutationVector.Set<FMobileRadialLightFunctionPS::FSimpleShadingDim>(bSimpleShading);
 			PermutationVector.Set<FMobileRadialLightFunctionPS::FLightFunctionAtlasDim>(bLightFunctionAtlas && !bSimpleShading);
 			PermutationVector.Set<FMobileRadialLightFunctionPS::FShadowQualityDim>((bHighQualityShadowFilter && bShouldCastShadow) ? 3 : 2);
+			PermutationVector.Set<FMobileRadialLightFunctionPS::FPointLightShadowAtlasDim>(bPointLightShadowAtlas && bShouldCastShadow && LightType == LIGHT_TYPE_POINT);
 			FMaterialShaderTypes ShaderTypesToGet;
 			ShaderTypesToGet.AddShaderType<FMobileRadialLightFunctionPS>(PermutationVector.ToDimensionValueId());
 
