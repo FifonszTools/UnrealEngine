@@ -504,7 +504,7 @@ void UAudioModulationEditorSubsystem::SetPatchInputCurveKeys(USoundModulationPat
 	using namespace AudioModulation::Editor::SubsystemPrivate;
 
 	FSoundControlModulationInput* Input = FindPatchInput(TEXT("SetPatchInputCurveKeys"), Patch, InputIndex, EAssetAccess::Write);
-	if (!Input)
+	if (!Input || !Patch)
 	{
 		return;
 	}
