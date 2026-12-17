@@ -150,7 +150,9 @@ Two backends:
 - **`EBackend::Legacy`** - deprecated. Stores an adjacency list as columns on entity rows,
   churning archetypes on every change.
 - **`EBackend::Relations`** - a thin wrapper over Relations with
-  `HierarchyMode=IntervalEncoded`. No archetype churn.
+  `HierarchyMode=IntervalEncoded`. TEDS registers its relation types with Mass'
+  `bGroupParticipantsByDepth` turned off, so a parent or child change does not move rows
+  between per-depth archetypes.
 
 Existing Hierarchy callers can switch backend with no call-site changes, which is the
 low-risk first step:

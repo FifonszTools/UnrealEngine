@@ -97,11 +97,13 @@ namespace UE::Mass
 		 * broadcast across every pair. A single-entity array is only ever read at index 0, so the invalid-pair reordering
 		 * described above leaves it untouched.
 		 * Within one batch an entity may only take part in several pairs when the role it accumulates - the opposite one - is
-		 * non-exclusive, and never on the Subject side of a hierarchical relation. Such a batch is rejected whole rather than
+		 * non-exclusive, and never on the Subject side of a depth-grouped hierarchical relation. Such a batch is rejected whole rather than
 		 * letting each pair destroy the relation created for the one before it, and broadcasting counts as repeating.
-		 * The check is batch-local by design, so sequential calls still reparent. It does not detect a whole pair listed twice
-		 * in one batch: the duplicate check is per-pair against already-committed state, and produces a relation instance per
-		 * occurrence rather than the ensure a second call would give.
+		 * The check is batch-local by design, so sequential calls still reparent.
+		 * A hierarchical relation also rejects, whole, a batch that lists the same valid pair twice.
+		 * A non-hierarchical relation with both roles non-exclusive does not detect that:
+		 * the duplicate check is per-pair against already-committed state, and produces a relation instance per occurrence
+		 * rather than the ensure a second call would give.
 		 * The creation runs under an observers lock.
 		 * When this call holds the last reference to it, the release on return can flush the whole Defer() buffer,
 		 * @see FMassEntityManager::GetOrMakeObserversLock, so commands the caller queued before the call may execute before it returns.

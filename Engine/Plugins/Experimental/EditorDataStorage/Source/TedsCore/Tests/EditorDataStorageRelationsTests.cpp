@@ -3743,6 +3743,67 @@ namespace UE::Editor::DataStorage::Tests
 				TestTrue("B is descendant of Root", TedsInterface->IsDescendantOf(Type, B, Root));
 				TestTrue("C is descendant of Root", TedsInterface->IsDescendantOf(Type, C, Root));
 			});
+
+			It("BatchCreateRelations relates one Subject to several Objects of a hierarchical type with non-exclusive roles", [this]()
+			{
+				RelationTypeHandle Type =
+					RegisterSimpleRelation(TEXT("TestRel_BatchTwoParents"), /*bExclusiveObject=*/false, EHierarchyMode::IntervalEncoded);
+				RowHandle Root = CreateTestRow();
+				RowHandle ParentA = CreateTestRow();
+				RowHandle ParentB = CreateTestRow();
+				RowHandle Child = CreateTestRow();
+
+				TedsInterface->CreateRelation(Type, ParentA, Root);
+				TedsInterface->CreateRelation(Type, ParentB, Root);
+
+				TArray<RowHandle> Subjects = {Child, Child};
+				TArray<RowHandle> Objects = {ParentA, ParentB};
+				TArray<RowHandle> OutRows;
+				TedsInterface->BatchCreateRelations(Type, Subjects, Objects, &OutRows);
+
+				TestEqual("Two relation rows created", OutRows.Num(), 2);
+				TArray<RowHandle> ChildObjects;
+				TedsInterface->GetRelationObjects(Type, Child, ChildObjects);
+				TestEqual("Child has two Objects", ChildObjects.Num(), 2);
+				TestTrue("Child has ParentA", ChildObjects.Contains(ParentA));
+				TestTrue("Child has ParentB", ChildObjects.Contains(ParentB));
+				TestEqual("Child depth is 2", TedsInterface->GetHierarchyDepth(Type, Child), 2);
+				TestTrue("Child is descendant of Root", TedsInterface->IsDescendantOf(Type, Child, Root));
+			});
+
+			It("BatchCreateRelations refuses a pair listed twice on a hierarchical type with non-exclusive roles", [this]()
+			{
+				// Neither role is exclusive, so Mass' repeated-pair check is the only one standing between the batch
+				// and two relation rows for a single edge.
+				RelationTypeHandle Type =
+					RegisterSimpleRelation(TEXT("TestRel_BatchDuplicatePair"), /*bExclusiveObject=*/false, EHierarchyMode::IntervalEncoded);
+				RowHandle Parent = CreateTestRow();
+				RowHandle Child = CreateTestRow();
+
+				TArray<RowHandle> Subjects = {Child, Child};
+				TArray<RowHandle> Objects = {Parent, Parent};
+				TArray<RowHandle> OutRows;
+				{
+#if !UE_BUILD_SHIPPING && !UE_BUILD_TEST
+					AddExpectedMessage(TEXT("pair cannot be listed twice in one batch of a hierarchical relation"), ELogVerbosity::Warning,
+						EAutomationExpectedMessageFlags::Contains, 1);
+#endif
+					UE::Mass::Test::FInProgressTestScope MassTestScope;
+					TedsInterface->BatchCreateRelations(Type, Subjects, Objects, &OutRows);
+				}
+
+				TestEqual("No relation rows created", OutRows.Num(), 0);
+				TestFalse("Child->Parent does not exist", TedsInterface->HasRelation(Type, Child, Parent));
+				TArray<RowHandle> ChildObjects;
+				TedsInterface->GetRelationObjects(Type, Child, ChildObjects);
+				TestEqual("Child has no Objects", ChildObjects.Num(), 0);
+				TestFalse("Child is not a descendant of Parent", TedsInterface->IsDescendantOf(Type, Child, Parent));
+
+				// The refused batch leaves nothing behind that would get in the way of relating the same pair once.
+				TestNotEqual("Child->Parent created", TedsInterface->CreateRelation(Type, Child, Parent), InvalidRowHandle);
+				TestTrue("Relation is destroyed", TedsInterface->DestroyRelation(Type, Child, Parent));
+				TestFalse("Child->Parent is gone after one destroy", TedsInterface->HasRelation(Type, Child, Parent));
+			});
 		});
 
 		Describe("Exclusivity -- bExclusiveSubject", [this]()

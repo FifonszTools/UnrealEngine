@@ -117,6 +117,9 @@ RelationTypeHandle FTedsRelationAdapter::RegisterRelationType(
 	UE::Mass::Relations::FRelationTypeTraits MassTraits(NewRelationTag);
 	MassTraits.RelationName = Params.Name;
 	MassTraits.bHierarchical = (Params.Traits.HierarchyMode != EHierarchyMode::Disabled);
+	// TEDS keeps depth in its own hierarchy metadata on the relation row and never reads Mass's depth groups,
+	// so there is no reason to have Mass move participant rows between per-depth archetypes.
+	MassTraits.bGroupParticipantsByDepth = false;
 
 	auto MapRoleTraits = [](const FTedsRelationRoleTraits& TedsRole) -> UE::Mass::Relations::FRoleTraits
 	{

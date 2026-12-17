@@ -148,8 +148,61 @@ namespace UE::Mass::Relations
 
 		TStaticArray<FRoleTraits, static_cast<uint8>(ERelationRole::MAX)> RoleTraits;
 
+		/**
+		 * Declares that instances of this relation form a hierarchy, with the Subject below its Object.
+		 * On its own it makes FRelationManager::CreateRelationInstances reject a pair whose Subject and Object are the same entity.
+		 * Only that pair is dropped, the rest of the batch is processed.
+		 * It also makes CreateRelationInstances reject, whole, a batch that lists the same valid Subject and Object pair more than once.
+		 * Copies of a pair that fails a per-pair check, such as one already related by an earlier call, are dropped like any other invalid pair.
+		 * Nothing else about the shape of the hierarchy is enforced.
+		 * In particular there is no cycle detection: relating A under B and then B under A is accepted.
+		 * bGroupParticipantsByDepth defaults to true, so setting this flag also turns on depth grouping and everything that costs.
+		 * With the grouping turned off the two checks above are all this flag adds.
+		 */
 		bool bHierarchical = false;
 
+		/**
+		 * Whether FRelationManager::CreateRelationInstances files the participants of a hierarchical relation into archetype groups by
+		 * their depth in the hierarchy, using RegisteredGroupType as the group type and the depth as the group ID.
+		 * Has no effect unless bHierarchical is set.
+		 * @see ShouldGroupParticipantsByDepth
+		 *
+		 * What it provides: a query calling FMassEntityQuery::GroupBy(RegisteredGroupType) processes its archetypes in order of depth, and
+		 * FMassEntityManager::GetGroupForEntity(Entity, RegisteredGroupType) returns the depth a participant was filed at.
+		 * That depth is the one filed when a relation was created.
+		 * Destroying a relation does not re-file or ungroup its participants.
+		 * While FMassEntityManager::RequiresDeferredCommands is true a grouping still pending in a command buffer is not seen,
+		 * so relating C under B right after relating B under A files C relative to the depth B had before that, not the one pending for B.
+		 *
+		 * What it costs, on every CreateRelationInstances call:
+		 * - the whole sub-hierarchy below every Subject of the call is walked, recursively and with no depth limit.
+		 * - every entity visited, along with the Subject and the Object of every pair, is filed under its depth group.
+		 *   An entity not already in that group is moved to another archetype.
+		 *   The moves are done directly, or pushed as commands when FMassEntityManager::RequiresDeferredCommands is true.
+		 * - participants at different depths never share an archetype, so every archetype taking part in the relation
+		 *   is multiplied by the number of depths it occurs at.
+		 * - a batch in which the same Subject appears in more than one valid pair is rejected whole, since an entity is filed at one depth only.
+		 *   Pairs dropped by a per-pair check do not count towards the repeat.
+		 *   Relating the same Subject in separate calls is accepted.
+		 *   An exclusive Object role rejects a batch repeating a Subject across valid pairs on its own, grouped or not,
+		 *   and makes a later call replace the earlier relation.
+		 *
+		 * A type that sets this to false keeps its participants in the archetypes they were in, apart from the role element being added.
+		 * In exchange nothing assigns its participants to groups of RegisteredGroupType, so neither of the two things provided is
+		 * available, and any ordering by depth is up to the type's own code.
+		 */
+		bool bGroupParticipantsByDepth = true;
+
+		/** @return whether participants of this relation get filed into archetype groups by their hierarchy depth. */
+		bool ShouldGroupParticipantsByDepth() const
+		{
+			return bHierarchical && bGroupParticipantsByDepth;
+		}
+
+		/**
+		 * The archetype group type participants are grouped under when ShouldGroupParticipantsByDepth is true.
+		 * Left invalid, it is assigned on registration, to the group type named after the relation.
+		 */
 		FArchetypeGroupType RegisteredGroupType;
 
 		/**

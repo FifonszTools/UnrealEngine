@@ -91,6 +91,57 @@ namespace UE::Mass
 			return false;
 		}
 
+		/**
+		 * Tells whether any (Subject, Object) pair occurs more than once among the first NumOfPairs pairs.
+		 * @param Subjects the Subject side, either pair-indexed and at least NumOfPairs long, or a single entity broadcast across every pair
+		 * @param Objects the Object side, under the same terms as Subjects
+		 * @param NumOfPairs how many pairs the batch is down to, which can be fewer than a pair-indexed side holds
+		 *        once invalid pairs have compacted to the back
+		 * @return true if at least two of those pairs have both the same Subject and the same Object
+		 */
+		bool HasRepeatedPair(TConstArrayView<FMassEntityHandle> Subjects, TConstArrayView<FMassEntityHandle> Objects, const int32 NumOfPairs)
+		{
+			// with one side broadcast two pairs are the same exactly when they match on the other side
+			if (Subjects.Num() == 1)
+			{
+				return HasRepeatedOperator(Objects, NumOfPairs);
+			}
+			if (Objects.Num() == 1)
+			{
+				return HasRepeatedOperator(Subjects, NumOfPairs);
+			}
+
+			// same reasoning as in HasRepeatedOperator
+			constexpr int32 LinearScanLimit = 16;
+			if (NumOfPairs <= LinearScanLimit)
+			{
+				for (int32 PairIndex = 1; PairIndex < NumOfPairs; ++PairIndex)
+				{
+					for (int32 EarlierPairIndex = 0; EarlierPairIndex < PairIndex; ++EarlierPairIndex)
+					{
+						if (Subjects[PairIndex] == Subjects[EarlierPairIndex] && Objects[PairIndex] == Objects[EarlierPairIndex])
+						{
+							return true;
+						}
+					}
+				}
+				return false;
+			}
+
+			TSet<TPair<FMassEntityHandle, FMassEntityHandle>> SeenPairs;
+			SeenPairs.Reserve(NumOfPairs);
+			for (int32 PairIndex = 0; PairIndex < NumOfPairs; ++PairIndex)
+			{
+				bool bAlreadySeen = false;
+				SeenPairs.Add({ Subjects[PairIndex], Objects[PairIndex] }, &bAlreadySeen);
+				if (bAlreadySeen)
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+
 		void AddRoleInstance(const FMassEntityManager& EntityManager, FRelationData& RelationData, const FMassEntityHandle Subject, const FMassEntityHandle Object, const FMassEntityHandle RelationEntityHandle
 			, TArray<FMassEntityHandle>& InOutRelationEntitiesToDestroy)
 		{
@@ -319,7 +370,12 @@ namespace UE::Mass
 				return {};
 			}
 
-			if (bObjectRoleExclusive || RelationData.Traits.bHierarchical)
+			// a repeated Subject with distinct Objects is refused by an exclusive Object role and by the depth grouping only
+			const bool bRejectRepeatedSubject = RelationData.Traits.ShouldGroupParticipantsByDepth();
+			// rejecting every repeated Subject covers the repeated pair as well
+			const bool bRejectRepeatedPair = RelationData.Traits.bHierarchical && bRejectRepeatedSubject == false;
+
+			if (bObjectRoleExclusive || bRejectRepeatedSubject || bRejectRepeatedPair)
 			{
 				const bool bRepeatedSubject = Relations::Private::HasRepeatedOperator(Subjects, NumOfRelations);
 				if (bObjectRoleExclusive
@@ -330,10 +386,18 @@ namespace UE::Mass
 					return {};
 				}
 				// batch-local only: sequential calls regroup the Subject instead of keeping the first depth
-				if (RelationData.Traits.bHierarchical
+				if (bRejectRepeatedSubject
 					&& !testableEnsureMsgf(bRepeatedSubject == false
-						, "The same Subject cannot take part in several pairs of one hierarchical relation batch"
+						, "The same Subject cannot take part in several pairs of one depth-grouped hierarchical relation batch"
 							": the grouping keeps the first depth it is given per entity"))
+				{
+					return {};
+				}
+				// the per-pair check above sees only relations recorded by earlier calls, not the first occurrence within the batch
+				if (bRejectRepeatedPair && bRepeatedSubject
+					&& !testableEnsureMsgf(Relations::Private::HasRepeatedPair(Subjects, Objects, NumOfRelations) == false
+						, "The same Subject and Object pair cannot be listed twice in one batch of a hierarchical relation"
+							": every occurrence would become a relation instance of its own"))
 				{
 					return {};
 				}
@@ -433,7 +497,7 @@ namespace UE::Mass
 			EntityManager.BatchAddElementToEntities(Subjects, SubjectElement);
 		}
 
-		if (RelationData.Traits.bHierarchical)
+		if (RelationData.Traits.ShouldGroupParticipantsByDepth())
 		{
 			FHierarchyEntitiesContainer SubSubjects;
 			uint32 MinDepth = static_cast<uint32>(-1);
@@ -713,8 +777,8 @@ namespace UE::Mass
 	void FRelationManager::OnRelationTypeRegistered(const FTypeHandle InRegisteredTypeHandle, const FRelationTypeTraits& RelationTypeTraits)
 	{
 		FRelationData& RelationData = CreateRelationData(InRegisteredTypeHandle);
-		ensureMsgf(RelationData.Traits.bHierarchical == false || RelationData.Traits.RegisteredGroupType.IsValid()
-			, TEXT("Hierarchical relationships need a valid registered group size. Failed by relationship %s")
+		ensureMsgf(RelationData.Traits.ShouldGroupParticipantsByDepth() == false || RelationData.Traits.RegisteredGroupType.IsValid()
+			, TEXT("Relationships grouping their participants by hierarchy depth need a valid registered group type. Failed by relationship %s")
 			, *RelationData.Traits.GetFName().ToString());
 
 		TArray<TSubclassOf<UMassRelationObserver>> ObserversToCreate =

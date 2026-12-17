@@ -331,6 +331,104 @@ TEST_CASE_METHOD(FMassLLTRelationFixture, "Mass::Relation::Hierarchy::Chain", "[
 	}
 }
 
+TEST_CASE_METHOD(FMassLLTRelationFixture, "Mass::Relation::Hierarchy::WithoutDepthGrouping", "[Mass][Relation]")
+{
+	FRelationTypeTraits LocalRelationTraits = CreateRelationTypeDescription("TestRelationHierarchyWithoutDepthGrouping");
+	LocalRelationTraits.bGroupParticipantsByDepth = false;
+	const FTypeHandle LocalRelationTypeHandle = EntityManager->GetTypeManager().RegisterType(MoveTemp(LocalRelationTraits));
+	const FRelationTypeTraits& LocalRegisteredTraits = EntityManager->GetTypeManager().GetRelationTypeChecked(LocalRelationTypeHandle);
+	// registering a type can reallocate the type manager's storage, which the fixture's cached RelationTraits pointer does not follow
+	const FRelationTypeTraits& FixtureTraits = EntityManager->GetTypeManager().GetRelationTypeChecked(RelationTypeHandle);
+
+	INFO("The ungrouped type is hierarchical");
+	CHECK(LocalRegisteredTraits.bHierarchical);
+	INFO("The ungrouped type does not group its participants");
+	CHECK(LocalRegisteredTraits.ShouldGroupParticipantsByDepth() == false);
+	INFO("The fixture's type keeps the default and groups its participants");
+	CHECK(FixtureTraits.ShouldGroupParticipantsByDepth());
+	// a group handle of an invalid type is invalid for every entity, which would make the checks below pass vacuously
+	INFO("The ungrouped type has a valid group type to be queried with");
+	CHECK(LocalRegisteredTraits.RegisteredGroupType.IsValid());
+
+	constexpr int32 NumEntities = 3;
+	constexpr int32 LeafIndex = 1;
+	constexpr int32 MiddleIndex = 0;
+	constexpr int32 RootIndex = 2;
+
+	TArray<FMassEntityHandle> UngroupedEntities;
+	EntityManager->BatchCreateEntities(IntsArchetype, NumEntities, UngroupedEntities);
+	// the control chain is built the same way with the fixture's type, to show the regrouping is observable here
+	TArray<FMassEntityHandle> GroupedEntities;
+	EntityManager->BatchCreateEntities(IntsArchetype, NumEntities, GroupedEntities);
+
+	// leaf first, so the second call has a sub-hierarchy below its Subject for the grouping to walk
+	RelationshipManagerPtr->CreateRelationInstance(LocalRelationTypeHandle, UngroupedEntities[LeafIndex], UngroupedEntities[MiddleIndex]);
+	RelationshipManagerPtr->CreateRelationInstance(LocalRelationTypeHandle, UngroupedEntities[MiddleIndex], UngroupedEntities[RootIndex]);
+	RelationshipManagerPtr->CreateRelationInstance(RelationTypeHandle, GroupedEntities[LeafIndex], GroupedEntities[MiddleIndex]);
+	RelationshipManagerPtr->CreateRelationInstance(RelationTypeHandle, GroupedEntities[MiddleIndex], GroupedEntities[RootIndex]);
+	EntityManager->FlushCommands();
+
+	constexpr int32 ExpectedDepths[NumEntities] = { /*Middle*/1, /*Leaf*/2, /*Root*/0 };
+	for (int32 EntityIndex = 0; EntityIndex < NumEntities; ++EntityIndex)
+	{
+		const FArchetypeGroupHandle GroupedHandle = EntityManager->GetGroupForEntity(GroupedEntities[EntityIndex]
+			, FixtureTraits.RegisteredGroupType);
+		INFO("Control: the participant has been put in a group");
+		CHECK(GroupedHandle.IsValid());
+		INFO("Control: the participant's group is its depth");
+		CHECK(static_cast<int32>(GroupedHandle.GetGroupID()) == ExpectedDepths[EntityIndex]);
+
+		const FArchetypeGroupHandle UngroupedHandle = EntityManager->GetGroupForEntity(UngroupedEntities[EntityIndex]
+			, LocalRegisteredTraits.RegisteredGroupType);
+		INFO("The participant of the ungrouped type has not been put in a group");
+		CHECK(UngroupedHandle.IsValid() == false);
+	}
+
+	// both roles of the test type add the same element, so without depth groups nothing tells the three participants apart
+	const FMassArchetypeHandle UngroupedRootArchetype = EntityManager->GetArchetypeForEntity(UngroupedEntities[RootIndex]);
+	INFO("Taking part in the relation still adds the role element");
+	CHECK(UngroupedRootArchetype != IntsArchetype);
+	INFO("Ungrouped Middle shares the Root's archetype");
+	CHECK(EntityManager->GetArchetypeForEntity(UngroupedEntities[MiddleIndex]) == UngroupedRootArchetype);
+	INFO("Ungrouped Leaf shares the Root's archetype");
+	CHECK(EntityManager->GetArchetypeForEntity(UngroupedEntities[LeafIndex]) == UngroupedRootArchetype);
+	INFO("Control: grouped Middle and Root are in different archetypes");
+	CHECK(EntityManager->GetArchetypeForEntity(GroupedEntities[MiddleIndex]) != EntityManager->GetArchetypeForEntity(GroupedEntities[RootIndex]));
+
+	TArray<FMassEntityHandle> Objects = RelationshipManagerPtr->GetRelationObjects(LocalRelationTypeHandle, UngroupedEntities[LeafIndex]);
+	INFO("Ungrouped Leaf's sole Object is the Middle");
+	// REQUIRE: the element read below is out of bounds otherwise
+	REQUIRE(Objects.Num() == 1);
+	CHECK(Objects[0] == UngroupedEntities[MiddleIndex]);
+	Objects = RelationshipManagerPtr->GetRelationObjects(LocalRelationTypeHandle, UngroupedEntities[MiddleIndex]);
+	INFO("Ungrouped Middle's sole Object is the Root");
+	// REQUIRE: the element read below is out of bounds otherwise
+	REQUIRE(Objects.Num() == 1);
+	CHECK(Objects[0] == UngroupedEntities[RootIndex]);
+}
+
+TEST_CASE_METHOD(FMassLLTRelationFixture, "Mass::Relation::Hierarchy::SelfRelationWithoutDepthGrouping", "[Mass][Relation]")
+{
+	FRelationTypeTraits LocalRelationTraits = CreateRelationTypeDescription("TestRelationSelfRelationWithoutDepthGrouping");
+	LocalRelationTraits.bGroupParticipantsByDepth = false;
+	const FTypeHandle LocalRelationTypeHandle = EntityManager->GetTypeManager().RegisterType(MoveTemp(LocalRelationTraits));
+
+	const FMassEntityHandle Entity = EntityManager->CreateEntity(IntsArchetype);
+
+	FMassEntityHandle SelfRelationEntity;
+	{
+		FReArmedEnsureScope EnsureScope("Hierarchical relation requires the subject and object to be different");
+		SelfRelationEntity = RelationshipManagerPtr->CreateRelationInstance(LocalRelationTypeHandle, Entity, Entity);
+		INFO("The self-relation raised the ensure");
+		CHECK(EnsureScope.GetCount() > 0);
+	}
+	EntityManager->FlushCommands();
+	INFO("The self-relation has been rejected");
+	CHECK(SelfRelationEntity.IsValid() == false);
+	INFO("The entity did not become its own Object");
+	CHECK(RelationshipManagerPtr->GetRelationObjects(LocalRelationTypeHandle, Entity).Num() == 0);
+}
+
 TEST_CASE_METHOD(FMassLLTRelationFixture, "Mass::Relation::Hierarchy::TrivialReparenting", "[Mass][Relation]")
 {
 	if (FEntityBuilder::GetDefaultValueOfForceDeferredCommit())
@@ -869,7 +967,7 @@ TEST_CASE_METHOD(FMassLLTRelationFixture, "Mass::Relation::BroadcastObjectSkipsI
 TEST_CASE_METHOD(FMassLLTRelationFixture, "Mass::Relation::RepeatedSubjectWithExclusiveObjectRole", "[Mass][Relation]")
 {
 	FRelationTypeTraits LocalRelationTraits = CreateRelationTypeDescription("TestRelationRepeatedSubject");
-	// hierarchical relations reject a repeated Subject for a separate reason; turn it off to isolate exclusivity
+	// depth-grouped hierarchical relations reject a repeated Subject for a separate reason; turn hierarchy off to isolate exclusivity
 	LocalRelationTraits.bHierarchical = false;
 	const FTypeHandle LocalRelationTypeHandle = EntityManager->GetTypeManager().RegisterType(MoveTemp(LocalRelationTraits));
 
@@ -950,7 +1048,7 @@ TEST_CASE_METHOD(FMassLLTRelationFixture, "Mass::Relation::RepeatedSubjectInHier
 
 	TArray<FMassEntityHandle> RelationInstances;
 	{
-		FReArmedEnsureScope EnsureScope("The same Subject cannot take part in several pairs of one hierarchical relation batch"
+		FReArmedEnsureScope EnsureScope("The same Subject cannot take part in several pairs of one depth-grouped hierarchical relation batch"
 			": the grouping keeps the first depth it is given per entity");
 		RelationInstances = RelationshipManagerPtr->CreateRelationInstances(LocalRelationTypeHandle, Subjects, Objects);
 		CHECK(EnsureScope.GetCount() > 0);
@@ -961,6 +1059,138 @@ TEST_CASE_METHOD(FMassLLTRelationFixture, "Mass::Relation::RepeatedSubjectInHier
 	CHECK(RelationInstances.Num() == 0);
 	INFO("The child gained no parent");
 	CHECK(RelationshipManagerPtr->GetRelationObjects(LocalRelationTypeHandle, Child).Num() == 0);
+}
+
+TEST_CASE_METHOD(FMassLLTRelationFixture, "Mass::Relation::RepeatedSubjectInHierarchicalRelationWithoutDepthGrouping", "[Mass][Relation]")
+{
+	// RepeatedSubjectInHierarchicalRelation with the grouping off: distinct Objects leave nothing to reject the batch for
+	FRelationTypeTraits LocalRelationTraits = CreateRelationTypeDescription("TestRelationRepeatedSubjectUngroupedHierarchy");
+	LocalRelationTraits.RoleTraits[static_cast<int32>(ERelationRole::Object)].bExclusive = false;
+	LocalRelationTraits.bGroupParticipantsByDepth = false;
+	const FTypeHandle LocalRelationTypeHandle = EntityManager->GetTypeManager().RegisterType(MoveTemp(LocalRelationTraits));
+	INFO("The type is hierarchical");
+	CHECK(EntityManager->GetTypeManager().GetRelationTypeChecked(LocalRelationTypeHandle).bHierarchical);
+
+	TArray<FMassEntityHandle> Entities;
+	EntityManager->BatchCreateEntities(IntsArchetype, 3, Entities);
+
+	const FMassEntityHandle Child = Entities[0];
+	TArray<FMassEntityHandle> Subjects({ Child, Child });
+	TArray<FMassEntityHandle> Objects({ Entities[1], Entities[2] });
+
+	TArray<FMassEntityHandle> RelationInstances = RelationshipManagerPtr->CreateRelationInstances(LocalRelationTypeHandle, Subjects, Objects);
+	EntityManager->FlushCommands();
+
+	INFO("Both pairs produced a relation instance");
+	CHECK(RelationInstances.Num() == 2);
+	TArray<FMassEntityHandle> ChildsObjects = RelationshipManagerPtr->GetRelationObjects(LocalRelationTypeHandle, Child);
+	INFO("The child gained both parents");
+	CHECK(ChildsObjects.Num() == 2);
+	INFO("The child knows the first parent");
+	CHECK(ChildsObjects.Contains(Entities[1]));
+	INFO("The child knows the second parent");
+	CHECK(ChildsObjects.Contains(Entities[2]));
+}
+
+TEST_CASE_METHOD(FMassLLTRelationFixture, "Mass::Relation::RepeatedPairInHierarchicalRelationWithoutDepthGrouping", "[Mass][Relation]")
+{
+	// neither role is exclusive and nothing is grouped, so no other batch check stands in for the repeated pair one
+	FRelationTypeTraits LocalRelationTraits = CreateRelationTypeDescription("TestRelationRepeatedPairUngroupedHierarchy");
+	LocalRelationTraits.RoleTraits[static_cast<int32>(ERelationRole::Subject)].bExclusive = false;
+	LocalRelationTraits.RoleTraits[static_cast<int32>(ERelationRole::Object)].bExclusive = false;
+	LocalRelationTraits.bGroupParticipantsByDepth = false;
+	const FTypeHandle LocalRelationTypeHandle = EntityManager->GetTypeManager().RegisterType(MoveTemp(LocalRelationTraits));
+
+	constexpr int32 NumEntities = 5;
+	TArray<FMassEntityHandle> Entities;
+	EntityManager->BatchCreateEntities(IntsArchetype, NumEntities, Entities);
+	const FMassEntityHandle Child = Entities[0];
+	const FMassEntityHandle Parent = Entities[1];
+	const FMassEntityHandle OtherParent = Entities[2];
+	const FMassEntityHandle OtherChild = Entities[3];
+	const FMassEntityHandle BroadcastChild = Entities[4];
+
+	// more pairs than HasRepeatedPair scans linearly, each with a Subject of its own and the two parents alternating
+	constexpr int32 NumLargeBatchPairs = 20;
+	TArray<FMassEntityHandle> LargeBatchSubjects;
+	EntityManager->BatchCreateEntities(IntsArchetype, NumLargeBatchPairs, LargeBatchSubjects);
+	TArray<FMassEntityHandle> LargeBatchObjects;
+	for (int32 PairIndex = 0; PairIndex < NumLargeBatchPairs; ++PairIndex)
+	{
+		LargeBatchObjects.Add((PairIndex % 2) == 0 ? Parent : OtherParent);
+	}
+	// the last pair takes the first pair's Subject, which pair 0 relates to Parent
+	LargeBatchSubjects.Last() = LargeBatchSubjects[0];
+
+	auto CheckBatchIsRejected = [this, LocalRelationTypeHandle, Child, Parent, OtherParent, OtherChild]
+		(const char* BatchName, TArray<FMassEntityHandle> Subjects, TArray<FMassEntityHandle> Objects)
+	{
+		CAPTURE(BatchName);
+		TArray<FMassEntityHandle> RelationInstances;
+		{
+			FReArmedEnsureScope EnsureScope("The same Subject and Object pair cannot be listed twice in one batch of a hierarchical relation"
+				": every occurrence would become a relation instance of its own");
+			RelationInstances = RelationshipManagerPtr->CreateRelationInstances(LocalRelationTypeHandle, Subjects, Objects);
+			INFO("The repeated pair raised the ensure");
+			CHECK(EnsureScope.GetCount() > 0);
+		}
+		EntityManager->FlushCommands();
+
+		INFO("The batch was rejected whole");
+		CHECK(RelationInstances.Num() == 0);
+		INFO("The child gained no parent");
+		CHECK(RelationshipManagerPtr->GetRelationObjects(LocalRelationTypeHandle, Child).Num() == 0);
+		INFO("The other child gained no parent");
+		CHECK(RelationshipManagerPtr->GetRelationObjects(LocalRelationTypeHandle, OtherChild).Num() == 0);
+		INFO("The parent gained no child");
+		CHECK(RelationshipManagerPtr->GetRelationSubjects(LocalRelationTypeHandle, Parent).Num() == 0);
+		INFO("The other parent gained no child");
+		CHECK(RelationshipManagerPtr->GetRelationSubjects(LocalRelationTypeHandle, OtherParent).Num() == 0);
+	};
+
+	// the repeated pair is kept apart by a pair that repeats only its Subject, and by one that repeats only its Object
+	CheckBatchIsRejected("Pair-indexed", { Child, Child, OtherChild, Child }, { Parent, OtherParent, Parent, Parent });
+	// a broadcast side repeats its entity in every pair
+	CheckBatchIsRejected("Broadcast Subject", { Child }, { Parent, OtherParent, Parent });
+	CheckBatchIsRejected("Broadcast Object", { Child, OtherChild, Child }, { Parent });
+	// the last pair repeats pair 0
+	TArray<FMassEntityHandle> RepeatingLargeBatchObjects = LargeBatchObjects;
+	RepeatingLargeBatchObjects.Last() = Parent;
+	CheckBatchIsRejected("Large batch", LargeBatchSubjects, RepeatingLargeBatchObjects);
+
+	// control: a Subject and an Object are each in two pairs, and no pair is repeated
+	TArray<FMassEntityHandle> Subjects({ Child, Child, OtherChild });
+	TArray<FMassEntityHandle> Objects({ Parent, OtherParent, Parent });
+	const TArray<FMassEntityHandle> RelationInstances = RelationshipManagerPtr->CreateRelationInstances(LocalRelationTypeHandle, Subjects, Objects);
+	EntityManager->FlushCommands();
+	INFO("Every distinct pair produced a relation instance");
+	CHECK(RelationInstances.Num() == 3);
+	INFO("The child gained both parents");
+	CHECK(RelationshipManagerPtr->GetRelationObjects(LocalRelationTypeHandle, Child).Num() == 2);
+	INFO("The other child gained its parent");
+	CHECK(RelationshipManagerPtr->GetRelationObjects(LocalRelationTypeHandle, OtherChild).Num() == 1);
+	INFO("The parent gained both children");
+	CHECK(RelationshipManagerPtr->GetRelationSubjects(LocalRelationTypeHandle, Parent).Num() == 2);
+
+	// control: a broadcast Subject with distinct Objects repeats no pair
+	TArray<FMassEntityHandle> BroadcastSubject({ BroadcastChild });
+	TArray<FMassEntityHandle> DistinctObjects({ Parent, OtherParent });
+	const TArray<FMassEntityHandle> BroadcastRelationInstances
+		= RelationshipManagerPtr->CreateRelationInstances(LocalRelationTypeHandle, BroadcastSubject, DistinctObjects);
+	EntityManager->FlushCommands();
+	INFO("Every pair of the broadcast Subject produced a relation instance");
+	CHECK(BroadcastRelationInstances.Num() == 2);
+	INFO("The broadcast child gained both parents");
+	CHECK(RelationshipManagerPtr->GetRelationObjects(LocalRelationTypeHandle, BroadcastChild).Num() == 2);
+
+	// control: the large batch as built, where the last pair repeats pair 0's Subject with the other parent
+	const TArray<FMassEntityHandle> LargeBatchRelationInstances
+		= RelationshipManagerPtr->CreateRelationInstances(LocalRelationTypeHandle, LargeBatchSubjects, LargeBatchObjects);
+	EntityManager->FlushCommands();
+	INFO("Every pair of the large batch produced a relation instance");
+	CHECK(LargeBatchRelationInstances.Num() == NumLargeBatchPairs);
+	INFO("The Subject repeated in the large batch gained both parents");
+	CHECK(RelationshipManagerPtr->GetRelationObjects(LocalRelationTypeHandle, LargeBatchSubjects[0]).Num() == 2);
 }
 
 TEST_CASE_METHOD(FMassLLTRelationFixture, "Mass::Relation::RepeatedObjectIsAllowedWhenTheAccumulatingRoleIsNotExclusive", "[Mass][Relation]")
