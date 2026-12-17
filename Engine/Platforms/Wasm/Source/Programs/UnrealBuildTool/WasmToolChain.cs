@@ -20,6 +20,12 @@ namespace UnrealBuildTool
 
 		static string ExeSuffix => OperatingSystem.IsWindows() ? ".exe" : "";
 
+		/// <summary>Most threads wasm-opt gets at link time unless BINARYEN_CORES is set (see SetEnvironmentVariables).</summary>
+		const int MaxBinaryenCores = 32;
+
+		/// <summary>The BINARYEN_CORES the toolchain sets when the environment has none.</summary>
+		internal static string DefaultBinaryenCores => Math.Min(Environment.ProcessorCount, MaxBinaryenCores).ToString(System.Globalization.CultureInfo.InvariantCulture);
+
 		static DirectoryReference LinkWorkingDirectory => Unreal.EngineSourceDirectory;
 
 		static FileReference UnsignedHeapOffsetsPort => FileReference.Combine(Unreal.EngineDirectory, "Platforms", "Wasm", "Build", "Link", "unsigned_heap_offsets.port.py");
@@ -99,6 +105,12 @@ namespace UnrealBuildTool
 			Environment.SetEnvironmentVariable("EMCC_SKIP_SANITY_CHECK", "1");
 			// em++ imports the module ports from the engine tree; no bytecode caches there
 			Environment.SetEnvironmentVariable("PYTHONDONTWRITEBYTECODE", "1");
+			// wasm-opt sizes its thread pool to the host, and on many-core hosts its parallel passes contend: a large link's
+			// wasm-opt step ran 794 s with 128 threads and 653 s with 32 (same output). A BINARYEN_CORES already set still wins.
+			if (String.IsNullOrEmpty(Environment.GetEnvironmentVariable("BINARYEN_CORES")))
+			{
+				Environment.SetEnvironmentVariable("BINARYEN_CORES", DefaultBinaryenCores);
+			}
 			List<string> pathAdds = [WasmPlatformSDK.GetEmscriptenDir().FullName, WasmPlatformSDK.GetLlvmBinDir().FullName];
 			FileReference? nodeExe = WasmPlatformSDK.GetNodeExe();
 			if (nodeExe != null)

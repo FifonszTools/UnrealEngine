@@ -2,6 +2,8 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 using System.Diagnostics.CodeAnalysis;
+using System.Text;
+using EpicGames.Core;
 using Microsoft.Extensions.Logging;
 
 namespace UnrealBuildTool
@@ -76,6 +78,15 @@ namespace UnrealBuildTool
 					target.bAlwaysUseUnityForGeneratedFiles = false;
 				}
 			}
+		}
+
+		public override void GetExternalBuildMetadata(FileReference? projectFile, StringBuilder metadata)
+		{
+			base.GetExternalBuildMetadata(projectFile, metadata);
+			// A reused makefile restores the environment it was made with, so a new BINARYEN_CORES, or a new default after the
+			// host's processor count changes, must invalidate it. Read at UBT's start, before the toolchain sets its default.
+			string? binaryenCores = UnrealBuildTool.InitialEnvironment?["BINARYEN_CORES"] as string;
+			metadata.AppendLine($"BINARYEN_CORES: {(String.IsNullOrEmpty(binaryenCores) ? "default " + WasmToolChain.DefaultBinaryenCores : binaryenCores)}");
 		}
 
 		public override bool CanUseXGE() => false;
