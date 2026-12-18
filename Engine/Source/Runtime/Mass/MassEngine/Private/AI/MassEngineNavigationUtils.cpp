@@ -305,7 +305,7 @@ namespace UE::Mass::Navigation
 		// The mesh is kept weakly, as the fragments keep it: whoever registered the entity keeps it alive.
 		const TWeakObjectPtr<const UStaticMesh> WeakStaticMesh(StaticMesh);
 		// Read here, on the game thread, where IsNavigationRelevant has ruled out a compiling mesh.
-		// UStaticMesh::GetNavCollision waits on the asynchronous build, which the generator's thread must not do.
+		// FStaticMeshEngineData::GetNavCollision waits on the asynchronous build, which the generator's thread must not do.
 		// The delegates below therefore never wait on the mesh, but they read these sub-objects, which a rebuild updates in place.
 		// In the editor they skip them while the mesh compiles, and the end of an asynchronous rebuild registers the element again.
 		// A synchronous rebuild raises no such event, so the element keeps its pre-build bounds until a navigation signal registers it again.

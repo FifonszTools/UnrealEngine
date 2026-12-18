@@ -253,8 +253,7 @@ bool FStaticMeshEngineDataMembersTest::RunTest(const FString& Parameters)
 }
 
 /**
- * UStaticMesh's collision data provider is its Engine partial: casting the mesh to the interface finds it, and it gives the same triangle
- * data as the forwards on the mesh.
+ * Casting the mesh to its collision data provider finds the Engine partial and exposes the cube's triangle data.
  */
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FStaticMeshCollisionDataProviderTest, "Editor.Meshes.StaticMesh.CollisionDataProvider", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FStaticMeshCollisionDataProviderTest::RunTest(const FString& Parameters)
@@ -279,17 +278,16 @@ bool FStaticMeshCollisionDataProviderTest::RunTest(const FString& Parameters)
 	UTEST_NOT_NULL(TEXT("The body setup's outer is a provider, which UBodySetup looks for"), Cast<IInterface_CollisionDataProvider>(Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->GetOuter()));
 
 	UTEST_TRUE(TEXT("The provider has triangle data"), Provider->ContainsPhysicsTriMeshData(false));
-	UTEST_EQUAL(TEXT("ContainsPhysicsTriMeshData: same as the forward"), Provider->ContainsPhysicsTriMeshData(true), Mesh->ContainsPhysicsTriMeshData(true));
+	IInterface_CollisionDataProvider* PartialProvider = &Mesh->GetPartial<FStaticMeshEngineData>();
+	UTEST_TRUE(TEXT("The provider is the Engine partial"), Provider == PartialProvider);
+	UTEST_TRUE(TEXT("The provider also has triangle data when using all triangles"), Provider->ContainsPhysicsTriMeshData(true));
 	UTEST_TRUE(TEXT("The provider is ready"), Provider->PollAsyncPhysicsTriMeshData(false));
 	UTEST_TRUE(TEXT("WantsNegXTriMesh"), Provider->WantsNegXTriMesh());
 
 	FTriMeshCollisionData FromProvider;
-	FTriMeshCollisionData FromMesh;
 	UTEST_TRUE(TEXT("GetPhysicsTriMeshData through the interface"), Provider->GetPhysicsTriMeshData(&FromProvider, false));
-	UTEST_TRUE(TEXT("GetPhysicsTriMeshData through the forward"), Mesh->GetPhysicsTriMeshData(&FromMesh, false));
 	UTEST_EQUAL(TEXT("A cube has 12 triangles"), FromProvider.Indices.Num(), 12);
-	UTEST_EQUAL(TEXT("Same vertices"), FromProvider.Vertices, FromMesh.Vertices);
-	UTEST_EQUAL(TEXT("Same number of triangles"), FromProvider.Indices.Num(), FromMesh.Indices.Num());
+	UTEST_TRUE(TEXT("The provider returns vertices"), FromProvider.Vertices.Num() > 0);
 	UTEST_TRUE(TEXT("Normals are flipped"), FromProvider.bFlipNormals);
 
 	FTriMeshCollisionDataEstimates Estimates;
@@ -297,11 +295,8 @@ bool FStaticMeshCollisionDataProviderTest::RunTest(const FString& Parameters)
 	UTEST_EQUAL(TEXT("Estimated vertices: three per triangle"), Estimates.VerticeCount, (int64)36);
 
 	FString ProviderId;
-	FString MeshId;
 	Provider->GetMeshId(ProviderId);
-	Mesh->GetMeshId(MeshId);
 	UTEST_FALSE(TEXT("The mesh id is the render data key"), ProviderId.IsEmpty());
-	UTEST_EQUAL(TEXT("GetMeshId: same as the forward"), ProviderId, MeshId);
 
 	// The section's collision flag is read from the section info map in the editor
 	FMeshSectionInfo Info = Mesh->GetSectionInfoMap().Get(0, 0);

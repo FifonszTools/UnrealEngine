@@ -3,7 +3,7 @@
 
 // The partial functions that read or write the source models and their mesh descriptions, and the reduction and LOD group
 // settings they are built with: FStaticMeshEditorData's, and FStaticMeshEngineData's that games declare too. They are defined
-// here, in Engine, with the source model types, followed by UStaticMesh's members of the same names, which forward to them.
+// here, in Engine, with the source model types, followed by UStaticMesh's accessors for FStaticMeshEditorData.
 
 #include "StaticMeshSourceModels.h"
 
@@ -1504,7 +1504,7 @@ void FStaticMeshEngineData::RemoveVertexColors()
 #endif
 }
 
-// UStaticMesh's members of the same names, which forward to the partials.
+// UStaticMesh's accessors for FStaticMeshEditorData.
 
 #if WITH_EDITOR
 
@@ -1561,11 +1561,6 @@ const FStaticMeshSourceModel& UStaticMesh::GetSourceModel(int32 Index) const
 FStaticMeshSourceModel& UStaticMesh::GetSourceModel(int32 Index)
 {
 	return GetPartial<FStaticMeshEditorData>().GetSourceModel(Index);
-}
-
-bool UStaticMesh::SetCustomLOD(const UStaticMesh* SourceStaticMesh, int32 DestinationLodIndex, const FString& SourceDataFilename)
-{
-	return GetPartial<FStaticMeshEngineData>().SetCustomLOD(SourceStaticMesh, DestinationLodIndex, SourceDataFilename);
 }
 
 void UStaticMesh::RemoveUnusedMaterialSlots(UStaticMesh* StaticMesh)
@@ -1636,11 +1631,6 @@ void UStaticMesh::ConvertLegacyLODDistance()
 void UStaticMesh::ConvertLegacyLODScreenArea()
 {
 	GetPartial<FStaticMeshEditorData>().ConvertLegacyLODScreenArea();
-}
-
-void UStaticMesh::GenerateLodsInPackage()
-{
-	GetPartial<FStaticMeshEngineData>().GenerateLodsInPackage();
 }
 
 bool UStaticMesh::LoadMeshDescription(int32 LodIndex, FMeshDescription& OutMeshDescription) const
@@ -1779,26 +1769,5 @@ int32 UStaticMesh::GetNumUVChannels(int32 LODIndex) const
 }
 
 #endif // WITH_EDITOR
-
-UStaticMeshDescription* UStaticMesh::GetStaticMeshDescription(int32 LODIndex)
-{
-	return GetPartial<FStaticMeshEngineData>().GetStaticMeshDescription(LODIndex);
-}
-
-void UStaticMesh::GetVertexColorData(TMap<FVector3f, FColor>& VertexColorData)
-{
-	GetPartial<FStaticMeshEngineData>().GetVertexColorData(VertexColorData);
-}
-
-void UStaticMesh::SetVertexColorData(const TMap<FVector3f, FColor>& VertexColorData)
-{
-	GetPartial<FStaticMeshEngineData>().SetVertexColorData(VertexColorData);
-}
-
-void UStaticMesh::RemoveVertexColors()
-{
-	GetPartial<FStaticMeshEngineData>().RemoveVertexColors();
-}
-
 
 #undef LOCTEXT_NAMESPACE

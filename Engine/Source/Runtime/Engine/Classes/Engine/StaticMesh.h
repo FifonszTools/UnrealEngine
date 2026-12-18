@@ -38,9 +38,7 @@ class FStaticMeshRenderData;
 struct FStaticMeshVertexFactoryInitParams;
 class FStripDataFlags;
 class UAssetUserData;
-class UBodySetup;
 class UMaterialInterface;
-class UNavCollisionBase;
 class UStaticMeshComponent;
 class UStaticMeshDescription;
 class FStaticMeshUpdate;
@@ -896,7 +894,7 @@ public:
 		return MinQualityLevelLOD;
 	}
 
-	ENGINE_API void SetQualityLevelMinLOD(FPerQualityLevelInt InMinLOD);
+	UE_API void SetQualityLevelMinLOD(FPerQualityLevelInt InMinLOD);
 
 	UFUNCTION(BlueprintPure, Category = StaticMesh)
 	void GetMinimumLODForQualityLevels(TMap<FName, int32>& QualityLevelMinimumLODs) const
@@ -1161,17 +1159,6 @@ public:
 		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 
-	// The light map resolution and coordinate index, the body setup, the navigation collision, the lighting guid and (in the editor)
-	// whether the collision was customized are members of the Engine partial (FStaticMeshEngineData). Their accessors wait for the async
-	// build like the other members' do.
-	UE_API int32 GetLightMapResolution() const;
-	UE_API void SetLightMapResolution(int32 InLightMapResolution);
-	UE_API static FName GetLightMapResolutionName();
-
-	UE_API int32 GetLightMapCoordinateIndex() const;
-	UE_API void SetLightMapCoordinateIndex(int32 InLightMapCoordinateIndex);
-	UE_API static FName GetLightMapCoordinateIndexName();
-
 	/** Whether to support per instance texture color mesh painting on components using this mesh. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = StaticMesh, meta = (DisplayName = "Support Texture Color Mesh Painting"))
 	EStaticMeshPaintSupport StaticMeshPaintSupport;
@@ -1194,10 +1181,6 @@ public:
 	/** Useful for reducing self shadowing from distance field methods when using world position offset to animate the mesh's vertices. */
 	UPROPERTY(EditAnywhere, AdvancedDisplay, Category = StaticMesh)
 	float DistanceFieldSelfShadowBias;
-
-	UE_API UBodySetup* GetBodySetup() const;
-	UE_API void SetBodySetup(UBodySetup* InBodySetup);
-	UE_API static FName GetBodySetupName();
 
 	/** 
 	 *	Specifies which mesh LOD to use for complex (per-poly) collision. 
@@ -1614,24 +1597,7 @@ public:
 	 */
 	UE_API bool ModifyHiResMeshDescription(bool bAlwaysMarkDirty = true);
 
-
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	/** Get AssetImportData for the static mesh */
-	UE_API class UAssetImportData* GetAssetImportData() const;
-
-	/** Set AssetImportData for the static mesh */
-	UE_API void SetAssetImportData(class UAssetImportData* InAssetImportData);
-
-	UE_API static FName GetAssetImportDataMemberName();
-
-	/** Get ThumbnailInfo for the static mesh */
-	UE_API class UThumbnailInfo* GetThumbnailInfo() const;
-
-	/** Set ThumbnailInfo for the static mesh */
-	UE_API void SetThumbnailInfo(class UThumbnailInfo* InThumbnailInfo);
-
-	UE_API static FName GetThumbnailInfoMemberName();
-
 	const FAssetEditorOrbitCameraPosition& GetEditorCameraPosition()
 	{
 		return EditorCameraPosition;
@@ -1641,10 +1607,6 @@ public:
 	{
 		EditorCameraPosition = Position;
 	}
-
-	/** If the user has modified collision in any way or has custom collision imported. Used for determining if to auto generate collision on import */
-	UE_API bool GetCustomizedCollision();
-	UE_API void SetCustomizedCollision(bool bInCustomizedCollision);
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	/**
@@ -1698,12 +1660,6 @@ public:
 	UFUNCTION(BlueprintCallable, Category="StaticMesh")
 	UE_API void BuildFromStaticMeshDescriptions(const TArray<UStaticMeshDescription*>& StaticMeshDescriptions, bool bBuildSimpleCollision = false, bool bFastBuild = true);
 
-	/**
-	 * Return a new StaticMeshDescription referencing the MeshDescription of the given LOD. Null without the editor.
-	 * Blueprint and Python call it through FStaticMeshEngineData::GetStaticMeshDescription, a function of UStaticMesh for them.
-	 */
-	UE_API UStaticMeshDescription* GetStaticMeshDescription(int32 LODIndex);
-
 	using FBuildMeshDescriptionsLODParams = FStaticMeshBuildMeshDescriptionsLODParams;
 
 	 /** Structure that defines parameters passed into the build mesh description function */
@@ -1727,12 +1683,6 @@ public:
 	 */
 	UE_API int32 GetNumUVChannels(int32 LODIndex) const;
 
-	/** Pre-build navigation collision, a member of the Engine partial (FStaticMeshEngineData) */
-	UE_API void SetNavCollision(UNavCollisionBase*);
-	UE_API UNavCollisionBase* GetNavCollision() const;
-	UE_API FBox GetNavigationBounds(const FTransform& LocalToWorld) const;
-	UE_API bool IsNavigationRelevant() const;
-
 	/**
 	 * Default constructor
 	 */
@@ -1752,19 +1702,9 @@ public:
 	UE_API virtual void BeginCacheForCookedPlatformData(const ITargetPlatform* TargetPlatform) override;
 	UE_API virtual bool IsCachedCookedPlatformDataLoaded(const ITargetPlatform* TargetPlatform) override;
 	UE_API void SetLODGroup(FName NewGroup, bool bRebuildImmediately = true, bool bAllowModify = true);
-	UE_API void BroadcastNavCollisionChange();
 
 	FOnExtendedBoundsChanged& GetOnExtendedBoundsChanged() { return OnExtendedBoundsChanged; }
 	FOnMeshChanged& GetOnMeshChanged() { return OnMeshChanged; }
-
-	/*
-	 * Add or change the LOD data specified by LodIndex with the content of the sourceStaticMesh.
-	 *
-	 * @Param SourceStaticMesh - The data we want to use to add or modify the specified lod
-	 * @Param LodIndex - The lod index we want to add or modify.
-	 * @Param SourceDataFilename - The source filename thta need to set into the LOD to allow re-import.
-	 */
-	UE_API bool SetCustomLOD(const UStaticMesh* SourceStaticMesh, int32 LodIndex, const FString& SourceDataFilename);
 
 	/*
 	 * Static function that remove any trailing unused material.
@@ -2081,29 +2021,6 @@ public:
 	 */
 	UE_API const FStaticMeshLODResources& GetLODForExport(int32 LODIndex) const;
 
-	/**
-	 * Static: Processes the specified static mesh for light map UV problems
-	 *
-	 * @param	InStaticMesh					Static mesh to process
-	 * @param	InOutAssetsWithMissingUVSets	Array of assets that we found with missing UV sets
-	 * @param	InOutAssetsWithBadUVSets		Array of assets that we found with bad UV sets
-	 * @param	InOutAssetsWithValidUVSets		Array of assets that we found with valid UV sets
-	 * @param	bInVerbose						If true, log the items as they are found
-	 */
-	UE_API static void CheckLightMapUVs( UStaticMesh* InStaticMesh, TArray< FString >& InOutAssetsWithMissingUVSets, TArray< FString >& InOutAssetsWithBadUVSets, TArray< FString >& InOutAssetsWithValidUVSets, bool bInVerbose = true );
-
-	// IInterface_CollisionDataProvider is implemented by the Engine partial (FStaticMeshEngineData), which
-	// Cast<IInterface_CollisionDataProvider>(Mesh) returns. These forward to it for the callers that call them on the mesh.
-	UE_API bool GetPhysicsTriMeshData(struct FTriMeshCollisionData* CollisionData, bool InUseAllTriData);
-	UE_API bool ContainsPhysicsTriMeshData(bool InUseAllTriData) const;
-	UE_API bool PollAsyncPhysicsTriMeshData(bool InUseAllTriData) const;
-	UE_API bool GetTriMeshSizeEstimates(struct FTriMeshCollisionDataEstimates& OutTriMeshEstimates, bool bInUseAllTriData) const;
-	bool WantsNegXTriMesh()
-	{
-		return true;
-	}
-	UE_API void GetMeshId(FString& OutMeshId);
-
 	/** Return the number of sections of the StaticMesh with collision enabled */
 	int32 GetNumSectionsWithCollision() const;
 
@@ -2113,25 +2030,6 @@ public:
 	UE_API virtual UAssetUserData* GetAssetUserDataOfClass(TSubclassOf<UAssetUserData> InUserDataClass) override;
 	UE_API virtual const TArray<UAssetUserData*>* GetAssetUserDataArray() const override;
 	//~ End IInterface_AssetUserData Interface
-
-
-	/**
-	 * Create BodySetup for this staticmesh if it doesn't have one
-	 */
-	UE_API void CreateBodySetup();
-
-	/**
-	 * Calculates navigation collision for caching
-	 */
-	UE_API void CreateNavCollision(const bool bIsUpdate = false);
-
-	/**
-	 * Delete current NavCollision and create a new one if needed
-	 */
-	UE_API void RecreateNavCollision();
-
-	/** Configures this SM as bHasNavigationData = false and clears stored NavCollision */
-	UE_API void MarkAsNotHavingNavigationData();
 
 
 	/**
@@ -2158,26 +2056,6 @@ public:
 	 */
 	UFUNCTION(BlueprintPure, Category = "StaticMesh")
 	UE_API TArray<UStaticMeshSocket*> GetSocketsByTag(const FString& InSocketTag) const;
-
-	/**
-	 * Returns vertex color data by position.
-	 * For matching to reimported meshes that may have changed or copying vertex paint data from mesh to mesh.
-	 *
-	 *	@param	VertexColorData		(out)A map of vertex position data and its color. The method fills this map.
-	 */
-	UE_API void GetVertexColorData(TMap<FVector3f, FColor>& VertexColorData);
-
-	/**
-	 * Sets vertex color data by position.
-	 * Map of vertex color data by position is matched to the vertex position in the mesh
-	 * and nearest matching vertex color is used.
-	 *
-	 *	@param	VertexColorData		A map of vertex position data and color.
-	 */
-	UE_API void SetVertexColorData(const TMap<FVector3f, FColor>& VertexColorData);
-
-	/** Removes all vertex colors from this mesh and rebuilds it (Editor only */
-	UE_API void RemoveVertexColors();
 
 	/** Make sure the Lightmap UV point on a valid UVChannel */
 	UE_API void EnforceLightmapRestrictions(bool bUseRenderData = true);
@@ -2212,8 +2090,6 @@ public:
 	 * Retrieves the localized display names of all LOD groups.
 	 */
 	UE_API static void GetLODGroupsDisplayNames(TArray<FText>& OutLODGroupsDisplayNames);
-
-	UE_API void GenerateLodsInPackage();
 
 	/** Get multicast delegate broadcast prior to mesh building */
 	FOnPreMeshBuild& OnPreMeshBuild() { return PreMeshBuild; }

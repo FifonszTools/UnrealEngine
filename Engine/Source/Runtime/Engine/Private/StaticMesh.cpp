@@ -439,11 +439,6 @@ void UStaticMesh::WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties Asyn
 
 #endif // WITH_EDITOR
 
-bool UStaticMesh::IsNavigationRelevant() const 
-{
-	return GetPartial<FStaticMeshEngineData>().IsNavigationRelevant();
-}
-
 #if WITH_EDITOR
 
 bool UStaticMesh::HasAnyDependenciesCompiling() const
@@ -3251,11 +3246,6 @@ void UStaticMesh::EnforceLightmapRestrictions(bool bUseRenderData)
 
 	// Clamp LightMapCoordinateIndex to be valid for all lightmap uvs
 	EngineData.SetLightMapCoordinateIndex(FMath::Clamp(EngineData.GetLightMapCoordinateIndex(), 0, NumUVs - 1));
-}
-
-void UStaticMesh::CheckLightMapUVs( UStaticMesh* InStaticMesh, TArray< FString >& InOutAssetsWithMissingUVSets, TArray< FString >& InOutAssetsWithBadUVSets, TArray< FString >& InOutAssetsWithValidUVSets, bool bInVerbose )
-{
-	FStaticMeshEngineData::CheckLightMapUVs(InStaticMesh, InOutAssetsWithMissingUVSets, InOutAssetsWithBadUVSets, InOutAssetsWithValidUVSets, bInVerbose);
 }
 
 UMaterialInterface* UStaticMesh::GetMaterial(int32 MaterialIndex) const

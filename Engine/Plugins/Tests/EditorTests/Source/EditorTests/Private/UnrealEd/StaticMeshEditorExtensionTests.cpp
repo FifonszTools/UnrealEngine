@@ -12,6 +12,7 @@
 #include "Misc/DataValidation.h"
 #include "RawMesh.h"
 #include "Serialization/MemoryReader.h"
+#include "Serialization/MemoryWriter.h"
 #include "StaticMeshAttributes.h"
 #include "StaticMeshDescription.h"
 #include "StaticMeshEditorData.h"
@@ -168,13 +169,10 @@ bool FStaticMeshEditorDataForwardersTest::RunTest(const FString& Parameters)
 
 	// FStaticMeshEngineData's members
 	FStaticMeshEngineData& EngineData = Mesh->GetPartial<FStaticMeshEngineData>();
-	UTEST_TRUE(TEXT("GetStaticMeshDescription is the same description"), Mesh->GetStaticMeshDescription(0) == EngineData.GetStaticMeshDescription(0));
+	UStaticMeshDescription* Description = EngineData.GetStaticMeshDescription(0);
+	UTEST_NOT_NULL(TEXT("LOD 0 has a static mesh description"), Description);
+	UTEST_TRUE(TEXT("GetStaticMeshDescription returns the source model's cached description"), Description == EditorData.GetSourceModel(0).GetCachedStaticMeshDescription());
 	UTEST_TRUE(TEXT("GetStaticMeshDescription past the LODs is null"), EngineData.GetStaticMeshDescription(5) == nullptr);
-	TMap<FVector3f, FColor> ColorsThroughForwarder;
-	TMap<FVector3f, FColor> ColorsThroughPartial;
-	Mesh->GetVertexColorData(ColorsThroughForwarder);
-	EngineData.GetVertexColorData(ColorsThroughPartial);
-	UTEST_EQUAL(TEXT("GetVertexColorData"), ColorsThroughForwarder.Num(), ColorsThroughPartial.Num());
 
 	return true;
 }
@@ -344,21 +342,16 @@ bool FStaticMeshEditorDataMembersTest::RunTest(const FString& Parameters)
 		}
 	}
 
-	// A custom LOD copies another mesh's LOD 0 into a new source model, through the forwarder and through the partial
+	// A custom LOD copies another mesh's LOD 0 into a new source model.
 	{
 		UStaticMesh* Source = CreateCubeMesh();
-		UStaticMesh* ThroughForwarder = CreateCubeMesh();
-		UStaticMesh* ThroughPartial = CreateCubeMesh();
-		UTEST_TRUE(TEXT("SetCustomLOD through the forwarder"), ThroughForwarder->SetCustomLOD(Source, 1, TEXT("Cube.fbx")));
-		UTEST_TRUE(TEXT("SetCustomLOD through the partial"), ThroughPartial->GetPartial<FStaticMeshEngineData>().SetCustomLOD(Source, 1, TEXT("Cube.fbx")));
-		for (UStaticMesh* Mesh : { ThroughForwarder, ThroughPartial })
-		{
-			FStaticMeshEditorData& EditorData = Mesh->GetPartial<FStaticMeshEditorData>();
-			UTEST_EQUAL(TEXT("The custom LOD is added"), EditorData.GetNumSourceModels(), 2);
-			UTEST_TRUE(TEXT("It has a mesh description"), EditorData.IsMeshDescriptionValid(1));
-			UTEST_EQUAL(TEXT("It has the source's polygons"), EditorData.GetMeshDescription(1)->Polygons().Num(), Source->GetPartial<FStaticMeshEditorData>().GetMeshDescription(0)->Polygons().Num());
-			UTEST_EQUAL(TEXT("It keeps the source file name"), EditorData.GetSourceModel(1).SourceImportFilename, FString(TEXT("Cube.fbx")));
-		}
+		UStaticMesh* Mesh = CreateCubeMesh();
+		UTEST_TRUE(TEXT("SetCustomLOD through the partial"), Mesh->GetPartial<FStaticMeshEngineData>().SetCustomLOD(Source, 1, TEXT("Cube.fbx")));
+		FStaticMeshEditorData& EditorData = Mesh->GetPartial<FStaticMeshEditorData>();
+		UTEST_EQUAL(TEXT("The custom LOD is added"), EditorData.GetNumSourceModels(), 2);
+		UTEST_TRUE(TEXT("It has a mesh description"), EditorData.IsMeshDescriptionValid(1));
+		UTEST_EQUAL(TEXT("It has the source's polygons"), EditorData.GetMeshDescription(1)->Polygons().Num(), Source->GetPartial<FStaticMeshEditorData>().GetMeshDescription(0)->Polygons().Num());
+		UTEST_EQUAL(TEXT("It keeps the source file name"), EditorData.GetSourceModel(1).SourceImportFilename, FString(TEXT("Cube.fbx")));
 	}
 
 	// Unused trailing material slots are removed, up to the last used one
@@ -411,29 +404,42 @@ bool FStaticMeshEditorDataMembersTest::RunTest(const FString& Parameters)
 		UTEST_EQUAL(TEXT("The channel has the new coordinates"), FStaticMeshConstAttributes(*EditorData.GetMeshDescription(0)).GetVertexInstanceUVs().Get(First, 0), FVector2f(0.5f, 0.5f));
 	}
 
-	// Painting vertex colors by position and reading them back, through the engine-data partial and the forwarders
+	// Paint vertex colors by position and read them back through the Engine partial.
 	{
 		UStaticMesh* Mesh = CreateCubeMesh();
 		FStaticMeshEngineData& EngineData = Mesh->GetPartial<FStaticMeshEngineData>();
+		// Input hashes serialize each position and color once, in first vertex-instance order.
+		TArray<uint8> ExpectedBytes;
+		FMemoryWriter Expected(ExpectedBytes);
 		TMap<FVector3f, FColor> Painted;
-		for (const FVector3f& Position : FStaticMeshConstAttributes(*Mesh->GetPartial<FStaticMeshEditorData>().GetMeshDescription(0)).GetVertexPositions().GetRawArray())
+		const FMeshDescription& Description = *Mesh->GetPartial<FStaticMeshEditorData>().GetMeshDescription(0);
+		const TVertexAttributesConstRef<FVector3f> Positions = FStaticMeshConstAttributes(Description).GetVertexPositions();
+		for (FVertexInstanceID Instance : Description.VertexInstances().GetElementIDs())
 		{
-			Painted.Add(Position, FColor::Red);
+			FVector3f Position = Positions[Description.GetVertexInstanceVertex(Instance)];
+			if (!Painted.Contains(Position))
+			{
+				FColor Color = Painted.Num() % 2 == 0 ? FColor::Red : FColor::Blue;
+				Painted.Add(Position, Color);
+				Expected << Position << Color;
+			}
 		}
-		Mesh->SetVertexColorData(Painted);
+		UTEST_TRUE(TEXT("The cube has distinct painted positions"), Painted.Num() > 1);
+		EngineData.SetVertexColorData(Painted);
 		TMap<FVector3f, FColor> ReadBack;
 		EngineData.GetVertexColorData(ReadBack);
 		UTEST_EQUAL(TEXT("A color per painted position"), ReadBack.Num(), Painted.Num());
-		bool bAllRed = ReadBack.Num() > 0;
-		for (const TPair<FVector3f, FColor>& Pair : ReadBack)
+		TArray<uint8> ActualBytes;
+		FMemoryWriter Actual(ActualBytes);
+		for (TPair<FVector3f, FColor>& Pair : ReadBack)
 		{
-			bAllRed &= Pair.Value == FColor::Red;
+			Actual << Pair.Key << Pair.Value;
 		}
-		UTEST_TRUE(TEXT("The painted colors read back"), bAllRed);
+		UTEST_EQUAL(TEXT("The painted positions and colors retain their input hash byte order"), ActualBytes, ExpectedBytes);
 
 		EngineData.RemoveVertexColors();
 		TMap<FVector3f, FColor> Removed;
-		Mesh->GetVertexColorData(Removed);
+		EngineData.GetVertexColorData(Removed);
 		bool bAllWhite = Removed.Num() > 0;
 		for (const TPair<FVector3f, FColor>& Pair : Removed)
 		{

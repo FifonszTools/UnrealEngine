@@ -28,8 +28,8 @@ struct FStaticMeshSection;
  * data is replaced, and it does the collision and navigation work there. Its data in the mesh's stream goes through SerializeExtension,
  * at the points UStaticMesh calls it. After a load and an edit it works in its own PostLoad and PostEditChangeProperty.
  *
- * The members are read and written through this partial's accessors, which UStaticMesh's accessors of the same names forward to.
- * Those of members with an EStaticMeshAsyncProperties flag wait for the async build to release them.
+ * Use this partial's accessors to read and write its members. For members with an EStaticMeshAsyncProperties
+ * flag, the accessors wait for the async build to release them.
  *
  * Partial properties come after the class's own properties in its property list, so [CookedPropertyOrder] in FortniteGame's
  * DefaultEngine.ini puts LightMapResolution, LightMapCoordinateIndex and BodySetup in their unversioned place, and the editor-only
@@ -75,9 +75,7 @@ struct FStaticMeshEngineData : public IInterface_CollisionDataProvider, public I
 	 */
 	void GetAssetRegistryTags(FAssetRegistryTagsContext Context) const;
 
-	// The next four functions are declared in games too, where they do nothing: they read or write the source models, which only the
-	// editor has. Code outside UStaticMesh calls them as Mesh->GetPartial<FStaticMeshEngineData>().X(). UStaticMesh's members of the
-	// same names forward here.
+	// These four functions do nothing in games because only the editor has source models.
 
 	/**
 	 * Return a new StaticMeshDescription referencing the MeshDescription of the given LOD. Null without the editor.
@@ -105,8 +103,6 @@ struct FStaticMeshEngineData : public IInterface_CollisionDataProvider, public I
 	/** Removes all vertex colors from the mesh descriptions of this mesh and rebuilds it. */
 	UE_API void RemoveVertexColors();
 
-	// The two functions below exist only in the editor. Code outside UStaticMesh calls them as
-	// Mesh->GetPartial<FStaticMeshEngineData>().X(). UStaticMesh's members of the same names forward here.
 #if WITH_EDITOR
 	/**
 	 * Add or change the LOD data specified by LodIndex with the content of the source static mesh.
