@@ -110,8 +110,8 @@ public:
 		return TotalBytes;
 	}
 
-	// Size is exactly 32KB or 64KB. Fatal OOM crash when running out of memory on 32kb allocation aligned to 32KB - MB4 relies on all its 32kb blocks to be served from SlotHeap's address range.
-	// Otherwise returns nullptr, so the owning heap can serve a 64KB allocation, or a 32KB one that needs 64KB alignment
+	// Size is exactly 32KB or 64KB. Fatal OOM crash when running out of memory on UE_MB4_BLOCK_SIZE allocation aligned to UE_MB4_BLOCK_SIZE at most - MB4 relies on all its blocks to be served from SlotHeap's address range.
+	// Otherwise returns nullptr, so the owning heap can serve an allocation of the other size, or a 32KB one that needs 64KB alignment
 	void* Alloc(uint32 Size, uint32 Alignment);
 	void  Free(void* Ptr);
 	uint32 GetAllocationSize(const void* Ptr) const;

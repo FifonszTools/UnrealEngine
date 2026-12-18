@@ -26,12 +26,12 @@ static constexpr uint32 NumSentinelPoolInfos = 2 * UE_MB4_SMALL_POOL_COUNT;		// 
 // Bin sizes are based around getting the maximum amount of allocations per pool, with as little alignment waste as possible.
 // Bin sizes should be close to even divisors of the system page size, and well distributed.
 // All bins, but 8, must be 16-byte aligned.
-// This table is optimized for 32KB block size
 // NOTE! If you are changing bins layout, make sure it is aligned with logic in SizeToPoolIndex!!!
 constexpr uint16 MB4SmallBinSizes[] =
 {
 	8,
 	16, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, // +16
+#if UE_MB4_BLOCK_SIZE == 32768
 //	Bin		|	Divider (32KB) | Slack leftover per 32KB block
 	256,		// /128
 	288,		// /113	224b
@@ -68,6 +68,51 @@ constexpr uint16 MB4SmallBinSizes[] =
 	6544,		// /5	48b
 	8192,		// /4
 	10912		// /3	32b
+#elif UE_MB4_BLOCK_SIZE == 65536
+//	Bin		|	Divider (64KB) | Slack leftover per 64KB block
+	256,		// /256
+	288,		// /227	160b
+	320,		// /204	256b
+	384,		// /170	256b
+	448,		// /146	128b
+	512,		// /128
+	560,		// /117	16b
+	624,		// /105	16b
+	720,		// /91	16b
+	816,		// /80	256b
+	912,		// /71	784b
+	1024,		// /64
+	1168,		// /56	128b
+	1392,		// /47	112b
+	1520,		// /43	176b
+	1680,		// /39	16b
+	1872,		// /35	16b
+	2048,		// /32
+	2256,		// /29	112b
+	2608,		// /25	336b
+	2976,		// /22	64b
+	3264,		// /20	256b
+	3632,		// /18	160b
+	4096,		// /16
+	4368,		// /15	16b
+	4672,		// /14	128b
+	5040,		// /13	16b
+	5456,		// /12	64b
+	5952,		// /11	64b
+	6544,		// /10	96b
+	7280,		// /9	16b
+	8192,		// /8
+	9360,		// /7	16b
+	10912,		// /6	64b
+	13104,		// /5	16b
+	16384,		// /4
+	21840,		// /3	16b
+#	if UE_MB4_MAX_SMALL_POOL_SIZE > 21840
+		32768	// /2
+#	endif
+#else
+#	error "UE_MB4_BLOCK_SIZE must be 32768 or 65536"
+#endif
 };
 
 FMallocBinned4* FMallocBinned4::MallocBinned4 = nullptr;
@@ -120,7 +165,7 @@ struct FMB4FreeBlock
 	uint16 BinSize;						// Size of the bins
 	FMallocBinned4::EBlockCanary CanaryAndForkState;	// Canary value; two valid values when fork support is active
 	uint16 NumFreeBins;					// Number of consecutive free bins here, at least 1
-	uint16 NextFreeBlockIndex;			// Bin index within 32KB block of next recycled FMB4FreeBlock, or InvalidFreeBlock
+	uint16 NextFreeBlockIndex;			// Bin index within UE_MB4_BLOCK_SIZE block of next recycled FMB4FreeBlock, or InvalidFreeBlock
 };
 
 FMallocBinned4::FPoolInfo::FPoolInfo()

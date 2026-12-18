@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "HAL/SlotHeap.h"
+#include "HAL/MallocBinned4.h"
 #include "HAL/UnrealMemory.h"
 #include "Math/UnrealMathUtility.h"
 #include "Misc/AssertionMacros.h"
@@ -163,14 +164,15 @@ void* FSlotHeap::Alloc(uint32 Size, uint32 Alignment)
 	}
 	else
 	{
-		if (NumSlots == 1 && Alignment <= SlotSize)
+		static_assert(UE_MB4_BLOCK_SIZE == MinAllocSize || UE_MB4_BLOCK_SIZE == MaxAllocSize, "FSlotHeap must be able to serve MB4 blocks");
+		if (Size == UE_MB4_BLOCK_SIZE && Alignment <= UE_MB4_BLOCK_SIZE)
 		{
-			// OOM crash on 32kb allocation only as MB4 relies on it's pages to be allocated from this contiguous heap reservation
+			// OOM crash on allocation of MB4 block size only as MB4 relies on it's blocks to be allocated from this contiguous heap reservation
 			FPlatformMemory::OnOutOfMemory(Size, Alignment);
 		}
 		else
 		{
-			// ... 64kb allocation can be handled by the owning allocator, and so can a 32kb one that needs 64kb alignment: MB4 never asks for it, and odd slots can still be free here
+			// ... allocation of the other size can be handled by the owning allocator, and so can a 32kb one that needs 64kb alignment: MB4 never asks for it, and odd slots can still be free here
 			return nullptr;
 		}
 	}

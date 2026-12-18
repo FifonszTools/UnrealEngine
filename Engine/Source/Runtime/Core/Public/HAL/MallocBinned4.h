@@ -16,9 +16,20 @@
 #include "Templates/Atomic.h"
 
 
-#define UE_MB4_BLOCK_SIZE					32768
-#define UE_MB4_MAX_SMALL_POOL_SIZE			10912		// Maximum bin size in MB4SmallBinSizes in cpp file
-#define UE_MB4_SMALL_POOL_COUNT				49
+// A project can define UE_MB4_BLOCK_SIZE, UE_MB4_MAX_SMALL_POOL_SIZE and UE_MB4_SMALL_POOL_COUNT to select the bins layout. Define all three together, globally for the target.
+// UE_MB4_BLOCK_SIZE selects the bins table in the cpp file: 32768 (default) or 65536, which follows the FMallocBinned2 layout
+// With 65536 blocks UE_MB4_MAX_SMALL_POOL_SIZE is either 21840 (51 bins) or 32768 (52 bins)
+#if !defined(UE_MB4_BLOCK_SIZE)
+#	define UE_MB4_BLOCK_SIZE				32768		// Size of a block that bins are carved from, 32768 or 65536
+#endif
+
+#if !defined(UE_MB4_MAX_SMALL_POOL_SIZE)
+#	define UE_MB4_MAX_SMALL_POOL_SIZE		10912		// Maximum bin size in MB4SmallBinSizes in cpp file
+#endif
+
+#if !defined(UE_MB4_SMALL_POOL_COUNT)
+#	define UE_MB4_SMALL_POOL_COUNT			49			// Number of bins in MB4SmallBinSizes up to UE_MB4_MAX_SMALL_POOL_SIZE
+#endif
 
 // If we are emulating forking on a windows server or are a linux server, enable support for avoiding dirtying pages owned by the parent. 
 #ifndef BINNED4_FORK_SUPPORT
