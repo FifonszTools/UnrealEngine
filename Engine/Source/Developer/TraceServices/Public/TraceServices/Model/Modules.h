@@ -30,6 +30,7 @@ enum class ESymbolQueryResult : uint8
 	NotLoaded,	// Module debug data could not be loaded or found
 	Mismatch,	// Module debug data could not be loaded because debug data did not match traced binary
 	NotFound,	// Symbol was not found in module debug data
+	NoModule,	// The module has not been identified
 	StatusNum
 };
 
@@ -44,7 +45,8 @@ inline const TCHAR* QueryResultToString(ESymbolQueryResult Result)
 		TEXT("Ok"),
 		TEXT("Not loaded"),
 		TEXT("Version mismatch"),
-		TEXT("Not found")
+		TEXT("Not found"),
+		TEXT("Module not found")
 	};
 	static_assert(UE_ARRAY_COUNT(DisplayStrings) == (uint8) ESymbolQueryResult::StatusNum, "Missing QueryResult");
 	return DisplayStrings[(uint8)Result];
@@ -67,26 +69,41 @@ enum class EResolvedSymbolFilterStatus : uint8
  */
 struct FResolvedSymbol
 {
-	const TCHAR* Module;
-	const TCHAR* Name;
-	const TCHAR* File;
-	uint16 Line;
-	std::atomic<ESymbolQueryResult> Result;
-	std::atomic<EResolvedSymbolFilterStatus> FilterStatus;
+	const struct FModule* ModulePtr = nullptr;
+	const TCHAR* Module = nullptr;
+	const TCHAR* Name = nullptr;
+	const TCHAR* File = nullptr;
+	uint32 Line = 0;
+	std::atomic<ESymbolQueryResult> Result = ESymbolQueryResult::Pending;
+	std::atomic<EResolvedSymbolFilterStatus> FilterStatus = EResolvedSymbolFilterStatus::Unknown;
 
 	inline ESymbolQueryResult GetResult() const
 	{
 		return Result.load(std::memory_order_acquire);
 	}
 
-	FResolvedSymbol(ESymbolQueryResult InResult, const TCHAR* InModule, const TCHAR* InName, const TCHAR* InFile, uint16 InLine, EResolvedSymbolFilterStatus InFilterStatus)
-		: Module(InModule)
+	explicit FResolvedSymbol(ESymbolQueryResult InResult)
+		: Result(InResult)
+	{
+	}
+
+	FResolvedSymbol(ESymbolQueryResult InResult, const TCHAR* InModuleName, const TCHAR* InName)
+		: Module(InModuleName)
+		, Name(InName)
+		, Result(InResult)
+	{
+	}
+
+	FResolvedSymbol(ESymbolQueryResult InResult, const TCHAR* InModuleName, const TCHAR* InName,
+		const TCHAR* InFile, uint32 InLine, EResolvedSymbolFilterStatus InFilterStatus)
+		: Module(InModuleName)
 		, Name(InName)
 		, File(InFile)
 		, Line(InLine)
 		, Result(InResult)
 		, FilterStatus(InFilterStatus)
-	{}
+	{
+	}
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -219,6 +236,13 @@ public:
 	 * @return Number of modules that were discovered so far.
 	 */
 	virtual uint32 GetNumModules() const = 0;
+
+	/**
+	 * Reads a module and its state.
+	 * @param ModuleIndex The module index
+	 * @param Callback Issued for module, if index is valid
+	 */
+	virtual void ReadModule(uint32 ModuleIndex, TFunctionRef<void(const FModule& Module)> Callback) const = 0;
 
 	/**
 	 * Enumerates all detected modules and their state. Modules are listed in the order they

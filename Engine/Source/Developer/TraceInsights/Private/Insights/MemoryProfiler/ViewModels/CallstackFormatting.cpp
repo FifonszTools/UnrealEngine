@@ -41,6 +41,13 @@ FText GetEmptyCallstackString()
 void FormatStackFrame(const TraceServices::FStackFrame& Frame, FStringBuilderBase& OutString, EStackFrameFormatFlags FormatFlags)
 {
 	using namespace TraceServices;
+
+	// The caller can pass a string that already has text (ex.: the previous stack frames),
+	// so a separator is only added after text appended by this call.
+	const int32 StartLen = OutString.Len();
+
+	const bool bIsMultiline = EnumHasAnyFlags(FormatFlags, EStackFrameFormatFlags::Multiline);
+
 	const ESymbolQueryResult Result = Frame.Symbol->GetResult();
 	switch (Result)
 	{
@@ -48,47 +55,48 @@ void FormatStackFrame(const TraceServices::FStackFrame& Frame, FStringBuilderBas
 			if (EnumHasAnyFlags(FormatFlags, EStackFrameFormatFlags::Module))
 			{
 				OutString.Append(Frame.Symbol->Module);
-				if (FormatFlags != EStackFrameFormatFlags::Module &&
-					FormatFlags != (EStackFrameFormatFlags::Module | EStackFrameFormatFlags::Multiline))
-				{
-					OutString.AppendChar(EnumHasAnyFlags(FormatFlags, EStackFrameFormatFlags::Multiline) ? TEXT('\n') : TEXT('!'));
-				}
 			}
 			if (EnumHasAnyFlags(FormatFlags, EStackFrameFormatFlags::Symbol))
 			{
+				if (OutString.Len() > StartLen)
+				{
+					OutString.AppendChar(bIsMultiline ? TEXT('\n') : TEXT('!'));
+				}
 				OutString.Append(Frame.Symbol->Name);
 			}
-			if (EnumHasAnyFlags(FormatFlags, EStackFrameFormatFlags::Symbol) &&
-				EnumHasAnyFlags(FormatFlags, EStackFrameFormatFlags::File | EStackFrameFormatFlags::Line))
+			if (EnumHasAnyFlags(FormatFlags, EStackFrameFormatFlags::File | EStackFrameFormatFlags::Line))
 			{
-				OutString.AppendChar(EnumHasAnyFlags(FormatFlags, EStackFrameFormatFlags::Multiline) ? TEXT('\n') : TEXT(' '));
-			}
-			if (EnumHasAnyFlags(FormatFlags, EStackFrameFormatFlags::File))
-			{
-				FString UsablePath;
-				FInsightsManager::Get()->GetSourceFilePathHelper().GetUsableFilePath(Frame.Symbol->File, UsablePath);
-				OutString.Append(UsablePath);
-			}
-			if (EnumHasAnyFlags(FormatFlags, EStackFrameFormatFlags::Line))
-			{
-				OutString.Appendf(TEXT("(%d)"), Frame.Symbol->Line);
+				if (OutString.Len() > StartLen)
+				{
+					OutString.AppendChar(bIsMultiline ? TEXT('\n') : TEXT(' '));
+				}
+				if (EnumHasAnyFlags(FormatFlags, EStackFrameFormatFlags::File))
+				{
+					FString UsablePath;
+					FInsightsManager::Get()->GetSourceFilePathHelper().GetUsableFilePath(Frame.Symbol->File, UsablePath);
+					OutString.Append(UsablePath);
+				}
+				if (EnumHasAnyFlags(FormatFlags, EStackFrameFormatFlags::Line))
+				{
+					OutString.Appendf(TEXT("(%d)"), Frame.Symbol->Line);
+				}
 			}
 			break;
 
+		case ESymbolQueryResult::NotLoaded:
 		case ESymbolQueryResult::Mismatch:
 		case ESymbolQueryResult::NotFound:
-		case ESymbolQueryResult::NotLoaded:
+		case ESymbolQueryResult::NoModule:
 			if (EnumHasAnyFlags(FormatFlags, EStackFrameFormatFlags::Module))
 			{
 				OutString.Append(Frame.Symbol->Module);
-				if (FormatFlags != EStackFrameFormatFlags::Module &&
-					FormatFlags != (EStackFrameFormatFlags::Module | EStackFrameFormatFlags::Multiline))
-				{
-					OutString.AppendChar(EnumHasAnyFlags(FormatFlags, EStackFrameFormatFlags::Multiline) ? TEXT('\n') : TEXT('!'));
-				}
 			}
 			if (EnumHasAnyFlags(FormatFlags, EStackFrameFormatFlags::Symbol))
 			{
+				if (OutString.Len() > StartLen)
+				{
+					OutString.AppendChar(bIsMultiline ? TEXT('\n') : TEXT('!'));
+				}
 				if (Frame.Addr == 0)
 				{
 					OutString.Append(TEXT("0x00000000"));
@@ -98,11 +106,14 @@ void FormatStackFrame(const TraceServices::FStackFrame& Frame, FStringBuilderBas
 					OutString.Appendf(TEXT("0x%llX"), Frame.Addr);
 				}
 			}
-			if (EnumHasAnyFlags(FormatFlags, EStackFrameFormatFlags::ModuleAndSymbol))
+			// Adds the query result (reason for symbol resolving failure).
 			{
-				OutString.AppendChar(EnumHasAnyFlags(FormatFlags, EStackFrameFormatFlags::Multiline) ? TEXT('\n') : TEXT(' '));
+				if (OutString.Len() > StartLen)
+				{
+					OutString.AppendChar(bIsMultiline ? TEXT('\n') : TEXT(' '));
+				}
+				OutString.Appendf(TEXT("(%s)"), QueryResultToString((Result)));
 			}
-			OutString.Appendf(TEXT("(%s)"), QueryResultToString((Result)));
 			break;
 
 		case ESymbolQueryResult::Pending:

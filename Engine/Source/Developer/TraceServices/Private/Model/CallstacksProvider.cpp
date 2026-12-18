@@ -15,8 +15,8 @@ namespace TraceServices
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-static const FResolvedSymbol GNeverResolveSymbol(ESymbolQueryResult::NotLoaded, nullptr, nullptr, nullptr, 0, EResolvedSymbolFilterStatus::NotFiltered);
-static const FResolvedSymbol GNotFoundSymbol(ESymbolQueryResult::NotFound, TEXT("Unknown"), nullptr, nullptr, 0, EResolvedSymbolFilterStatus::NotFiltered);
+static const FResolvedSymbol GNeverResolveSymbol(ESymbolQueryResult::NotLoaded);
+static const FResolvedSymbol GNotFoundSymbol(ESymbolQueryResult::NotFound, TEXT("Unknown"), nullptr);
 static constexpr FStackFrame GNotFoundStackFrame = { 0, &GNotFoundSymbol };
 static const FCallstack GNotFoundCallstack(&GNotFoundStackFrame, 1);
 

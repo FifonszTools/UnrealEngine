@@ -1122,7 +1122,15 @@ bool FDatabaseWriter::WriteCallstacks()
 						}
 					}
 
-					static const TCHAR* StatusNames[] = { TEXT("Pending"), TEXT("OK"), TEXT("NotLoaded"), TEXT("Mismatch"), TEXT("NotFound") };
+					static const TCHAR* StatusNames[] =
+					{
+						TEXT("Pending"),
+						TEXT("OK"),
+						TEXT("NotLoaded"),
+						TEXT("Mismatch"),
+						TEXT("NotFound"),
+						TEXT("ModuleNotFound")
+					};
 					static_assert(UE_ARRAY_COUNT(StatusNames) == static_cast<int32>(TraceServices::ESymbolQueryResult::StatusNum), "StatusNames must match ESymbolQueryResult.");
 
 					SymbolID = SymbolIDs.Num();

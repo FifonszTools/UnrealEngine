@@ -146,7 +146,7 @@ FStackSampleFrame& FStackSamplesProvider::GetOrAddStackFrame(uint64 Address)
 	}
 	else
 	{
-		static const FResolvedSymbol NeverResolveSymbol(ESymbolQueryResult::NotLoaded, nullptr, nullptr, nullptr, 0, EResolvedSymbolFilterStatus::NotFiltered);
+		static const FResolvedSymbol NeverResolveSymbol(ESymbolQueryResult::NotLoaded);
 		NewStackFrame.Symbol = &NeverResolveSymbol;
 	}
 
@@ -262,6 +262,11 @@ void FStackSamplesProvider::CreateTimer(FStackSampleFrame& StackFrame)
 	BeginEdit();
 }
 
+static const TCHAR* StringValueOrNA(const TCHAR* Str)
+{
+	return Str ? Str : TEXT("N/A");
+}
+
 bool FStackSamplesProvider::UpdateTimerName(FStackSampleFrame& StackFrame, bool bFirstTime)
 {
 	bool bIsPending = false;
@@ -285,8 +290,8 @@ bool FStackSamplesProvider::UpdateTimerName(FStackSampleFrame& StackFrame, bool 
 
 			case TraceServices::ESymbolQueryResult::OK:
 				TimerName = FString::Printf(TEXT("%s (%s / 0x%llX)"),
-					StackFrame.Symbol->Name ? StackFrame.Symbol->Name : TEXT("N/A"),
-					StackFrame.Symbol->Module ? StackFrame.Symbol->Module : TEXT("N/A"),
+					StringValueOrNA(StackFrame.Symbol->Name),
+					StringValueOrNA(StackFrame.Symbol->Module),
 					StackFrame.Address);
 				{
 					FAnalysisSessionEditScope _(Session);
@@ -296,19 +301,25 @@ bool FStackSamplesProvider::UpdateTimerName(FStackSampleFrame& StackFrame, bool 
 
 			case TraceServices::ESymbolQueryResult::NotLoaded:
 				TimerName = FString::Printf(TEXT("%s / 0x%llX NotLoaded"),
-					StackFrame.Symbol->Module ? StackFrame.Symbol->Module : TEXT("N/A"),
+					StringValueOrNA(StackFrame.Symbol->Module),
 					StackFrame.Address);
 				break;
 
 			case TraceServices::ESymbolQueryResult::Mismatch:
 				TimerName = FString::Printf(TEXT("%s / 0x%llX Mismatch"),
-					StackFrame.Symbol->Module ? StackFrame.Symbol->Module : TEXT("N/A"),
+					StringValueOrNA(StackFrame.Symbol->Module),
 					StackFrame.Address);
 				break;
 
 			case TraceServices::ESymbolQueryResult::NotFound:
 				TimerName = FString::Printf(TEXT("%s / 0x%llX NotFound"),
-					StackFrame.Symbol->Module ? StackFrame.Symbol->Module : TEXT("N/A"),
+					StringValueOrNA(StackFrame.Symbol->Module),
+					StackFrame.Address);
+				break;
+
+			case TraceServices::ESymbolQueryResult::NoModule:
+				TimerName = FString::Printf(TEXT("%s / 0x%llX NoModule"),
+					StringValueOrNA(StackFrame.Symbol->Module),
 					StackFrame.Address);
 				break;
 

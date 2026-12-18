@@ -53,6 +53,7 @@ namespace TraceServices
 {
 
 static const TCHAR* GUnknownModuleTextSymsLib = TEXT("Unknown");
+static const TCHAR* GUnknownSymbolTextSymsLib = TEXT("Unknown");
 static const TCHAR* GUnknownSourceFileTextSymsLib = TEXT("Unknown");
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -603,10 +604,9 @@ namespace
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
 FSymslibResolver::FSymslibResolver(IAnalysisSession& InSession, IResolvedSymbolFilter& InSymbolFilter)
-	: Modules(InSession.GetLinearAllocator(), 128)
-	, CancelTasks(false)
-	, Session(InSession)
+	: Session(InSession)
 	, SymbolFilter(InSymbolFilter)
+	, Modules(InSession.GetLinearAllocator(), 128)
 {
 	// Setup search paths. Paths are searched in the following order:
 	// 1. Any new path entered by the user this session
@@ -657,6 +657,8 @@ void FSymslibResolver::QueueModuleLoad(const uint8* ImageId, uint32 ImageIdSize,
 	// Sort list according to base address.
 	SortedModules.Add(Entry);
 	Algo::Sort(SortedModules, [](const FModuleEntry* Lhs, const FModuleEntry* Rhs) { return Lhs->Module->Base < Rhs->Module->Base; });
+
+	ModuleMap.Add(Module, Entry);
 
 	++ModulesDiscovered;
 
@@ -811,8 +813,8 @@ void FSymslibResolver::OnAnalysisComplete()
 {
 	// Dispatch any remaining requests.
 	{
-		 FScopeLock _(&SymbolsQueueLock);
-		 DispatchQueuedAddresses();
+		FScopeLock _(&SymbolsQueueLock);
+		DispatchQueuedAddresses();
 	}
 
 	CleanupTask = FFunctionGraphTask::CreateAndDispatchWhenReady([this]
@@ -844,9 +846,9 @@ void FSymslibResolver::GetStats(IModuleProvider::FStats* OutStats) const
 {
 	FReadScopeLock _(ModulesLock);
 	FMemory::Memzero(*OutStats);
-	for (uint32 ModuleIndex = 0; ModuleIndex < Modules.Num(); ++ModuleIndex)
+	for (const FModuleEntry* Entry : SortedModules)
 	{
-		const FModule::SymbolStats& ModuleStats = Modules[ModuleIndex].Module->Stats;
+		const FModule::SymbolStats& ModuleStats = Entry->Module->Stats;
 		OutStats->SymbolsDiscovered += ModuleStats.Discovered.load();
 		OutStats->SymbolsCached += ModuleStats.Cached.load();
 		OutStats->SymbolsResolved += ModuleStats.Resolved.load();
@@ -954,41 +956,63 @@ void FSymslibResolver::ResolveSymbols(TArrayView<FQueuedAddress>& QueuedWork)
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-FSymslibResolver::FModuleEntry* FSymslibResolver::GetModuleEntry(FModule* Module) const
+FSymslibResolver::FModuleEntry* FSymslibResolver::GetModuleEntry(const FModule* Module) const
 {
 	FReadScopeLock _(ModulesLock);
-	for (FModuleEntry* Entry : SortedModules)
-	{
-		if (Entry->Module == Module)
-		{
-			return Entry;
-		}
-	}
-	return nullptr;
+	return ModuleMap.FindRef(Module);
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-FSymslibResolver::FModuleEntry* FSymslibResolver::GetModuleForAddress(uint64 Address) const
+FSymslibResolver::FModuleEntry* FSymslibResolver::GetModuleEntryForAddress(uint64 Address) const
 {
 	FReadScopeLock _(ModulesLock);
-	const int32 EntryIdx = Algo::LowerBoundBy(SortedModules, Address, [](const FModuleEntry* Entry) { return Entry->Module->Base; }) - 1;
-	if (EntryIdx < 0 || EntryIdx >= SortedModules.Num())
+
+	// The closest module that starts at or below the address.
+	const int32 ClosestIdx = Algo::UpperBoundBy(SortedModules, Address, [](const FModuleEntry* Entry) { return Entry->Module->Base; }) - 1;
+	if (ClosestIdx < 0)
 	{
 		return nullptr;
 	}
-	return SortedModules[EntryIdx];
+
+	// The closest module is not always the one the address belongs to: the address range of an unloaded module can be
+	// reused by a larger module, which then starts below it. So prefer the closest module that contains the address and
+	// is still loaded, then the closest unloaded module that contains it.
+	FModuleEntry* UnloadedEntry = nullptr;
+	for (int32 EntryIdx = ClosestIdx; EntryIdx >= 0; --EntryIdx)
+	{
+		FModuleEntry* Entry = SortedModules[EntryIdx];
+		const FModule* Module = Entry->Module;
+		const uint64 Offset = Address - Module->Base;
+		if (Offset > MAX_uint32)
+		{
+			// The size of a module is a 32-bit value, so no module further down can contain the address.
+			break;
+		}
+		if (Offset < Module->Size)
+		{
+			if (!Module->bIsUnloaded)
+			{
+				return Entry;
+			}
+			if (!UnloadedEntry)
+			{
+				UnloadedEntry = Entry;
+			}
+		}
+	}
+
+	// No loaded module contains the address: use the closest unloaded module that contains it, if any.
+	// An address outside the [Base, Base + Size) range of every module has no module.
+	return UnloadedEntry;
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-void FSymslibResolver::UpdateResolvedSymbol(FResolvedSymbol& Symbol, ESymbolQueryResult Result, const TCHAR* Module, const TCHAR* Name, const TCHAR* File, uint16 Line)
+const FModule* FSymslibResolver::GetModuleForAddress(uint64 Address) const
 {
-	Symbol.Module = Module;
-	Symbol.Name = Name;
-	Symbol.File = File;
-	Symbol.Line = Line;
-	Symbol.Result.store(Result, std::memory_order_release);
+	const FModuleEntry* ModuleEntry = GetModuleEntryForAddress(Address);
+	return ModuleEntry ? ModuleEntry->Module : nullptr;
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -1127,6 +1151,25 @@ EModuleStatus FSymslibResolver::LoadModule(FModuleEntry* Entry, FStringView Sear
 	{
 		syms_group_release(Group);
 		OutStatusMessage << TEXT("Symbols for '") << Entry->Module->Name << TEXT("' found in '") << SearchPath << TEXT("' does not match trace binary.");
+
+#if 0 // additional debug info
+		auto AppendImageId = [](FStringBuilderBase& OutMessage, const uint8* ImageId, int32 ImageIdSize)
+			{
+				for (int32 i = 0; i < ImageIdSize; i++)
+				{
+					OutMessage.Appendf(TEXT("%02X"), ImageId[i]);
+				}
+				if (ImageIdSize >= 16)
+				{
+					OutMessage.Append(TEXT(" "));
+					OutMessage.Append(((FGuid*)ImageId)->ToString(EGuidFormats::DigitsWithHyphensInBraces));
+				}
+			};
+		OutStatusMessage.Append(TEXT("\nTraceImageId="));
+		AppendImageId(OutStatusMessage, Entry->ImageId.GetData(), Entry->ImageId.Num());
+		UE_LOGF(LogSymslib, Warning, "%ls", OutStatusMessage.ToString());
+#endif
+
 		return EModuleStatus::VersionMismatch;
 	}
 
@@ -1307,6 +1350,23 @@ EModuleStatus FSymslibResolver::LoadModule(FModuleEntry* Entry, FStringView Sear
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
+void FSymslibResolver::UpdateResolvedSymbol(FResolvedSymbol& Symbol, ESymbolQueryResult Result, const TCHAR* Module, const TCHAR* Name, const TCHAR* File, uint32 Line)
+{
+	check(Module);
+	check(Name);
+	check(File);
+
+	Symbol.Module = Module;
+	Symbol.Name = Name;
+	Symbol.File = File;
+	Symbol.Line = Line;
+	Symbol.Result.store(Result, std::memory_order_release);
+
+	SymbolFilter.Update(Symbol);
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
 void FSymslibResolver::ResolveSymbolTracked(uint64 Address, FResolvedSymbol& Target, FSymbolStringAllocator& StringAllocator)
 {
 	const ESymbolQueryResult PreviousResult = Target.Result.load();
@@ -1316,23 +1376,31 @@ void FSymslibResolver::ResolveSymbolTracked(uint64 Address, FResolvedSymbol& Tar
 		return;
 	}
 
-	FModuleEntry* Entry = GetModuleForAddress(Address);
+	FModuleEntry* Entry = nullptr;
+	if (Target.ModulePtr != nullptr)
+	{
+		Entry = GetModuleEntry(Target.ModulePtr);
+	}
+	if (!Entry)
+	{
+		Entry = GetModuleEntryForAddress(Address);
+	}
 	if (!Entry)
 	{
 		UE_LOGF(LogSymslib, Warning, "No module mapped to address 0x%llX.", Address);
 		UpdateResolvedSymbol(Target,
-			ESymbolQueryResult::NotLoaded,
+			ESymbolQueryResult::NoModule,
 			GUnknownModuleTextSymsLib,
-			GUnknownModuleTextSymsLib,
+			GUnknownSymbolTextSymsLib,
 			GUnknownSourceFileTextSymsLib,
 			0);
-		SymbolFilter.Update(Target);
 		++NoModuleSymbols;
 		return;
 	}
 
 	FModule::SymbolStats& ModuleStats = Entry->Module->Stats;
 	++ModuleStats.Discovered;
+
 	if (!ResolveSymbol(Address, Target, StringAllocator, Entry))
 	{
 		++ModuleStats.Failed;
@@ -1379,136 +1447,137 @@ FORCEINLINE void UndecorateAndCopySymbolName(ANSICHAR* OutStr, const char* Name,
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-bool FSymslibResolver::ResolveSymbol(uint64 Address, FResolvedSymbol& Target, FSymbolStringAllocator& StringAllocator, FModuleEntry* Entry) const
+bool FSymslibResolver::ResolveSymbol(uint64 Address, FResolvedSymbol& Target, FSymbolStringAllocator& StringAllocator, FModuleEntry* Entry)
 {
-	EModuleStatus Status = Entry->Module->Status.load();
-	while ((Status == EModuleStatus::Pending || Status == EModuleStatus::Discovered) && !CancelTasks.load())
+	FModule* Module = Entry->Module;
+
+	EModuleStatus ModuleStatus = Module->Status.load();
+
+	// Wait for module to be loaded.
+	while (ModuleStatus == EModuleStatus::Pending || ModuleStatus == EModuleStatus::Discovered)
 	{
+		if (CancelTasks.load())
+		{
+			break;
+		}
 		FPlatformProcess::YieldThread();
-		Status = Entry->Module->Status.load();
+		ModuleStatus = Module->Status.load();
 	}
 
-	switch (Status)
+	if (ModuleStatus == EModuleStatus::VersionMismatch)
 	{
-	case EModuleStatus::Failed:
-		UpdateResolvedSymbol(Target,
-			ESymbolQueryResult::NotLoaded,
-			Entry->Module->Name,
-			GUnknownModuleTextSymsLib,
-			GUnknownSourceFileTextSymsLib,
-			0);
-		SymbolFilter.Update(Target);
-		return false;
-
-	case EModuleStatus::VersionMismatch:
 		UpdateResolvedSymbol(Target,
 			ESymbolQueryResult::Mismatch,
-			Entry->Module->Name,
-			GUnknownModuleTextSymsLib,
+			Module->Name,
+			GUnknownSymbolTextSymsLib,
 			GUnknownSourceFileTextSymsLib,
 			0);
-		SymbolFilter.Update(Target);
 		return false;
-
-	default:
-		break;
 	}
 
+	if (ModuleStatus != EModuleStatus::Loaded)
+	{
+		UpdateResolvedSymbol(Target,
+			ESymbolQueryResult::NotLoaded,
+			Module->Name,
+			GUnknownSymbolTextSymsLib,
+			GUnknownSourceFileTextSymsLib,
+			0);
+		return false;
+	}
+
+	//////////////////////////////////////////////////
 	// Find procedure and source file for address
 
-	FSymsInstance* Instance = &Entry->Instance;
-	SYMS_U64 VirtualOffset = Address + Instance->DefaultBase - Entry->Module->Base;
-
-	FSymsSymbol* SymsSymbol = nullptr;
-
-	constexpr uint32 MaxStringSize = 1024;
-	const TCHAR* SourceFilePersistent = nullptr;
+	const TCHAR* SymbolNamePersistent = GUnknownSymbolTextSymsLib;
+	const TCHAR* SourceFilePersistent = GUnknownSourceFileTextSymsLib;
 	uint32 SourceFileLine = 0;
 
-	SYMS_UnitID UnitID = syms_spatial_map_1d_value_from_point(&Instance->UnitMap, VirtualOffset);
-	if (UnitID)
 	{
-		FSymsUnit* Unit = &Instance->Units[static_cast<uint32>(UnitID) - 1];
+		FSymsInstance* Instance = &Entry->Instance;
+		SYMS_U64 VirtualOffset = Address + Instance->DefaultBase - Entry->Module->Base;
 
-		SYMS_U64 Value = syms_spatial_map_1d_value_from_point(&Unit->ProcMap, VirtualOffset);
-		if (Value)
+		FSymsSymbol* SymsSymbol = nullptr;
+
+		constexpr uint32 MaxStringSize = 1024;
+
+		SYMS_UnitID UnitID = syms_spatial_map_1d_value_from_point(&Instance->UnitMap, VirtualOffset);
+		if (UnitID)
 		{
-			SymsSymbol = reinterpret_cast<FSymsSymbol*>(Value);
+			FSymsUnit* Unit = &Instance->Units[static_cast<uint32>(UnitID) - 1];
 
-			SYMS_U64 SeqNumber = syms_spatial_map_1d_value_from_point(&Unit->LineMap, VirtualOffset);
-			if (SeqNumber)
+			SYMS_U64 Value = syms_spatial_map_1d_value_from_point(&Unit->ProcMap, VirtualOffset);
+			if (Value)
 			{
-				SYMS_Line Line = syms_line_from_sequence_voff(&Unit->LineTable, SeqNumber, VirtualOffset);
-				if (Line.src_coord.file_id)
+				SymsSymbol = reinterpret_cast<FSymsSymbol*>(Value);
+
+				SYMS_U64 SeqNumber = syms_spatial_map_1d_value_from_point(&Unit->LineMap, VirtualOffset);
+				if (SeqNumber)
 				{
-					SYMS_String8 FileName = Unit->FileTable.strings[Line.src_coord.file_id - 1];
-
-					ANSICHAR SourceFile[MaxStringSize];
-					FCStringAnsi::Strncpy(SourceFile, reinterpret_cast<char*>(FileName.str), MaxStringSize);
-					SourceFile[MaxStringSize - 1] = 0;
-					SourceFilePersistent = StringAllocator.Store(ANSI_TO_TCHAR(SourceFile));
-
-					SourceFileLine = Line.src_coord.line;
-
-					if (Unit->FileChecksums && Unit->FileChecksums[Line.src_coord.file_id - 1].IsSet())
+					SYMS_Line Line = syms_line_from_sequence_voff(&Unit->LineTable, SeqNumber, VirtualOffset);
+					if (Line.src_coord.file_id)
 					{
-						RecordFileChecksum(*Entry, SourceFilePersistent, Unit->FileChecksums[Line.src_coord.file_id - 1]);
+						SYMS_String8 FileName = Unit->FileTable.strings[Line.src_coord.file_id - 1];
+
+						ANSICHAR SourceFile[MaxStringSize];
+						FCStringAnsi::Strncpy(SourceFile, reinterpret_cast<char*>(FileName.str), MaxStringSize);
+						SourceFile[MaxStringSize - 1] = 0;
+						SourceFilePersistent = StringAllocator.Store(ANSI_TO_TCHAR(SourceFile));
+
+						SourceFileLine = static_cast<uint32>(Line.src_coord.line);
+
+						if (Unit->FileChecksums && Unit->FileChecksums[Line.src_coord.file_id - 1].IsSet())
+						{
+							RecordFileChecksum(*Entry, SourceFilePersistent, Unit->FileChecksums[Line.src_coord.file_id - 1]);
+						}
 					}
 				}
 			}
 		}
-	}
 
-	if (SymsSymbol == nullptr)
-	{
-		// try lookup into stripped format symbols
-		SYMS_U64 Value = syms_spatial_map_1d_value_from_point(&Instance->StrippedMap, VirtualOffset);
-		if (Value)
+		if (SymsSymbol == nullptr)
 		{
-			SymsSymbol = &Instance->StrippedSymbols[Value - 1];
+			// try lookup into stripped format symbols
+			SYMS_U64 Value = syms_spatial_map_1d_value_from_point(&Instance->StrippedMap, VirtualOffset);
+			if (Value)
+			{
+				SymsSymbol = &Instance->StrippedSymbols[Value - 1];
 
-			// use module name as filename
-			SourceFilePersistent = StringAllocator.Store(Entry->Module->Name);
+				// use module name as filename
+				SourceFilePersistent = StringAllocator.Store(Entry->Module->Name);
+			}
 		}
-	}
 
-	// this includes skipping symbols without name (empty string)
-	if (!SymsSymbol || (SymsSymbol && SymsSymbol->Name[0] == 0))
-	{
-		UpdateResolvedSymbol(Target,
-			ESymbolQueryResult::NotFound,
-			Entry->Module->Name,
-			GUnknownModuleTextSymsLib,
-			GUnknownSourceFileTextSymsLib,
-			0);
-		SymbolFilter.Update(Target);
-		return false;
-	}
+		// this includes skipping symbols without name (empty string)
+		if (!SymsSymbol || (SymsSymbol && SymsSymbol->Name[0] == 0))
+		{
+			UpdateResolvedSymbol(Target,
+				ESymbolQueryResult::NotFound,
+				Module->Name,
+				GUnknownSymbolTextSymsLib,
+				GUnknownSourceFileTextSymsLib,
+				0);
+			return false;
+		}
 
-	ANSICHAR SymbolName[MaxStringSize];
+		ANSICHAR SymbolName[MaxStringSize];
 #if USE_DBG_HELP_UNDECORATOR
-	UndecorateAndCopySymbolName(SymbolName, SymsSymbol->Name, MaxStringSize);
+		UndecorateAndCopySymbolName(SymbolName, SymsSymbol->Name, MaxStringSize);
 #else
-	FCStringAnsi::Strncpy(SymbolName, SymsSymbol->Name, MaxStringSize);
+		FCStringAnsi::Strncpy(SymbolName, SymsSymbol->Name, MaxStringSize);
 #endif
-	SymbolName[MaxStringSize - 1] = 0;
-	const TCHAR* SymbolNamePersistent =  StringAllocator.Store(ANSI_TO_TCHAR(SymbolName));
-
-	// No line info at this address: keep the function name, as the DbgHelp resolver does.
-	if (!SourceFilePersistent)
-	{
-		SourceFilePersistent = GUnknownSourceFileTextSymsLib;
+		SymbolName[MaxStringSize - 1] = 0;
+		SymbolNamePersistent =  StringAllocator.Store(ANSI_TO_TCHAR(SymbolName));
 	}
 
-	// Store the strings and update the target data
+	//////////////////////////////////////////////////
+
 	UpdateResolvedSymbol(Target,
 		ESymbolQueryResult::OK,
-		Entry->Module->Name,
+		Module->Name,
 		SymbolNamePersistent,
 		SourceFilePersistent,
-		static_cast<uint16>(SourceFileLine));
-	SymbolFilter.Update(Target);
-
+		SourceFileLine);
 	return true;
 }
 
@@ -1537,7 +1606,7 @@ bool FSymslibResolver::GetSourceFileChecksum(const FResolvedSymbol& Symbol, FSou
 	}
 
 	FReadScopeLock _(ModulesLock);
-	for (FModuleEntry* Entry : SortedModules)
+	for (const FModuleEntry* Entry : SortedModules)
 	{
 		if (Entry->Module->Name == Symbol.Module || FCString::Strcmp(Entry->Module->Name, Symbol.Module) == 0)
 		{

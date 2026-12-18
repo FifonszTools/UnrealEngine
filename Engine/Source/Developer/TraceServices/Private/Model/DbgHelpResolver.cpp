@@ -34,18 +34,19 @@ THIRD_PARTY_INCLUDES_END
 
 DEFINE_LOG_CATEGORY(LogDbgHelp);
 
-namespace TraceServices {
+namespace TraceServices
+{
 
 static const TCHAR* GUnknownModuleTextDbgHelp = TEXT("Unknown");
+static const TCHAR* GUnknownSymbolTextDbgHelp = TEXT("Unknown");
+static const TCHAR* GUnknownSourceFileTextDbgHelp = TEXT("Unknown");
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
 FDbgHelpResolver::FDbgHelpResolver(IAnalysisSession& InSession, IResolvedSymbolFilter& InSymbolFilter)
-	: Modules(InSession.GetLinearAllocator(), 128)
-	, Session(InSession)
+	: Session(InSession)
 	, SymbolFilter(InSymbolFilter)
-	, bRunWorkerThread(false)
-	, bDrainThenStop(false)
+	, Modules(InSession.GetLinearAllocator(), 128)
 {
 	// Setup search paths. Paths are searched in the following order:
 	// 1. Any new path entered by the user this session
@@ -89,6 +90,8 @@ void FDbgHelpResolver::QueueModuleLoad(const uint8* ImageId, uint32 ImageIdSize,
 	SortedModules.Add(Entry);
 	Algo::Sort(SortedModules, [](const FModuleEntry* Lhs, const FModuleEntry* Rhs) { return Lhs->Module->Base < Rhs->Module->Base; });
 
+	ModuleMap.Add(Module, Entry);
+
 	++ModulesDiscovered;
 
 	// Set the Pending state before scheduling the background task (to allow calling code to wait, if needed).
@@ -110,6 +113,7 @@ void FDbgHelpResolver::QueueModuleReload(FModule* Module, const TCHAR* Path, TFu
 	{
 		return;
 	}
+	check(Entry->Module == Module);
 
 	// No use in trying reload already loaded modules
 	if (Module->Status == EModuleStatus::Loaded)
@@ -153,13 +157,22 @@ void FDbgHelpResolver::QueueSymbolResolve(uint64 Address, FResolvedSymbol* Symbo
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
+void FDbgHelpResolver::OnAnalysisComplete()
+{
+	// At this point no more module loads or symbol requests will be queued,
+	// we drain the current queue, then release resources and file locks.
+	bDrainThenStop = true;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
 void FDbgHelpResolver::GetStats(IModuleProvider::FStats* OutStats) const
 {
 	FReadScopeLock _(ModulesLock);
 	FMemory::Memzero(*OutStats);
-	for (uint32 ModuleIndex = 0; ModuleIndex < Modules.Num(); ++ModuleIndex)
+	for (const FModuleEntry* Entry : SortedModules)
 	{
-		const FModule::SymbolStats& ModuleStats = Modules[ModuleIndex].Module->Stats;
+		const FModule::SymbolStats& ModuleStats = Entry->Module->Stats;
 		OutStats->SymbolsDiscovered += ModuleStats.Discovered.load();
 		OutStats->SymbolsCached += ModuleStats.Cached.load();
 		OutStats->SymbolsResolved += ModuleStats.Resolved.load();
@@ -188,15 +201,6 @@ void FDbgHelpResolver::EnumerateSymbolSearchPaths(TFunctionRef<void(FStringView 
 	}
 
 	Algo::ForEach(ConfigSymbolSearchPaths, Callback);
-}
-
-////////////////////////////////////////////////////////////////////////////////////////////////////
-
-void FDbgHelpResolver::OnAnalysisComplete()
-{
-	// At this point no more module loads or symbol requests will be queued,
-	// we drain the current queue, then release resources and file locks.
-	bDrainThenStop = true;
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -234,8 +238,13 @@ void FDbgHelpResolver::FreeSyms() const
 uint32 FDbgHelpResolver::Run()
 {
 	const bool bInitialized = SetupSyms();
+	if (!bInitialized)
+	{
+		FreeSyms();
+		return 0;
+	}
 
-	while (bInitialized && bRunWorkerThread)
+	while (bRunWorkerThread)
 	{
 		// Prioritize queued module loads
 		while (!LoadSymbolsQueue.IsEmpty() && bRunWorkerThread)
@@ -253,7 +262,7 @@ uint32 FDbgHelpResolver::Run()
 			FQueuedAddress Item;
 			if (ResolveQueue.Dequeue(Item))
 			{
-				ResolveSymbol(Item.Address, *Item.Target);
+				ResolveSymbolTracked(Item.Address, *Item.Target);
 			}
 		}
 
@@ -290,134 +299,63 @@ void FDbgHelpResolver::Stop()
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-FDbgHelpResolver::FModuleEntry* FDbgHelpResolver::GetModuleEntry(FModule* Module) const
+FDbgHelpResolver::FModuleEntry* FDbgHelpResolver::GetModuleEntry(const FModule* Module) const
 {
 	FReadScopeLock _(ModulesLock);
-	for (FModuleEntry* Entry : SortedModules)
-	{
-		if (Entry->Module == Module)
-		{
-			return Entry;
-		}
-	}
-	return nullptr;
+	return ModuleMap.FindRef(Module);
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-FDbgHelpResolver::FModuleEntry* FDbgHelpResolver::GetModuleForAddress(uint64 Address) const
+FDbgHelpResolver::FModuleEntry* FDbgHelpResolver::GetModuleEntryForAddress(uint64 Address) const
 {
 	FReadScopeLock _(ModulesLock);
-	const int32 EntryIdx = Algo::LowerBoundBy(SortedModules, Address, [](const FModuleEntry* Entry) { return Entry->Module->Base; }) - 1;
-	if (EntryIdx < 0 || EntryIdx >= SortedModules.Num())
+
+	// The closest module that starts at or below the address.
+	const int32 ClosestIdx = Algo::UpperBoundBy(SortedModules, Address, [](const FModuleEntry* Entry) { return Entry->Module->Base; }) - 1;
+	if (ClosestIdx < 0)
 	{
 		return nullptr;
 	}
-	return SortedModules[EntryIdx];
+
+	// The closest module is not always the one the address belongs to: the address range of an unloaded module can be
+	// reused by a larger module, which then starts below it. So prefer the closest module that contains the address and
+	// is still loaded, then the closest unloaded module that contains it.
+	FModuleEntry* UnloadedEntry = nullptr;
+	for (int32 EntryIdx = ClosestIdx; EntryIdx >= 0; --EntryIdx)
+	{
+		FModuleEntry* Entry = SortedModules[EntryIdx];
+		const FModule* Module = Entry->Module;
+		const uint64 Offset = Address - Module->Base;
+		if (Offset > MAX_uint32)
+		{
+			// The size of a module is a 32-bit value, so no module further down can contain the address.
+			break;
+		}
+		if (Offset < Module->Size)
+		{
+			if (!Module->bIsUnloaded)
+			{
+				return Entry;
+			}
+			if (!UnloadedEntry)
+			{
+				UnloadedEntry = Entry;
+			}
+		}
+	}
+
+	// No loaded module contains the address: use the closest unloaded module that contains it, if any.
+	// An address outside the [Base, Base + Size) range of every module has no module.
+	return UnloadedEntry;
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-void FDbgHelpResolver::UpdateResolvedSymbol(FResolvedSymbol& Symbol, ESymbolQueryResult Result, const TCHAR* Module, const TCHAR* Name, const TCHAR* File, uint16 Line)
+const FModule* FDbgHelpResolver::GetModuleForAddress(uint64 Address) const
 {
-	Symbol.Module = Module;
-	Symbol.Name = Name;
-	Symbol.File = File;
-	Symbol.Line = Line;
-	Symbol.Result.store(Result, std::memory_order_release);
-}
-
-////////////////////////////////////////////////////////////////////////////////////////////////////
-
-void FDbgHelpResolver::ResolveSymbol(uint64 Address, FResolvedSymbol& Target)
-{
-	if (Target.Result.load() == ESymbolQueryResult::OK)
-	{
-		++AlreadyResolvedSymbols;
-		return;
-	}
-
-	FModuleEntry* Entry = GetModuleForAddress(Address);
-	if (!Entry)
-	{
-		UE_LOGF(LogDbgHelp, Warning, "No module mapped to address 0x%llX.", Address);
-		UpdateResolvedSymbol(Target,
-			ESymbolQueryResult::NotFound,
-			GUnknownModuleTextDbgHelp,
-			GUnknownModuleTextDbgHelp,
-			GUnknownModuleTextDbgHelp,
-			0);
-		SymbolFilter.Update(Target);
-		++NoModuleSymbols;
-		return;
-	}
-	FModule* Module = Entry->Module;
-
-	++Module->Stats.Discovered;
-
-	const EModuleStatus ModuleStatus = Module->Status.load();
-	if (ModuleStatus != EModuleStatus::Loaded)
-	{
-		++Module->Stats.Failed;
-		UpdateResolvedSymbol(Target,
-			ModuleStatus == EModuleStatus::VersionMismatch ? ESymbolQueryResult::Mismatch : ESymbolQueryResult::NotLoaded,
-			GUnknownModuleTextDbgHelp,
-			GUnknownModuleTextDbgHelp,
-			GUnknownModuleTextDbgHelp,
-			0);
-		SymbolFilter.Update(Target);
-		return;
-	}
-
-	uint8 InfoBuffer[sizeof(SYMBOL_INFOW) + (MaxNameLen + 1) * sizeof(TCHAR)];
-	SYMBOL_INFOW* Info = (SYMBOL_INFOW*)InfoBuffer;
-	Info->SizeOfStruct = sizeof(SYMBOL_INFOW);
-	Info->MaxNameLen = MaxNameLen;
-
-	// Find and build the symbol name
-	if (!SymFromAddrW((HANDLE)Handle, Address, NULL, Info))
-	{
-		++Module->Stats.Failed;
-		UpdateResolvedSymbol(Target,
-			ESymbolQueryResult::NotFound,
-			Module->Name,
-			GUnknownModuleTextDbgHelp,
-			GUnknownModuleTextDbgHelp,
-			0);
-		SymbolFilter.Update(Target);
-		return;
-	}
-
-	const TCHAR* SymbolNameStr = Session.StoreString(Info->Name);
-
-	// Find the source file and line
-	DWORD  dwDisplacement;
-	IMAGEHLP_LINEW64 Line;
-	Line.SizeOfStruct = sizeof(IMAGEHLP_LINEW64);
-
-	if (!SymGetLineFromAddrW64((HANDLE)Handle, Address, &dwDisplacement, &Line))
-	{
-		++Module->Stats.Failed;
-		UpdateResolvedSymbol(Target,
-			ESymbolQueryResult::OK,
-			Module->Name,
-			SymbolNameStr,
-			GUnknownModuleTextDbgHelp,
-			0);
-		SymbolFilter.Update(Target);
-		return;
-	}
-
-	const TCHAR* SymbolFileStr = Session.StoreString(Line.FileName);
-
-	++Module->Stats.Resolved;
-	UpdateResolvedSymbol(Target,
-		ESymbolQueryResult::OK,
-		Module->Name,
-		SymbolNameStr,
-		SymbolFileStr,
-		static_cast<uint16>(Line.LineNumber));
-	SymbolFilter.Update(Target);
+	const FModuleEntry* ModuleEntry = GetModuleEntryForAddress(Address);
+	return ModuleEntry ? ModuleEntry->Module : nullptr;
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -544,6 +482,153 @@ void FDbgHelpResolver::LoadModuleSymbols(FModule* Module, const TCHAR* OverrideS
 	// Make the status visible to the world
 	Module->StatusMessage = Session.StoreString(StatusMessage.ToView());
 	Module->Status.store(Status);
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void FDbgHelpResolver::UpdateResolvedSymbol(FResolvedSymbol& Symbol, ESymbolQueryResult Result, const TCHAR* Module, const TCHAR* Name, const TCHAR* File, uint32 Line)
+{
+	check(Module);
+	check(Name);
+	check(File);
+
+	Symbol.Module = Module;
+	Symbol.Name = Name;
+	Symbol.File = File;
+	Symbol.Line = Line;
+	Symbol.Result.store(Result, std::memory_order_release);
+
+	SymbolFilter.Update(Symbol);
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void FDbgHelpResolver::ResolveSymbolTracked(uint64 Address, FResolvedSymbol& Target)
+{
+	const ESymbolQueryResult PreviousResult = Target.Result.load();
+	if (PreviousResult == ESymbolQueryResult::OK)
+	{
+		++AlreadyResolvedSymbols;
+		return;
+	}
+
+	const FModuleEntry* Entry = nullptr;
+	if (Target.ModulePtr != nullptr)
+	{
+		Entry = GetModuleEntry(Target.ModulePtr);
+	}
+	if (!Entry)
+	{
+		Entry = GetModuleEntryForAddress(Address);
+	}
+	if (!Entry)
+	{
+		UE_LOGF(LogDbgHelp, Warning, "No module mapped to address 0x%llX.", Address);
+		UpdateResolvedSymbol(Target,
+			ESymbolQueryResult::NoModule,
+			GUnknownModuleTextDbgHelp,
+			GUnknownSymbolTextDbgHelp,
+			GUnknownSourceFileTextDbgHelp,
+			0);
+		++NoModuleSymbols;
+		return;
+	}
+
+	FModule::SymbolStats& ModuleStats = Entry->Module->Stats;
+	++ModuleStats.Discovered;
+
+	if (!ResolveSymbol(Address, Target, Entry))
+	{
+		++ModuleStats.Failed;
+	}
+	else
+	{
+		++ModuleStats.Resolved;
+	}
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+bool FDbgHelpResolver::ResolveSymbol(uint64 Address, FResolvedSymbol& Target, const FModuleEntry* Entry)
+{
+	const FModule* Module = Entry->Module;
+
+	const EModuleStatus ModuleStatus = Module->Status.load();
+
+	if (ModuleStatus == EModuleStatus::VersionMismatch)
+	{
+		UpdateResolvedSymbol(Target,
+			ESymbolQueryResult::Mismatch,
+			Module->Name,
+			GUnknownSymbolTextDbgHelp,
+			GUnknownSourceFileTextDbgHelp,
+			0);
+		return false;
+	}
+
+	if (ModuleStatus != EModuleStatus::Loaded)
+	{
+		UpdateResolvedSymbol(Target,
+			ESymbolQueryResult::NotLoaded,
+			Module->Name,
+			GUnknownSymbolTextDbgHelp,
+			GUnknownSourceFileTextDbgHelp,
+			0);
+		return false;
+	}
+
+	//////////////////////////////////////////////////
+	// Find and build the symbol name
+
+	const TCHAR* SymbolNamePersistent = GUnknownSymbolTextDbgHelp;
+
+	{
+		uint8 InfoBuffer[sizeof(SYMBOL_INFOW) + (MaxNameLen + 1) * sizeof(TCHAR)];
+		SYMBOL_INFOW* Info = (SYMBOL_INFOW*)InfoBuffer;
+		Info->SizeOfStruct = sizeof(SYMBOL_INFOW);
+		Info->MaxNameLen = MaxNameLen;
+
+		if (!SymFromAddrW((HANDLE)Handle, Address, NULL, Info))
+		{
+			UpdateResolvedSymbol(Target,
+				ESymbolQueryResult::NotFound,
+				Module->Name,
+				GUnknownSymbolTextDbgHelp,
+				GUnknownSourceFileTextDbgHelp,
+				0);
+			return false;
+		}
+
+		SymbolNamePersistent = Session.StoreString(Info->Name);
+	}
+
+	//////////////////////////////////////////////////
+	// Find the source file and line
+
+	const TCHAR* SourceFilePersistent = GUnknownSourceFileTextDbgHelp;
+	uint32 SourceFileLine = 0;
+
+	{
+		DWORD dwDisplacement;
+		IMAGEHLP_LINEW64 Line;
+		Line.SizeOfStruct = sizeof(IMAGEHLP_LINEW64);
+
+		if (SymGetLineFromAddrW64((HANDLE)Handle, Address, &dwDisplacement, &Line))
+		{
+			SourceFilePersistent = Session.StoreString(Line.FileName);
+			SourceFileLine = Line.LineNumber;
+		}
+	}
+
+	//////////////////////////////////////////////////
+
+	UpdateResolvedSymbol(Target,
+		ESymbolQueryResult::OK,
+		Module->Name,
+		SymbolNamePersistent,
+		SourceFilePersistent,
+		SourceFileLine);
+	return true;
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////

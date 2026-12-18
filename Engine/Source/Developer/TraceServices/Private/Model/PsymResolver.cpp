@@ -29,21 +29,23 @@
 
 #include <atomic>
 
-DEFINE_LOG_CATEGORY(LogPsymResolver);
+////////////////////////////////////////////////////////////////////////////////////////////////////
 
-/////////////////////////////////////////////////////////////////////
+DEFINE_LOG_CATEGORY(LogPsymResolver);
 
 namespace TraceServices
 {
 
 static const TCHAR* GUnknownModuleTextPsym = TEXT("Unknown");
+static const TCHAR* GUnknownSymbolTextPsym = TEXT("Unknown");
+static const TCHAR* GUnknownSourceFileTextPsym = TEXT("Unknown");
 
-/////////////////////////////////////////////////////////////////////
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
 FPsymResolver::FPsymResolver(IAnalysisSession& InSession, IResolvedSymbolFilter& InSymbolFilter)
-	: bRunWorkerThread(false)
-	, bDrainThenStop(false)
-	, Session(InSession)
+	: Session(InSession)
 	, SymbolFilter(InSymbolFilter)
+	, Modules(InSession.GetLinearAllocator(), 128)
 {
 	// Setup search paths. Paths are searched in the following order:
 	// 1. Any new path entered by the user this session
@@ -58,7 +60,8 @@ FPsymResolver::FPsymResolver(IAnalysisSession& InSession, IResolvedSymbolFilter&
 	Start();
 }
 
-/////////////////////////////////////////////////////////////////////
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
 FPsymResolver::~FPsymResolver()
 {
 	bRunWorkerThread = false;
@@ -68,23 +71,33 @@ FPsymResolver::~FPsymResolver()
 	}
 }
 
-/////////////////////////////////////////////////////////////////////
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
 void FPsymResolver::QueueModuleLoad(const uint8* ImageId, uint32 ImageIdSize, FModule* Module)
 {
 	check(Module != nullptr);
+	ensure(GetModuleEntry(Module) == nullptr);
 
-	FScopeLock _(&ModulesCs);
+	FWriteScopeLock _(ModulesLock);
 
 	const FStringView ModuleName = FPathViews::GetCleanFilename(Module->FullName);
 
-	// Add module and sort list according to base address
-	const int32 Index = LoadedModules.Add(FModuleEntry{
-		Module->Base, Module->Size, Session.StoreString(ModuleName), Session.StoreString(Module->FullName),
-		Module, TArray(ImageId, ImageIdSize)
-	});
-	Algo::Sort(LoadedModules, [](const FModuleEntry& Lhs, const FModuleEntry& Rhs) { return Lhs.Base < Rhs.Base; });
+	// Add the new module entry.
+	FModuleEntry* Entry = &Modules.PushBack();
+	Entry->Module = Module;
+	Entry->Base = Module->Base;
+	Entry->Size = Module->Size;
+	Entry->Name = Session.StoreString(ModuleName);
+	Entry->Path = Session.StoreString(Module->FullName);
+	Entry->ImageId = TArray<uint8>(ImageId, ImageIdSize);
 
-	// Reset stats
+	// Sort list according to base address.
+	SortedModules.Add(Entry);
+	Algo::Sort(SortedModules, [](const FModuleEntry* Lhs, const FModuleEntry* Rhs) { return Lhs->Base < Rhs->Base; });
+
+	ModuleMap.Add(Module, Entry);
+
+	// Reset stats for module.
 	Module->Stats.Discovered.store(0u);
 	Module->Stats.Resolved.store(0u);
 	Module->Stats.Failed.store(0u);
@@ -96,34 +109,40 @@ void FPsymResolver::QueueModuleLoad(const uint8* ImageId, uint32 ImageIdSize, FM
 
 	Module->Status.store(EModuleStatus::Pending);
 
-	// Queue up module to have symbols loaded
-	LoadSymbolsQueue.Enqueue(FQueuedModule{ Module, PsymPath, LoadedModules[Index].ImageId });
+	// Queue up module to have symbols loaded.
+	LoadSymbolsQueue.Enqueue(FQueuedModule{ Module, PsymPath, TArrayView<const uint8>(Entry->ImageId) });
 #endif
 
 	++ModulesDiscovered;
 }
 
-/////////////////////////////////////////////////////////////////////
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
 void FPsymResolver::QueueModuleReload(FModule* Module, const TCHAR* InPath, TFunction<void(SymbolArray&)> ResolveOnSuccess)
 {
 	check(Module != nullptr);
 
-	FScopeLock _(&ModulesCs);
+	// Held until the module and its addresses are queued and the restart check is done,
+	// so the worker thread cannot decide to stop in between.
+	FScopeLock _(&ReloadLock);
 
-	const FModuleEntry* Entry = GetEntryForModule(Module);
+	// Find the entry
+	const FModuleEntry* Entry = GetModuleEntry(Module);
 	if (!Entry)
 	{
 		return;
 	}
 	check(Entry->Module == Module);
 
-	// No use in trying reload already loaded modules
-	if (Module->Status == EModuleStatus::Loaded)
+	// No use in trying to reload a module that is already loaded, or one whose reload is still queued or loading
+	// (its psym file would be parsed a second time into the same symbol arrays).
+	const EModuleStatus ModuleStatus = Module->Status.load();
+	if (ModuleStatus == EModuleStatus::Loaded || ModuleStatus == EModuleStatus::Pending)
 	{
 		return;
 	}
 
-	// Reset stats
+	// Reset stats for reloaded module.
 	Module->Stats.Discovered.store(0u);
 	Module->Stats.Resolved.store(0u);
 	Module->Stats.Failed.store(0u);
@@ -143,25 +162,39 @@ void FPsymResolver::QueueModuleReload(FModule* Module, const TCHAR* InPath, TFun
 
 	if (!bRunWorkerThread && Thread)
 	{
-		// Restart the worker thread if it has stopped.
+		// Restart the worker thread if it has stopped. A worker that has decided to stop can still be in its last sleep
+		// and would keep running once the flag is set again, so wait for it to exit before starting a new one.
+		Thread->WaitForCompletion();
+		delete Thread;
 		Start();
 	}
 }
 
-/////////////////////////////////////////////////////////////////////
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
 void FPsymResolver::QueueSymbolResolve(uint64 Address, FResolvedSymbol* Symbol)
 {
-	ResolveQueue.Enqueue(FQueuedAddress{Address, Symbol});
+	ResolveQueue.Enqueue(FQueuedAddress{ Address, Symbol });
 }
 
-/////////////////////////////////////////////////////////////////////
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void FPsymResolver::OnAnalysisComplete()
+{
+	// At this point no more module loads or symbol requests will be queued,
+	// we drain the current queue, then release resources and file locks.
+	bDrainThenStop = true;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
 void FPsymResolver::GetStats(IModuleProvider::FStats* OutStats) const
 {
-	FScopeLock _(&ModulesCs);
+	FReadScopeLock _(ModulesLock);
 	FMemory::Memzero(*OutStats);
-	for(const FModuleEntry& Entry : LoadedModules)
+	for (const FModuleEntry* Entry : SortedModules)
 	{
-		const FModule::SymbolStats& ModuleStats = Entry.Module->Stats;
+		const FModule::SymbolStats& ModuleStats = Entry->Module->Stats;
 		OutStats->SymbolsDiscovered += ModuleStats.Discovered.load();
 		OutStats->SymbolsCached += ModuleStats.Cached.load();
 		OutStats->SymbolsResolved += ModuleStats.Resolved.load();
@@ -173,13 +206,15 @@ void FPsymResolver::GetStats(IModuleProvider::FStats* OutStats) const
 	OutStats->ModulesLoaded = ModulesLoaded.load();
 }
 
-/////////////////////////////////////////////////////////////////////
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
 bool FPsymResolver::HasFinishedResolving() const
 {
 	return LoadSymbolsQueue.IsEmpty() && ResolveQueue.IsEmpty();
 }
 
-/////////////////////////////////////////////////////////////////////
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
 void FPsymResolver::EnumerateSymbolSearchPaths(TFunctionRef<void(FStringView Path)> Callback) const
 {
 	{
@@ -190,15 +225,8 @@ void FPsymResolver::EnumerateSymbolSearchPaths(TFunctionRef<void(FStringView Pat
 	Algo::ForEach(ConfigSymbolSearchPaths, Callback);
 }
 
-/////////////////////////////////////////////////////////////////////
-void FPsymResolver::OnAnalysisComplete()
-{
-	// At this point no more module loads or symbol requests will be queued,
-	// we drain the current queue, then release resources and file locks.
-	bDrainThenStop = true;
-}
+////////////////////////////////////////////////////////////////////////////////////////////////////
 
-/////////////////////////////////////////////////////////////////////
 uint32 FPsymResolver::Run()
 {
 	while (bRunWorkerThread)
@@ -219,13 +247,18 @@ uint32 FPsymResolver::Run()
 			FQueuedAddress Item;
 			if (ResolveQueue.Dequeue(Item))
 			{
-				ResolveSymbol(Item.Address, *Item.Target);
+				ResolveSymbolTracked(Item.Address, *Item.Target);
 			}
 		}
 
-		if (bDrainThenStop && ResolveQueue.IsEmpty() && LoadSymbolsQueue.IsEmpty())
+		if (bDrainThenStop)
 		{
-			bRunWorkerThread = false;
+			// Not while a reload is queuing its module and addresses (see QueueModuleReload).
+			FScopeLock _(&ReloadLock);
+			if (ResolveQueue.IsEmpty() && LoadSymbolsQueue.IsEmpty())
+			{
+				bRunWorkerThread = false;
+			}
 		}
 
 		// ...and breathe...
@@ -235,7 +268,8 @@ uint32 FPsymResolver::Run()
 	return 0;
 }
 
-/////////////////////////////////////////////////////////////////////
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
 void FPsymResolver::Start()
 {
 	// Start the worker thread
@@ -243,52 +277,81 @@ void FPsymResolver::Start()
 	Thread = FRunnableThread::Create(this, TEXT("PSymHelpWorker"), 0, TPri_Normal);
 }
 
-/////////////////////////////////////////////////////////////////////
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
 void FPsymResolver::Stop()
 {
 	bRunWorkerThread = false;
 }
 
-/////////////////////////////////////////////////////////////////////
-void FPsymResolver::UpdateResolvedSymbol(FResolvedSymbol& Symbol, ESymbolQueryResult Result, const TCHAR* Module, const TCHAR* Name, const TCHAR* File, uint16 Line)
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+const FPsymResolver::FModuleEntry* FPsymResolver::GetModuleEntry(const FModule* Module) const
 {
-	Symbol.Module = Module;
-	Symbol.Name = Name;
-	Symbol.File = File;
-	Symbol.Line = Line;
-	Symbol.Result.store(Result, std::memory_order_release);
+	FReadScopeLock _(ModulesLock);
+	return ModuleMap.FindRef(Module);
 }
 
-/////////////////////////////////////////////////////////////////////
-const FPsymResolver::FModuleEntry* FPsymResolver::GetEntryForModule(const FModule* Module) const
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+const FPsymResolver::FModuleEntry* FPsymResolver::GetModuleEntryForAddress(uint64 Address) const
 {
-	const int32 EntryIdx = Algo::BinarySearchBy(LoadedModules, Module->Base, [](const FModuleEntry& Entry) { return Entry.Base; });
-	if (EntryIdx != INDEX_NONE)
+	FReadScopeLock _(ModulesLock);
+
+	// The closest module that starts at or below the address.
+	const int32 ClosestIdx = Algo::UpperBoundBy(SortedModules, Address, [](const FModuleEntry* Entry) { return Entry->Base; }) - 1;
+	if (ClosestIdx < 0)
 	{
-		return &LoadedModules[EntryIdx];
+		return nullptr;
 	}
-	return nullptr;
-}
 
-/////////////////////////////////////////////////////////////////////
-const FPsymResolver::FModuleEntry* FPsymResolver::GetModuleForAddress(uint64 Address) const
-{
-	const int32 EntryIdx = Algo::LowerBoundBy(LoadedModules, Address, [](const FModuleEntry& Entry) { return Entry.Base; }) - 1;
-	if (EntryIdx >= 0 && EntryIdx < LoadedModules.Num())
+	// Images do not overlap in memory, so only the closest loaded module can own the address.
+	// A module further down is not tried: the traced size is an upper bound (it also counts the data segments, which
+	// the dyld shared cache maps away from the code), so its range can reach the address when its code does not.
+	// Unloaded modules are stepped over, because their address range can be reused by a module that starts below them.
+	const FModuleEntry* UnloadedEntry = nullptr;
+	for (int32 EntryIdx = ClosestIdx; EntryIdx >= 0; --EntryIdx)
 	{
-		return &LoadedModules[EntryIdx];
+		const FModuleEntry* Entry = SortedModules[EntryIdx];
+		const uint64 Offset = Address - Entry->Base;
+		if (Offset > MAX_uint32)
+		{
+			// The size of a module is a 32-bit value, so no module further down can contain the address.
+			break;
+		}
+		const bool bInRange = Offset < Entry->Size;
+		if (!Entry->Module->bIsUnloaded)
+		{
+			// The closest loaded module decides.
+			return bInRange ? Entry : UnloadedEntry;
+		}
+		if (bInRange && !UnloadedEntry)
+		{
+			UnloadedEntry = Entry;
+		}
 	}
-	return nullptr;
+
+	// No loaded module owns the address: use the closest unloaded module that contains it, if any.
+	return UnloadedEntry;
 }
 
-/////////////////////////////////////////////////////////////////////
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+const FModule* FPsymResolver::GetModuleForAddress(uint64 Address) const
+{
+	const FModuleEntry* ModuleEntry = GetModuleEntryForAddress(Address);
+	return ModuleEntry ? ModuleEntry->Module : nullptr;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
 
 static inline bool IsWhiteSpace(TCHAR Value)
 {
 	return Value == TCHAR(' ') || Value == TCHAR('\n') || Value == TCHAR('\r');
 }
 
-/////////////////////////////////////////////////////////////////////
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
 static FString NextToken(const FStringView& InStringView, int32& InIndex)
 {
 	FString Result;
@@ -312,7 +375,37 @@ static FString NextToken(const FStringView& InStringView, int32& InIndex)
 	return Result;
 }
 
-/////////////////////////////////////////////////////////////////////
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+// The longest symbol name or file name kept from a psym file; a longer name is cut.
+// A resolved symbol is saved in the symbol cache of the trace, which cannot store a longer string
+// (TCachedStringStore keeps a string, with its terminator, in one block of 8 KiB).
+static constexpr int32 GMaxNameLengthPsym = 4095;
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+// Gets the name that ends a record: the rest of the line, from the first non-whitespace character at or after InIndex.
+// A name can contain spaces (ex.: the parameters of a C++ function, a path), so it is not a token.
+static FStringView NameToEndOfLine(const FStringView& InStringView, int32 InIndex)
+{
+	// find first non-whitespace char
+	while (InIndex < InStringView.Len() && IsWhiteSpace(InStringView[InIndex]))
+	{
+		InIndex++;
+	}
+
+	// find last non-whitespace char
+	int32 EndIndex = InStringView.Len();
+	while (EndIndex > InIndex && IsWhiteSpace(InStringView[EndIndex - 1]))
+	{
+		EndIndex--;
+	}
+
+	return InStringView.Mid(InIndex, FMath::Min(EndIndex - InIndex, GMaxNameLengthPsym));
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
 void FPsymResolver::LoadModuleSymbols(const FModule* Module, const TCHAR* Path, const TArrayView<const uint8> ImageId)
 {
 	check(Module);
@@ -324,8 +417,7 @@ void FPsymResolver::LoadModuleSymbols(const FModule* Module, const TCHAR* Path, 
 	}
 
 	// Find the module entry
-	FScopeLock _(&ModulesCs);
-	const FModuleEntry* EntryPtr = GetEntryForModule(Module);
+	const FModuleEntry* EntryPtr = GetModuleEntry(Module);
 	check(EntryPtr && EntryPtr->Module == Module);
 	const FModuleEntry& Entry = *EntryPtr;
 
@@ -337,17 +429,17 @@ void FPsymResolver::LoadModuleSymbols(const FModule* Module, const TCHAR* Path, 
 
 	// https://github.com/google/breakpad/blob/master/docs/symbol_files.md
 	//
-	// Prefix	: Info								   : Number of spaces
+	// Prefix   : Info                                 : Number of spaces
 	// ------------------------------------------------------------------
-	// MODULE	: operatingsystem architecture id name : 4
-	// FILE		: number name						   : 2
-	// FUNC m	: address size parameter_size name	   : 5
-	// FUNC		: address size parameter_size name	   : 4
-	// address	: size line filenum					   : 3
-	// PUBLIC m : address parameter_size name		   : 4
-	// PUBLIC	: address parameter_size name		   : 3
-	// STACK	:									   : 0 // Ignore
-	// INFO		:									   : 0 // Ignore
+	// MODULE   : operatingsystem architecture id name : 4
+	// FILE     : number name                          : 2
+	// FUNC m   : address size parameter_size name     : 5
+	// FUNC     : address size parameter_size name     : 4
+	// address  : size line filenum                    : 3
+	// PUBLIC m : address parameter_size name          : 4
+	// PUBLIC   : address parameter_size name          : 3
+	// STACK    :                                      : 0 // Ignore
+	// INFO     :                                      : 0 // Ignore
 
 	constexpr uint32 BuildIdSize = 16;
 	uint8 BuildId[BuildIdSize] = { 0 };
@@ -370,14 +462,12 @@ void FPsymResolver::LoadModuleSymbols(const FModule* Module, const TCHAR* Path, 
 			else if (Command == TEXT("FILE"))
 			{
 				FString FileIndex = NextToken(Line, Index);
-				FString FileName = NextToken(Line, Index);
+				const FStringView FileName = NameToEndOfLine(Line, Index);
 
-				PsymSourceFiles.Add(FCString::Atoi(*FileIndex), StringAllocator.Store(*FileName));
+				PsymSourceFiles.Add(FCString::Atoi(*FileIndex), FileName.IsEmpty() ? GUnknownSourceFileTextPsym : StringAllocator.Store(FileName));
 			}
 			else if (Command == TEXT("FUNC"))
 			{
-				constexpr int32 MaxSymbolLength = 255;
-
 				FString Address = NextToken(Line, Index);
 				if (Address == "m")
 				{
@@ -386,16 +476,10 @@ void FPsymResolver::LoadModuleSymbols(const FModule* Module, const TCHAR* Path, 
 
 				FString Size = NextToken(Line, Index);
 				FString ParamSize = NextToken(Line, Index);
-
-				// find first non-whitespace char
-				while (Index < Line.Len() && IsWhiteSpace(Line[Index]))
-				{
-					Index++;
-				}
-				FString Name = Index == Line.Len() ? FString(TEXT("")) : FString(Line.RightChop(Index).Left(MaxSymbolLength));
+				const FStringView Name = NameToEndOfLine(Line, Index);
 
 				++Entry.Module->Stats.Available;
-				PsymSymbols.Add(FPsymSymbol(FParse::HexNumber64(*Address) + BaseAddress, FParse::HexNumber(*Size), StringAllocator.Store(*Name)));
+				PsymSymbols.Add(FPsymSymbol(FParse::HexNumber64(*Address) + BaseAddress, FParse::HexNumber(*Size), Name.IsEmpty() ? GUnknownSymbolTextPsym : StringAllocator.Store(Name)));
 			}
 			else if (Command == TEXT("PUBLIC"))
 			{
@@ -405,10 +489,10 @@ void FPsymResolver::LoadModuleSymbols(const FModule* Module, const TCHAR* Path, 
 					Address = NextToken(Line, Index);
 				}
 				FString ParamSize = NextToken(Line, Index);
-				FString Name = NextToken(Line, Index);
+				const FStringView Name = NameToEndOfLine(Line, Index);
 
 				++Entry.Module->Stats.Available;
-				PsymSymbols.Add(FPsymSymbol(FParse::HexNumber64(*Address) + BaseAddress, FParse::HexNumber(*ParamSize), StringAllocator.Store(*Name)));
+				PsymSymbols.Add(FPsymSymbol(FParse::HexNumber64(*Address) + BaseAddress, FParse::HexNumber(*ParamSize), Name.IsEmpty() ? GUnknownSymbolTextPsym : StringAllocator.Store(Name)));
 			}
 			else if (Command == TEXT("STACK"))
 			{
@@ -446,6 +530,27 @@ void FPsymResolver::LoadModuleSymbols(const FModule* Module, const TCHAR* Path, 
 	if (FMemory::Memcmp(Entry.ImageId.GetData(), BuildId, FMath::Min<int>(Entry.ImageId.Num(), BuildIdSize)) != 0)
 	{
 		StatusMessage.Appendf(TEXT("Build ID of psym does not match that of trace! Is this the correct psym (%s) for module %s?"), Path, Module->Name);
+
+#if 0 // additional debug info
+		auto AppendImageId = [](FStringBuilderBase& OutMessage, const uint8* ImageId, int32 ImageIdSize)
+			{
+				for (int32 i = 0; i < ImageIdSize; i++)
+				{
+					OutMessage.Appendf(TEXT("%02X"), ImageId[i]);
+				}
+				if (ImageIdSize >= 16)
+				{
+					OutMessage.Append(TEXT(" "));
+					OutMessage.Append(((FGuid*)ImageId)->ToString(EGuidFormats::DigitsWithHyphensInBraces));
+				}
+			};
+		StatusMessage.Append(TEXT("\nPsymImageId="));
+		AppendImageId(StatusMessage, BuildId, BuildIdSize);
+		StatusMessage.Append(TEXT("\nTraceImageId="));
+		AppendImageId(StatusMessage, Entry.ImageId.GetData(), Entry.ImageId.Num());
+		UE_LOGF(LogPsymResolver, Warning, "%ls", StatusMessage.ToString());
+#endif
+
 		Status = EModuleStatus::VersionMismatch;
 		++ModulesFailed;
 	}
@@ -469,8 +574,26 @@ void FPsymResolver::LoadModuleSymbols(const FModule* Module, const TCHAR* Path, 
 		StringAllocator.GetNumAllocatedBlocks());
 }
 
-/////////////////////////////////////////////////////////////////////
-void FPsymResolver::ResolveSymbol(uint64 Address, FResolvedSymbol& Target)
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void FPsymResolver::UpdateResolvedSymbol(FResolvedSymbol& Symbol, ESymbolQueryResult Result, const TCHAR* Module, const TCHAR* Name, const TCHAR* File, uint32 Line)
+{
+	check(Module);
+	check(Name);
+	check(File);
+
+	Symbol.Module = Module;
+	Symbol.Name = Name;
+	Symbol.File = File;
+	Symbol.Line = Line;
+	Symbol.Result.store(Result, std::memory_order_release);
+
+	SymbolFilter.Update(Symbol);
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void FPsymResolver::ResolveSymbolTracked(uint64 Address, FResolvedSymbol& Target)
 {
 	const ESymbolQueryResult PreviousResult = Target.Result.load();
 	if (PreviousResult == ESymbolQueryResult::OK)
@@ -479,17 +602,24 @@ void FPsymResolver::ResolveSymbol(uint64 Address, FResolvedSymbol& Target)
 		return;
 	}
 
-	const FModuleEntry* Entry = GetModuleForAddress(Address);
+	const FModuleEntry* Entry = nullptr;
+	if (Target.ModulePtr != nullptr)
+	{
+		Entry = GetModuleEntry(Target.ModulePtr);
+	}
+	if (!Entry)
+	{
+		Entry = GetModuleEntryForAddress(Address);
+	}
 	if (!Entry)
 	{
 		UE_LOGF(LogPsymResolver, Warning, "No module mapped to address 0x%llX.", Address);
 		UpdateResolvedSymbol(Target,
-			ESymbolQueryResult::NotLoaded,
+			ESymbolQueryResult::NoModule,
 			GUnknownModuleTextPsym,
-			GUnknownModuleTextPsym,
-			GUnknownModuleTextPsym,
+			GUnknownSymbolTextPsym,
+			GUnknownSourceFileTextPsym,
 			0);
-		SymbolFilter.Update(Target);
 		++NoModuleSymbols;
 		return;
 	}
@@ -497,61 +627,88 @@ void FPsymResolver::ResolveSymbol(uint64 Address, FResolvedSymbol& Target)
 	FModule::SymbolStats& ModuleStats = Entry->Module->Stats;
 	++ModuleStats.Discovered;
 
-	if (Entry->Module->Status == EModuleStatus::Loaded)
+	if (!ResolveSymbol(Address, Target, Entry))
 	{
-		int32 SymbolIndex = Algo::UpperBoundBy(PsymSymbols, Address, &FPsymSymbol::Address) - 1;
-		if (PsymSymbols.IsValidIndex(SymbolIndex))
-		{
-			int32 LineIndex = Algo::UpperBoundBy(PsymSourceLines, Address, &FPsymLine::Address) - 1;
-
-			int32 LineNumber = 0;
-			const TCHAR* FileName = TEXT("?");
-			if (PsymSourceLines.IsValidIndex(LineIndex))
-			{
-				LineNumber = PsymSourceLines[LineIndex].LineNumber;
-				int32 FileIndex = PsymSourceLines[LineIndex].FileIndex;
-
-				const TCHAR** FileNamePtr = PsymSourceFiles.Find(FileIndex);
-				if (FileNamePtr)
-				{
-					FileName = *FileNamePtr;
-				}
-			}
-
-			UpdateResolvedSymbol(Target,
-				ESymbolQueryResult::OK,
-				Entry->Name,
-				PsymSymbols[SymbolIndex].Name,
-				FileName,
-				static_cast<uint16>(LineNumber));
-			SymbolFilter.Update(Target);
-			++ModuleStats.Resolved;
-		}
-		else
-		{
-			UpdateResolvedSymbol(Target,
-				ESymbolQueryResult::NotFound,
-				Entry->Name,
-				GUnknownModuleTextPsym,
-				GUnknownModuleTextPsym,
-				0);
-			SymbolFilter.Update(Target);
-			++ModuleStats.Failed;
-		}
+		++ModuleStats.Failed;
 	}
 	else
+	{
+		++ModuleStats.Resolved;
+	}
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+bool FPsymResolver::ResolveSymbol(uint64 Address, FResolvedSymbol& Target, const FModuleEntry* Entry)
+{
+	const FModule* Module = Entry->Module;
+
+	const EModuleStatus ModuleStatus = Module->Status.load();
+	if (ModuleStatus != EModuleStatus::Loaded)
 	{
 		UpdateResolvedSymbol(Target,
 			ESymbolQueryResult::NotLoaded,
 			Entry->Name,
-			GUnknownModuleTextPsym,
-			GUnknownModuleTextPsym,
+			GUnknownSymbolTextPsym,
+			GUnknownSourceFileTextPsym,
 			0);
-		SymbolFilter.Update(Target);
-		++ModuleStats.Failed;
+		return false;
 	}
+
+	//////////////////////////////////////////////////
+	// Find the symbol name
+
+	const TCHAR* SymbolNamePersistent = GUnknownSymbolTextPsym;
+
+	{
+		int32 SymbolIndex = Algo::UpperBoundBy(PsymSymbols, Address, &FPsymSymbol::Address) - 1;
+		if (!PsymSymbols.IsValidIndex(SymbolIndex))
+		{
+			UpdateResolvedSymbol(Target,
+				ESymbolQueryResult::NotFound,
+				Entry->Name,
+				GUnknownSymbolTextPsym,
+				GUnknownSourceFileTextPsym,
+				0);
+			return false;
+		}
+
+		SymbolNamePersistent = PsymSymbols[SymbolIndex].Name;
+	}
+
+	//////////////////////////////////////////////////
+	// Find the source file and line
+
+	const TCHAR* SourceFilePersistent = GUnknownSourceFileTextPsym;
+	uint32 SourceFileLine = 0;
+
+	{
+		// A line record covers the [Address, Address + Size) range. An address that no line record covers has no
+		// source line (ex.: a symbol from a PUBLIC record); the closest line record below it is of another function.
+		const int32 LineIndex = Algo::UpperBoundBy(PsymSourceLines, Address, &FPsymLine::Address) - 1;
+		if (PsymSourceLines.IsValidIndex(LineIndex) && Address - PsymSourceLines[LineIndex].Address < PsymSourceLines[LineIndex].Size)
+		{
+			const FPsymLine& Line = PsymSourceLines[LineIndex];
+			const TCHAR** FileNamePtr = PsymSourceFiles.Find(Line.FileIndex);
+			if (FileNamePtr)
+			{
+				SourceFilePersistent = *FileNamePtr;
+			}
+			SourceFileLine = static_cast<uint32>(FMath::Max(Line.LineNumber, 0));
+		}
+	}
+
+	//////////////////////////////////////////////////
+
+	UpdateResolvedSymbol(Target,
+		ESymbolQueryResult::OK,
+		Entry->Name,
+		SymbolNamePersistent,
+		SourceFilePersistent,
+		SourceFileLine);
+	return true;
 }
 
-/////////////////////////////////////////////////////////////////////
+////////////////////////////////////////////////////////////////////////////////////////////////////
 
 } // namespace TraceServices

@@ -72,6 +72,7 @@ public:
 	// Query interface
 	const FResolvedSymbol* GetSymbol(uint64 Address) override;
 	uint32 GetNumModules() const override;
+	void ReadModule(uint32 ModuleIndex, TFunctionRef<void(const FModule& Module)> Callback) const override;
 	void EnumerateModules(uint32 Start, TFunctionRef<void(const FModule& Module)> Callback) const override;
 	FGraphEventRef LoadSymbolsForModuleUsingPath(uint64 Base, const TCHAR* Path) override;
 	void EnumerateSymbolSearchPaths(TFunctionRef<void(FStringView Path)> Callback) const override;
@@ -79,6 +80,7 @@ public:
 	bool HasFinishedResolving() const override;
 	bool GetSourceFileChecksum(const FResolvedSymbol& Symbol, FSourceFileChecksum& OutChecksum) const override;
 	bool GetModuleFiles(const FModule& Module, TConstArrayView<uint8>& OutImageId, FString& OutBinaryPath) const override;
+	const FModule* GetModuleForAddress(uint64 Address) const;
 
 	// Analysis interface
 	void OnModuleLoad(const FStringView& Module, uint64 Base, uint32 Size, const uint8* Checksum, uint32 ChecksumSize) override;
@@ -185,6 +187,8 @@ const FResolvedSymbol* TModuleProvider<SymbolResolverType>::GetSymbol(uint64 Add
 		}
 	}
 
+	const FModule* Module = GetModuleForAddress(Address);
+
 	FResolvedSymbol* ResolvedSymbol = nullptr;
 	{
 		FWriteScopeLock _(SymbolsLock);
@@ -197,9 +201,14 @@ const FResolvedSymbol* TModuleProvider<SymbolResolverType>::GetSymbol(uint64 Add
 		}
 
 		// Add a pending entry to our cache.
-		ResolvedSymbol = &SymbolCache.EmplaceBack(ESymbolQueryResult::Pending, nullptr, nullptr, nullptr, (uint16)0, EResolvedSymbolFilterStatus::Unknown);
-		SymbolCacheLookup.Add(Address, ResolvedSymbol);
+		ResolvedSymbol = &SymbolCache.EmplaceBack(ESymbolQueryResult::Pending);
+		if (Module)
+		{
+			ResolvedSymbol->ModulePtr = Module;
+			ResolvedSymbol->Module = Module->Name;
+		}
 
+		SymbolCacheLookup.Add(Address, ResolvedSymbol);
 		++SymbolsDiscovered;
 	}
 	check(ResolvedSymbol);
@@ -217,6 +226,18 @@ uint32 TModuleProvider<SymbolResolverType>::GetNumModules() const
 {
 	FReadScopeLock _(ModulesLock);
 	return static_cast<uint32>(Modules.Num());
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+template <typename SymbolResolverType>
+void TModuleProvider<SymbolResolverType>::ReadModule(uint32 ModuleIndex, TFunctionRef<void(const FModule& Module)> Callback) const
+{
+	FReadScopeLock _(ModulesLock);
+	if (ModuleIndex < static_cast<uint32>(Modules.Num()))
+	{
+		Callback(Modules[ModuleIndex]);
+	}
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -432,6 +453,14 @@ bool TModuleProvider<SymbolResolverType>::GetModuleFiles(const FModule& Module, 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
 template<typename SymbolResolverType>
+const FModule* TModuleProvider<SymbolResolverType>::GetModuleForAddress(uint64 Address) const
+{
+	return Resolver->GetModuleForAddress(Address);
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+template<typename SymbolResolverType>
 void TModuleProvider<SymbolResolverType>::OnModuleLoad(const FStringView& ModuleName, uint64 Base, uint32 Size, const uint8* ImageId, uint32 ImageIdSize)
 {
 	if (ModuleName.Len() == 0)
@@ -461,7 +490,7 @@ void TModuleProvider<SymbolResolverType>::OnModuleLoad(const FStringView& Module
 		{
 			if (LoadedModule.bIsUnloaded)
 			{
-				UE_LOGF(LogTraceServices, Log, "[Modules] Re-loaded module %ls (Base=0x%llX, Size=%u).", LoadedModule.Name, LoadedModule.Base, LoadedModule.Size);
+				UE_LOGF(LogTraceServices, Log, "[Modules] Re-load module %ls (Base=0x%llX, Size=%u).", LoadedModule.Name, LoadedModule.Base, LoadedModule.Size);
 				LoadedModule.bIsUnloaded = false;
 			}
 			else
@@ -478,14 +507,16 @@ void TModuleProvider<SymbolResolverType>::OnModuleLoad(const FStringView& Module
 			Base < LoadedModule.Base + LoadedModule.Size)
 		{
 			// Overlapping modules !!!
-			UE_LOGF(LogTraceServices, Warning, "[Modules] Module %ls (Base=0x%llX, Size=%u) overlaps with module %ls (Base=0x%llX, Size=%u) !!!",
-				Name, Base, Size, LoadedModule.Name, LoadedModule.Base, LoadedModule.Size);
+			uint64 Min = FMath::Max(Base, LoadedModule.Base);
+			uint64 Max = FMath::Min(Base + Size, LoadedModule.Base + LoadedModule.Size);
+			UE_LOGF(LogTraceServices, Warning, "[Modules] Module %ls (Base=0x%llX, Size=%u) overlaps with module %ls (Base=0x%llX, Size=%u) : %lli bytes !!!",
+				Name, Base, Size, LoadedModule.Name, LoadedModule.Base, LoadedModule.Size, int64(Max) - int64(Min));
 		}
 	}
 
 	FModule& NewModule = Modules.EmplaceBack(Name, FullName, Base, Size, EModuleStatus::Discovered);
 
-	UE_LOGF(LogTraceServices, Log, "[Modules] Loaded module %ls (Base=0x%llX, Size=%u).", NewModule.Name, NewModule.Base, NewModule.Size);
+	UE_LOGF(LogTraceServices, Log, "[Modules] Load module %ls (Base=0x%llX, Size=%u).", NewModule.Name, NewModule.Base, NewModule.Size);
 
 	// The number of cached symbols for this module is equal to the number
 	// of matching addresses in the cache.
@@ -599,7 +630,7 @@ void TModuleProvider<SymbolResolverType>::LoadSymbolsFromCache(IAnalysisCache& C
 			UE_LOGF(LogTraceServices, Warning, "[Modules] Found cached symbol (address 0x%llX) which referenced unknown string !!!", Symbol.Address);
 			continue;
 		}
-		FResolvedSymbol& Resolved = SymbolCache.EmplaceBack(ESymbolQueryResult::OK, Module, Name, File, static_cast<uint16>(Symbol.Line), EResolvedSymbolFilterStatus::Unknown);
+		FResolvedSymbol& Resolved = SymbolCache.EmplaceBack(ESymbolQueryResult::OK, Module, Name, File, Symbol.Line, EResolvedSymbolFilterStatus::Unknown);
 		SymbolCacheLookup.Add(Symbol.Address, &Resolved);
 	}
 	NumCachedSymbols = SymbolCacheLookup.Num();
@@ -698,7 +729,7 @@ void FResolvedSymbolFilter::Update(FResolvedSymbol& InSymbol) const
 {
 	bool bIsFiltered = false;
 
-	if (InSymbol.GetResult() == ESymbolQueryResult::NotLoaded)
+	if (InSymbol.GetResult() != ESymbolQueryResult::OK)
 	{
 		bIsFiltered = true;
 	}
