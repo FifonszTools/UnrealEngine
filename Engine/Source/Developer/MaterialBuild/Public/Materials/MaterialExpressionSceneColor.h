@@ -12,7 +12,7 @@
 #endif // WITH_EDITOR
 #include "MaterialExpressionSceneColor.generated.h"
 
-UENUM()
+UENUM(ScriptPackage=Engine)
 namespace EMaterialSceneAttributeInputMode
 {
 	enum Type : int
@@ -23,7 +23,7 @@ namespace EMaterialSceneAttributeInputMode
 }
 
 #if WITH_EDITOR
-UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
+UCLASS(collapsecategories, hidecategories=Object, MinimalAPI, Partial, ScriptPackage=Engine)
 class UMaterialExpressionSceneColor : public UMaterialExpression
 {
 	GENERATED_UCLASS_BODY()
@@ -56,7 +56,6 @@ class UMaterialExpressionSceneColor : public UMaterialExpression
 
 	//~ Begin UMaterialExpression Interface
 	virtual void Build(FMaterialEmitter& Emitter) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual void AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis) override;
 	virtual FName GetInputName(int32 InputIndex) const override;

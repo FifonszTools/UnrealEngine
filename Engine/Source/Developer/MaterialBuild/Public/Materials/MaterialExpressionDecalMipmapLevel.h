@@ -14,7 +14,7 @@
 #include "MaterialExpressionDecalMipmapLevel.generated.h"
 
 #if WITH_EDITOR
-UCLASS(collapsecategories, hidecategories = Object)
+UCLASS(collapsecategories, hidecategories = Object, MinimalAPI, Partial, ScriptPackage=Engine)
 class UMaterialExpressionDecalMipmapLevel : public UMaterialExpressionExternalCodeBase
 {
 	GENERATED_UCLASS_BODY()
@@ -32,7 +32,6 @@ class UMaterialExpressionDecalMipmapLevel : public UMaterialExpressionExternalCo
 
 	//~ Begin UMaterialExpression Interface
 	virtual void Build(FMaterialEmitter& Em) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	//~ End UMaterialExpression Interface
 };

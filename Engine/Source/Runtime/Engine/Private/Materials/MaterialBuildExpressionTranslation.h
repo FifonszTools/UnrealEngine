@@ -42,6 +42,9 @@
 #include "Materials/MaterialExpressionDDX.h"
 #include "Materials/MaterialExpressionDDY.h"
 #include "Materials/MaterialExpressionDataDrivenShaderPlatformInfoSwitch.h"
+#include "Materials/MaterialExpressionDecalDerivative.h"
+#include "Materials/MaterialExpressionDecalMipmapLevel.h"
+#include "Materials/MaterialExpressionDepthFade.h"
 #include "Materials/MaterialExpressionDeriveNormalZ.h"
 #include "Materials/MaterialExpressionDesaturation.h"
 #include "Materials/MaterialExpressionDistance.h"
@@ -86,6 +89,7 @@
 #include "Materials/MaterialExpressionOneMinus.h"
 #include "Materials/MaterialExpressionOutlineLerp.h"
 #include "Materials/MaterialExpressionPanner.h"
+#include "Materials/MaterialExpressionParticleSubUVProperties.h"
 #include "Materials/MaterialExpressionPathTracingBufferTexture.h"
 #include "Materials/MaterialExpressionPathTracingQualitySwitch.h"
 #include "Materials/MaterialExpressionPathTracingRayTypeSwitch.h"
@@ -107,6 +111,10 @@
 #include "Materials/MaterialExpressionSaturate.h"
 #include "Materials/MaterialExpressionScalarBlueNoise.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
+#include "Materials/MaterialExpressionSceneColor.h"
+#include "Materials/MaterialExpressionSceneDepth.h"
+#include "Materials/MaterialExpressionSceneDepthWithoutWater.h"
+#include "Materials/MaterialExpressionSceneTexture.h"
 #include "Materials/MaterialExpressionShaderStageSwitch.h"
 #include "Materials/MaterialExpressionShadingModel.h"
 #include "Materials/MaterialExpressionShadingPathSwitch.h"
@@ -116,6 +124,7 @@
 #include "Materials/MaterialExpressionSingleLayerWaterMaterialOutput.h"
 #include "Materials/MaterialExpressionSmoothStep.h"
 #include "Materials/MaterialExpressionSphereMask.h"
+#include "Materials/MaterialExpressionSphericalParticleOpacity.h"
 #include "Materials/MaterialExpressionSquareRoot.h"
 #include "Materials/MaterialExpressionStaticBool.h"
 #include "Materials/MaterialExpressionStaticBoolParameter.h"
@@ -144,6 +153,7 @@
 #include "Materials/MaterialExpressionTranslucentShadowBlurRadius.h"
 #include "Materials/MaterialExpressionTruncate.h"
 #include "Materials/MaterialExpressionTruncateLWC.h"
+#include "Materials/MaterialExpressionUserSceneTexture.h"
 #include "Materials/MaterialExpressionVectorParameter.h"
 #include "Materials/MaterialExpressionVirtualTextureFeatureSwitch.h"
 #include "Materials/MaterialExpressionVolumetricAdvancedMaterialOutput.h"
@@ -755,6 +765,62 @@ struct FMaterialExpressionCrossProductTranslation : public FMaterialExpressionTr
 	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
 };
 
+UPARTIAL(UMaterialExpressionSceneColor)
+struct FMaterialExpressionSceneColorTranslation : public FMaterialExpressionTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
+UPARTIAL(UMaterialExpressionSceneDepth)
+struct FMaterialExpressionSceneDepthTranslation : public FMaterialExpressionTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
+UPARTIAL(UMaterialExpressionSceneDepthWithoutWater)
+struct FMaterialExpressionSceneDepthWithoutWaterTranslation : public FMaterialExpressionTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
+UPARTIAL(UMaterialExpressionSceneTexture)
+struct FMaterialExpressionSceneTextureTranslation : public FMaterialExpressionTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
+UPARTIAL(UMaterialExpressionUserSceneTexture)
+struct FMaterialExpressionUserSceneTextureTranslation : public FMaterialExpressionTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
+UPARTIAL(UMaterialExpressionDepthFade)
+struct FMaterialExpressionDepthFadeTranslation : public FMaterialExpressionTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
+UPARTIAL(UMaterialExpressionDecalDerivative)
+struct FMaterialExpressionDecalDerivativeTranslation : public FMaterialExpressionTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
 UPARTIAL(UMaterialExpressionDBufferTexture)
 struct FMaterialExpressionDBufferTextureTranslation : public FMaterialExpressionTranslation
 {
@@ -1069,6 +1135,30 @@ struct FMaterialExpressionPerInstanceCustomData3VectorTranslation : public FMate
 
 UPARTIAL(UMaterialExpressionPrimitiveData)
 struct FMaterialExpressionPrimitiveDataTranslation : public FMaterialExpressionExternalCodeBaseTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
+UPARTIAL(UMaterialExpressionDecalMipmapLevel)
+struct FMaterialExpressionDecalMipmapLevelTranslation : public FMaterialExpressionExternalCodeBaseTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
+UPARTIAL(UMaterialExpressionSphericalParticleOpacity)
+struct FMaterialExpressionSphericalParticleOpacityTranslation : public FMaterialExpressionExternalCodeBaseTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
+UPARTIAL(UMaterialExpressionParticleSubUVProperties)
+struct FMaterialExpressionParticleSubUVPropertiesTranslation : public FMaterialExpressionExternalCodeBaseTranslation
 {
 	GENERATED_BODY()
 

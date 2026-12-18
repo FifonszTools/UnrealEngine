@@ -7,17 +7,18 @@
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
 #if WITH_EDITOR
-#include "Materials/MaterialExpressionExternalCodeBase.h"
-#endif // WITH_EDITOR
-#include "MaterialExpressionDecalLifetimeOpacity.generated.h"
+#include "Materials/MaterialExpression.h"
+#endif
+#include "MaterialExpressionDecalDerivative.generated.h"
 
 #if WITH_EDITOR
-UCLASS(collapsecategories, hidecategories = Object)
-class UMaterialExpressionDecalLifetimeOpacity : public UMaterialExpressionExternalCodeBase
+UCLASS(collapsecategories, hidecategories = Object, MinimalAPI, Partial, ScriptPackage=Engine)
+class UMaterialExpressionDecalDerivative : public UMaterialExpression
 {
 	GENERATED_UCLASS_BODY()
 
 	//~ Begin UMaterialExpression Interface
+	virtual void Build(FMaterialEmitter& Em) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	//~ End UMaterialExpression Interface
 };

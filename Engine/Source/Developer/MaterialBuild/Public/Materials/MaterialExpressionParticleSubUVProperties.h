@@ -12,13 +12,12 @@
 #include "MaterialExpressionParticleSubUVProperties.generated.h"
 
 #if WITH_EDITOR
-UCLASS(MinimalAPI)
+UCLASS(MinimalAPI, Partial, ScriptPackage=Engine)
 class UMaterialExpressionParticleSubUVProperties : public UMaterialExpressionExternalCodeBase
 {
 	GENERATED_UCLASS_BODY()
 
 	//~ Begin UMaterialExpression Interface
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual void GetExpressionToolTip(TArray<FString>& OutToolTip) override;
 	//~ End UMaterialExpression Interface

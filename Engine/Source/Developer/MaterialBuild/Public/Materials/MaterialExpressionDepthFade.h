@@ -16,7 +16,7 @@
 #include "MaterialExpressionDepthFade.generated.h"
 
 #if WITH_EDITOR
-UCLASS(collapsecategories, hidecategories=Object)
+UCLASS(collapsecategories, hidecategories=Object, MinimalAPI, Partial, ScriptPackage=Engine)
 class UMaterialExpressionDepthFade : public UMaterialExpression
 {
 	GENERATED_UCLASS_BODY()
@@ -50,13 +50,12 @@ class UMaterialExpressionDepthFade : public UMaterialExpression
 		}
 	}
 	virtual void Build(FMaterialEmitter& Emitter) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override
 	{
 		OutCaptions.Add(TEXT("Depth Fade"));
 	}
 
-	//~ End UMaterialExpression Interface#endif
+	//~ End UMaterialExpression Interface
 };
 #endif // WITH_EDITOR
 

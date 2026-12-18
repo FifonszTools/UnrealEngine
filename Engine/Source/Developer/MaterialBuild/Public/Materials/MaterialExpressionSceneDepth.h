@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
+
 #pragma once
 
 #include "CoreMinimal.h"
@@ -10,47 +11,44 @@
 #include "Materials/MaterialExpression.h"
 #include "Materials/MaterialExpressionSceneColor.h"
 #endif // WITH_EDITOR
-#include "MaterialExpressionSceneDepthWithoutWater.generated.h"
+#include "MaterialExpressionSceneDepth.generated.h"
 
 #if WITH_EDITOR
-UCLASS(collapsecategories, hidecategories = Object)
-class UMaterialExpressionSceneDepthWithoutWater : public UMaterialExpression
+UCLASS(collapsecategories, hidecategories=Object, MinimalAPI, Partial, ScriptPackage=Engine)
+class UMaterialExpressionSceneDepth : public UMaterialExpression
 {
-	GENERATED_BODY()
+	GENERATED_UCLASS_BODY()
 
-public:
-
-	UMaterialExpressionSceneDepthWithoutWater();
-
-	/**
+	/** 
 	* Coordinates - UV coordinates to apply to the scene depth lookup.
 	* OffsetFraction - An offset to apply to the scene depth lookup in a 2d fraction of the screen.
-	*/
-	UPROPERTY(EditAnywhere, Category = MaterialExpressionSceneDepthWithoutWater, meta = (ShowAsInputPin = "Advanced"))
+	*/ 
+	UPROPERTY(EditAnywhere, Category=MaterialExpressionSceneDepth, meta = (ShowAsInputPin = "Advanced"))
 	TEnumAsByte<enum EMaterialSceneAttributeInputMode::Type> InputMode;
 
 	/**
 	* Based on the input mode the input will be treated as either:
-	* UV coordinates to apply to the scene depth lookup or
+	* UV coordinates to apply to the scene depth lookup or 
 	* an offset to apply to the scene depth lookup, in a 2d fraction of the screen.
 	*/
 	UPROPERTY(meta = (RequiredInput = "false", ToolTip = "Defaults to 'ConstInput' if not specified"))
 	FExpressionInput Input;
 
-	/** only used if Input is not hooked up */
-	UPROPERTY(EditAnywhere, Category = MaterialExpressionSceneDepthWithoutWater, meta = (OverridingInputProperty = "Input"))
-	FVector2D ConstInput;
+	UPROPERTY()
+	FExpressionInput Coordinates_DEPRECATED;
 
-	/** Depth to fall back to in case the needed texture isn't available on a particular platform or configuration */
-	UPROPERTY(EditAnywhere, Category = MaterialExpressionSceneDepthWithoutWater, meta = (ShowAsInputPin = "Advanced"))
-	float FallbackDepth = 1000000.0f;
+	/** only used if Input is not hooked up */
+	UPROPERTY(EditAnywhere, Category = MaterialExpressionSceneDepth, meta = (OverridingInputProperty = "Input"))
+	FVector2D ConstInput = FVector2D(0.f, 0.f);
+
+	//~ Begin UObject Interface.
+	virtual void PostLoad() override;
+	//~ End UObject Interface.
 
 	//~ Begin UMaterialExpression Interface
 	virtual void Build(FMaterialEmitter& Emitter) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual FName GetInputName(int32 InputIndex) const override;
-
 	//~ End UMaterialExpression Interface
 };
 #endif // WITH_EDITOR

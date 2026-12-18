@@ -64,12 +64,7 @@
 #include "Materials/MaterialExpressionDynamicLayers.h"
 #include "Materials/MaterialExpressionDDX.h"
 #include "Materials/MaterialExpressionDDY.h"
-#include "Materials/MaterialExpressionDecalColor.h"
-#include "Materials/MaterialExpressionDecalDerivative.h"
-#include "Materials/MaterialExpressionDecalLifetimeOpacity.h"
-#include "Materials/MaterialExpressionDecalMipmapLevel.h"
 #include "Materials/MaterialExpressionDeltaTime.h"
-#include "Materials/MaterialExpressionDepthFade.h"
 #include "Materials/MaterialExpressionDepthOfFieldFunction.h"
 #include "Materials/MaterialExpressionDeriveNormalZ.h"
 #include "Materials/MaterialExpressionDesaturation.h"
@@ -118,12 +113,10 @@
 #include "Materials/MaterialExpressionPanner.h"
 #include "Materials/MaterialExpressionParameter.h"
 #include "Materials/MaterialExpressionParticleSubUV.h"
-#include "Materials/MaterialExpressionParticleSubUVProperties.h"
 #include "Materials/MaterialExpressionPixelDepth.h"
 #include "Materials/MaterialExpressionPixelNormalWS.h"
 #include "Materials/MaterialExpressionPower.h"
 #include "Materials/MaterialExpressionSamplePhysicsField.h"
-#include "Materials/MaterialExpressionSphericalParticleOpacity.h"
 #include "Materials/MaterialExpressionRecordTextureStreamingInfo.h"
 #include "Materials/MaterialExpressionReflectionVectorWS.h"
 #include "Materials/MaterialExpressionRgbToHsv.h"
@@ -132,10 +125,6 @@
 #include "Materials/MaterialExpressionRuntimeVirtualTextureSample.h"
 #include "Materials/MaterialExpressionRuntimeVirtualTextureSampleParameter.h"
 #include "Materials/MaterialExpressionSaturate.h"
-#include "Materials/MaterialExpressionSceneColor.h"
-#include "Materials/MaterialExpressionSceneDepth.h"
-#include "Materials/MaterialExpressionSceneDepthWithoutWater.h"
-#include "Materials/MaterialExpressionSceneTexture.h"
 #include "Materials/MaterialExpressionScreenPosition.h"
 #include "Materials/MaterialExpressionSetMaterialAttributes.h"
 #include "Materials/MaterialExpressionSine.h"
@@ -167,7 +156,6 @@
 #include "Materials/MaterialExpressionTransform.h"
 #include "Materials/MaterialExpressionTransformPosition.h"
 #include "Materials/MaterialExpressionTwoSidedSign.h"
-#include "Materials/MaterialExpressionUserSceneTexture.h"
 #include "Materials/MaterialExpressionUtils.h"
 #include "Materials/MaterialExpressionVectorNoise.h"
 #include "Materials/MaterialExpressionVertexColor.h"
@@ -581,72 +569,6 @@ static FValueRef SceneTextureExpressionTexCoords(FMaterialEmitter& Em, FValueRef
 {
 	const FValueRef UV = DefaultOffset ? Em.InputDefaultFloat2(&Coordinates, { (float)DefaultOffset->X, (float)DefaultOffset->Y }) : Em.TryInput(&Coordinates);
 	return MaterialTranslation::EmitSceneTextureUV(Em, SceneTextureInput, UV, DefaultOffset != nullptr, bClamped);
-}
-
-void UMaterialExpressionSceneTexture::Build(FMaterialEmitter& Em)
-{
-	const FValueRef Texture = MaterialTranslation::EmitSceneTexture(Em, SceneTextureId);
-	Em.Output(0, MaterialTranslation::EmitSceneTextureSample(Em, Texture, Em.TryInput(&Coordinates), bFiltered));
-	const FValueRef ViewSize = MaterialTranslation::EmitSceneTextureViewSize(Em, Texture);
-	Em.Output(1, Em.Swizzle(ViewSize, MIR::FSwizzleMask::XY()));
-	Em.Output(2, Em.Swizzle(ViewSize, MIR::FSwizzleMask::ZW()));
-}
-
-void UMaterialExpressionUserSceneTexture::Build(FMaterialEmitter& Em)
-{
-	const FValueRef Texture = MaterialTranslation::EmitUserSceneTexture(Em, UserSceneTexture);
-	Em.Output(0, MaterialTranslation::EmitSceneTextureSample(Em, Texture, Em.TryInput(&Coordinates), bFiltered, bClamped));
-	const FValueRef ViewSize = MaterialTranslation::EmitSceneTextureViewSize(Em, Texture);
-	Em.Output(1, Em.Swizzle(ViewSize, MIR::FSwizzleMask::XY()));
-	Em.Output(2, Em.Swizzle(ViewSize, MIR::FSwizzleMask::ZW()));
-}
-
-// OutUV is an offset fraction (ConstInput by default) or a viewport UV, null (the pixel's) when the input has no value,
-// like the legacy translator. Returns false if the offset fraction is missing, which gives the expression no value.
-static bool ReadSceneAttributeUV(FMaterialEmitter& Em, const FExpressionInput& Input, EMaterialSceneAttributeInputMode::Type InputMode, const FVector2D& ConstInput, FValueRef& OutUV)
-{
-	if (InputMode != EMaterialSceneAttributeInputMode::OffsetFraction)
-	{
-		OutUV = Em.TryInput(&Input);
-		return true;
-	}
-
-	OutUV = Em.InputDefaultFloat2(&Input, { (float)ConstInput.X, (float)ConstInput.Y });
-	return !Em.IsValueMissing(&Input, OutUV);
-}
-
-void UMaterialExpressionSceneColor::Build(FMaterialEmitter& Em)
-{
-	FValueRef UV;
-	if (ReadSceneAttributeUV(Em, Input, InputMode, ConstInput, UV))
-	{
-		Em.OutputsWithComponentMask(MaterialTranslation::EmitSceneColorSample(Em, UV, InputMode == EMaterialSceneAttributeInputMode::OffsetFraction));
-	}
-}
-
-void UMaterialExpressionSceneDepth::Build(FMaterialEmitter& Em)
-{
-	FValueRef UV;
-	if (ReadSceneAttributeUV(Em, Input, InputMode, ConstInput, UV))
-	{
-		Em.Output(0, MaterialTranslation::EmitSceneDepthSample(Em, UV, InputMode == EMaterialSceneAttributeInputMode::OffsetFraction));
-	}
-}
-
-void UMaterialExpressionSceneDepthWithoutWater::Build(FMaterialEmitter& Em)
-{
-	FValueRef UV;
-	if (ReadSceneAttributeUV(Em, Input, InputMode, ConstInput, UV))
-	{
-		Em.Output(0, MaterialTranslation::EmitSceneDepthWithoutWaterSample(Em, UV, InputMode == EMaterialSceneAttributeInputMode::OffsetFraction, Em.ConstantFloat(FallbackDepth)));
-	}
-}
-
-void UMaterialExpressionSphericalParticleOpacity::Build(FMaterialEmitter& Em)
-{
-	FValueRef DensityValue = Em.InputDefaultFloat(&Density, ConstantDensity);
-	UE_MIR_CHECK(Em, DensityValue);
-	BuildExternalCode(Em, { DensityValue });
 }
 
 // Inherits from UMaterialExpressionTextureSample, but uses different particle specific UVs, and optionally supports blending two different texture samples.
@@ -2189,27 +2111,6 @@ void UMaterialExpressionCollectionTransform::Build(FMaterialEmitter& Em)
 	Em.Output(0, Result);
 }
 
-void UMaterialExpressionDepthFade::Build(FMaterialEmitter& Em)
-{
-	// Scales Opacity by a Linear fade based on SceneDepth, from 0 at PixelDepth to 1 at FadeDistance
-	// Result = Opacity * saturate((SceneDepth - PixelDepth) / max(FadeDistance, DELTA))
-	FValueRef OpacityValue = Em.InputDefaultFloat(&InOpacity, OpacityDefault);
-	FValueRef FadeDistanceValue = Em.Max(Em.InputDefaultFloat(&FadeDistance, FadeDistanceDefault), Em.ConstantFloat(UE_DELTA));
-
-	static FName NAME_PixelDepth("PixelDepth");
-	FValueRef PixelDepth = Em.Builtin(MaterialBuiltins::PixelDepth);
-	// On mobile scene depth is limited to 65500 
-	// to avoid false fading on objects that are close or exceed this limit we clamp pixel depth to (65500 - FadeDistance)
-	if (Em.GetFeatureLevel() <= ERHIFeatureLevel::ES3_1)
-	{
-		PixelDepth = Em.Min(PixelDepth, Em.Subtract(Em.ConstantFloat(65500.f), FadeDistanceValue));
-	}
-
-	const FValueRef SceneDepth = MaterialTranslation::EmitPixelSceneDepth(Em);
-
-	Em.Output(0, Em.Multiply(OpacityValue, Em.Saturate(Em.Divide(Em.Subtract(SceneDepth, PixelDepth), FadeDistanceValue))));
-}
-
 void UMaterialExpressionDistanceFieldApproxAO::Build(FMaterialEmitter& Em)
 {
 	FValueRef PositionInputValue = Em.TryInput(&Position);
@@ -2538,22 +2439,6 @@ void UMaterialExpressionHairColor::Build(FMaterialEmitter& Em)
 	const FValueRef RednessValue = Em.InputDefaultFloat(&Redness, 0.0f);
 	const FValueRef DyeColorValue = Em.InputDefaultFloat3(&DyeColor, FVector3f(1.f, 1.f, 1.f));
 	Em.Output(0, Em.HairColor(MelaninValue, RednessValue, DyeColorValue));
-}
-
-void UMaterialExpressionDecalDerivative::Build(FMaterialEmitter& Em)
-{
-	UE_MIR_CHECK(Em, Em.CheckMaterialDomainIsAnyOf({ MD_DeferredDecal }));
-
-	Em.Output(0, Em.DecalDDX());
-	Em.Output(1, Em.DecalDDY());
-}
-
-void UMaterialExpressionDecalMipmapLevel::Build(FMaterialEmitter& Em)
-{
-	UE_MIR_CHECK(Em, Em.CheckMaterialDomainIsAnyOf({ MD_DeferredDecal }));
-
-	FValueRef TextureSizeValue = Em.CastToFloat(Em.InputDefaultFloat2(&TextureSize, { ConstWidth, ConstHeight }), 2);
-	BuildExternalCode(Em, { TextureSizeValue });
 }
 
 // Reads the physics field Target, of the type OutputType (see MaterialTranslation::EmitPhysicsField).

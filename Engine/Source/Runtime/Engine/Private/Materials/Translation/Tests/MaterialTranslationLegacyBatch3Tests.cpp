@@ -20,6 +20,11 @@
 #include "Materials/MaterialExpressionConstant2Vector.h"
 #include "Materials/MaterialExpressionConstant3Vector.h"
 #include "Materials/MaterialExpressionDBufferTexture.h"
+#include "Materials/MaterialExpressionDecalColor.h"
+#include "Materials/MaterialExpressionDecalDerivative.h"
+#include "Materials/MaterialExpressionDecalLifetimeOpacity.h"
+#include "Materials/MaterialExpressionDecalMipmapLevel.h"
+#include "Materials/MaterialExpressionDepthFade.h"
 #include "Materials/MaterialExpressionDepthOfFieldFunction.h"
 #include "Materials/MaterialExpressionDeterminantSign.h"
 #include "Materials/MaterialExpressionDistanceCullFade.h"
@@ -47,6 +52,7 @@
 #include "Materials/MaterialExpressionParticleSize.h"
 #include "Materials/MaterialExpressionParticleSpeed.h"
 #include "Materials/MaterialExpressionParticleSpriteRotation.h"
+#include "Materials/MaterialExpressionParticleSubUVProperties.h"
 #include "Materials/MaterialExpressionPathTracingBufferTexture.h"
 #include "Materials/MaterialExpressionPerInstanceCustomData.h"
 #include "Materials/MaterialExpressionPerInstanceFadeAmount.h"
@@ -60,13 +66,19 @@
 #include "Materials/MaterialExpressionPrecomputedAOMask.h"
 #include "Materials/MaterialExpressionPrimitiveData.h"
 #include "Materials/MaterialExpressionReflectionVectorWS.h"
+#include "Materials/MaterialExpressionSceneColor.h"
+#include "Materials/MaterialExpressionSceneDepth.h"
+#include "Materials/MaterialExpressionSceneDepthWithoutWater.h"
 #include "Materials/MaterialExpressionSceneTexelSize.h"
+#include "Materials/MaterialExpressionSceneTexture.h"
 #include "Materials/MaterialExpressionScreenPosition.h"
 #include "Materials/MaterialExpressionSkyAtmosphereLightDirection.h"
 #include "Materials/MaterialExpressionSkyAtmosphereLightIlluminance.h"
 #include "Materials/MaterialExpressionSkyAtmosphereViewLuminance.h"
 #include "Materials/MaterialExpressionSkyLightEnvMapSample.h"
+#include "Materials/MaterialExpressionSphericalParticleOpacity.h"
 #include "Materials/MaterialExpressionTwoSidedSign.h"
+#include "Materials/MaterialExpressionUserSceneTexture.h"
 #include "Materials/MaterialExpressionViewProperty.h"
 #include "Materials/MaterialExpressionViewSize.h"
 #include "Materials/MaterialExpressionVolumetricAdvancedMaterialInput.h"
@@ -74,6 +86,7 @@
 #include "Materials/Translation/MaterialTranslator.h"
 #include "MaterialShared.h"
 #include "Misc/ScopeExit.h"
+#include "RenderUtils.h"
 #include "StaticParameterSet.h"
 #include "UObject/Package.h"
 #include "UObject/StrongObjectPtr.h"
@@ -1085,6 +1098,107 @@ bool FMaterialTranslationLegacySceneTextureExpressionsTest::RunTest(const FStrin
 		const FString Function = FString::Printf(TEXT("GetOutlineLerpOutput%d("), Index);
 		TestTrue(*Function, PostProcessSource.Contains(Function));
 	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialTranslationLegacySceneInputsTest,
+	"System.Engine.Materials.Translation.Legacy.SceneInputs",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FMaterialTranslationLegacySceneInputsTest::RunTest(const FString& Parameters)
+{
+	using namespace MaterialTranslationLegacyBatch3Tests;
+
+	// Subtract template code from an empty material with the same domain and blend mode.
+	const auto EmptySource = [this](const UMaterial& Material)
+	{
+		const TStrongObjectPtr<UMaterial> Empty = NewLegacyMaterial();
+		Empty->MaterialDomain = Material.MaterialDomain;
+		Empty->BlendMode = Material.BlendMode;
+		return TranslateLegacy(*this, *Empty);
+	};
+	const auto AddedCalls = [](const FString& Source, const FString& Baseline, const TCHAR* Fragment)
+	{
+		const auto Count = [Fragment](const FString& Text)
+		{
+			int32 Matches = 0;
+			for (int32 Pos = Text.Find(Fragment, ESearchCase::CaseSensitive); Pos != INDEX_NONE; Pos = Text.Find(Fragment, ESearchCase::CaseSensitive, ESearchDir::FromStart, Pos + 1))
+			{
+				++Matches;
+			}
+			return Matches;
+		};
+		return Count(Source) - Count(Baseline);
+	};
+
+	const TStrongObjectPtr<UMaterial> Translucent = NewLegacyMaterial();
+	Translucent->BlendMode = BLEND_Translucent;
+	const FString EmptyScene = EmptySource(*Translucent);
+	const bool bSupportsSceneColor = !IsMobilePlatform(GMaxRHIShaderPlatform) || IsMobileDeferredShadingEnabled(GMaxRHIShaderPlatform);
+	if (bSupportsSceneColor)
+	{
+		auto* Color = AddExpression<UMaterialExpressionSceneColor>(*Translucent);
+		Color->InputMode = EMaterialSceneAttributeInputMode::OffsetFraction;
+		Color->ConstInput = FVector2D(0.125, 0.25);
+		Translucent->GetEditorOnlyData()->EmissiveColor.Connect(0, Color);
+	}
+	auto* Depth = AddExpression<UMaterialExpressionSceneDepth>(*Translucent);
+	Depth->InputMode = EMaterialSceneAttributeInputMode::Coordinates;
+	Depth->Input.Connect(0, AddExpression<UMaterialExpressionConstant2Vector>(*Translucent));
+	auto* Fade = AddExpression<UMaterialExpressionDepthFade>(*Translucent);
+	Fade->FadeDistance.Connect(0, Depth);
+	Translucent->GetEditorOnlyData()->Opacity.Connect(0, Fade);
+	const FString SceneSource = TranslateLegacy(*this, *Translucent);
+	if (bSupportsSceneColor)
+	{
+		TestTrue(TEXT("Scene color lookup"), AddedCalls(SceneSource, EmptyScene, TEXT("DecodeSceneColorAndAlpharForMaterialNode(")) > 0);
+	}
+	TestTrue(TEXT("Both scene depth with coordinates and depth fade sample depth"), AddedCalls(SceneSource, EmptyScene, TEXT("CalcSceneDepth(")) >= 2);
+
+	const TStrongObjectPtr<UMaterial> PostProcess = NewLegacyMaterial();
+	PostProcess->MaterialDomain = MD_PostProcess;
+	auto* Texture = AddExpression<UMaterialExpressionSceneTexture>(*PostProcess);
+	Texture->SceneTextureId = PPI_PostProcessInput0;
+	auto* User = AddExpression<UMaterialExpressionUserSceneTexture>(*PostProcess);
+	User->UserSceneTexture = TEXT("BloomInput");
+	User->bFiltered = true;
+	User->bClamped = true;
+	auto* Water = AddExpression<UMaterialExpressionSceneDepthWithoutWater>(*PostProcess);
+	Water->InputMode = EMaterialSceneAttributeInputMode::Coordinates;
+	Water->Input.Connect(2, Texture);
+	User->Coordinates.Connect(1, Texture);
+	auto* Sum = AddExpression<UMaterialExpressionAdd>(*PostProcess);
+	Sum->A.Connect(0, User);
+	Sum->B.Connect(0, Water);
+	PostProcess->GetEditorOnlyData()->EmissiveColor.Connect(0, Sum);
+	const FString PostSource = TranslateLegacy(*this, *PostProcess);
+	const FString EmptyPost = EmptySource(*PostProcess);
+	TestTrue(TEXT("Depth without water"), AddedCalls(PostSource, EmptyPost, TEXT("MaterialExpressionSceneDepthWithoutWater(")) > 0);
+	TestTrue(TEXT("Scene texture dimensions"), AddedCalls(PostSource, EmptyPost, TEXT("GetSceneTextureViewSize(")) > 0);
+	TestTrue(TEXT("Named texture lookup"), AddedCalls(PostSource, EmptyPost, TEXT("= SceneTextureLookup(")) > 0);
+
+	const TStrongObjectPtr<UMaterial> Decal = NewLegacyMaterial();
+	Decal->MaterialDomain = MD_DeferredDecal;
+	Decal->BlendMode = BLEND_Translucent;
+	auto* Mip = AddExpression<UMaterialExpressionDecalMipmapLevel>(*Decal);
+	Mip->TextureSize.Connect(1, AddExpression<UMaterialExpressionDecalDerivative>(*Decal));
+	Decal->GetEditorOnlyData()->Roughness.Connect(0, Mip);
+	Decal->GetEditorOnlyData()->BaseColor.Connect(0, AddExpression<UMaterialExpressionDecalColor>(*Decal));
+	Decal->GetEditorOnlyData()->Opacity.Connect(0, AddExpression<UMaterialExpressionDecalLifetimeOpacity>(*Decal));
+	const FString DecalSource = TranslateLegacy(*this, *Decal);
+	const FString EmptyDecal = EmptySource(*Decal);
+	TestTrue(TEXT("Decal color"), AddedCalls(DecalSource, EmptyDecal, TEXT("DecalColor()")) > 0);
+	TestTrue(TEXT("Decal lifetime opacity"), AddedCalls(DecalSource, EmptyDecal, TEXT("DecalLifetimeOpacity()")) > 0);
+	TestTrue(TEXT("Decal vertical derivative"), AddedCalls(DecalSource, EmptyDecal, TEXT("ComputeDecalDDY(Parameters)")) > 0);
+	TestTrue(TEXT("Decal mip level"), AddedCalls(DecalSource, EmptyDecal, TEXT("ComputeDecalMipmapLevel(Parameters,")) > 0);
+
+	const TStrongObjectPtr<UMaterial> Particle = NewLegacyMaterial();
+	Particle->BlendMode = BLEND_Translucent;
+	auto* Sphere = AddExpression<UMaterialExpressionSphericalParticleOpacity>(*Particle);
+	Sphere->Density.Connect(2, AddExpression<UMaterialExpressionParticleSubUVProperties>(*Particle));
+	Particle->GetEditorOnlyData()->Opacity.Connect(0, Sphere);
+	const FString ParticleSource = TranslateLegacy(*this, *Particle);
+	TestTrue(TEXT("Spherical opacity"), AddedCalls(ParticleSource, EmptyScene, TEXT("GetSphericalParticleOpacity(Parameters,")) > 0);
+	TestTrue(TEXT("SubUV blend"), AddedCalls(ParticleSource, EmptyScene, TEXT("Parameters.Particle.SubUVLerp")) > 0);
 	return true;
 }
 

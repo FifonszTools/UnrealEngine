@@ -251,11 +251,6 @@
 #include "Materials/MaterialExpressionComposite.h"
 #include "Materials/MaterialExpressionConvert.h"
 #include "Materials/MaterialExpressionCustom.h"
-#include "Materials/MaterialExpressionDecalColor.h"
-#include "Materials/MaterialExpressionDecalDerivative.h"
-#include "Materials/MaterialExpressionDecalLifetimeOpacity.h"
-#include "Materials/MaterialExpressionDecalMipmapLevel.h"
-#include "Materials/MaterialExpressionDepthFade.h"
 #include "Materials/MaterialExpressionDistanceFieldsRenderingSwitch.h"
 #include "Materials/MaterialExpressionDynamicParameter.h"
 #include "Materials/MaterialExpressionFontSignedDistance.h"
@@ -276,23 +271,16 @@
 #include "Materials/MaterialExpressionRuntimeVirtualTextureCustomData.h"
 #include "Materials/MaterialExpressionRuntimeVirtualTextureSample.h"
 #include "Materials/MaterialExpressionRuntimeVirtualTextureSampleParameter.h"
-#include "Materials/MaterialExpressionSceneColor.h"
-#include "Materials/MaterialExpressionSceneDepth.h"
-#include "Materials/MaterialExpressionSceneDepthWithoutWater.h"
-#include "Materials/MaterialExpressionSceneTexture.h"
 #include "Materials/MaterialExpressionSobol.h"
 #include "Materials/MaterialExpressionSpeedTree.h"
-#include "Materials/MaterialExpressionSphericalParticleOpacity.h"
 #include "Materials/MaterialExpressionTemporalSobol.h"
 #include "Materials/MaterialExpressionParticleSubUV.h"
-#include "Materials/MaterialExpressionParticleSubUVProperties.h"
 #include "Materials/MaterialExpressionTextureCollection.h"
 #include "Materials/MaterialExpressionTextureCollectionParameter.h"
 #include "Materials/MaterialExpressionTextureObjectFromCollection.h"
 #include "Materials/MaterialExpressionTextureSampleParameter2DArray.h"
 #include "Materials/MaterialExpressionTextureSampleParameterCubeArray.h"
 #include "Materials/MaterialExpressionTextureSampleParameterVolume.h"
-#include "Materials/MaterialExpressionUserSceneTexture.h"
 #include "Materials/MaterialExpressionVertexColor.h"
 #include "Materials/MaterialExpressionVertexNormalWS.h"
 #include "Materials/MaterialExpressionVertexTangentWS.h"
@@ -6020,33 +6008,9 @@ void UMaterialExpressionParticleSubUV::GetCaption(TArray<FString>& OutCaptions) 
 	OutCaptions.Add(TEXT("Particle SubUV"));
 }
 
-//
-//	MaterialExpressionParticleSubUVProperties
-//
-UMaterialExpressionParticleSubUVProperties::UMaterialExpressionParticleSubUVProperties(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
-{
-	bShowOutputNameOnPin = true;
-
-	Outputs.Reset();
-	Outputs.Add(FExpressionOutput(TEXT("TextureCoordinate0"), 1, 1, 1, 0, 0));
-	Outputs.Add(FExpressionOutput(TEXT("TextureCoordinate1"), 1, 1, 1, 0, 0));
-	Outputs.Add(FExpressionOutput(TEXT("Blend")));
-}
-
-int32 UMaterialExpressionParticleSubUVProperties::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionParticleSubUVPropertiesTranslation::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	return Compiler->ParticleSubUVProperty(OutputIndex);
-}
-
-void UMaterialExpressionParticleSubUVProperties::GetExpressionToolTip(TArray<FString>& OutToolTip)
-{
-	ConvertToMultilineToolTip(TEXT("Provides direct access to properties used to implement particle UV frame animation."), 40, OutToolTip);
-}
-
-void UMaterialExpressionParticleSubUVProperties::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Particle SubUV Properties"));
 }
 #endif // WITH_EDITOR
 
@@ -6173,256 +6137,76 @@ int32 FMaterialExpressionPixelDepthTranslation::Compile(class FMaterialCompiler*
 	return Result;
 }
 
-///////////////////////////////////////////////////////////////////////////////
-// UMaterialExpressionSceneDepth
-///////////////////////////////////////////////////////////////////////////////
-UMaterialExpressionSceneDepth::UMaterialExpressionSceneDepth(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
+struct FCompiledSceneAttributeUV
 {
-#if WITH_EDITORONLY_DATA
-	Outputs.Reset();
-	Outputs.Add(FExpressionOutput(TEXT(""), 1, 1, 0, 0, 0));
-#endif
-}
-
-void UMaterialExpressionSceneDepth::PostLoad()
-{
-	Super::PostLoad();
-
-	if(GetLinkerUEVersion() < VER_UE4_REFACTOR_MATERIAL_EXPRESSION_SCENECOLOR_AND_SCENEDEPTH_INPUTS)
-	{
-		// Connect deprecated UV input to new expression input
-		InputMode = EMaterialSceneAttributeInputMode::Coordinates;
-		Input = Coordinates_DEPRECATED;
-	}
-}
-
-int32 UMaterialExpressionSceneDepth::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
-{    
-	int32 OffsetIndex = INDEX_NONE;
-	int32 CoordinateIndex = INDEX_NONE;
+	int32 Offset = INDEX_NONE;
+	int32 Coordinates = INDEX_NONE;
 	bool bUseOffset = false;
 
-	if(InputMode == EMaterialSceneAttributeInputMode::OffsetFraction)
+	FCompiledSceneAttributeUV(FMaterialCompiler* Compiler, FExpressionInput& Input, EMaterialSceneAttributeInputMode::Type Mode, const FVector2D& ConstInput)
 	{
-		if (Input.GetTracedInput().Expression)
+		if (Mode == EMaterialSceneAttributeInputMode::OffsetFraction)
 		{
-			OffsetIndex = Input.Compile(Compiler);
-		} 
-		else
-		{
-			OffsetIndex = Compiler->Constant2(ConstInput.X, ConstInput.Y);
+			bUseOffset = true;
+			Offset = Input.GetTracedInput().Expression ? Input.Compile(Compiler) : Compiler->Constant2(ConstInput.X, ConstInput.Y);
 		}
-		bUseOffset = true;
-	}
-	else if(InputMode == EMaterialSceneAttributeInputMode::Coordinates)
-	{
-		if (Input.GetTracedInput().Expression)
+		else if (Mode == EMaterialSceneAttributeInputMode::Coordinates && Input.GetTracedInput().Expression)
 		{
-			CoordinateIndex = Input.Compile(Compiler);
-		} 
+			Coordinates = Input.Compile(Compiler);
+		}
 	}
+};
 
-	int32 Result = Compiler->SceneDepth(OffsetIndex, CoordinateIndex, bUseOffset);
-	return Result;
-}
-
-void UMaterialExpressionSceneDepth::GetCaption(TArray<FString>& OutCaptions) const
+int32 FMaterialExpressionSceneDepthTranslation::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	OutCaptions.Add(TEXT("Scene Depth"));
+	UMaterialExpressionSceneDepth& Expression = GetOwner();
+	const FCompiledSceneAttributeUV UV(Compiler, Expression.Input, Expression.InputMode, Expression.ConstInput);
+	return Compiler->SceneDepth(UV.Offset, UV.Coordinates, UV.bUseOffset);
 }
 
-FName UMaterialExpressionSceneDepth::GetInputName(int32 InputIndex) const
+
+static int32 CompileSceneTextureOutput(FMaterialCompiler* Compiler, int32 OutputIndex, FExpressionInput& Coordinates, int32 SceneTextureId, bool bFiltered, bool bClamped)
 {
-	if(InputIndex == 0)
+	const int32 ViewportUV = Coordinates.GetTracedInput().Expression ? Coordinates.Compile(Compiler) : INDEX_NONE;
+	if (OutputIndex == 0 || OutputIndex == 3)
 	{
-		// Display the current InputMode enum's display name.
-		FByteProperty* InputModeProperty = FindFProperty<FByteProperty>( UMaterialExpressionSceneDepth::StaticClass(), "InputMode" );
-		// Can't use GetNameByValue as GetNameStringByValue does name mangling that GetNameByValue does not
-		return *InputModeProperty->Enum->GetNameStringByValue((int64)InputMode.GetValue());
+		// Custom HLSL requests output 3 for unused inputs. Register the scene texture without keeping the fetch.
+		return Compiler->SceneTextureLookup(ViewportUV, SceneTextureId, bFiltered, bClamped, /*bUnused=*/ OutputIndex == 3);
 	}
-	return NAME_None;
-}
-
-
-///////////////////////////////////////////////////////////////////////////////
-// UMaterialExpressionSceneTexture
-///////////////////////////////////////////////////////////////////////////////
-UMaterialExpressionSceneTexture::UMaterialExpressionSceneTexture(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
-{
-	bShowOutputNameOnPin = true;
-
-	Outputs.Reset();
-	Outputs.Add(FExpressionOutput(TEXT("Color"), 1, 1, 1, 1, 1));
-	Outputs.Add(FExpressionOutput(TEXT("Size")));
-	Outputs.Add(FExpressionOutput(TEXT("InvSize")));
-}
-
-int32 UMaterialExpressionSceneTexture::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
-{    
-	int32 ViewportUV = INDEX_NONE;
-
-	if (Coordinates.GetTracedInput().Expression)
+	if (OutputIndex == 1 || OutputIndex == 2)
 	{
-		ViewportUV = Coordinates.Compile(Compiler);
+		return Compiler->GetSceneTextureViewSize(SceneTextureId, /*InvProperty=*/ OutputIndex == 2);
 	}
-
-	if(OutputIndex == 0 || OutputIndex == 3)
-	{
-		// Color.  Note that clamping support is not necessary for regular SceneTexture, because it's only useful when sampling from lower resolution
-		// maps with filtering, where bilinear blending of a higher resolution UV sample can end up interpolating with pixels outside the valid UV
-		// range on a lower resolution map.  All SceneTextures are full resolution, while UserSceneTextures can be lower resolution (see
-		// UMaterialExpressionUserSceneTexture::Compile below), so those support a user specified clamp flag.  The special OutputIndex of 3 (not
-		// user facing) indicates an input pin to custom HLSL that isn't used in the code, meaning the scene texture input should be compiled in,
-		// but the input pin's expression should be dead stripped to avoid an unnecessary texture fetch.
-		return Compiler->SceneTextureLookup(ViewportUV, SceneTextureId, bFiltered, /*bClamped=*/ false, /*bUnused=*/ OutputIndex == 3);
-	}
-	else if(OutputIndex == 1 || OutputIndex == 2)
-	{
-		return Compiler->GetSceneTextureViewSize(SceneTextureId, /* InvProperty = */ OutputIndex == 2);
-	}
-
 	return Compiler->Errorf(TEXT("Invalid input parameter"));
 }
 
-void UMaterialExpressionSceneTexture::GetCaption(TArray<FString>& OutCaptions) const
+int32 FMaterialExpressionSceneTextureTranslation::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	UEnum* Enum = StaticEnum<ESceneTextureId>();
-
-	check(Enum);
-
-	FString Name = Enum->GetDisplayNameTextByValue(SceneTextureId).ToString();
-
-	OutCaptions.Add(FString("SceneTexture:") + Name);
+	UMaterialExpressionSceneTexture& Expression = GetOwner();
+	// Only lower-resolution user textures need clamping to keep filtered UVs inside the valid region.
+	return CompileSceneTextureOutput(Compiler, OutputIndex, Expression.Coordinates, Expression.SceneTextureId, Expression.bFiltered, false);
 }
 
-///////////////////////////////////////////////////////////////////////////////
-// UMaterialExpressionUserSceneTexture
-///////////////////////////////////////////////////////////////////////////////
-UMaterialExpressionUserSceneTexture::UMaterialExpressionUserSceneTexture(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
+int32 FMaterialExpressionUserSceneTextureTranslation::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	bShowOutputNameOnPin = true;
-
-	Outputs.Reset();
-	Outputs.Add(FExpressionOutput(TEXT("Color"), 1, 1, 1, 1, 1));
-	Outputs.Add(FExpressionOutput(TEXT("Size")));
-	Outputs.Add(FExpressionOutput(TEXT("InvSize")));
-}
-
-int32 UMaterialExpressionUserSceneTexture::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
-{
-	if (UserSceneTexture.IsNone())
+	UMaterialExpressionUserSceneTexture& Expression = GetOwner();
+	if (Expression.UserSceneTexture.IsNone())
 	{
 		return Compiler->Errorf(TEXT("UserSceneTexture missing name -- value must be set to something other than None"));
 	}
-
-	int32 SceneTextureId = Compiler->FindOrAddUserSceneTexture(UserSceneTexture);
+	const int32 SceneTextureId = Compiler->FindOrAddUserSceneTexture(Expression.UserSceneTexture);
 	if (SceneTextureId == INDEX_NONE)
 	{
 		return Compiler->Errorf(TEXT("Too many unique UserSceneTexture inputs in the post process material -- max allowed is %d"), kPostProcessMaterialInputCountMax);
 	}
-
-	int32 ViewportUV = INDEX_NONE;
-
-	if (Coordinates.GetTracedInput().Expression)
-	{
-		ViewportUV = Coordinates.Compile(Compiler);
-	}
-
-	if (OutputIndex == 0 || OutputIndex == 3)
-	{
-		// Color.    The special OutputIndex of 3 (not user facing) indicates an input pin to custom HLSL that isn't used in the code, meaning the
-		// scene texture input should be compiled in, but the input pin's expression should be dead stripped to avoid an unnecessary texture fetch.
-		return Compiler->SceneTextureLookup(ViewportUV, SceneTextureId, bFiltered, bClamped, /*bUnused=*/ OutputIndex == 3);
-	}
-	else if (OutputIndex == 1 || OutputIndex == 2)
-	{
-		return Compiler->GetSceneTextureViewSize(SceneTextureId, /* InvProperty = */ OutputIndex == 2);
-	}
-
-	return Compiler->Errorf(TEXT("Invalid input parameter"));
+	return CompileSceneTextureOutput(Compiler, OutputIndex, Expression.Coordinates, SceneTextureId, Expression.bFiltered, Expression.bClamped);
 }
 
-void UMaterialExpressionUserSceneTexture::GetCaption(TArray<FString>& OutCaptions) const
+int32 FMaterialExpressionSceneColorTranslation::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	OutCaptions.Add(FString("UserSceneTexture:") + UserSceneTexture.ToString());
-}
-
-void UMaterialExpressionUserSceneTexture::AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis)
-{
-	if (!UserSceneTexture.IsNone())
-	{
-		Analysis.GetData().EditorOnlyData->UserSceneTextureInputs.Add(UserSceneTexture);
-	}
-}
-
-///////////////////////////////////////////////////////////////////////////////
-// UMaterialExpressionSceneColor
-///////////////////////////////////////////////////////////////////////////////
-UMaterialExpressionSceneColor::UMaterialExpressionSceneColor(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
-{
-	bShowOutputNameOnPin = true;
-
-	Outputs.Reset();
-	Outputs.Add(FExpressionOutput(TEXT("RGB"), 1, 1, 1, 1, 0));
-	Outputs.Add(FExpressionOutput(TEXT("A"), 1, 0, 0, 0, 1));
-}
-
-void UMaterialExpressionSceneColor::PostLoad()
-{
-	Super::PostLoad();
-
-	if(GetLinkerUEVersion() < VER_UE4_REFACTOR_MATERIAL_EXPRESSION_SCENECOLOR_AND_SCENEDEPTH_INPUTS)
-	{
-		// Connect deprecated UV input to new expression input
-		InputMode = EMaterialSceneAttributeInputMode::OffsetFraction;
-		Input = OffsetFraction_DEPRECATED;
-	}
-}
-
-int32 UMaterialExpressionSceneColor::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
-{
-	int32 OffsetIndex = INDEX_NONE;
-	int32 CoordinateIndex = INDEX_NONE;
-	bool bUseOffset = false;
-
-
-	if(InputMode == EMaterialSceneAttributeInputMode::OffsetFraction)
-	{
-		if (Input.GetTracedInput().Expression)
-		{
-			OffsetIndex = Input.Compile(Compiler);
-		}
-		else
-		{
-			OffsetIndex = Compiler->Constant2(ConstInput.X, ConstInput.Y);
-		}
-
-		bUseOffset = true;
-	}
-	else if(InputMode == EMaterialSceneAttributeInputMode::Coordinates)
-	{
-		if (Input.GetTracedInput().Expression)
-		{
-			CoordinateIndex = Input.Compile(Compiler);
-		} 
-	}	
-
-	int32 Result = Compiler->SceneColor(OffsetIndex, CoordinateIndex, bUseOffset);
-	return Result;
-}
-
-void UMaterialExpressionSceneColor::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Scene Color"));
-}
-
-void UMaterialExpressionSceneColor::AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis)
-{
-	Analysis.GetData().bHasSceneColor = true;
+	UMaterialExpressionSceneColor& Expression = GetOwner();
+	const FCompiledSceneAttributeUV UV(Compiler, Expression.Input, Expression.InputMode, Expression.ConstInput);
+	return Compiler->SceneColor(UV.Offset, UV.Coordinates, UV.bUseOffset);
 }
 
 int32 FMaterialExpressionDBufferTextureTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
@@ -6581,18 +6365,6 @@ int32 FMaterialExpressionLogarithm10Translation::Compile(class FMaterialCompiler
 	}
 
 	return Compiler->Logarithm10(Logarithm10.X.Compile(Compiler));
-}
-
-FName UMaterialExpressionSceneColor::GetInputName(int32 InputIndex) const
-{
-	if(InputIndex == 0)
-	{
-		// Display the current InputMode enum's display name.
-		FByteProperty* InputModeProperty = FindFProperty<FByteProperty>( UMaterialExpressionSceneColor::StaticClass(), "InputMode" );
-		// Can't use GetNameByValue as GetNameStringByValue does name mangling that GetNameByValue does not
-		return *InputModeProperty->Enum->GetNameStringByValue((int64)InputMode.GetValue());
-	}
-	return NAME_None;
 }
 
 int32 FMaterialExpressionIfTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
@@ -11617,154 +11389,49 @@ int32 FMaterialExpressionAntialiasedTextureMaskTranslation::Compile(class FMater
 	return Compiler->AntialiasedTextureMask(TextureCodeIndex, ArgCoord, Mask.Threshold, Mask.Channel);
 }
 
-//
-//	UMaterialExpressionDecalDerivative
-//
-UMaterialExpressionDecalDerivative::UMaterialExpressionDecalDerivative(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
-{
-#if WITH_EDITORONLY_DATA
-	bShowOutputNameOnPin = true;
-	
-	Outputs.Reset();
-	Outputs.Add(FExpressionOutput(TEXT("DDX")));
-	Outputs.Add(FExpressionOutput(TEXT("DDY")));
-#endif
-}
-
-int32 UMaterialExpressionDecalDerivative::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionDecalDerivativeTranslation::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	return Compiler->TextureDecalDerivative(OutputIndex == 1);
 }
 
-void UMaterialExpressionDecalDerivative::GetCaption(TArray<FString>& OutCaptions) const
+int32 FMaterialExpressionDecalMipmapLevelTranslation::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	OutCaptions.Add(TEXT("Decal Derivative"));
-}
-
-//
-//	UMaterialExpressionDecalColor
-//
-UMaterialExpressionDecalColor::UMaterialExpressionDecalColor(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
-{
-	bShowOutputNameOnPin = true;
-
-	Outputs.Reset();
-	Outputs.Add(FExpressionOutput(TEXT("RGB"), 1, 1, 1, 1, 0));
-	Outputs.Add(FExpressionOutput(TEXT("R"), 1, 1, 0, 0, 0));
-	Outputs.Add(FExpressionOutput(TEXT("G"), 1, 0, 1, 0, 0));
-	Outputs.Add(FExpressionOutput(TEXT("B"), 1, 0, 0, 1, 0));
-	Outputs.Add(FExpressionOutput(TEXT("A"), 1, 0, 0, 0, 1));
-	Outputs.Add(FExpressionOutput(TEXT("RGBA"), 1, 1, 1, 1, 1));
-}
-
-void UMaterialExpressionDecalColor::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Decal Color"));
-}
-
-//
-//	UMaterialExpressionDecalLifetimeOpacity
-//
-UMaterialExpressionDecalLifetimeOpacity::UMaterialExpressionDecalLifetimeOpacity(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
-{
-	Outputs.Reset();
-	Outputs.Add(FExpressionOutput(TEXT("Opacity")));
-}
-
-void UMaterialExpressionDecalLifetimeOpacity::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Decal Lifetime Opacity"));
-}
-
-//
-//	UMaterialExpressionDecalMipmapLevel
-//
-UMaterialExpressionDecalMipmapLevel::UMaterialExpressionDecalMipmapLevel(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
-	, ConstWidth(256.0f)
-	, ConstHeight(ConstWidth)
-{
-	bCollapsed = true;
-}
-
-int32 UMaterialExpressionDecalMipmapLevel::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
-{
-	if (Material && Material->MaterialDomain != MD_DeferredDecal)
+	UMaterialExpressionDecalMipmapLevel& Expression = GetOwner();
+	if (Expression.Material && Expression.Material->MaterialDomain != MD_DeferredDecal)
 	{
-		return UE::Materials::CompilerError(*this, Compiler, TEXT("Node only works for the deferred decal material domain."));
+		return UE::Materials::CompilerError(Expression, Compiler, TEXT("Node only works for the deferred decal material domain."));
 	}
-
-	int32 TextureSizeInput = INDEX_NONE;
-
-	if (TextureSize.GetTracedInput().Expression)
-	{
-		TextureSizeInput = TextureSize.Compile(Compiler);
-	}
-	else
-	{
-		TextureSizeInput = Compiler->Constant2(ConstWidth, ConstHeight);
-	}
-
-	if (TextureSizeInput == INDEX_NONE)
-	{
-		return INDEX_NONE;
-	}
-
-	return Compiler->TextureDecalMipmapLevel(TextureSizeInput);
+	const int32 TextureSizeInput = Expression.TextureSize.GetTracedInput().Expression
+		? Expression.TextureSize.Compile(Compiler)
+		: Compiler->Constant2(Expression.ConstWidth, Expression.ConstHeight);
+	return TextureSizeInput == INDEX_NONE ? INDEX_NONE : Compiler->TextureDecalMipmapLevel(TextureSizeInput);
 }
 
-void UMaterialExpressionDecalMipmapLevel::GetCaption(TArray<FString>& OutCaptions) const
+int32 FMaterialExpressionDepthFadeTranslation::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	OutCaptions.Add(TEXT("Decal Mipmap Level"));
-}
-
-UMaterialExpressionDepthFade::UMaterialExpressionDepthFade(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
-{
-#if WITH_EDITORONLY_DATA
-	bCollapsed = false;
-#endif
-}
-
-int32 UMaterialExpressionDepthFade::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
-{
-	// Scales Opacity by a Linear fade based on SceneDepth, from 0 at PixelDepth to 1 at FadeDistance
-	// Result = Opacity * saturate((SceneDepth - PixelDepth) / max(FadeDistance, DELTA))
-	const int32 OpacityIndex = InOpacity.GetTracedInput().Expression ? InOpacity.Compile(Compiler) : Compiler->Constant(OpacityDefault);
-	const int32 FadeDistanceIndex = Compiler->Max(FadeDistance.GetTracedInput().Expression ? FadeDistance.Compile(Compiler) : Compiler->Constant(FadeDistanceDefault), Compiler->Constant(UE_DELTA));
-
-	int32 PixelDepthIndex = -1; 
-	// On mobile scene depth is limited to 65500 
-	// to avoid false fading on objects that are close or exceed this limit we clamp pixel depth to (65500 - FadeDistance)
+	UMaterialExpressionDepthFade& Expression = GetOwner();
+	const int32 OpacityIndex = Expression.InOpacity.GetTracedInput().Expression
+		? Expression.InOpacity.Compile(Compiler) : Compiler->Constant(Expression.OpacityDefault);
+	const int32 FadeDistanceIndex = Compiler->Max(Expression.FadeDistance.GetTracedInput().Expression
+		? Expression.FadeDistance.Compile(Compiler) : Compiler->Constant(Expression.FadeDistanceDefault), Compiler->Constant(UE_DELTA));
+	int32 PixelDepthIndex = INDEX_NONE;
 	if (Compiler->GetFeatureLevel() <= ERHIFeatureLevel::ES3_1)
 	{
+		// Mobile scene depth is capped at 65500. Keep the full fade interval below that limit.
 		PixelDepthIndex = Compiler->Min(Compiler->PixelDepth(), Compiler->Sub(Compiler->Constant(65500.f), FadeDistanceIndex));
 	}
 	else
 	{
 		PixelDepthIndex = Compiler->PixelDepth();
 	}
-	
 	const int32 FadeIndex = Compiler->Saturate(Compiler->Div(Compiler->Sub(Compiler->SceneDepth(INDEX_NONE, INDEX_NONE, false), PixelDepthIndex), FadeDistanceIndex));
-	
 	return Compiler->Mul(OpacityIndex, FadeIndex);
 }
 
-//
-//	UMaterialExpressionSphericalParticleOpacity
-//
-UMaterialExpressionSphericalParticleOpacity::UMaterialExpressionSphericalParticleOpacity(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
+int32 FMaterialExpressionSphericalParticleOpacityTranslation::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	bCollapsed = false;
-}
-
-int32 UMaterialExpressionSphericalParticleOpacity::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
-{
-	const int32 DensityIndex = Density.GetTracedInput().Expression ? Density.Compile(Compiler) : Compiler->Constant(ConstantDensity);
+	UMaterialExpressionSphericalParticleOpacity& Expression = GetOwner();
+	const int32 DensityIndex = Expression.Density.GetTracedInput().Expression ? Expression.Density.Compile(Compiler) : Compiler->Constant(Expression.ConstantDensity);
 	return Compiler->SphericalParticleOpacity(DensityIndex);
 }
 
@@ -13006,64 +12673,11 @@ int32 FMaterialExpressionAbsorptionMediumMaterialOutputTranslation::Compile(clas
 	return Compiler->CustomOutput(&Output, OutputIndex, CodeInput);
 }
 
-///////////////////////////////////////////////////////////////////////////////
-// UMaterialExpressionSceneDepthWithoutWater
-///////////////////////////////////////////////////////////////////////////////
-UMaterialExpressionSceneDepthWithoutWater::UMaterialExpressionSceneDepthWithoutWater()
+int32 FMaterialExpressionSceneDepthWithoutWaterTranslation::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	MenuCategories.Add(LOCTEXT("Water", "Water"));
-
-	Outputs.Reset();
-	Outputs.Add(FExpressionOutput(TEXT(""), 1, 1, 0, 0, 0));
-
-	ConstInput = FVector2D(0.f, 0.f);
-}
-
-int32 UMaterialExpressionSceneDepthWithoutWater::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
-{
-	int32 OffsetIndex = INDEX_NONE;
-	int32 CoordinateIndex = INDEX_NONE;
-	bool bUseOffset = false;
-
-	if (InputMode == EMaterialSceneAttributeInputMode::OffsetFraction)
-	{
-		if (Input.GetTracedInput().Expression)
-		{
-			OffsetIndex = Input.Compile(Compiler);
-		}
-		else
-		{
-			OffsetIndex = Compiler->Constant2(ConstInput.X, ConstInput.Y);
-		}
-		bUseOffset = true;
-	}
-	else if (InputMode == EMaterialSceneAttributeInputMode::Coordinates)
-	{
-		if (Input.GetTracedInput().Expression)
-		{
-			CoordinateIndex = Input.Compile(Compiler);
-		}
-	}
-
-	int32 Result = Compiler->SceneDepthWithoutWater(OffsetIndex, CoordinateIndex, bUseOffset, FallbackDepth);
-	return Result;
-}
-
-void UMaterialExpressionSceneDepthWithoutWater::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Scene Depth Without Water"));
-}
-
-FName UMaterialExpressionSceneDepthWithoutWater::GetInputName(int32 InputIndex) const
-{
-	if (InputIndex == 0)
-	{
-		// Display the current InputMode enum's display name.
-		FByteProperty* InputModeProperty = FindFProperty<FByteProperty>(UMaterialExpressionSceneDepthWithoutWater::StaticClass(), GET_MEMBER_NAME_STRING_CHECKED(ThisClass, InputMode));
-		// Can't use GetNameByValue as GetNameStringByValue does name mangling that GetNameByValue does not
-		return *InputModeProperty->Enum->GetNameStringByValue((int64)InputMode.GetValue());
-	}
-	return NAME_None;
+	UMaterialExpressionSceneDepthWithoutWater& Expression = GetOwner();
+	const FCompiledSceneAttributeUV UV(Compiler, Expression.Input, Expression.InputMode, Expression.ConstInput);
+	return Compiler->SceneDepthWithoutWater(UV.Offset, UV.Coordinates, UV.bUseOffset, Expression.FallbackDepth);
 }
 
 #endif // WITH_EDITOR

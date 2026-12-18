@@ -12,7 +12,7 @@
 #include "MaterialExpressionDecalColor.generated.h"
 
 #if WITH_EDITOR
-UCLASS(collapsecategories, hidecategories = Object)
+UCLASS(collapsecategories, hidecategories = Object, MinimalAPI, ScriptPackage=Engine)
 class UMaterialExpressionDecalColor : public UMaterialExpressionExternalCodeBase
 {
 	GENERATED_UCLASS_BODY()
