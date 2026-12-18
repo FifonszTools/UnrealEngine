@@ -238,6 +238,8 @@ void FOptimusSkinnedMeshReadDataProviderProxy::PostAllocateResources(FRDGBuilder
 		return;
 	}
 
+	AllocationGraphBuilder = &GraphBuilder;
+
 	const int32 LodIndex = SkeletalMeshObject->GetLOD();
 
 	// Resolve deformed buffers after all write proxies have allocated or flipped them for this frame.
@@ -257,6 +259,17 @@ void FOptimusSkinnedMeshReadDataProviderProxy::PostAllocateResources(FRDGBuilder
 	FRDGBuffer* DeformedColorBuffer = (InputMask & static_cast<uint64>(ESkinnedMeshReadDataInterfaceInputSelectorMask::Color)) ?
 		FSkeletalMeshDeformerHelpers::GetAllocatedColorBuffer(GraphBuilder, SkeletalMeshObject, LodIndex) : nullptr;
 	DeformedColorBufferSRV = DeformedColorBuffer ? GraphBuilder.CreateSRV(DeformedColorBuffer, PF_R8G8B8A8) : nullptr;
+}
+
+FRDGBufferSRV* FOptimusSkinnedMeshReadDataProviderProxy::CreateSnapshotSRV(FRDGBufferSRV* DeformedBufferSRV) const
+{
+	// The deformed views and the builder are both set in PostAllocateResources.
+	check(AllocationGraphBuilder);
+
+	FRDGBuffer* DeformedBuffer = DeformedBufferSRV->GetParent();
+	FRDGBuffer* Snapshot = AllocationGraphBuilder->CreateBuffer(DeformedBuffer->Desc, TEXT("OptimusSkinnedMeshReadSnapshot"));
+	AddCopyBufferPass(*AllocationGraphBuilder, Snapshot, DeformedBuffer);
+	return AllocationGraphBuilder->CreateSRV(Snapshot, DeformedBufferSRV->Desc.Format);
 }
 
 void FOptimusSkinnedMeshReadDataProviderProxy::GatherDispatchData(FDispatchData const& InDispatchData)
@@ -297,6 +310,22 @@ void FOptimusSkinnedMeshReadDataProviderProxy::GatherDispatchData(FDispatchData 
 	FRDGBufferSRV* ReadPositionBufferSRV = bIsDeformedPositionReadable ? DeformedPositionBufferSRV : WhitePositionBufferSRV;
 	FRDGBufferSRV* ReadTangentBufferSRV = bIsDeformedTangentReadable ? DeformedTangentBufferSRV : WhiteTangentBufferSRV;
 	FRDGBufferSRV* ReadColorBufferSRV = bIsDeformedColorReadable ? DeformedColorBufferSRV : WhiteColorBufferSRV;
+
+	// A kernel that deforms the mesh in place writes the buffer it reads. One pass can't have a buffer both as SRV and UAV,
+	// so the kernel reads a copy of what the earlier kernels and graphs wrote.
+	const EMeshDeformerOutputBuffer KernelOutputs = FOptimusSkinnedMeshTrackingExtension::GetDispatchingKernelOutputs(SceneInterface, ComponentId);
+	if (bIsDeformedPositionReadable && EnumHasAnyFlags(KernelOutputs, EMeshDeformerOutputBuffer::SkinnedMeshPosition))
+	{
+		ReadPositionBufferSRV = CreateSnapshotSRV(DeformedPositionBufferSRV);
+	}
+	if (bIsDeformedTangentReadable && EnumHasAnyFlags(KernelOutputs, EMeshDeformerOutputBuffer::SkinnedMeshTangents))
+	{
+		ReadTangentBufferSRV = CreateSnapshotSRV(DeformedTangentBufferSRV);
+	}
+	if (bIsDeformedColorReadable && EnumHasAnyFlags(KernelOutputs, EMeshDeformerOutputBuffer::SkinnedMeshVertexColor))
+	{
+		ReadColorBufferSRV = CreateSnapshotSRV(DeformedColorBufferSRV);
+	}
 
 	const TStridedView<FParameters> ParameterArray = MakeStridedParameterView<FParameters>(InDispatchData);
 	for (int32 InvocationIndex = 0; InvocationIndex < ParameterArray.Num(); ++InvocationIndex)

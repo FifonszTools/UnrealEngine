@@ -89,7 +89,8 @@ EMeshDeformerOutputBuffer FOptimusSkinnedMeshTrackingExtension::FRecordedOutputs
 	{
 		const FOptimusGraphInvocation& Writer = Writers[BufferIndex];
 		const bool bIsWritten = Writer.Graph != nullptr;
-		const bool bIsOwnEarlierOutput = Writer.Graph == Reader.Graph && Writer.Serial != Reader.Serial;
+		// Another instance of the same deformer runs the same graph, and its output is input like any other graph's.
+		const bool bIsOwnEarlierOutput = Writer.Instance == Reader.Instance && Writer.Graph == Reader.Graph && Writer.Serial != Reader.Serial;
 
 		if (bIsWritten && !bIsOwnEarlierOutput)
 		{
@@ -196,6 +197,35 @@ EMeshDeformerOutputBuffer FOptimusSkinnedMeshTrackingExtension::GetReadableDefor
 	}
 	
 	return Result;
+}
+
+void FOptimusSkinnedMeshTrackingExtension::BeginKernelWrite(FSceneInterface* SceneInterface, FPrimitiveComponentId ComponentId, EMeshDeformerOutputBuffer OutputBuffers)
+{
+	FOptimusSkinnedMeshTrackingExtension* Extension = Get(SceneInterface);
+	if (!Extension || !ComponentId.IsValid() || OutputBuffers == EMeshDeformerOutputBuffer::None)
+	{
+		return;
+	}
+
+	// A kernel can write one mesh through several data interfaces.
+	Extension->ComponentDataMap.FindOrAdd(ComponentId).DispatchingKernelOutputs |= OutputBuffers;
+}
+
+void FOptimusSkinnedMeshTrackingExtension::EndKernelWrite(FSceneInterface* SceneInterface, FPrimitiveComponentId ComponentId)
+{
+	FOptimusSkinnedMeshTrackingExtension* Extension = Get(SceneInterface);
+	FComponentData* Data = Extension ? Extension->ComponentDataMap.Find(ComponentId) : nullptr;
+	if (Data)
+	{
+		Data->DispatchingKernelOutputs = EMeshDeformerOutputBuffer::None;
+	}
+}
+
+EMeshDeformerOutputBuffer FOptimusSkinnedMeshTrackingExtension::GetDispatchingKernelOutputs(FSceneInterface* SceneInterface, FPrimitiveComponentId ComponentId)
+{
+	FOptimusSkinnedMeshTrackingExtension* Extension = Get(SceneInterface);
+	const FComponentData* Data = Extension ? Extension->ComponentDataMap.Find(ComponentId) : nullptr;
+	return Data ? Data->DispatchingKernelOutputs : EMeshDeformerOutputBuffer::None;
 }
 
 FOptimusSkinnedMeshTrackingExtension* FOptimusSkinnedMeshTrackingExtension::Get(FSceneInterface* SceneInterface)

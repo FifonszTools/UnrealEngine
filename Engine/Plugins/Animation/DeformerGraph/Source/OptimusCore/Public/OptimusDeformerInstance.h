@@ -30,15 +30,19 @@ struct FOptimusValueContainerStruct;
 class UComputeDataInterface;
 class UComputeGraph;
 
+class UOptimusDeformerInstance;
+
 /**
  * Identifies one enqueue of one compute graph of a deformer instance.
- * Graph is only compared, never dereferenced, and nullptr means none.
+ * Graph and Instance are only compared, never dereferenced, and a null Graph means none.
  * Serial is unique across all instances, so two instances of one graph never share an invocation.
+ * Every instance of a deformer runs the deformer's own graphs, so Instance is what tells two instances of one graph apart.
  */
 struct FOptimusGraphInvocation
 {
 	const UComputeGraph* Graph = nullptr;
 	uint32 Serial = 0;
+	const UOptimusDeformerInstance* Instance = nullptr;
 };
 
 class FOptimusPersistentBufferPool

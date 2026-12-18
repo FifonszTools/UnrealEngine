@@ -779,7 +779,7 @@ void UOptimusDeformerInstance::EnqueueWork(UMeshDeformerInstance::FEnqueueWorkDe
 				{
 					if (Info.GraphType == EOptimusNodeGraphType::Setup)
 					{
-						CurrentGraphInvocation = { .Graph = Info.ComputeGraph, .Serial = ++UE::Optimus::Private::GNextGraphInvocationSerial };
+						CurrentGraphInvocation = { .Graph = Info.ComputeGraph, .Serial = ++UE::Optimus::Private::GNextGraphInvocationSerial, .Instance = this };
 						bIsSetupEnqueued &= Info.ComputeGraphInstance.EnqueueWork(Info.ComputeGraph, InDesc.Scene, ExecutionGroupName, InDesc.OwnerName, InDesc.FallbackDelegate, this, GraphSortPriorityOffset);
 					}
 				}
@@ -803,7 +803,7 @@ void UOptimusDeformerInstance::EnqueueWork(UMeshDeformerInstance::FEnqueueWorkDe
 				{
 					if (Info.GraphType == EOptimusNodeGraphType::Update || GraphsToRun.Contains(Info.GraphName))
 					{
-						CurrentGraphInvocation = { .Graph = Info.ComputeGraph, .Serial = ++UE::Optimus::Private::GNextGraphInvocationSerial };
+						CurrentGraphInvocation = { .Graph = Info.ComputeGraph, .Serial = ++UE::Optimus::Private::GNextGraphInvocationSerial, .Instance = this };
 						bIsWorkEnqueued |= Info.ComputeGraphInstance.EnqueueWork(Info.ComputeGraph, InDesc.Scene, ExecutionGroupName, InDesc.OwnerName, InDesc.FallbackDelegate, this, GraphSortPriorityOffset);
 					}
 				}

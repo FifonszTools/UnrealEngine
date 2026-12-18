@@ -330,15 +330,9 @@ void FOptimusSkinnedMeshWriteDataProviderProxy::AllocateResources(FRDGBuilder& G
 
 }
 
-void FOptimusSkinnedMeshWriteDataProviderProxy::PostSubmit(FComputeContext& Context) const
+EMeshDeformerOutputBuffer FOptimusSkinnedMeshWriteDataProviderProxy::GetKernelOutputBuffers(int32 KernelIndex) const
 {
-	FSkeletalMeshObject* SkeletalMeshObject = FSkeletalMeshDeformerHelpers::GetSkeletalMeshObject(SceneInterface, ComponentId);
-	if (!SkeletalMeshObject)
-	{
-		return;
-	}
-
-	const uint64 KernelOutputMask = PerKernelMasks.FindChecked(Context.GraphKernelIndex).OutputMask;
+	const uint64 KernelOutputMask = PerKernelMasks.FindChecked(KernelIndex).OutputMask;
 
 	EMeshDeformerOutputBuffer DeformerOutputBuffers = EMeshDeformerOutputBuffer::None;
 
@@ -356,7 +350,26 @@ void FOptimusSkinnedMeshWriteDataProviderProxy::PostSubmit(FComputeContext& Cont
 		DeformerOutputBuffers |= EMeshDeformerOutputBuffer::SkinnedMeshVertexColor;
 	}
 
-	FOptimusSkinnedMeshTrackingExtension::MarkDeformed(Context.GraphBuilder, SceneInterface, ComponentId, SkeletalMeshObject, DeformerOutputBuffers, ExecutionGroup, Writer);
+	return DeformerOutputBuffers;
+}
+
+void FOptimusSkinnedMeshWriteDataProviderProxy::PreSubmit(FComputeContext& Context) const
+{
+	FOptimusSkinnedMeshTrackingExtension::BeginKernelWrite(SceneInterface, ComponentId, GetKernelOutputBuffers(Context.GraphKernelIndex));
+}
+
+void FOptimusSkinnedMeshWriteDataProviderProxy::PostSubmit(FComputeContext& Context) const
+{
+	FOptimusSkinnedMeshTrackingExtension::EndKernelWrite(SceneInterface, ComponentId);
+
+	FSkeletalMeshObject* SkeletalMeshObject = FSkeletalMeshDeformerHelpers::GetSkeletalMeshObject(SceneInterface, ComponentId);
+	if (!SkeletalMeshObject)
+	{
+		return;
+	}
+
+	FOptimusSkinnedMeshTrackingExtension::MarkDeformed(
+		Context.GraphBuilder, SceneInterface, ComponentId, SkeletalMeshObject, GetKernelOutputBuffers(Context.GraphKernelIndex), ExecutionGroup, Writer);
 }
 
 void FOptimusSkinnedMeshWriteDataProviderProxy::GatherDispatchData(FDispatchData const& InDispatchData)

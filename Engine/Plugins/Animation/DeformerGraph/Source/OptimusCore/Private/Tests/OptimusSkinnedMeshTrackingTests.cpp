@@ -7,6 +7,7 @@
 
 #include "ComputeFramework/ComputeGraph.h"
 #include "Misc/AutomationTest.h"
+#include "OptimusDeformerInstance.h"
 #include "OptimusSkinnedMeshTrackingExtension.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOptimusSkinnedMeshTrackingReadableOutputsTest, "System.Plugins.DeformerGraph.SkinnedMeshTracking.ReadableOutputs",
@@ -35,6 +36,16 @@ bool FOptimusSkinnedMeshTrackingReadableOutputsTest::RunTest(const FString& Para
 		Outputs.Record(Position, { .Graph = GraphB, .Serial = 2 });
 		TestTrue(TEXT("A repeat reads what another graph wrote over its output"), Outputs.GetReadableBuffers({ .Graph = GraphA, .Serial = 3 }) == Position);
 		TestTrue(TEXT("A repeat skips only the buffers its own graph wrote last"), Outputs.GetReadableBuffers({ .Graph = GraphB, .Serial = 3 }) == Color);
+	}
+
+	{
+		// Two instances of one deformer run the same graph.
+		const UOptimusDeformerInstance* FirstInstance = NewObject<UOptimusDeformerInstance>();
+		const UOptimusDeformerInstance* SecondInstance = NewObject<UOptimusDeformerInstance>();
+		FRecordedOutputs Outputs;
+		Outputs.Record(Position, { .Graph = GraphA, .Serial = 1, .Instance = FirstInstance });
+		TestTrue(TEXT("A second instance of the same graph reads the first instance's output"), Outputs.GetReadableBuffers({ .Graph = GraphA, .Serial = 2, .Instance = SecondInstance }) == Position);
+		TestTrue(TEXT("The first instance repeating doesn't read its own earlier output"), Outputs.GetReadableBuffers({ .Graph = GraphA, .Serial = 3, .Instance = FirstInstance }) == EMeshDeformerOutputBuffer::None);
 	}
 
 	return true;

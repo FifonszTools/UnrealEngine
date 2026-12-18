@@ -41,6 +41,8 @@ public:
 	{
 		FRecordedOutputs EndOfFrameUpdateOutputs;
 		FRecordedOutputs BeginInitViewsOutputs;
+		/** Buffers written by the kernel that is being dispatched, set only between that kernel's pre and post submit. */
+		EMeshDeformerOutputBuffer DispatchingKernelOutputs = EMeshDeformerOutputBuffer::None;
 		uint32 DeformedFrame = 0;
 		int8 LastLodIndex = INDEX_NONE;
 		bool bInvalidatePreviousPosition = false;
@@ -72,7 +74,7 @@ public:
 	 * For secondary component reads, only output buffers from execution groups that dispatched earlier
 	 * than the reader's execution group are returned — same-group cross-component reads are excluded
 	 * because their relative dispatch order is not guaranteed.
-	 * Buffers that Reader's graph wrote last in an earlier enqueue are never returned.
+	 * Buffers that Reader's instance wrote last with the same graph in an earlier enqueue are never returned.
 	 */
 	static EMeshDeformerOutputBuffer GetReadableDeformedBuffers(
 		FSceneInterface* SceneInterface, 
@@ -80,6 +82,16 @@ public:
 		FName ReaderExecutionGroup, 
 		bool bIsPrimaryComponent,
 		FOptimusGraphInvocation Reader);
+
+	/**
+	 * RT: Brackets the dispatch of one kernel that writes the given buffers of a component.
+	 * A read of those buffers gathered in between is bound to the kernel that writes them, so it can't bind the buffers themselves.
+	 */
+	static void BeginKernelWrite(FSceneInterface* SceneInterface, FPrimitiveComponentId ComponentId, EMeshDeformerOutputBuffer OutputBuffers);
+	static void EndKernelWrite(FSceneInterface* SceneInterface, FPrimitiveComponentId ComponentId);
+
+	/** RT: Returns the buffers of a component that the kernel being dispatched writes. */
+	static EMeshDeformerOutputBuffer GetDispatchingKernelOutputs(FSceneInterface* SceneInterface, FPrimitiveComponentId ComponentId);
 
 private:
 	class FUpdater;

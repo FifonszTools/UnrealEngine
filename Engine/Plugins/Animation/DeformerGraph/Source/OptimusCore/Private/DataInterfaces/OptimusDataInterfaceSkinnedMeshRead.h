@@ -114,6 +114,12 @@ public:
 private:
 	using FParameters = FSkinnedMeshReadDataInterfaceParameters;
 
+	/** Copies a deformed buffer ahead of the kernel being dispatched and returns a view of the copy. */
+	FRDGBufferSRV* CreateSnapshotSRV(FRDGBufferSRV* DeformedBufferSRV) const;
+
+	/** The builder of the submission this proxy allocated its resources in. */
+	FRDGBuilder* AllocationGraphBuilder = nullptr;
+
 	FSceneInterface* SceneInterface = nullptr;
 	FPrimitiveComponentId ComponentId;
 	uint64 InputMask = 0;

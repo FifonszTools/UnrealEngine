@@ -962,4 +962,186 @@ bool FOptimusSkinnedMeshReadAfterWriteFlipTest::RunTest(const FString& Parameter
 	return true;
 }
 
+// Two Control Rig "Add Deformer" nodes that use the same deformer asset give two deformer instances on one mesh.
+// Both run the asset's compute graphs, so their invocations share the graph and differ only by serial.
+// The second instance must read the positions the first one wrote; otherwise it reads the static (bind pose) positions.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOptimusSkinnedMeshReadSameGraphSecondInstanceTest, "System.Plugins.DeformerGraph.SkinnedMeshRead.SecondInstanceOfSameGraphReadsFirstInstanceOutput",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FOptimusSkinnedMeshReadSameGraphSecondInstanceTest::RunTest(const FString& Parameters)
+{
+	if (!FApp::CanEverRender())
+	{
+		AddInfo(TEXT("Skipped: this process doesn't render."));
+		return true;
+	}
+
+	USkeletalMesh* SkeletalMesh = LoadObject<USkeletalMesh>(nullptr, TEXT("/Engine/EngineMeshes/SkeletalCube.SkeletalCube"));
+	if (!TestNotNull(TEXT("The engine skeletal cube loads"), SkeletalMesh))
+	{
+		return false;
+	}
+
+	FTestWorldWrapper WorldWrapper;
+	if (!WorldWrapper.CreateTestWorld(EWorldType::Editor))
+	{
+		AddError(TEXT("Failed to create the test world."));
+		return false;
+	}
+
+	UWorld* World = WorldWrapper.GetTestWorld();
+	const uint64 SavedFrameCounter = GFrameCounter;
+	TGuardValue<uint64> FrameCounterGuard(GFrameCounter, GFrameCounter);
+	USkeletalMeshComponent* Component = NewObject<USkeletalMeshComponent>(World, NAME_None, RF_Transient);
+	Component->SetSkeletalMeshAsset(SkeletalMesh);
+	Component->SetMeshDeformer(NewObject<UOptimusTestPositionDeformer>(GetTransientPackage(), NAME_None, RF_Transient));
+	Component->RegisterComponentWithWorld(World);
+	ON_SCOPE_EXIT
+	{
+		Component->UnregisterComponent();
+		ENQUEUE_RENDER_COMMAND(RestoreFrameCounterRT)([SavedFrameCounter](FRHICommandListImmediate&)
+		{
+			GFrameCounterRenderThread = SavedFrameCounter;
+		});
+		FlushRenderingCommands();
+	};
+
+	if (!TestNotNull(TEXT("The registered component has a mesh object"), Component->MeshObject)
+		|| !TestFalse(TEXT("The mesh is skinned on the GPU"), Component->MeshObject->IsCPUSkinned()))
+	{
+		return false;
+	}
+
+	World->SendAllEndOfFrameUpdates();
+	FlushRenderingCommands();
+
+	FSceneInterface* Scene = Component->GetScene();
+	FSkeletalMeshObject* MeshObject = Component->MeshObject;
+	const FPrimitiveComponentId ComponentId = Component->GetPrimitiveSceneId();
+	ISkinnedMeshComponent* SkinnedMeshInterface = Component->GetSkinnedMeshComponentInterface();
+	const UComputeGraph* SharedGraph = NewObject<UComputeGraph>(GetTransientPackage(), NAME_None, RF_Transient);
+	const UComputeGraph* OtherGraph = NewObject<UComputeGraph>(GetTransientPackage(), NAME_None, RF_Transient);
+	const UOptimusDeformerInstance* FirstInstance = NewObject<UOptimusDeformerInstance>(GetTransientPackage(), NAME_None, RF_Transient);
+	const UOptimusDeformerInstance* SecondInstance = NewObject<UOptimusDeformerInstance>(GetTransientPackage(), NAME_None, RF_Transient);
+
+	struct FFrameResult
+	{
+		bool bReadsWriterBuffer = false;
+		uint32 ReadableOutputBuffers = 0;
+	};
+
+	auto AdvanceComponentFrame = [World, Component]()
+	{
+		++GFrameCounter;
+		ENQUEUE_RENDER_COMMAND(SyncFrameCounterRT)([CurrentFrameCounter = GFrameCounter](FRHICommandListImmediate&)
+		{
+			GFrameCounterRenderThread = CurrentFrameCounter;
+		});
+		Component->ForceMotionVector();
+		World->SendAllEndOfFrameUpdates();
+		FlushRenderingCommands();
+	};
+
+	// The first instance writes the positions, then the second instance's skinned mesh read gathers its dispatch data,
+	// in the order FComputeGraphTaskWorker::SubmitWork runs them for two graphs sorted one after the other.
+	// ReaderKernelOutputs are the buffers that the kernel the read is gathered for writes itself.
+	auto RunFrame = [Scene, MeshObject, ComponentId, SkinnedMeshInterface](
+		FOptimusGraphInvocation Writer, FOptimusGraphInvocation Reader, EMeshDeformerOutputBuffer ReaderKernelOutputs = EMeshDeformerOutputBuffer::None) -> FFrameResult
+	{
+		FFrameResult Result;
+		FOptimusSkinnedMeshReadDataProviderProxy ReadProxy(SkinnedMeshInterface, MAX_uint64, true, ComputeTaskExecutionGroup::EndOfFrameUpdate, Reader);
+
+		ENQUEUE_SCENE_UPDATE(OptimusSameGraphSecondInstance, Scene)([Scene, MeshObject, ComponentId, Writer, ReaderKernelOutputs, &ReadProxy, &Result](FRHICommandListImmediate& RHICmdList)
+		{
+			Scene->UpdateAllPrimitiveSceneInfos(RHICmdList);
+			const int32 LodIndex = MeshObject->GetLOD();
+
+			FRDGBuilder GraphBuilder(RHICmdList);
+			FRDGExternalAccessQueue ExternalAccessQueue;
+			const FComputeDataProviderRenderProxy::FAllocationData AllocationData{ 2, ExternalAccessQueue };
+
+			FRDGBuffer* WriterBuffer = FSkeletalMeshDeformerHelpers::AllocateVertexFactoryPositionBuffer(
+				GraphBuilder, ExternalAccessQueue, MeshObject, LodIndex, TEXT("OptimusTest.SameGraphSecondInstance"));
+			if (WriterBuffer)
+			{
+				AddClearUAVPass(GraphBuilder, GraphBuilder.CreateUAV(WriterBuffer, PF_R32_UINT), 0u);
+			}
+			FOptimusSkinnedMeshTrackingExtension::MarkDeformed(
+				GraphBuilder, Scene, ComponentId, MeshObject, EMeshDeformerOutputBuffer::SkinnedMeshPosition,
+				ComputeTaskExecutionGroup::EndOfFrameUpdate, Writer);
+
+			ReadProxy.AllocateResources(GraphBuilder, AllocationData);
+			ReadProxy.PostAllocateResources(GraphBuilder, AllocationData);
+
+			FSkinnedMeshReadDataInterfaceParameters DispatchParams{};
+			const FComputeDataProviderRenderProxy::FDispatchData DispatchData
+			{
+				.GraphKernelIndex = 0,
+				.NumInvocations = 1,
+				.bUnifiedDispatch = true,
+				.ParameterStructSize = sizeof(FSkinnedMeshReadDataInterfaceParameters),
+				.ParameterBufferOffset = 0,
+				.ParameterBufferStride = sizeof(FSkinnedMeshReadDataInterfaceParameters),
+				.ParameterBuffer = reinterpret_cast<uint8*>(&DispatchParams),
+			};
+			FOptimusSkinnedMeshTrackingExtension::BeginKernelWrite(Scene, ComponentId, ReaderKernelOutputs);
+			ReadProxy.GatherDispatchData(DispatchData);
+			FOptimusSkinnedMeshTrackingExtension::EndKernelWrite(Scene, ComponentId);
+
+			Result.ReadableOutputBuffers = DispatchParams.ReadableOutputBuffers;
+			if (DispatchParams.PositionBufferSRV)
+			{
+				// A snapshot is only allocated when the graph executes, so the RDG buffers are compared and not their RHI buffers.
+				Result.bReadsWriterBuffer = DispatchParams.PositionBufferSRV->Desc.Buffer == WriterBuffer;
+			}
+
+			ExternalAccessQueue.Submit(GraphBuilder);
+			GraphBuilder.Execute();
+		});
+		FlushRenderingCommands();
+		return Result;
+	};
+
+	const uint32 PositionFlag = static_cast<uint32>(EMeshDeformerOutputBuffer::SkinnedMeshPosition);
+
+	// Control: a different graph after the writer reads its positions.
+	AdvanceComponentFrame();
+	const FFrameResult OtherGraphFrame = RunFrame({ .Graph = SharedGraph, .Serial = 1, .Instance = FirstInstance }, { .Graph = OtherGraph, .Serial = 2, .Instance = SecondInstance });
+	TestTrue(TEXT("Another graph reads the positions the first instance wrote"), (OtherGraphFrame.ReadableOutputBuffers & PositionFlag) != 0);
+	TestTrue(TEXT("Another graph binds the buffer the first instance wrote"), OtherGraphFrame.bReadsWriterBuffer);
+
+	// Control: the same graph with the same serial, as two instances had while their per-instance serials were in step (before CL 61482958).
+	AdvanceComponentFrame();
+	const FFrameResult SameSerialFrame = RunFrame({ .Graph = SharedGraph, .Serial = 3, .Instance = FirstInstance }, { .Graph = SharedGraph, .Serial = 3, .Instance = FirstInstance });
+	TestTrue(TEXT("The same graph with the same serial reads the positions"), (SameSerialFrame.ReadableOutputBuffers & PositionFlag) != 0);
+
+	// Control: the same instance dispatching the graph again must not read its own earlier output.
+	AdvanceComponentFrame();
+	const FFrameResult RepeatFrame = RunFrame({ .Graph = SharedGraph, .Serial = 4, .Instance = FirstInstance }, { .Graph = SharedGraph, .Serial = 5, .Instance = FirstInstance });
+	TestTrue(TEXT("A repeated dispatch of the same instance doesn't read its own earlier output"), (RepeatFrame.ReadableOutputBuffers & PositionFlag) == 0);
+
+	// Repro: the second instance of the same graph, with the next serial that UOptimusDeformerInstance::EnqueueWork gives it.
+	AdvanceComponentFrame();
+	const FFrameResult SecondInstanceFrame = RunFrame({ .Graph = SharedGraph, .Serial = 6, .Instance = FirstInstance }, { .Graph = SharedGraph, .Serial = 7, .Instance = SecondInstance });
+	TestTrue(TEXT("The second instance of the same graph reads the positions the first instance wrote"), (SecondInstanceFrame.ReadableOutputBuffers & PositionFlag) != 0);
+	TestTrue(TEXT("The second instance of the same graph binds the buffer the first instance wrote"), SecondInstanceFrame.bReadsWriterBuffer);
+
+	// A lattice deformer stacked on another one reads and writes the positions in one kernel.
+	// The read must still see the first instance's positions, but from a copy: the kernel has the buffer itself as UAV.
+	AdvanceComponentFrame();
+	const FFrameResult InPlaceFrame = RunFrame(
+		{ .Graph = SharedGraph, .Serial = 8, .Instance = FirstInstance }, { .Graph = SharedGraph, .Serial = 9, .Instance = SecondInstance },
+		EMeshDeformerOutputBuffer::SkinnedMeshPosition);
+	TestTrue(TEXT("A kernel that also writes the positions reads the positions the first instance wrote"), (InPlaceFrame.ReadableOutputBuffers & PositionFlag) != 0);
+	TestFalse(TEXT("A kernel that also writes the positions doesn't bind the buffer it writes"), InPlaceFrame.bReadsWriterBuffer);
+
+	// The copy is only for the buffers the kernel writes.
+	AdvanceComponentFrame();
+	const FFrameResult OtherBufferFrame = RunFrame(
+		{ .Graph = SharedGraph, .Serial = 10, .Instance = FirstInstance }, { .Graph = SharedGraph, .Serial = 11, .Instance = SecondInstance },
+		EMeshDeformerOutputBuffer::SkinnedMeshTangents);
+	TestTrue(TEXT("A kernel that writes only the tangents binds the position buffer the first instance wrote"), OtherBufferFrame.bReadsWriterBuffer);
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

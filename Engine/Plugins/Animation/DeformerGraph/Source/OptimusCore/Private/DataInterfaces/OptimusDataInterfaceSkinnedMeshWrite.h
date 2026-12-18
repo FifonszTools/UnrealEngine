@@ -55,6 +55,8 @@ public:
 	UE_DEPRECATED_OVERRIDE(5.6, "Use the no-argument version together with UComputeDataProvider::Initialize()")
 	UE_API UComputeDataProvider* CreateDataProvider(TObjectPtr<UObject> InBinding, uint64 InInputMask, uint64 InOutputMask) const override;
 	bool GetRequiresReadback() const override { return true; }
+	// PreSubmit tells the readers of the mesh which buffers the kernel about to be dispatched writes.
+	bool GetRequiresPreSubmitCall() const override { return true; }
 	bool GetRequiresPostSubmitCall() const override { return true; }
 	// This DI can be bound to several kernels writing different pins. PostSubmit needs the per-kernel
 	// breakdown so MarkDeformed only tags buffers that the submitted kernel actually wrote.
@@ -121,6 +123,7 @@ public:
 	bool IsValid(FValidationData const& InValidationData) const override;
 	void AllocateResources(FRDGBuilder& GraphBuilder, FAllocationData const& InAllocationData) override;
 	void GatherDispatchData(FDispatchData const& InDispatchData) override;
+	void PreSubmit(FComputeContext& Context) const override;
 	void PostSubmit(FComputeContext& Context) const override;
 	void GetReadbackData(TArray<FReadbackData>& OutReadbackData) const override;
 	//~ End FComputeDataProviderRenderProxy Interface
@@ -152,6 +155,8 @@ public:
 	
 private:
 	using FParameters = FSkinedMeshWriteDataInterfaceParameters;
+
+	EMeshDeformerOutputBuffer GetKernelOutputBuffers(int32 KernelIndex) const;
 
 	FRDGBuffer* PositionBuffer = nullptr;
 	FRDGBufferUAV* PositionBufferUAV = nullptr;
