@@ -131,9 +131,16 @@ public:
 
 	uint32 GetFrame() const { return Frame; }
 
+	/**
+	 * Runs BeginUpdate to FinalizeRequests at once. It does not call CallPendingCallbacks: a caller that enables page requests
+	 * calls it first, at a point where no task reads material uniform expression caches.
+	 */
 	void Update(FRDGBuilder& GraphBuilder, ERHIFeatureLevel::Type FeatureLevel, ISceneRenderer* SceneRenderer, const FVirtualTextureUpdateSettings& Settings);
 
-	// Called in FSceneRenderer::UpdateScene, before FVirtualTextureSystem::BeginUpdate -- see comments there for more info
+	/**
+	 * Fires the producer destroyed callbacks, which invalidate material uniform expression caches.
+	 * Called in FSceneRenderer::OnRenderBegin before the scene update, never while the mesh draw command caching task can run.
+	 */
 	void CallPendingCallbacks();
 
 	TUniquePtr<FVirtualTextureUpdater> BeginUpdate(FRDGBuilder& GraphBuilder, ERHIFeatureLevel::Type FeatureLevel, ISceneRenderer* SceneRenderer, const FVirtualTextureUpdateSettings& Settings);

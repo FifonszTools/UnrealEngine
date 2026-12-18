@@ -562,6 +562,8 @@ void FRendererModule::DrawTileMesh(FCanvasRenderContext& RenderContext, FMeshPas
 		const bool bUseVirtualTexturing = UseVirtualTexturing(View.GetShaderPlatform()) && !MeshMaterial.GetUniformVirtualTextureExpressions().IsEmpty();
 		if (bUseVirtualTexturing)
 		{
+			// Not inside a scene render, so no task reads material uniform expression caches.
+			FVirtualTextureSystem::Get().CallPendingCallbacks();
 			FVirtualTextureUpdateSettings Settings;
 			Settings.EnableThrottling(false);
 			FVirtualTextureSystem::Get().Update(GraphBuilder, FeatureLevel, nullptr, Settings);

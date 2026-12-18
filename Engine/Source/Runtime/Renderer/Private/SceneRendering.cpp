@@ -6172,6 +6172,8 @@ void FRendererModule::FlushVirtualTextureCache(IAllocatedVirtualTexture* Allocat
 void FRendererModule::SyncVirtualTextureUpdates(FRHICommandListImmediate& RHICmdList, ERHIFeatureLevel::Type FeatureLevel)
 {
 	FRDGBuilder GraphBuilder(RHICmdList);
+	// Not inside a scene render, so no task reads material uniform expression caches.
+	FVirtualTextureSystem::Get().CallPendingCallbacks();
 	FVirtualTextureUpdateSettings Settings;
 	Settings.EnableThrottling(false);
 	FVirtualTextureSystem::Get().Update(GraphBuilder, FeatureLevel, nullptr, Settings);
