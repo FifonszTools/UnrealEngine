@@ -814,9 +814,9 @@ void FUObjectTrace::StartCapturingSnapshot(EUObjectTraceFlags Options)
 
 	if ((uint32(Options) & uint32(EUObjectTraceFlags::CollectGarbageFirst)) != 0)
 	{
-		const double GCStartTime = FPlatformTime::Seconds();
+		const double CollectGarbageStartTime = FPlatformTime::Seconds();
 		CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS, true);
-		UE_LOGF(LogUObjectTrace, Log, "Collected garbage before the UObject Trace Snapshot in %.3f seconds.", FPlatformTime::Seconds() - GCStartTime);
+		UE_LOGF(LogUObjectTrace, Log, "Collected garbage before the UObject Trace Snapshot in %.3f seconds.", FPlatformTime::Seconds() - CollectGarbageStartTime);
 	}
 
 	const bool bShouldToggleChannel = !CoreUObjectChannel.IsEnabled();
