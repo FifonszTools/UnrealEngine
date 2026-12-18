@@ -271,7 +271,7 @@ UE_API void InitializeShaderLibraryMetadataReferences(FSerializedShaderArchive& 
 UE_API void UpdateShaderLibraryMetadataReferences(FSerializedShaderArchive& Metadata,
 	UE::Cook::Artifact::FUpdateOplogPackagesContext& Context);
 
-/** Previous-map insertion, shared by owning file population and metadata-only Zen population. */
+/** Inserts shader map SourceMapIndex of Source into Target; OutInstalledSourceAndTargetShaders names the shaders that were new to Target. */
 UE_API int32 MergePreviousShaderMapMetadata(FSerializedShaderArchive& Target,
 	const FSerializedShaderArchive& Source, int32 SourceMapIndex,
 	ShaderCodeArchive::ECookShaderLibrarySource CookSource,

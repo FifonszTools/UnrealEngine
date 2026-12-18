@@ -255,7 +255,7 @@ static FShaderLibraryPlatformHash GetCompilerPlatformHash(const FShaderMapResour
  */
 struct FShaderLibraryEffectiveState
 {
-	/** Global: what every target populated so far published. A project library: the packages of the target populated last. */
+	/** Global: the shader maps that the cook added to the library. A project library: the packages of the target populated last. */
 	FShaderLibraryMetadataState Reusable;
 	/** The Stages each target published or saved. They outlive the population of another target. */
 	TMap<const ITargetPlatform*, TArray<FShaderLibraryStageMetadata>> RetainedStagesByTarget;
@@ -1213,9 +1213,10 @@ public:
 		StableArchive->AddShader(StableKeyValue, FEditorShaderStableInfo::EMergeRule::OverwriteUnmodifiedWarnModified);
 	}
 
-	bool FinishPopulateShaderCodeFromMetadata(const ITargetPlatform* TargetPlatform, const FString& LibraryName, const FString& StableInfoDir,
-		const TArray<FName>& ShaderFormats, TArray<FShaderLibraryPublishedInput>&& PublishedInputs)
+	bool PopulateFromAddedShaderMaps(const FString& LibraryName, const FString& StableInfoDir, const TArray<FName>& ShaderFormats,
+		FString& OutError)
 	{
+		FScopeLock Lock(&ShaderCodeCS);
 		check(bWithoutCodeFiles);
 		for (FName ShaderFormatName : ShaderFormats)
 		{
@@ -1223,18 +1224,12 @@ public:
 			FEditorShaderCodeArchive* CodeArchive = EditorShaderCodeArchive[Platform];
 			if (CodeArchive)
 			{
-				FShaderLibraryPublishedInput* Published = PublishedInputs.FindByPredicate(
-					[CodeArchive](const FShaderLibraryPublishedInput& Input)
-					{
-						return Input.FormatName == CodeArchive->GetFormatAndPlatformName();
-					});
-				if (!Published || CodeArchive->GetLibraryName() != LibraryName ||
-					Published->Reusable.SelectedResources.Num() != Published->Reusable.Metadata.GetNumShaders())
+				if (CodeArchive->GetLibraryName() != LibraryName)
 				{
-					return false; // Missing or incompatible published input is not an empty library.
+					OutError = FString::Printf(TEXT("Shader library %s/%s is not open"), *LibraryName, *ShaderFormatName.ToString());
+					return false;
 				}
-				// Other formats keep the platform hash array empty, which means every row is unknown.
-				const bool bCapturesPlatformHash = CapturesPlatformHash(ShaderFormatName);
+				// Targets with the same shader platform share the state: the first of them builds it.
 				if (!EffectiveMetadata[Platform])
 				{
 					TUniquePtr<FShaderLibraryEffectiveState> Effective = MakeUnique<FShaderLibraryEffectiveState>();
@@ -1242,18 +1237,24 @@ public:
 					const TArray<FShaderLibrarySelectedResource>& CurrentSelected = EditorSelectedResources[Platform];
 					if (CurrentSelected.Num() != Effective->Reusable.Metadata.GetNumShaders())
 					{
+						OutError = FString::Printf(TEXT("Shader library %s/%s holds stored shaders that do not match its shader maps"),
+							*LibraryName, *ShaderFormatName.ToString());
 						return false;
 					}
-					Effective->Reusable.SelectedResources.Reserve(CurrentSelected.Num() + Published->Reusable.SelectedResources.Num());
+					// Other formats keep the platform hash array empty, which means every row is unknown.
+					const bool bCapturesPlatformHash = CapturesPlatformHash(ShaderFormatName);
+					Effective->Reusable.SelectedResources.Reserve(CurrentSelected.Num());
 					if (bCapturesPlatformHash)
 					{
-						Effective->Reusable.PlatformHashes.Reserve(CurrentSelected.Num() + Published->Reusable.SelectedResources.Num());
+						Effective->Reusable.PlatformHashes.Reserve(CurrentSelected.Num());
 					}
 					for (const FShaderLibrarySelectedResource& Selection : CurrentSelected)
 					{
 						const uint32 HeaderSize = Selection.StoredHeader.GetSize();
 						if (HeaderSize == 0 || (Effective->ResourceHeaderSize && Effective->ResourceHeaderSize != HeaderSize))
 						{
+							OutError = FString::Printf(TEXT("Shader library %s/%s holds stored shaders with different header sizes"),
+								*LibraryName, *ShaderFormatName.ToString());
 							return false;
 						}
 						Effective->ResourceHeaderSize = HeaderSize;
@@ -1265,43 +1266,6 @@ public:
 					}
 					EffectiveMetadata[Platform] = MoveTemp(Effective);
 				}
-				FShaderLibraryEffectiveState& Effective = *EffectiveMetadata[Platform];
-				if (Published->ResourceHeaderSize)
-				{
-					if (Effective.ResourceHeaderSize && Effective.ResourceHeaderSize != Published->ResourceHeaderSize)
-					{
-						return false;
-					}
-					Effective.ResourceHeaderSize = Published->ResourceHeaderSize;
-				}
-				Effective.Reusable.SelectedResources.Reserve(Effective.Reusable.SelectedResources.Num() + Published->Reusable.SelectedResources.Num());
-				if (bCapturesPlatformHash)
-				{
-					Effective.Reusable.PlatformHashes.Reserve(Effective.Reusable.PlatformHashes.Num() + Published->Reusable.SelectedResources.Num());
-				}
-				TArray<TPair<int32, int32>> Installed;
-				for (int32 MapIndex = 0; MapIndex < Published->Reusable.Metadata.GetNumShaderMaps(); ++MapIndex)
-				{
-					// Previous publications may retain maps whose last owner was replaced during cooking.
-					if (!Published->Reusable.Metadata.GetShaderMapAssetAssociations().FindShaderMap(
-						Published->Reusable.Metadata.ShaderMapHashes[MapIndex]))
-					{
-						continue;
-					}
-					MergePreviousShaderMapMetadata(Effective.Reusable.Metadata, Published->Reusable.Metadata,
-						MapIndex, ShaderCodeArchive::ECookShaderLibrarySource::PreviousIncremental, Installed,
-						&EditorShaderCodeStats[Platform]);
-					for (const TPair<int32, int32>& Pair : Installed)
-					{
-						check(Effective.Reusable.SelectedResources.Num() == Pair.Value);
-						Effective.Reusable.SelectedResources.Add(Published->Reusable.SelectedResources[Pair.Key]);
-						if (bCapturesPlatformHash)
-						{
-							Effective.Reusable.PlatformHashes.Add(Published->Reusable.GetPlatformHash(Pair.Key));
-						}
-					}
-				}
-				Effective.RetainedStagesByTarget.FindOrAdd(TargetPlatform) = MoveTemp(Published->StageViews);
 			}
 			FEditorShaderStableInfo* StableArchive = EditorShaderStableInfo[Platform];
 			if (StableArchive)
@@ -2346,18 +2310,18 @@ bool FShaderLibraryCooker::FinishPopulateShaderLibrary(const ITargetPlatform* Ta
 	return true;
 }
 
-bool FinishPopulateShaderLibraryFromMetadata(const ITargetPlatform* TargetPlatform,
-	const FString& LibraryName, const FString& StableInfoDir, TArray<FShaderLibraryPublishedInput>&& PublishedInputs)
+bool PopulateShaderLibraryFromAddedShaderMaps(const ITargetPlatform* TargetPlatform,
+	const FString& LibraryName, const FString& StableInfoDir, FString& OutError)
 {
 	FShaderLibraryCookCollection* Collection = GetCookCollection();
 	if (!TargetPlatform || !Collection)
 	{
+		OutError = TEXT("Shader library cook collection is not initialized");
 		return false;
 	}
 	TArray<FName> ShaderFormats;
 	TargetPlatform->GetAllTargetedShaderFormats(ShaderFormats);
-	return Collection->FinishPopulateShaderCodeFromMetadata(TargetPlatform, LibraryName, StableInfoDir,
-		ShaderFormats, MoveTemp(PublishedInputs));
+	return Collection->PopulateFromAddedShaderMaps(LibraryName, StableInfoDir, ShaderFormats, OutError);
 }
 
 bool PopulateShaderLibraryFromDescriptions(const ITargetPlatform* TargetPlatform, const FString& LibraryName, FName FormatName,

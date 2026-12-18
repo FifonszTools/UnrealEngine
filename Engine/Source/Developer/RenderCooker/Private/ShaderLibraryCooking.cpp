@@ -7,6 +7,7 @@
 #include "Algo/BinarySearch.h"
 #include "Algo/Find.h"
 #include "Algo/Unique.h"
+#include "Async/ParallelFor.h"
 #include "Commandlets/AssetRegistryGenerator.h"
 #include "CompactBinaryTCP.h"
 #include "Compression/CompressedBuffer.h"
@@ -290,6 +291,8 @@ struct FZenShaderCookState
 		TUniquePtr<IShaderLibraryOplog> Oplog;
 		// Published library ops by key. One read from the store holds only the fields the cook asked for; one appended by this cook is whole.
 		TMap<FString, FCbObject> PublishedOps;
+		/** Keys of the published library ops whose metadata failed the read, until an op appended for the key has metadata that passes in the store. */
+		TSet<FString> KeysPendingMetadataRepair;
 		/** The published index op of the project's package libraries, by format. */
 		TMap<FName, FShaderLibraryIndex> PublishedIndexes;
 		/** What the package libraries of the project's base library hold, by format. */
@@ -672,8 +675,7 @@ static void CollectPublishedShaderPackagePresence(FZenShaderCookState::FTarget& 
 // The fields of a published library op that the cook reads back. type and version tell a live op from a key-only
 // retirement, which is recognized by its field count.
 static constexpr FStringView PublishedShaderLibraryOpFields = TEXTVIEW("key,type,version,metadata,build");
-/** A package library is read back by its package records alone. */
-static constexpr FStringView PublishedPackageLibraryOpFields = TEXTVIEW("key,type,version,records,build");
+static constexpr FStringView PublishedPackageLibraryOpFields = TEXTVIEW("key,type,version,metadata,records,build");
 
 /**
  * How the project's shaders are divided into library ops: one package library per enabled content plugin, named
@@ -989,6 +991,123 @@ static bool ReadShaderLibraryAttachments(IShaderLibraryOplog& Oplog, TConstArray
 	return OutError.IsEmpty();
 }
 
+/**
+ * Checks the metadata of published library ops as staging does (PrepareZenShaderLibraryInputs): that the store has
+ * it, that it has its hash, that it loads, that its Stage views are named, and that it is of the library and format
+ * of its op. The cook takes nothing from the metadata; an op that fails is one that staging refuses. Keys and MetadataHashes are parallel,
+ * and a zero hash is not checked. OutFailures holds why, by index, for each op that fails. Fails only when the
+ * oplog answers for an attachment that was not asked for.
+ */
+static const TCHAR* const PublishedShaderLibraryOpWithoutMetadata = TEXT("Published ShaderLibrary op has no metadata");
+
+static bool CheckPublishedShaderLibraryMetadata(IShaderLibraryOplog& Oplog, TConstArrayView<FString> Keys,
+	TConstArrayView<FIoHash> MetadataHashes, TMap<int32, FString>& OutFailures, FString& OutError)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(ZenShaders::ReadAndParsePublishedLibraryMetadata);
+	OutFailures.Reset();
+	OutError.Reset();
+	// Metadata names its library and format, so ops share it only in a damaged oplog; each op is judged on its own.
+	TArray<FIoHash> Distinct;
+	TSet<FIoHash> Seen;
+	for (const FIoHash& MetadataHash : MetadataHashes)
+	{
+		bool bSeen = MetadataHash.IsZero();
+		if (!bSeen)
+		{
+			Seen.Add(MetadataHash, &bSeen);
+		}
+		if (!bSeen)
+		{
+			Distinct.Add(MetadataHash);
+		}
+	}
+	struct FChecked
+	{
+		FString NamedOpKey;
+		FString Failure;
+		/** Whether Failure is followed by the key of the op it is reported for. */
+		bool bFailureNamesOp = false;
+	};
+	TMap<FIoHash, FChecked> Checked;
+	Checked.Reserve(Distinct.Num());
+	// A batch bounds the metadata held in memory. It is hashed and loaded in parallel, which the serial Consume of
+	// ReadShaderLibraryAttachments cannot do; an attachment that was not asked for is handled as it is there.
+	constexpr int32 BatchSize = 128;
+	for (int32 Start = 0; Start < Distinct.Num(); Start += BatchSize)
+	{
+		const TConstArrayView<FIoHash> Batch = MakeArrayView(Distinct).Mid(Start, BatchSize);
+		TMap<FIoHash, FIoBuffer> Read;
+		Oplog.ReadAttachments(Batch, [&](const FIoHash& RawHash, TIoStatusOr<FIoBuffer> Result)
+			{
+				if (!Batch.Contains(RawHash))
+				{
+					if (OutError.IsEmpty())
+					{
+						OutError = FString::Printf(TEXT("The selected shader ProjectStore answered with attachment %s, which was not asked for"), *LexToString(RawHash));
+					}
+				}
+				else if (Result.IsOk())
+				{
+					Read.Add(RawHash, Result.ConsumeValueOrDie());
+				}
+			});
+		if (!OutError.IsEmpty())
+		{
+			return false;
+		}
+		TArray<FChecked> Results;
+		Results.SetNum(Batch.Num());
+		ParallelFor(Batch.Num(), [&Results, &Read, Batch](int32 Index)
+			{
+				FChecked& Result = Results[Index];
+				const FIoBuffer* Bytes = Read.Find(Batch[Index]);
+				FZenShaderLibraryOutput Metadata;
+				if (!Bytes)
+				{
+					Result.Failure = TEXT("Cannot read published ShaderLibrary metadata");
+					Result.bFailureNamesOp = true;
+				}
+				else if (FIoHash::HashBuffer(Bytes->GetView()) != Batch[Index])
+				{
+					Result.Failure = TEXT("Hash mismatch for published ShaderLibrary metadata");
+					Result.bFailureNamesOp = true;
+				}
+				else if (LoadZenShaderLibraryMetadata(Bytes->GetView(), Metadata, Result.Failure))
+				{
+					if (Algo::AnyOf(Metadata.StageViews, [](const FShaderLibraryStageMetadata& Stage) { return Stage.Name.IsEmpty(); }))
+					{
+						Result.Failure = TEXT("Published ShaderLibrary metadata has an unnamed Stage view");
+					}
+					else
+					{
+						Result.NamedOpKey = MakeZenShaderLibraryOpKey(Metadata.LibraryName, Metadata.FormatName);
+					}
+				}
+			});
+		for (int32 Index = 0; Index < Batch.Num(); ++Index)
+		{
+			Checked.Add(Batch[Index], MoveTemp(Results[Index]));
+		}
+	}
+	for (int32 Index = 0; Index < MetadataHashes.Num(); ++Index)
+	{
+		if (MetadataHashes[Index].IsZero())
+		{
+			continue;
+		}
+		const FChecked& Result = Checked.FindChecked(MetadataHashes[Index]);
+		if (!Result.Failure.IsEmpty())
+		{
+			OutFailures.Add(Index, Result.bFailureNamesOp ? FString::Printf(TEXT("%s %s"), *Result.Failure, *Keys[Index]) : Result.Failure);
+		}
+		else if (!Keys[Index].Equals(Result.NamedOpKey, ESearchCase::IgnoreCase))
+		{
+			OutFailures.Add(Index, TEXT("Published ShaderLibrary metadata identity mismatch"));
+		}
+	}
+	return true;
+}
+
 /** A published index or library op that is unreadable: it is incompatible, or its attachment is missing, damaged or unparsable. */
 struct FUnreadableShaderLibraryInput
 {
@@ -1000,9 +1119,11 @@ struct FUnreadableShaderLibraryInput
  * Reads which packages the package libraries that the index ops of Formats list hold, and with which description.
  * What an earlier read found for Formats is dropped first; what this read finds is installed only if the read
  * succeeds.
- * A library that the oplog holds but that is unreadable is not installed, an unreadable index is installed with
- * its library names only, and both are named in OutUnreadable; the read still succeeds. OutUnreadable of a failed
- * read means nothing. A store that fails to hand out an attachment is not told from one that does not have it.
+ * A library that the oplog holds but that is unreadable is not installed, a library whose op names no metadata or
+ * whose metadata fails CheckPublishedShaderLibraryMetadata is installed with its packages and without its op, and
+ * its key is added to State.KeysPendingMetadataRepair, an unreadable index is
+ * installed with its library names only, and all are named in OutUnreadable; the read still succeeds. OutUnreadable
+ * of a failed read means nothing. A store that fails to hand out an attachment is not told from one that does not have it.
  */
 static bool ReadPublishedPackageLibraries(FZenShaderCookState::FTarget& State, IShaderLibraryOplog& Oplog, const FString& BaseLibraryName,
 	TConstArrayView<FName> Formats, TArray<FUnreadableShaderLibraryInput>& OutUnreadable, FString& OutError)
@@ -1016,7 +1137,9 @@ static bool ReadPublishedPackageLibraries(FZenShaderCookState::FTarget& State, I
 		{
 			for (const FString& Library : Known->Libraries)
 			{
-				State.PublishedOps.Remove(MakeZenShaderLibraryOpKey(Library, Format));
+				const FString Key = MakeZenShaderLibraryOpKey(Library, Format);
+				State.PublishedOps.Remove(Key);
+				State.KeysPendingMetadataRepair.Remove(Key);
 			}
 		}
 		State.PublishedIndexes.Remove(Format);
@@ -1079,9 +1202,8 @@ static bool ReadPublishedPackageLibraries(FZenShaderCookState::FTarget& State, I
 		OutError = FString::Printf(TEXT("Cannot read published package libraries of %ls from selected shader ProjectStore"), *BaseLibraryName);
 		return false;
 	}
-	// A library holds the same packages in every format, so the formats share its records.
-	TMultiMap<FIoHash, int32> LibrariesByRecords;
-	TArray<FIoHash> RecordsHashes;
+	TArray<FIoHash> MetadataHashes;
+	MetadataHashes.SetNum(Libraries.Num());
 	for (int32 Index = 0; Index < Libraries.Num(); ++Index)
 	{
 		// A listed library that is absent was not published before its cook stopped.
@@ -1090,13 +1212,41 @@ static bool ReadPublishedPackageLibraries(FZenShaderCookState::FTarget& State, I
 			continue;
 		}
 		FLibrary& Library = Libraries[Index];
-		Library.Op = MoveTemp(Ops[Index]);
-		const FIoHash RecordsHash = Library.Op["records"].AsAttachment();
-		if (!Library.Op["type"].AsString().Equals(UTF8TEXTVIEW("ShaderLibrary")) || Library.Op["version"].AsUInt32() != 1 || RecordsHash.IsZero())
+		if (!Ops[Index]["type"].AsString().Equals(UTF8TEXTVIEW("ShaderLibrary")) || Ops[Index]["version"].AsUInt32() != 1
+			|| Ops[Index]["records"].AsAttachment().IsZero())
 		{
 			OutUnreadable.Add({ Library.Key, TEXT("Incompatible published ShaderLibrary op") });
 			continue;
 		}
+		Library.Op = MoveTemp(Ops[Index]);
+		MetadataHashes[Index] = Library.Op["metadata"].AsAttachment();
+	}
+	TMap<int32, FString> MetadataFailures;
+	if (!CheckPublishedShaderLibraryMetadata(Oplog, Keys, MetadataHashes, MetadataFailures, OutError))
+	{
+		return false;
+	}
+	// A library holds the same packages in every format, so the formats share its records.
+	TMultiMap<FIoHash, int32> LibrariesByRecords;
+	TArray<FIoHash> RecordsHashes;
+	for (int32 Index = 0; Index < Libraries.Num(); ++Index)
+	{
+		if (!Libraries[Index].Op)
+		{
+			continue;
+		}
+		// An op that names no metadata fails as one whose metadata is not in the store.
+		if (MetadataHashes[Index].IsZero())
+		{
+			MetadataFailures.Add(Index, PublishedShaderLibraryOpWithoutMetadata);
+		}
+		// A library whose metadata fails keeps its packages: the cook publishes it again with the packages that it
+		// holds from outside the cook.
+		if (const FString* Failure = MetadataFailures.Find(Index))
+		{
+			OutUnreadable.Add({ Libraries[Index].Key, *Failure });
+		}
+		const FIoHash RecordsHash = Libraries[Index].Op["records"].AsAttachment();
 		if (!LibrariesByRecords.Contains(RecordsHash))
 		{
 			RecordsHashes.Add(RecordsHash);
@@ -1129,7 +1279,10 @@ static bool ReadPublishedPackageLibraries(FZenShaderCookState::FTarget& State, I
 					{
 						FormatPackages.Add(Record.Key, { Record.Value, Library.Name });
 					}
-					LibraryOps.Add(Library.Key, MoveTemp(Library.Op));
+					if (!MetadataFailures.Contains(It.Value()))
+					{
+						LibraryOps.Add(Library.Key, MoveTemp(Library.Op));
+					}
 				}
 			}, RecordsFailures, RecordsError))
 		{
@@ -1142,7 +1295,10 @@ static bool ReadPublishedPackageLibraries(FZenShaderCookState::FTarget& State, I
 			{
 				for (auto It = LibrariesByRecords.CreateConstKeyIterator(Failure.Key); It; ++It)
 				{
-					OutUnreadable.Add({ Libraries[It.Value()].Key, Failure.Value });
+					if (!MetadataFailures.Contains(It.Value()))
+					{
+						OutUnreadable.Add({ Libraries[It.Value()].Key, Failure.Value });
+					}
 				}
 			}
 		}
@@ -1150,6 +1306,10 @@ static bool ReadPublishedPackageLibraries(FZenShaderCookState::FTarget& State, I
 	State.PublishedIndexes.Append(MoveTemp(Indexes));
 	State.PublishedOps.Append(MoveTemp(LibraryOps));
 	State.PublishedPackages.Append(MoveTemp(Packages));
+	for (const TPair<int32, FString>& Failure : MetadataFailures)
+	{
+		State.KeysPendingMetadataRepair.Add(Libraries[Failure.Key].Key);
+	}
 	return true;
 }
 
@@ -1167,75 +1327,73 @@ static TArray<FName> GetShaderFormatAndPlatformNames(const ITargetPlatform* Targ
 }
 
 /**
- * Reads what the Global library published: one input for each of Formats, empty for a format without a live op.
- * It is also empty for an unreadable op, which is named in OutUnreadable.
+ * Reads the ops that the Global library published into State.PublishedOps: one for each of Formats that has a live
+ * op. A live op that is incompatible, that names no metadata, or whose metadata fails
+ * CheckPublishedShaderLibraryMetadata, is named in OutUnreadable and left out, so the cook publishes the library
+ * again; the key of one whose metadata is absent or fails is added to State.KeysPendingMetadataRepair. What an
+ * earlier read installed for Formats is dropped first, also when the read fails.
  */
-static bool ReadPublishedGlobalLibrary(FZenShaderCookState::FTarget& State, IShaderLibraryOplog& Oplog, TConstArrayView<FName> Formats,
-	TArray<FShaderLibraryPublishedInput>& OutInputs, TArray<FUnreadableShaderLibraryInput>& OutUnreadable, FString& OutError)
+static bool ReadPublishedGlobalLibraryOps(FZenShaderCookState::FTarget& State, IShaderLibraryOplog& Oplog, TConstArrayView<FName> Formats,
+	TArray<FUnreadableShaderLibraryInput>& OutUnreadable, FString& OutError)
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE(ZenShaders::ReadPublishedInputs);
-	OutInputs.Reset();
+	TRACE_CPUPROFILER_EVENT_SCOPE(ZenShaders::ReadPublishedGlobalLibraryOps);
 	OutUnreadable.Reset();
 	OutError.Reset();
-	const FString LibraryName(TEXT("Global"));
 	TArray<FString> Keys;
 	Keys.Reserve(Formats.Num());
-	for (FName Format : Formats) { Keys.Add(MakeZenShaderLibraryOpKey(LibraryName, Format)); }
+	for (FName Format : Formats)
+	{
+		Keys.Add(MakeZenShaderLibraryOpKey(TEXT("Global"), Format));
+		State.PublishedOps.Remove(Keys.Last());
+		State.KeysPendingMetadataRepair.Remove(Keys.Last());
+	}
 	TArray<FCbObject> Ops;
 	if (!ReadPublishedShaderLibraryOps(Oplog, Keys, PublishedShaderLibraryOpFields, Ops))
 	{
 		OutError = TEXT("Cannot read published ShaderLibrary ops of Global from selected shader ProjectStore");
 		return false;
 	}
-	OutInputs.Reserve(Formats.Num());
+	TArray<FIoHash> MetadataHashes;
+	MetadataHashes.SetNum(Formats.Num());
+	TArray<int32> WithoutMetadata;
 	for (int32 Index = 0; Index < Formats.Num(); ++Index)
 	{
-		FShaderLibraryPublishedInput& Input = OutInputs.AddDefaulted_GetRef();
-		Input.FormatName = Formats[Index];
-		const FString& Key = Keys[Index];
-		State.PublishedOps.Remove(Key);
-		// Without an op the library is new; a key-only op is its retirement. The input stays empty for both.
+		// Without an op the library is new; a key-only op is its retirement.
 		if (!Ops[Index] || !IsLiveShaderLibraryOp(Ops[Index]))
 		{
 			continue;
 		}
 		if (!Ops[Index]["type"].AsString().Equals(UTF8TEXTVIEW("ShaderLibrary")) || Ops[Index]["version"].AsUInt32() != 1)
 		{
-			OutUnreadable.Add({ Key, TEXT("Incompatible published ShaderLibrary op") });
+			OutUnreadable.Add({ Keys[Index], TEXT("Incompatible published ShaderLibrary op") });
 			continue;
 		}
-		const FIoHash MetadataHash = Ops[Index]["metadata"].AsAttachment();
-		if (MetadataHash.IsZero())
+		MetadataHashes[Index] = Ops[Index]["metadata"].AsAttachment();
+		if (MetadataHashes[Index].IsZero())
 		{
-			OutUnreadable.Add({ Key, TEXT("Published ShaderLibrary op has no metadata") });
-			continue;
+			WithoutMetadata.Add(Index);
 		}
-		TRACE_CPUPROFILER_EVENT_SCOPE(ZenShaders::ReadAndParsePublishedLibraryMetadata);
-		TMap<FIoHash, FString> MetadataFailures;
-		FString MetadataError;
-		if (!ReadShaderLibraryAttachments(Oplog, MakeArrayView(&MetadataHash, 1),
-			[&Key](const FIoHash& /*RawHash*/) { return FString::Printf(TEXT("published ShaderLibrary metadata %s"), *Key); },
-			[&](const FIoHash& /*RawHash*/, FMemoryView Bytes, FString& OutConsumeError)
-			{
-				FZenShaderLibraryOutput Metadata;
-				if (!LoadZenShaderLibraryMetadata(Bytes, Metadata, OutConsumeError))
-				{
-					return;
-				}
-				if (Metadata.LibraryName != LibraryName || Metadata.FormatName != Formats[Index])
-				{
-					OutConsumeError = TEXT("Published ShaderLibrary metadata identity mismatch");
-					return;
-				}
-				Input.ResourceHeaderSize = Metadata.ResourceHeaderSize;
-				Input.Reusable = MoveTemp(Metadata.Reusable);
-				Input.StageViews = MoveTemp(Metadata.StageViews);
-			}, MetadataFailures, MetadataError))
+	}
+	TMap<int32, FString> MetadataFailures;
+	if (!CheckPublishedShaderLibraryMetadata(Oplog, Keys, MetadataHashes, MetadataFailures, OutError))
+	{
+		return false;
+	}
+	for (int32 Index : WithoutMetadata)
+	{
+		MetadataFailures.Add(Index, PublishedShaderLibraryOpWithoutMetadata);
+	}
+	for (int32 Index = 0; Index < Formats.Num(); ++Index)
+	{
+		if (const FString* Failure = MetadataFailures.Find(Index))
 		{
-			OutUnreadable.Add({ Key, MoveTemp(MetadataError) });
-			continue;
+			OutUnreadable.Add({ Keys[Index], *Failure });
+			State.KeysPendingMetadataRepair.Add(Keys[Index]);
 		}
-		State.PublishedOps.Add(Key, MoveTemp(Ops[Index]));
+		else if (!MetadataHashes[Index].IsZero())
+		{
+			State.PublishedOps.Add(Keys[Index], MoveTemp(Ops[Index]));
+		}
 	}
 	return true;
 }
@@ -1530,6 +1688,10 @@ static bool IsShaderLibraryOpBuiltFrom(const FCbObject* PublishedOp, const FIoHa
 		&& (*PublishedOp)["build"]["inputs"].AsHash() == Inputs;
 }
 
+/**
+ * Appends Op and installs it in State.PublishedOps. For a key in State.KeysPendingMetadataRepair the metadata that
+ * the op names is then checked in the store; when it fails, the op stays appended, is not installed, and the call fails.
+ */
 static bool AppendShaderLibraryOp(FZenShaderCookState::FTarget& State, IShaderLibraryOplog& Oplog, const FString& Key, FCbPackage&& Op, FString& OutError)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(ZenShaders::AppendLibraryOp);
@@ -1543,6 +1705,22 @@ static bool AppendShaderLibraryOp(FZenShaderCookState::FTarget& State, IShaderLi
 		return false;
 	}
 	TRACE_COUNTER_INCREMENT(ZenShaderAppendSucceeded);
+	if (State.KeysPendingMetadataRepair.Contains(Key))
+	{
+		// The store keeps an attachment that it already holds, so a damaged one is still there after the append.
+		const FIoHash MetadataHash = Body["metadata"].AsAttachment();
+		TMap<int32, FString> Failures;
+		if (!CheckPublishedShaderLibraryMetadata(Oplog, MakeArrayView(&Key, 1), MakeArrayView(&MetadataHash, 1), Failures, OutError))
+		{
+			return false;
+		}
+		if (const FString* Failure = Failures.Find(0))
+		{
+			OutError = FString::Printf(TEXT("Cannot repair shader library %s: its metadata in the selected shader ProjectStore still fails after publication: %s"), *Key, **Failure);
+			return false;
+		}
+		State.KeysPendingMetadataRepair.Remove(Key);
+	}
 	State.PublishedOps.Add(Key, MoveTemp(Body));
 	return true;
 }
@@ -1560,6 +1738,7 @@ static bool RetireShaderLibraryOp(FZenShaderCookState::FTarget& State, IShaderLi
 	}
 	TRACE_COUNTER_INCREMENT(ZenShaderRetireSucceeded);
 	State.PublishedOps.Remove(Key);
+	State.KeysPendingMetadataRepair.Remove(Key);
 	return true;
 }
 
@@ -2825,17 +3004,14 @@ void UE::Cook::FShaderCooker::FinishPopulateShaderLibrary(const ITargetPlatform*
 		bool bPopulated = false;
 		if (State && Oplog && Name == TEXT("Global"))
 		{
-			TArray<FShaderLibraryPublishedInput> Inputs;
+			// Global has no packages to describe it. Its state is the shader maps that this cook added to it; what it published
+			// is read to tell whether the library is unchanged.
 			TArray<FUnreadableShaderLibraryInput> Unreadable;
-			if (ReadPublishedGlobalLibrary(*State, *Oplog, GetShaderFormatAndPlatformNames(TargetPlatform), Inputs, Unreadable, Error))
+			if (ReadPublishedGlobalLibraryOps(*State, *Oplog, GetShaderFormatAndPlatformNames(TargetPlatform), Unreadable, Error))
 			{
 				LogUnreadableShaderLibraryInputs(TargetPlatform, Unreadable);
-				TRACE_CPUPROFILER_EVENT_SCOPE(ZenShaders::PopulateRetainedMetadata);
-				bPopulated = FinishPopulateShaderLibraryFromMetadata(TargetPlatform, Name, MetaDataPath, MoveTemp(Inputs));
-				if (!bPopulated)
-				{
-					Error = TEXT("The published metadata does not fit the library that the cook has open");
-				}
+				TRACE_CPUPROFILER_EVENT_SCOPE(ZenShaders::PopulateGlobalLibrary);
+				bPopulated = PopulateShaderLibraryFromAddedShaderMaps(TargetPlatform, Name, MetaDataPath, Error);
 			}
 			State->bGlobalPopulated = bPopulated;
 		}
@@ -3963,6 +4139,7 @@ static bool TestShaderLibrarySaveAndCommitResults(FAutomationTestBase& Test)
 /**
  * An oplog in memory that keeps an attachment only while an op names it, as a store with garbage collection does.
  * An op that names an attachment which the oplog does not hold and the op does not bring is refused.
+ * An attachment that the oplog already holds is kept; the one that an op brings for the same hash is dropped.
  */
 class FTestShaderLibraryOplog final : public UE::Cook::IShaderLibraryOplog
 {
@@ -4025,7 +4202,13 @@ public:
 		{
 			return FIoStatus(EIoErrorCode::WriteError, TEXT("The op names an attachment that the oplog does not hold"));
 		}
-		Attachments.Append(MoveTemp(Brought));
+		for (TPair<FIoHash, FSharedBuffer>& Attachment : Brought)
+		{
+			if (!Attachments.Contains(Attachment.Key))
+			{
+				Attachments.Add(Attachment.Key, MoveTemp(Attachment.Value));
+			}
+		}
 		Ops.Add(FString(Op.GetObject()["key"].AsString()), Op.GetObject());
 		++NumAppends;
 		return FIoStatus::Ok;
@@ -4366,6 +4549,48 @@ static bool TestPackageLibraryPublication(FAutomationTestBase& Test)
 		Test.TestTrue(FString::Printf(TEXT("The next cook publishes: %s"), *Error), Cook(Damaged, AllMembers));
 		Test.TestTrue(TEXT("The next cook publishes the library whose records were gone again"), Damaged.GetLiveOps().OrderIndependentCompareEqual(Full.GetLiveOps()));
 
+		Damaged = Full;
+		Damaged.Attachments.Remove(Full.Ops.FindChecked(RestKey)["metadata"].AsAttachment());
+		Test.TestTrue(TEXT("A read with a library whose metadata is gone succeeds"),
+			ReadPublishedPackageLibraries(State, Damaged, Base, MakeArrayView(&Format, 1), Unreadable, Error));
+		Test.TestTrue(TEXT("The library whose metadata is gone is named and installed with its packages and without its op"),
+			Unreadable.Num() == 1 && Unreadable[0].Key == RestKey
+			&& Unreadable[0].Reason.Contains(TEXT("Cannot read published ShaderLibrary metadata"))
+			&& !State.PublishedOps.Contains(RestKey) && State.PublishedPackages.FindChecked(Format).Contains(RestA.PackageName));
+		Test.TestTrue(TEXT("The library beside it is installed"), State.PublishedOps.Contains(PluginKey)
+			&& State.PublishedPackages.FindChecked(Format).Contains(PluginA.PackageName));
+		Test.TestTrue(FString::Printf(TEXT("The cook after the metadata was gone publishes: %s"), *Error), Cook(Damaged, AllMembers));
+		Test.TestTrue(TEXT("The cook after the metadata was gone publishes the library again"), Damaged.GetLiveOps().OrderIndependentCompareEqual(Full.GetLiveOps())
+			&& Damaged.Attachments.Contains(Full.Ops.FindChecked(RestKey)["metadata"].AsAttachment()));
+
+		Damaged = Full;
+		{
+			FCbWriter WithoutMetadata;
+			WithoutMetadata.BeginObject();
+			for (FCbFieldView Field : Full.Ops.FindChecked(RestKey))
+			{
+				if (Field.GetName() != UTF8TEXTVIEW("metadata"))
+				{
+					WithoutMetadata.AddField(Field.GetName(), Field);
+				}
+			}
+			WithoutMetadata.EndObject();
+			Damaged.Ops.Add(RestKey, WithoutMetadata.Save().AsObject());
+		}
+		Test.TestTrue(TEXT("A read with a library whose op names no metadata succeeds"),
+			ReadPublishedPackageLibraries(State, Damaged, Base, MakeArrayView(&Format, 1), Unreadable, Error));
+		Test.TestTrue(TEXT("The library whose op names no metadata is named and installed with its packages and without its op"),
+			Unreadable.Num() == 1 && Unreadable[0].Key == RestKey
+			&& Unreadable[0].Reason == PublishedShaderLibraryOpWithoutMetadata
+			&& !State.PublishedOps.Contains(RestKey) && State.PublishedPackages.FindChecked(Format).Contains(RestA.PackageName));
+		Test.TestTrue(FString::Printf(TEXT("The cook after an op that names no metadata publishes: %s"), *Error), Cook(Damaged, AllMembers));
+		Test.TestTrue(TEXT("The cook after an op that names no metadata publishes the library again"), Damaged.GetLiveOps().OrderIndependentCompareEqual(Full.GetLiveOps()));
+
+		Damaged = Full;
+		Damaged.Attachments[Full.Ops.FindChecked(RestKey)["metadata"].AsAttachment()] = FSharedBuffer::Clone("damaged", 7);
+		Test.TestTrue(TEXT("A cook cannot replace metadata that the store holds damaged, and fails"),
+			!Cook(Damaged, AllMembers) && Error.Contains(TEXT("still fails after publication: Hash mismatch for published ShaderLibrary metadata")));
+
 		FShaderLibraryIndex OtherVersion;
 		FCbWriter Writer;
 		Writer.BeginObject();
@@ -4693,6 +4918,82 @@ static bool TestPublishedShaderLibraryInputs(FAutomationTestBase& Test)
 	return true;
 }
 
+static bool TestPublishedGlobalLibraryOps(FAutomationTestBase& Test)
+{
+	const TArray<FName> Formats{FName(TEXT("FormatA")), FName(TEXT("FormatB"))};
+	const TArray<FString> Keys{MakeZenShaderLibraryOpKey(TEXT("Global"), Formats[0]), MakeZenShaderLibraryOpKey(TEXT("Global"), Formats[1])};
+	FTestShaderLibraryOplog Published;
+	FString Error;
+	for (FName Format : Formats)
+	{
+		FZenShaderLibraryOutput Output;
+		Output.InputHash = FIoHash::HashBuffer("inputs", 6);
+		Output.LibraryName = TEXT("Global");
+		Output.FormatName = Format;
+		Output.ChunkDirectory = TEXT("Project/Content");
+		Output.ResourceHeaderSize = 1;
+		FCbPackage Op;
+		bool bUnchanged = false;
+		if (!Test.TestTrue(TEXT("The fixture publishes Global"),
+			BuildZenShaderLibraryOp(Output, nullptr, Op, bUnchanged, Error) && Published.AppendOp(MoveTemp(Op)).IsOk()))
+		{
+			return false;
+		}
+	}
+	const FIoHash MetadataOfA = Published.Ops[Keys[0]]["metadata"].AsAttachment();
+	UE::Cook::FZenShaderCookState::FTarget State;
+	TArray<UE::Cook::FUnreadableShaderLibraryInput> Unreadable;
+	auto ReadLeavesOnlyB = [&](FTestShaderLibraryOplog& Oplog, const TCHAR* Reason)
+	{
+		// Seeded so that the read has to drop an op that it no longer takes as published.
+		State.PublishedOps.Add(Keys[0]);
+		return UE::Cook::ReadPublishedGlobalLibraryOps(State, Oplog, Formats, Unreadable, Error)
+			&& Unreadable.Num() == 1 && Unreadable[0].Key == Keys[0] && Unreadable[0].Reason.Contains(Reason)
+			&& State.PublishedOps.Num() == 1 && State.PublishedOps.Contains(Keys[1])
+			&& State.KeysPendingMetadataRepair.Num() == 1 && State.KeysPendingMetadataRepair.Contains(Keys[0]);
+	};
+	Test.TestTrue(TEXT("What was published reads back"),
+		UE::Cook::ReadPublishedGlobalLibraryOps(State, Published, Formats, Unreadable, Error)
+		&& Unreadable.IsEmpty() && State.PublishedOps.Num() == 2);
+	{
+		FTestShaderLibraryOplog Missing = Published;
+		Missing.Attachments.Remove(MetadataOfA);
+		Test.TestTrue(TEXT("An op whose metadata is gone is named and left out"), ReadLeavesOnlyB(Missing, TEXT("Cannot read published ShaderLibrary metadata")));
+	}
+	{
+		FTestShaderLibraryOplog Damaged = Published;
+		Damaged.Attachments[MetadataOfA] = FSharedBuffer::Clone("damaged", 7);
+		Test.TestTrue(TEXT("An op whose metadata does not have its hash is named and left out"), ReadLeavesOnlyB(Damaged, TEXT("Hash mismatch for published ShaderLibrary metadata")));
+	}
+	{
+		FTestShaderLibraryOplog Unloadable = Published;
+		const FSharedBuffer Bytes = FSharedBuffer::Clone("unloadable", 10);
+		FCbWriter Writer;
+		Writer.BeginObject();
+		for (FCbFieldView Field : Published.Ops[Keys[0]])
+		{
+			if (Field.GetName() == UTF8TEXTVIEW("metadata"))
+			{
+				Writer.AddBinaryAttachment("metadata", FIoHash::HashBuffer(Bytes));
+			}
+			else
+			{
+				Writer.AddField(Field.GetName(), Field);
+			}
+		}
+		Writer.EndObject();
+		Unloadable.Ops[Keys[0]] = Writer.Save().AsObject();
+		Unloadable.Attachments.Add(FIoHash::HashBuffer(Bytes), Bytes);
+		Test.TestTrue(TEXT("An op whose metadata does not load is named and left out"), ReadLeavesOnlyB(Unloadable, TEXT("Zen shader library")));
+	}
+	{
+		FTestShaderLibraryOplog Other = Published;
+		Other.Ops[Keys[0]] = Other.Ops[Keys[1]];
+		Test.TestTrue(TEXT("An op whose metadata is of another format is named and left out"), ReadLeavesOnlyB(Other, TEXT("Published ShaderLibrary metadata identity mismatch")));
+	}
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FShaderLibraryZenCookStateTest,
 	"System.Editor.UnrealEd.Shaders.ZenCookState",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -4701,6 +5002,9 @@ bool FShaderLibraryZenCookStateTest::RunTest(const FString& Parameters)
 	bool bOk = true;
 	PushContext(TEXT("PublishedInputs"));
 	bOk &= TestPublishedShaderLibraryInputs(*this);
+	PopContext();
+	PushContext(TEXT("PublishedGlobalLibraryOps"));
+	bOk &= TestPublishedGlobalLibraryOps(*this);
 	PopContext();
 	PushContext(TEXT("PublicationInputs"));
 	bOk &= TestShaderPublicationInputs(*this);

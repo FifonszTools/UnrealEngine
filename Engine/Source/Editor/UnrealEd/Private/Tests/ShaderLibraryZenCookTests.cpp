@@ -148,13 +148,10 @@ namespace
 		return Result;
 	}
 	const int32 PublishedChunkId = 7;
-	FShaderLibraryPublishedInput PublishedInput(FName FormatName, uint64 ShaderValue,
-		uint64 MapValue, FName AssetName, const FString& StageName, const FString& Destination)
+	FShaderLibraryMetadataState MetadataState(uint64 ShaderValue, uint64 MapValue, FName AssetName)
 	{
-		FShaderLibraryPublishedInput Input;
-		Input.FormatName = FormatName;
-		Input.ResourceHeaderSize = 12;
-		FSerializedShaderArchive& Archive = Input.Reusable.Metadata;
+		FShaderLibraryMetadataState State;
+		FSerializedShaderArchive& Archive = State.Metadata;
 		int32 ShaderIndex = INDEX_NONE;
 		Archive.FindOrAddShader(Hash(ShaderValue), ShaderIndex);
 		Archive.ShaderEntries[ShaderIndex].Size = 4;
@@ -169,14 +166,8 @@ namespace
 		Archive.ShaderMapEntries[MapIndex].NumShaders = 1;
 		Archive.ShaderIndices.Add(ShaderIndex);
 		Archive.Finalize();
-		Input.Reusable.SelectedResources.Add(Descriptor(ShaderValue, static_cast<uint8>(ShaderValue)));
-		FShaderLibraryStageMetadata& Stage = Input.StageViews.AddDefaulted_GetRef();
-		Stage.Name = StageName;
-		Stage.FormatName = FormatName;
-		Stage.Destination = Destination;
-		Stage.ChunkId = PublishedChunkId;
-		Stage.State = Input.Reusable;
-		return Input;
+		State.SelectedResources.Add(Descriptor(ShaderValue, static_cast<uint8>(ShaderValue)));
+		return State;
 	}
 }
 
@@ -216,47 +207,16 @@ bool FShaderLibraryZenTwoTargetPopulationTest::RunTest(const FString& Parameters
 	const FString LibraryName(TEXT("ZenTwoTargetFixture"));
 	const FString StageName = FString::Printf(TEXT("ShaderArchive-%s_Chunk%d-%s.ushaderbytecode"),
 		*LibraryName, PublishedChunkId, *FormatName.ToString());
+	// The second target publishes a Stage of its own, so that a test can tell whose Stage a target has.
+	const int32 PeerChunkId = PublishedChunkId + 1;
 	const FName AssetA(TEXT("/Game/ZenTargetA"));
 	const FName AssetB(TEXT("/Game/ZenTargetB"));
-	auto MakeInputA = [&]()
-	{
-		TArray<FShaderLibraryPublishedInput> Inputs;
-		Inputs.Add(PublishedInput(FormatName, 101, 201, AssetA, StageName, TEXT("../../../A/Content/stage")));
-		return Inputs;
-	};
-	auto MakeInputB = [&]()
-	{
-		TArray<FShaderLibraryPublishedInput> Inputs;
-		Inputs.Add(PublishedInput(FormatName, 102, 202, AssetB, StageName, TEXT("../../../B/Content/stage")));
-		return Inputs;
-	};
 	InitShaderLibraryCookingWithoutCodeFiles(nullptr);
 	FShaderLibraryCooker::CookShaderFormats({{ShaderFormat, false, false}});
 	// The return value describes runtime library discovery, not cook-side initialization.
 	FShaderLibraryCooker::BeginCookingLibrary(LibraryName);
 	bool bOk = true;
 	{
-		// Global maps from a previous cook must be re-added, not retained without an owner.
-		TArray<FShaderLibraryPublishedInput> StaleGlobal;
-		StaleGlobal.Add(PublishedInput(FormatName, 103, 203, NAME_None, StageName, TEXT("")));
-		StaleGlobal[0].StageViews.Reset();
-		bOk &= TestTrue(TEXT("Previous Global map population succeeds"),
-			FinishPopulateShaderLibraryFromMetadata(Windows, LibraryName, TEXT(""), MoveTemp(StaleGlobal)));
-		// Also accept an existing publication that already contains an unowned map.
-		TArray<FShaderLibraryPublishedInput> Unowned;
-		Unowned.Add(PublishedInput(FormatName, 104, 204, AssetA, StageName, TEXT("")));
-		Unowned[0].Reusable.Metadata.GetShaderMapAssetAssociations().RemoveAsset(AssetA);
-		Unowned[0].StageViews.Reset();
-		bOk &= TestTrue(TEXT("Unowned published map is skipped without an ownership error"),
-			FinishPopulateShaderLibraryFromMetadata(Windows, LibraryName, TEXT(""), MoveTemp(Unowned)));
-		bOk &= TestTrue(TEXT("First target populates"),
-			FinishPopulateShaderLibraryFromMetadata(Windows, LibraryName, TEXT(""), MakeInputA()));
-		TArray<FShaderLibraryPublishedInput> WrongHeader = MakeInputB();
-		WrongHeader[0].ResourceHeaderSize = 13;
-		bOk &= TestFalse(TEXT("A later target with an incompatible header is rejected"),
-			FinishPopulateShaderLibraryFromMetadata(WindowsClient, LibraryName, TEXT(""), MoveTemp(WrongHeader)));
-		bOk &= TestTrue(TEXT("Second target populates the same format"),
-			FinishPopulateShaderLibraryFromMetadata(WindowsClient, LibraryName, TEXT(""), MakeInputB()));
 		const FString FixtureDir = FPaths::ConvertRelativePathToFull(FPaths::EngineSavedDir()
 			/ TEXT("Automation/ZenTwoTargetPopulation") / FGuid::NewGuid().ToString());
 		ON_SCOPE_EXIT
@@ -265,133 +225,6 @@ bool FShaderLibraryZenTwoTargetPopulationTest::RunTest(const FString& Parameters
 		};
 		const FString OutputDir = FixtureDir / TEXT("Cooked/WindowsClient/Project/Content");
 		const FString MetadataDir = FixtureDir / TEXT("Metadata");
-		auto SaveAndTake = [&](ITargetPlatform* Target, FShaderLibraryPreparedOutput& Output)
-		{
-			TArray<FString> CsvPaths;
-			FString Error;
-			bool bHasData = false;
-			FShaderLibraryPreparedOutput Baseline;
-			if (!FShaderLibraryCooker::SaveShaderLibraryWithoutChunking(Target, LibraryName,
-				OutputDir, MetadataDir, CsvPaths, UE::Cook::EPackagingSystem::IoStore, Error, bHasData)
-				|| !TakePreparedShaderLibraryOutput(LibraryName, FormatName, Baseline)) { return false; }
-			TArray<FShaderLibraryPublicationSource> Sources;
-			if (!PrepareShaderLibraryPublicationSources(Target, LibraryName, OutputDir, MetadataDir,
-				UE::Cook::EPackagingSystem::IoStore, CsvPaths, Sources, Error) || Sources.Num() != 1) { return false; }
-			const FIoHash FirstInput = HashShaderLibraryPublicationMetadata(Sources[0]);
-			TestFalse(TEXT("Source preparation does not construct an owning publication"),
-				TakePreparedShaderLibraryOutput(LibraryName, FormatName, Output));
-			if (!PrepareShaderLibraryPublicationSources(Target, LibraryName, OutputDir, MetadataDir,
-				UE::Cook::EPackagingSystem::IoStore, CsvPaths, Sources, Error)) { return false; }
-			TestTrue(TEXT("Unchanged effective metadata has an unchanged input identity"), FirstInput == HashShaderLibraryPublicationMetadata(Sources[0]));
-			if (!PrepareShaderLibraryPublication(Target, LibraryName, FormatName, Output, Error)) { return false; }
-			auto Build = [&](const FShaderLibraryPreparedOutput& Prepared, FCbPackage& Op)
-			{
-				FZenShaderLibraryOutput Zen;
-				Zen.LibraryName = Prepared.LibraryName;
-				Zen.FormatName = Prepared.FormatName;
-				Zen.ChunkDirectory = TEXT("Fixture/Content");
-				Zen.ResourceHeaderSize = Prepared.ResourceHeaderSize;
-				Zen.Reusable = Prepared.Reusable;
-				Zen.StageViews = Prepared.StageViews;
-				Zen.RequiredRuntimeMaps.Append(Prepared.Reusable.Metadata.ShaderMapHashes);
-				bool bUnchanged;
-				return BuildZenShaderLibraryOp(Zen, nullptr, Op, bUnchanged, Error);
-			};
-			FCbPackage Before, After;
-			if (!Build(Baseline, Before) || !Build(Output, After)) { return false; }
-			return TestTrue(TEXT("Split preparation preserves complete publication bytes and references"), Before.Equals(After));
-		};
-		auto FindStage = [](TConstArrayView<FShaderLibraryStageMetadata> Stages, int32 ChunkId)
-		{
-			return Stages.FindByPredicate([ChunkId](const FShaderLibraryStageMetadata& Stage) { return Stage.ChunkId == ChunkId; });
-		};
-		FShaderLibraryPreparedOutput OutputA;
-		FShaderLibraryPreparedOutput OutputB;
-		if (bOk && TestTrue(TEXT("First target prepares output"), SaveAndTake(Windows, OutputA))
-			&& TestTrue(TEXT("Second target prepares output"), SaveAndTake(WindowsClient, OutputB)))
-		{
-			for (const FShaderLibraryPreparedOutput* Output : {&OutputA, &OutputB})
-			{
-				TestEqual(TEXT("Both published maps survive caller-order population"),
-					Output->Reusable.Metadata.GetNumShaderMaps(), 2);
-				TestEqual(TEXT("Both selected resources survive"), Output->Reusable.SelectedResources.Num(), 2);
-				TestTrue(TEXT("First target map is present"),
-					Output->Reusable.Metadata.GetShaderMapAssetAssociations().FindShaderMap(Hash(201)) != nullptr);
-				TestTrue(TEXT("Second target map is present"),
-					Output->Reusable.Metadata.GetShaderMapAssetAssociations().FindShaderMap(Hash(202)) != nullptr);
-				TestEqual(TEXT("Each target has its published Stage and the Stage of this cook"), Output->StageViews.Num(), 2);
-				TestNotNull(TEXT("The state of the published metadata makes the Stage of a cook without chunks"), FindStage(Output->StageViews, INDEX_NONE));
-			}
-			const FShaderLibraryStageMetadata* StageA = FindStage(OutputA.StageViews, PublishedChunkId);
-			const FShaderLibraryStageMetadata* StageB = FindStage(OutputB.StageViews, PublishedChunkId);
-			if (TestNotNull(TEXT("First target retains its published Stage"), StageA)
-				&& TestNotNull(TEXT("Second target retains its published Stage"), StageB))
-			{
-				TestEqual(TEXT("Stage names deliberately collide"), StageA->Name, StageB->Name);
-				TestNotEqual(TEXT("Target-specific Stage destinations remain distinct"), StageA->Destination, StageB->Destination);
-				TestTrue(TEXT("First Stage keeps its own map"),
-					StageA->State.Metadata.GetShaderMapAssetAssociations().FindShaderMap(Hash(201)) != nullptr);
-				TestTrue(TEXT("Second Stage keeps its own map"),
-					StageB->State.Metadata.GetShaderMapAssetAssociations().FindShaderMap(Hash(202)) != nullptr);
-			}
-			FShaderLibraryCooker::DeleteShaderLibraryChunks(Windows, OutputDir, MetadataDir);
-			FShaderLibraryPreparedOutput AfterDeleteA;
-			FShaderLibraryPreparedOutput AfterDeleteB;
-			if (TestTrue(TEXT("First target prepares after deletion"), SaveAndTake(Windows, AfterDeleteA))
-				&& TestTrue(TEXT("Second target prepares after peer deletion"), SaveAndTake(WindowsClient, AfterDeleteB)))
-			{
-				TestNull(TEXT("Deleting first target removes its chunked Stage"), FindStage(AfterDeleteA.StageViews, PublishedChunkId));
-				TestNotNull(TEXT("Second target Stage survives peer deletion"), FindStage(AfterDeleteB.StageViews, PublishedChunkId));
-			}
-			TestTrue(TEXT("Repeated no-change population succeeds"),
-				FinishPopulateShaderLibraryFromMetadata(WindowsClient, LibraryName, TEXT(""), MakeInputB()));
-			FShaderLibraryPreparedOutput RepeatedB;
-			if (TestTrue(TEXT("Repeated target prepares"), SaveAndTake(WindowsClient, RepeatedB)))
-			{
-				TestEqual(TEXT("No-change repetition does not duplicate reusable maps"),
-					RepeatedB.Reusable.Metadata.GetNumShaderMaps(), 2);
-				TestNotNull(TEXT("No-change repetition retains its Stage"), FindStage(RepeatedB.StageViews, PublishedChunkId));
-			}
-		}
-		// Retained stage identity must cover bytes copied without re-finalization.
-		auto StageInputHash = [&](TArray<FShaderLibraryPublishedInput>&& Inputs, FIoHash& Result)
-		{
-			if (!FinishPopulateShaderLibraryFromMetadata(WindowsClient, LibraryName, TEXT(""), MoveTemp(Inputs))) { return false; }
-			TArray<FShaderLibraryPublicationSource> Sources;
-			TArray<FString> CsvPaths;
-			FString Error;
-			if (!PrepareShaderLibraryPublicationSources(WindowsClient, LibraryName, OutputDir, MetadataDir,
-				UE::Cook::EPackagingSystem::IoStore, CsvPaths, Sources, Error) || Sources.Num() != 1) { return false; }
-			Result = HashShaderLibraryPublicationMetadata(Sources[0]);
-			return true;
-		};
-		FIoHash StageBaseline;
-		if (TestTrue(TEXT("Stage identity baseline is available"), StageInputHash(MakeInputB(), StageBaseline)))
-		{
-			for (int32 Mutation = 0; Mutation < 7; ++Mutation)
-			{
-				auto Inputs = MakeInputB();
-				auto& Stage = Inputs[0].StageViews[0];
-				switch (Mutation)
-				{
-				case 0: Stage.State.SelectedResources[0].RawHash = FIoHash::HashBuffer("changed", 7); break;
-				case 1: Stage.State.Metadata.ShaderTypes[0].Data.Add(456); break;
-				case 2: ++Stage.State.Metadata.ShaderEntries[0].Offset; break;
-				case 3: ++Stage.State.Metadata.ShaderMapEntries[0].NumPreloadEntries; break;
-				case 4: ++Stage.State.Metadata.PreloadEntries[0].Size; break;
-				case 5: Stage.State.Metadata.GetShaderMapAssetAssociations().FindOrAddAsset(AssetA, Hash(202)); break;
-				case 6: Stage.Name += TEXT("-changed"); break;
-				}
-				FIoHash Changed;
-				if (TestTrue(TEXT("Changed stage identity is available"), StageInputHash(MoveTemp(Inputs), Changed)))
-				{
-					TestTrue(FString::Printf(TEXT("Stage mutation %d changes publication inputs"), Mutation), Changed != StageBaseline);
-				}
-			}
-			FIoHash Restored;
-			TestTrue(TEXT("Restoring stage content restores its identity"), StageInputHash(MakeInputB(), Restored) && Restored == StageBaseline);
-		}
-
 		auto Describe = [&](FName PackageName, uint64 ShaderValue, uint64 MapValue)
 		{
 			FShaderLibraryCaptureOutput Description;
@@ -417,6 +250,158 @@ bool FShaderLibraryZenTwoTargetPopulationTest::RunTest(const FString& Parameters
 			OutSource = MoveTemp(Sources[0]);
 			return true;
 		};
+		auto FindStage = [](TConstArrayView<FShaderLibraryStageMetadata> Stages, int32 ChunkId)
+		{
+			return Stages.FindByPredicate([ChunkId](const FShaderLibraryStageMetadata& Stage) { return Stage.ChunkId == ChunkId; });
+		};
+		// A library without packages takes its state from the shader maps that the cook added to it. The fixture adds none.
+		{
+			TestFalse(TEXT("A library that is not open is rejected"),
+				PopulateShaderLibraryFromAddedShaderMaps(Windows, TEXT("ZenNoSuchLibrary"), TEXT(""), Error));
+			bOk &= TestTrue(TEXT("First target populates"), PopulateShaderLibraryFromAddedShaderMaps(Windows, LibraryName, TEXT(""), Error));
+			bOk &= TestTrue(TEXT("Second target populates the same format"),
+				PopulateShaderLibraryFromAddedShaderMaps(WindowsClient, LibraryName, TEXT(""), Error));
+			for (ITargetPlatform* Target : { Windows, WindowsClient })
+			{
+				FShaderLibraryPublicationSource WithoutMaps;
+				if (TestTrue(TEXT("A state without shader maps prepares"), GetSource(Target, WithoutMaps)))
+				{
+					TestEqual(TEXT("A cook that added no shader maps has an empty state"), WithoutMaps.Reusable->Metadata.GetNumShaderMaps(), 0);
+					TestTrue(TEXT("A state without shader maps has no Stage"), WithoutMaps.StageViews.IsEmpty());
+				}
+			}
+		}
+		// Targets with the same shader format share the described state, and each keeps the Stages of its own publication.
+		{
+			const FShaderLibraryCaptureOutput DescribedA = Describe(AssetA, 101, 201);
+			const FShaderLibraryCaptureOutput DescribedB = Describe(AssetB, 102, 202);
+			const TArray<FShaderLibraryDescribedPackage> BothPackages{
+				{ &DescribedA, UE::Cook::EPackageReferenceType::Stage }, { &DescribedB, UE::Cook::EPackageReferenceType::Stage } };
+			auto PopulateWithPublishedStage = [&](ITargetPlatform* Target, int32 ChunkId)
+			{
+				FShaderLibraryStageMetadata Published;
+				Published.Name = FString::Printf(TEXT("ShaderArchive-%s_Chunk%d-%s.ushaderbytecode"), *LibraryName, ChunkId, *FormatName.ToString());
+				Published.FormatName = FormatName;
+				Published.ChunkId = ChunkId;
+				return PopulateShaderLibraryFromDescriptions(Target, LibraryName, FormatName, TEXT(""), 12, BothPackages,
+					TArray<FShaderLibraryStageMetadata>{ Published }, Error);
+			};
+			bOk &= TestTrue(TEXT("First target populates from descriptions"), PopulateWithPublishedStage(Windows, PublishedChunkId));
+			bOk &= TestTrue(TEXT("Second target populates the same format from descriptions"), PopulateWithPublishedStage(WindowsClient, PeerChunkId));
+			auto SaveAndTake = [&](ITargetPlatform* Target, FShaderLibraryPreparedOutput& Output)
+			{
+				TArray<FString> CsvPaths;
+				bool bHasData = false;
+				FShaderLibraryPreparedOutput Baseline;
+				if (!FShaderLibraryCooker::SaveShaderLibraryWithoutChunking(Target, LibraryName,
+					OutputDir, MetadataDir, CsvPaths, UE::Cook::EPackagingSystem::IoStore, Error, bHasData)
+					|| !TakePreparedShaderLibraryOutput(LibraryName, FormatName, Baseline)) { return false; }
+				TArray<FShaderLibraryPublicationSource> Sources;
+				if (!PrepareShaderLibraryPublicationSources(Target, LibraryName, OutputDir, MetadataDir,
+					UE::Cook::EPackagingSystem::IoStore, CsvPaths, Sources, Error) || Sources.Num() != 1) { return false; }
+				const FIoHash FirstInput = HashShaderLibraryPublicationMetadata(Sources[0]);
+				TestFalse(TEXT("Source preparation does not construct an owning publication"),
+					TakePreparedShaderLibraryOutput(LibraryName, FormatName, Output));
+				if (!PrepareShaderLibraryPublicationSources(Target, LibraryName, OutputDir, MetadataDir,
+					UE::Cook::EPackagingSystem::IoStore, CsvPaths, Sources, Error)) { return false; }
+				TestTrue(TEXT("Unchanged effective metadata has an unchanged input identity"), FirstInput == HashShaderLibraryPublicationMetadata(Sources[0]));
+				if (!PrepareShaderLibraryPublication(Target, LibraryName, FormatName, Output, Error)) { return false; }
+				auto Build = [&](const FShaderLibraryPreparedOutput& Prepared, FCbPackage& Op)
+				{
+					FZenShaderLibraryOutput Zen;
+					Zen.LibraryName = Prepared.LibraryName;
+					Zen.FormatName = Prepared.FormatName;
+					Zen.ChunkDirectory = TEXT("Fixture/Content");
+					Zen.ResourceHeaderSize = Prepared.ResourceHeaderSize;
+					Zen.Reusable = Prepared.Reusable;
+					Zen.StageViews = Prepared.StageViews;
+					Zen.RequiredRuntimeMaps.Append(Prepared.Reusable.Metadata.ShaderMapHashes);
+					bool bUnchanged;
+					return BuildZenShaderLibraryOp(Zen, nullptr, Op, bUnchanged, Error);
+				};
+				FCbPackage Before, After;
+				if (!Build(Baseline, Before) || !Build(Output, After)) { return false; }
+				return TestTrue(TEXT("Split preparation preserves complete publication bytes and references"), Before.Equals(After));
+			};
+			FShaderLibraryPreparedOutput OutputA;
+			FShaderLibraryPreparedOutput OutputB;
+			if (bOk && TestTrue(TEXT("First target prepares output"), SaveAndTake(Windows, OutputA))
+				&& TestTrue(TEXT("Second target prepares output"), SaveAndTake(WindowsClient, OutputB)))
+			{
+				for (const FShaderLibraryPreparedOutput* Output : {&OutputA, &OutputB})
+				{
+					TestEqual(TEXT("Both described maps are in each target's output"), Output->Reusable.Metadata.GetNumShaderMaps(), 2);
+					TestEqual(TEXT("Both selected resources are in each target's output"), Output->Reusable.SelectedResources.Num(), 2);
+					TestTrue(TEXT("First package's map is present"),
+						Output->Reusable.Metadata.GetShaderMapAssetAssociations().FindShaderMap(Hash(201)) != nullptr);
+					TestTrue(TEXT("Second package's map is present"),
+						Output->Reusable.Metadata.GetShaderMapAssetAssociations().FindShaderMap(Hash(202)) != nullptr);
+					TestEqual(TEXT("Each target has its published Stage and the Stage of this cook"), Output->StageViews.Num(), 2);
+					TestNotNull(TEXT("The staged packages make the Stage of a cook without chunks"), FindStage(Output->StageViews, INDEX_NONE));
+				}
+				TestTrue(TEXT("First target retains its published Stage and not that of its peer"),
+					FindStage(OutputA.StageViews, PublishedChunkId) && !FindStage(OutputA.StageViews, PeerChunkId));
+				TestTrue(TEXT("Second target retains its published Stage and not that of its peer"),
+					FindStage(OutputB.StageViews, PeerChunkId) && !FindStage(OutputB.StageViews, PublishedChunkId));
+				FShaderLibraryCooker::DeleteShaderLibraryChunks(Windows, OutputDir, MetadataDir);
+				FShaderLibraryPreparedOutput AfterDeleteA;
+				FShaderLibraryPreparedOutput AfterDeleteB;
+				if (TestTrue(TEXT("First target prepares after deletion"), SaveAndTake(Windows, AfterDeleteA))
+					&& TestTrue(TEXT("Second target prepares after peer deletion"), SaveAndTake(WindowsClient, AfterDeleteB)))
+				{
+					TestNull(TEXT("Deleting first target removes its chunked Stage"), FindStage(AfterDeleteA.StageViews, PublishedChunkId));
+					TestNotNull(TEXT("Second target Stage survives peer deletion"), FindStage(AfterDeleteB.StageViews, PeerChunkId));
+				}
+				TestTrue(TEXT("Repeated no-change population succeeds"), PopulateWithPublishedStage(WindowsClient, PeerChunkId));
+				FShaderLibraryPreparedOutput RepeatedB;
+				if (TestTrue(TEXT("Repeated target prepares"), SaveAndTake(WindowsClient, RepeatedB)))
+				{
+					TestEqual(TEXT("No-change repetition does not duplicate reusable maps"),
+						RepeatedB.Reusable.Metadata.GetNumShaderMaps(), 2);
+					TestNotNull(TEXT("No-change repetition retains its Stage"), FindStage(RepeatedB.StageViews, PeerChunkId));
+				}
+			}
+		}
+		// What a publication is built from covers the content of its Stages.
+		{
+			const FShaderLibraryMetadataState Reusable = MetadataState(102, 202, AssetB);
+			auto StageInputHash = [&](int32 Mutation)
+			{
+				TArray<FShaderLibraryStageMetadata> Stages;
+				FShaderLibraryStageMetadata& Stage = Stages.AddDefaulted_GetRef();
+				Stage.Name = StageName;
+				Stage.FormatName = FormatName;
+				Stage.ChunkId = PublishedChunkId;
+				Stage.State = Reusable;
+				switch (Mutation)
+				{
+				case 0: Stage.State.SelectedResources[0].RawHash = FIoHash::HashBuffer("changed", 7); break;
+				case 1: Stage.State.Metadata.ShaderTypes[0].Data.Add(456); break;
+				case 2: ++Stage.State.Metadata.ShaderEntries[0].Offset; break;
+				case 3: ++Stage.State.Metadata.ShaderMapEntries[0].NumPreloadEntries; break;
+				case 4: ++Stage.State.Metadata.PreloadEntries[0].Size; break;
+				case 5: Stage.State.Metadata.GetShaderMapAssetAssociations().FindOrAddAsset(AssetA, Hash(202)); break;
+				case 6: Stage.Name += TEXT("-changed"); break;
+				default: break;
+				}
+				FShaderLibraryPublicationSource Source;
+				Source.LibraryName = LibraryName;
+				Source.FormatName = FormatName;
+				Source.ResourceHeaderSize = 12;
+				Source.Reusable = &Reusable;
+				Source.StageViews = Stages;
+				return HashShaderLibraryPublicationMetadata(Source);
+			};
+			const int32 NumMutations = 7;
+			const int32 NoMutation = INDEX_NONE;
+			const FIoHash StageBaseline = StageInputHash(NoMutation);
+			for (int32 Mutation = 0; Mutation < NumMutations; ++Mutation)
+			{
+				TestTrue(FString::Printf(TEXT("Stage mutation %d changes publication inputs"), Mutation), StageInputHash(Mutation) != StageBaseline);
+			}
+			TestTrue(TEXT("The same Stage content has the same identity"), StageInputHash(NoMutation) == StageBaseline);
+		}
+
 		// A previous full-library view must not outlive the current staging selection.
 		{
 			const FShaderLibraryCaptureOutput Unstaged = Describe(AssetA, 121, 221);
@@ -453,7 +438,7 @@ bool FShaderLibraryZenTwoTargetPopulationTest::RunTest(const FString& Parameters
 			FShaderLibraryPublicationSource PeerAfterRetirement;
 			if (TestTrue(TEXT("Peer prepares after full-view retirement"), GetSource(WindowsClient, PeerAfterRetirement)))
 			{
-				TestNotNull(TEXT("Peer numbered view survives full-view retirement"), FindStage(PeerAfterRetirement.StageViews, PublishedChunkId));
+				TestNotNull(TEXT("Peer numbered view survives full-view retirement"), FindStage(PeerAfterRetirement.StageViews, PeerChunkId));
 			}
 			FShaderLibraryPublicationSource RepeatedRetirement;
 			if (TestTrue(TEXT("Repeated retirement succeeds with absent sidecars"), GetSource(Windows, RepeatedRetirement)))

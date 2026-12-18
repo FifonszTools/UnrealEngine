@@ -49,15 +49,6 @@ struct FShaderLibraryCaptureOutput
 	TArray<FShaderLibraryCapturedMap> Maps;
 };
 
-/** Exact published reusable state for one format; Stage views are retained, not merged as incremental input. */
-struct FShaderLibraryPublishedInput
-{
-	FName FormatName;
-	uint32 ResourceHeaderSize = 0;
-	FShaderLibraryMetadataState Reusable;
-	TArray<FShaderLibraryStageMetadata> StageViews;
-};
-
 /**
  * Adds to InOutCombinedShaders what the shader maps of FormatName in Members say about their shaders. Members are
  * selected by format only: the caller passes the packages whose shaders are to be combined.
@@ -93,6 +84,15 @@ UE_API bool PopulateShaderLibraryFromDescriptions(const ITargetPlatform* TargetP
 	FName FormatName, const FString& StableInfoDir, uint32 PublishedResourceHeaderSize,
 	TConstArrayView<FShaderLibraryDescribedPackage> Packages, TArray<FShaderLibraryStageMetadata>&& PublishedStages, FString& OutError);
 
+/**
+ * Builds the cook state of a library that has no packages to describe it, for each shader format of TargetPlatform,
+ * from the shader maps that the cook added to the library. Targets with the same shader format share the state: a
+ * state that an earlier call built for a format is kept. Fails when the library is not open under LibraryName, or
+ * when the stored shaders of a format do not match its shader maps or have different header sizes.
+ */
+UE_API bool PopulateShaderLibraryFromAddedShaderMaps(const ITargetPlatform* TargetPlatform,
+	const FString& LibraryName, const FString& StableInfoDir, FString& OutError);
+
 /** One completed cook output, without a whole-library shader-body buffer. */
 struct FShaderLibraryPreparedOutput
 {
@@ -116,12 +116,6 @@ struct FShaderLibraryPreparedOutput
 UE_API bool TryDeleteShaderLibraryStageSidecars(const FString& LibraryName, int32 ChunkId, FName FormatName,
 	const FString& ShaderCodeDir, const FString& MetaDataPath);
 
-/**
- * Merges the metadata and Stages of TargetPlatform's previous publication into the cook state of a library that has
- * no packages to describe it. Returns false when the published input of a format is missing or does not fit the state.
- */
-UE_API bool FinishPopulateShaderLibraryFromMetadata(const ITargetPlatform* TargetPlatform,
-	const FString& LibraryName, const FString& StableInfoDir, TArray<FShaderLibraryPublishedInput>&& PublishedInputs);
 UE_API bool TakePreparedShaderLibraryOutput(const FString& LibraryName, FName FormatName, FShaderLibraryPreparedOutput& Out);
 
 /** Borrowed only for synchronous, quiescent end-cook publication; invalidated by library mutation. */

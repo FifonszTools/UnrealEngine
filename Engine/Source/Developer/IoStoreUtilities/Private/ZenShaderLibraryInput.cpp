@@ -209,6 +209,7 @@ bool PrepareSelectedInputs(FCbObject&& LoadedOplog, UE::FZenStoreHttpClient& Cli
 		const FZenShaderLibraryOpSelection& Op = LibraryOps[OpIndex];
 		const FString& Key = Op.Key;
 		const FIoBuffer* RawMetadata = Batch.Find(Op.MetadataHash);
+		// The cook publishes a library again when its metadata fails these checks: CheckPublishedShaderLibraryMetadata.
 		if (!RawMetadata)
 		{
 			OutError = FString::Printf(TEXT("Cannot read ShaderLibrary metadata for %ls"), *Key);
