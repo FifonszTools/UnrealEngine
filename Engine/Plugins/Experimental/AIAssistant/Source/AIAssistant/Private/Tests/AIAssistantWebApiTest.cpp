@@ -830,7 +830,8 @@ void FAIAssistantWebApiTest::Define()
 					TEXT(R"json({"assets":[{"fullPath":"/Game/Materials/MyMaterial",)json")
 					TEXT(R"json("assetType":"Material",)json")
 					TEXT(R"json("thumbnail":"data:image/png;base64,AAAA",)json")
-					TEXT(R"json("opensInContentBrowser":true}]})json")).IsValid());
+					TEXT(R"json("opensInContentBrowser":true,)json")
+					TEXT(R"json("hiddenInContentBrowser":false}]})json")).IsValid());
 		});
 
 		It(TEXT("sends the editor's name when the asset details have one"), [this]
@@ -851,7 +852,28 @@ void FAIAssistantWebApiTest::Define()
 					TEXT(R"json("assetType":"CanvasAsset",)json")
 					TEXT(R"json("thumbnail":"",)json")
 					TEXT(R"json("opensInContentBrowser":true,)json")
+					TEXT(R"json("hiddenInContentBrowser":false,)json")
 					TEXT(R"json("editorName":"Canvas"}]})json")).IsValid());
+		});
+
+		It(TEXT("says when the Content Browser hides the asset"), [this]
+		{
+			FFakeWebApiContainer WebApi;
+			FAssetInfoPayload Payload;
+			FAssistantAssetInfo& Info = Payload.Assets.AddDefaulted_GetRef();
+			Info.FullPath = TEXT("/Game/Materials/MyMaterial");
+			Info.AssetType = TEXT("Material");
+			Info.bHiddenInContentBrowser = true;
+
+			WebApi->SetAssetInfo(Payload);
+			TestTrue(TEXT("Expected setAssetInfo call"),
+				WebApi->TestExpectAsyncFunctionCall(
+					*this, nullptr, TEXT("setAssetInfo"),
+					TEXT(R"json({"assets":[{"fullPath":"/Game/Materials/MyMaterial",)json")
+					TEXT(R"json("assetType":"Material",)json")
+					TEXT(R"json("thumbnail":"",)json")
+					TEXT(R"json("opensInContentBrowser":false,)json")
+					TEXT(R"json("hiddenInContentBrowser":true}]})json")).IsValid());
 		});
 	});
 	Describe(TEXT("SetHostSignInState"), [this]

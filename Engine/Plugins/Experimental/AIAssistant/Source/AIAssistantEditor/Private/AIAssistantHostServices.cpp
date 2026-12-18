@@ -7,11 +7,13 @@
 #include "AssetRegistry/IAssetRegistry.h"
 #include "AssetToolsModule.h"
 #include "ContentBrowserDataDragDropOp.h"
+#include "ContentBrowserDataSubsystem.h"
 #include "ContentBrowserItem.h"
 #include "CoreGlobals.h"
 #include "DragAndDrop/AssetDragDropOp.h"
 #include "Editor.h"
 #include "Editor/EditorEngine.h"
+#include "Engine/Blueprint.h"
 #include "Engine/World.h"
 #include "EditorScriptingHelpers.h"
 #include "EditorShowObject.h"
@@ -22,6 +24,7 @@
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformProcess.h"
 #include "IAnalyticsProviderET.h"
+#include "IContentBrowserDataModule.h"
 #include "IContentBrowserSingleton.h"
 #include "ImageUtils.h"
 #include "IModelContextProtocolModule.h"
@@ -35,6 +38,7 @@
 #include "Misc/Base64.h"
 #include "Misc/DateTime.h"
 #include "Misc/FileHelper.h"
+#include "Misc/NamePermissionList.h"
 #include "Misc/ObjectThumbnail.h"
 #include "Misc/Paths.h"
 #include "ModelContextProtocol.h"
@@ -56,6 +60,7 @@
 #include "UObject/StructOnScope.h"
 #include "UObject/UObjectGlobals.h"
 #include "UObject/UnrealType.h"
+#include "UObject/WeakObjectPtrTemplates.h"
 #include "Widgets/Notifications/SNotificationList.h"
 
 #include "AIAssistantActorLink.h"
@@ -505,6 +510,98 @@ namespace UE::AIAssistant
 			return TEXT("data:image/png;base64,") + FBase64::Encode(Png.GetData(), static_cast<uint32>(Png.Num()));
 		}
 
+		// The registry's entry for the asset a link's path is in, which for an actor is its level.
+		FAssetData FindLinkedAssetData(const FSoftObjectPath& DecodedPath)
+		{
+			IAssetRegistry& AssetRegistry = IAssetRegistry::GetChecked();
+			return AssetRegistry.GetAssetByObjectPath(AssetRegistry.GetRedirectedObjectPath(DecodedPath).GetWithoutSubPath());
+		}
+
+		// Whether a click on the link would show its asset in the Content Browser, which hides it. A click that goes
+		// elsewhere isn't affected: a loaded actor is selected, an actor's level is only shown while it isn't open, and a
+		// Blueprint or anything inside an asset opens an editor, as RevealAsset decides. A link that asks to open is
+		// affected, because whether the asset's editor can open, rather than the asset being shown in the Content Browser
+		// after all, is only known by loading it.
+		bool IsLinkHiddenInContentBrowser(const FSoftObjectPath& DecodedPath, const FAssetData& Data)
+		{
+			if (!Data.IsValid() || FAssetToolsModule::GetModule().Get().IsAssetVisible(Data))
+			{
+				return false;
+			}
+			if (Data.IsInstanceOf<UWorld>())
+			{
+				return !FindLinkedActor(DecodedPath) && !(NamesActorInLevel(DecodedPath) && IsLinkedLevelOpen(DecodedPath));
+			}
+			return DecodedPath.GetSubPathString().IsEmpty() && !Data.IsInstanceOf<UBlueprint>();
+		}
+
+		// Keeps one of the Content Browser's permission lists alive while its changes are followed, so that the
+		// registration can still be removed after the module that owns the list has shut down.
+		template <typename PermissionListType>
+		class TPermissionListSubscription final : public UE::ToolsetRegistry::FDelegateHandleRaiiBase
+		{
+		public:
+			TPermissionListSubscription(const TSharedRef<PermissionListType>& InPermissionList, FDelegateHandle&& Handle)
+				: FDelegateHandleRaiiBase(MoveTemp(Handle))
+				, PermissionList(InPermissionList)
+			{
+			}
+
+			virtual ~TPermissionListSubscription() override { Reset(); }
+
+			virtual void Reset() override
+			{
+				if (Get().IsValid())
+				{
+					PermissionList->OnFilterChanged().Remove(Get());
+					FDelegateHandleRaiiBase::Reset();
+				}
+			}
+
+		private:
+			TSharedRef<PermissionListType> PermissionList;
+		};
+
+		template <typename PermissionListType>
+		UE::ToolsetRegistry::FDelegateHandleRaii SubscribeToPermissionList(
+			const TSharedRef<PermissionListType>& PermissionList, const TFunction<void()>& OnChanged)
+		{
+			return UE::ToolsetRegistry::FDelegateHandleRaii(new TPermissionListSubscription<PermissionListType>(
+				PermissionList, PermissionList->OnFilterChanged().AddLambda(OnChanged)));
+		}
+
+		// Removes a registration from the Content Browser's data subsystem, which can be gone by then.
+		class FContentBrowserDataSubscription final : public UE::ToolsetRegistry::FDelegateHandleRaiiBase
+		{
+		public:
+			using FRemove = TFunction<void(UContentBrowserDataSubsystem&, const FDelegateHandle&)>;
+
+			FContentBrowserDataSubscription(UContentBrowserDataSubsystem& InContentBrowserData, FDelegateHandle&& Handle, FRemove&& InRemove)
+				: FDelegateHandleRaiiBase(MoveTemp(Handle))
+				, ContentBrowserData(&InContentBrowserData)
+				, Remove(MoveTemp(InRemove))
+			{
+			}
+
+			virtual ~FContentBrowserDataSubscription() override { Reset(); }
+
+			virtual void Reset() override
+			{
+				if (Get().IsValid())
+				{
+					if (UContentBrowserDataSubsystem* Subsystem = ContentBrowserData.Get())
+					{
+						Remove(*Subsystem, Get());
+					}
+					FDelegateHandleRaiiBase::Reset();
+				}
+			}
+
+		private:
+			TWeakObjectPtr<UContentBrowserDataSubsystem> ContentBrowserData;
+			FRemove Remove;
+		};
+
 		// bOutNamesActor is set when the link names an actor, whose answer changes when its level opens or closes.
 		TOptional<FAssistantAssetInfo> GetAssetInfo(const FString& Link, bool& bOutNamesActor)
 		{
@@ -529,18 +626,18 @@ namespace UE::AIAssistant
 			// The type of an actor that isn't loaded is unknown, and its level's type would misdescribe it. An answer without a
 			// thumbnail, rather than none, lets the page ask again for the next chip that shows the path, by when the actor
 			// may have loaded.
+			const FAssetData Data = FindLinkedAssetData(DecodedPath);
+			const bool bHiddenInContentBrowser = IsLinkHiddenInContentBrowser(DecodedPath, Data);
 			if (NamesActorInLevel(DecodedPath))
 			{
 				bOutNamesActor = true;
 				FAssistantAssetInfo Info;
 				Info.FullPath = Link;
+				Info.bHiddenInContentBrowser = bHiddenInContentBrowser;
 				// RevealAsset shows a level that isn't open in the Content Browser, where the user can open it.
-				Info.bOpensInContentBrowser = !IsLinkedLevelOpen(DecodedPath);
+				Info.bOpensInContentBrowser = !bHiddenInContentBrowser && !IsLinkedLevelOpen(DecodedPath);
 				return Info;
 			}
-			IAssetRegistry& AssetRegistry = IAssetRegistry::GetChecked();
-			const FAssetData Data = AssetRegistry.GetAssetByObjectPath(
-				AssetRegistry.GetRedirectedObjectPath(DecodedPath).GetWithoutSubPath());
 			if (!Data.IsValid())
 			{
 				return {};
@@ -549,6 +646,7 @@ namespace UE::AIAssistant
 			Info.FullPath = Link;
 			Info.AssetType = Data.AssetClassPath.GetAssetName().ToString();
 			Info.Thumbnail = GetThumbnailDataUrl(Data);
+			Info.bHiddenInContentBrowser = bHiddenInContentBrowser;
 			Info.bOpensInContentBrowser = UE::Editor::ShowsObjectInContentBrowser(DecodedPath);
 			if (Info.bOpensInContentBrowser)
 			{
@@ -629,9 +727,11 @@ namespace UE::AIAssistant
 		HostServices.FindEditorMcpServers = FindEditorMcpServersRawJson;
 		HostServices.RevealFolder = RevealFolder;
 		HostServices.OpenFile = OpenFile;
-		// The page is told again about the actor links it asked about when the editor's levels change.
+		// The page is told again about the actor links it asked about when the editor's levels change, and about the
+		// links whose visibility changes when the Content Browser's permissions do, as when UEFN opens a project.
 		const TSharedRef<TSet<FString>> AnsweredActorLinks = MakeShared<TSet<FString>>();
-		HostServices.GetAssetInfo = [AnsweredActorLinks](const FString& Link) -> TOptional<FAssistantAssetInfo>
+		const TSharedRef<TMap<FString, bool>> AnsweredLinkIsHidden = MakeShared<TMap<FString, bool>>();
+		HostServices.GetAssetInfo = [AnsweredActorLinks, AnsweredLinkIsHidden](const FString& Link) -> TOptional<FAssistantAssetInfo>
 		{
 			bool bNamesActor = false;
 			TOptional<FAssistantAssetInfo> Info = GetAssetInfo(Link, bNamesActor);
@@ -639,11 +739,38 @@ namespace UE::AIAssistant
 			{
 				AnsweredActorLinks->Add(Link);
 			}
+			if (Info.IsSet())
+			{
+				AnsweredLinkIsHidden->Add(Link, Info->bHiddenInContentBrowser);
+			}
 			return Info;
 		};
-		HostServices.SubscribeToAssetInfoChanges = [AnsweredActorLinks](TFunction<void(const TArray<FString>&)> OnChanged)
+		HostServices.SubscribeToAssetInfoChanges = [AnsweredActorLinks, AnsweredLinkIsHidden](TFunction<void(const TArray<FString>&)> OnChanged)
 			-> TArray<UE::ToolsetRegistry::FDelegateHandleRaii>
 		{
+			const TFunction<void()> OnVisibilityChanged = [AnsweredLinkIsHidden, OnChanged]() -> void
+			{
+				if (IsEngineExitRequested())
+				{
+					return;
+				}
+				TArray<FString> ChangedLinks;
+				for (const TPair<FString, bool>& Answered : *AnsweredLinkIsHidden)
+				{
+					FString PropertyName;
+					FString FailureReason;
+					const FSoftObjectPath DecodedPath = ConvertLinkToDecodedObjectPath(Answered.Key, PropertyName, FailureReason);
+					if (IsLinkHiddenInContentBrowser(DecodedPath, FindLinkedAssetData(DecodedPath)) != Answered.Value)
+					{
+						ChangedLinks.Add(Answered.Key);
+					}
+				}
+				// The page asks again about each of these, which records its new answer.
+				if (!ChangedLinks.IsEmpty())
+				{
+					OnChanged(ChangedLinks);
+				}
+			};
 			auto OnLevelsChanged = [AnsweredActorLinks, OnChanged = MoveTemp(OnChanged)]() -> void
 			{
 				if (!AnsweredActorLinks->IsEmpty())
@@ -665,6 +792,33 @@ namespace UE::AIAssistant
 				FWorldDelegates::LevelAddedToWorld.AddLambda(OnEditorLevelChanged)));
 			Subscriptions.Add(UE::ToolsetRegistry::FDelegateHandleRaii::Create(FWorldDelegates::LevelRemovedFromWorld,
 				FWorldDelegates::LevelRemovedFromWorld.AddLambda(OnEditorLevelChanged)));
+			// The lists IAssetTools::IsAssetVisible reads.
+			IAssetTools& AssetTools = FAssetToolsModule::GetModule().Get();
+			Subscriptions.Add(SubscribeToPermissionList(AssetTools.GetFolderPermissionList(), OnVisibilityChanged));
+			Subscriptions.Add(SubscribeToPermissionList(AssetTools.GetAssetPermissionList(), OnVisibilityChanged));
+			Subscriptions.Add(SubscribeToPermissionList(
+				AssetTools.GetAssetClassPathPermissionList(EAssetClassAction::ViewAsset), OnVisibilityChanged));
+			// IsAssetVisible also shows an asset through an alias in a visible folder, and no list changes when a data
+			// source adds or removes one. It changes the Content Browser's items: UEFN adds its aliases once the asset
+			// registry has loaded, and again after it has changed the lists.
+			if (UContentBrowserDataSubsystem* ContentBrowserData = IContentBrowserDataModule::Get().GetSubsystem())
+			{
+				Subscriptions.Add(UE::ToolsetRegistry::FDelegateHandleRaii(new FContentBrowserDataSubscription(
+					*ContentBrowserData,
+					ContentBrowserData->OnItemDataUpdated().AddLambda(
+						[OnVisibilityChanged](TArrayView<const FContentBrowserItemDataUpdate>) -> void { OnVisibilityChanged(); }),
+					[](UContentBrowserDataSubsystem& Subsystem, const FDelegateHandle& Handle) -> void
+					{
+						Subsystem.OnItemDataUpdated().Remove(Handle);
+					})));
+				Subscriptions.Add(UE::ToolsetRegistry::FDelegateHandleRaii(new FContentBrowserDataSubscription(
+					*ContentBrowserData,
+					ContentBrowserData->OnItemDataRefreshed().AddLambda(OnVisibilityChanged),
+					[](UContentBrowserDataSubsystem& Subsystem, const FDelegateHandle& Handle) -> void
+					{
+						Subsystem.OnItemDataRefreshed().Remove(Handle);
+					})));
+			}
 			return Subscriptions;
 		};
 

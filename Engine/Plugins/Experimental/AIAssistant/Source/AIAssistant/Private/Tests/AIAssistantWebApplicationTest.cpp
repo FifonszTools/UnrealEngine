@@ -7266,7 +7266,7 @@ void FAIAssistantWebApplicationTestOnAssetInfoRequest::Define()
 				TEXT(R"json({"assets":[{"fullPath":"/Game/Materials/MyMaterial",)json")
 				TEXT(R"json("assetType":"Material",)json")
 				TEXT(R"json("thumbnail":"data:image/png;base64,AAAA",)json")
-				TEXT(R"json("opensInContentBrowser":false}]})json")).IsValid());
+				TEXT(R"json("opensInContentBrowser":false,"hiddenInContentBrowser":false}]})json")).IsValid());
 	});
 
 	It(TEXT("sends nothing when none of the paths names an asset"), [this]
@@ -7337,7 +7337,7 @@ void FAIAssistantWebApplicationTestOnAssetInfoRequest::Define()
 			WebApi->TestExpectAsyncFunctionCall(
 				*this, nullptr, TEXT("setAssetInfo"),
 				TEXT(R"json({"assets":[{"fullPath":"/Game/Maps/Other.Other:PersistentLevel.Torch_3",)json")
-				TEXT(R"json("assetType":"","thumbnail":"","opensInContentBrowser":true}]})json")).IsValid());
+				TEXT(R"json("assetType":"","thumbnail":"","opensInContentBrowser":true,"hiddenInContentBrowser":false}]})json")).IsValid());
 	});
 
 	It(TEXT("ignores the request when the host can't describe assets"), [this]

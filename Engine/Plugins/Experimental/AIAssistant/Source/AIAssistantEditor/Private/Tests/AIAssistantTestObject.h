@@ -4,12 +4,46 @@
 
 #include "Containers/Array.h"
 #include "Containers/UnrealString.h"
+#include "ContentBrowserDataSource.h"
+#include "ContentBrowserItemData.h"
+#include "ContentBrowserItemPath.h"
 #include "UObject/Object.h"
+#include "UObject/SoftObjectPath.h"
 
 #include "AIAssistantInstance.h"
 
 #include "AIAssistantTestObject.generated.h"
 
+
+// Content Browser data source that gives one asset an alias.
+UCLASS()
+class UAIAssistantTestAliasDataSource : public UContentBrowserDataSource
+{
+	GENERATED_BODY()
+
+public:
+	void AddAlias(const FSoftObjectPath& InAsset, const FName InAlias)
+	{
+		Asset = InAsset;
+		Alias = InAlias;
+		QueueItemDataUpdate(FContentBrowserItemDataUpdate::MakeItemAddedUpdate(FContentBrowserItemData(
+			this, EContentBrowserItemFlags::Type_File, InAlias, InAlias, FText(), nullptr, NAME_None)));
+	}
+
+	virtual TArray<FContentBrowserItemPath> GetAliasesForPath(const FSoftObjectPath& InInternalPath) const override
+	{
+		TArray<FContentBrowserItemPath> Aliases;
+		if (!Alias.IsNone() && InInternalPath == Asset)
+		{
+			Aliases.Emplace(Alias, EContentBrowserPathType::Internal);
+		}
+		return Aliases;
+	}
+
+private:
+	FSoftObjectPath Asset;
+	FName Alias;
+};
 
 // Simple UObject used by tests.
 UCLASS()

@@ -6,6 +6,8 @@
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "AssetToolsModule.h"
+#include "Containers/Ticker.h"
+#include "ContentBrowserDataSubsystem.h"
 #include "Editor.h"
 #include "Dom/JsonObject.h"
 #include "Engine/World.h"
@@ -14,6 +16,7 @@
 #include "HAL/FileManager.h"
 #include "IAnalyticsProviderET.h"
 #include "IAssetTools.h"
+#include "IContentBrowserDataModule.h"
 #include "ImageCore.h"
 #include "ImageUtils.h"
 #include "IModelContextProtocolModule.h"
@@ -42,6 +45,7 @@
 #include "AIAssistantAgentUndoStagingBackend.h"
 #include "AIAssistantStagingBackend.h"
 #include "AIAssistantTestFlags.h"
+#include "AIAssistantTestObject.h"
 #include "ToolsetRegistry/AgentUndoRecorder.h"
 #include "ToolsetRegistry/AgentUndoSubsystem.h"
 #include "ToolsetRegistry/DelegateHandle.h"
@@ -714,6 +718,167 @@ void FAIAssistantHostServicesTest::Define()
 			if (TestTrue(TEXT("AssetInfo"), Info.IsSet()))
 			{
 				TestTrue(TEXT("OpensInContentBrowser"), Info->bOpensInContentBrowser);
+				TestFalse(TEXT("HiddenInContentBrowser"), Info->bHiddenInContentBrowser);
+			}
+		});
+
+		It(TEXT("names the links whose visibility the Content Browser changes"), [this]
+		{
+			const FWebHostServices HostServices = CreateEditorWebApplicationHostServices();
+			const FString HiddenLink = TEXT("/Engine/EngineMaterials/DefaultMaterial");
+			(void)HostServices.GetAssetInfo(HiddenLink);
+			(void)HostServices.GetAssetInfo(TEXT("/Engine/BasicShapes/Cube"));
+			TArray<FString> ChangedLinks;
+			const TArray<UE::ToolsetRegistry::FDelegateHandleRaii> Subscriptions = HostServices.SubscribeToAssetInfoChanges(
+				[&HostServices, &ChangedLinks](const TArray<FString>& Links)
+				{
+					ChangedLinks.Append(Links);
+					for (const FString& Link : Links)
+					{
+						(void)HostServices.GetAssetInfo(Link);
+					}
+				});
+			const TCHAR* const Folder = TEXT("/Engine/EngineMaterials");
+			const TSharedRef<FPathPermissionList>& VisibleFolders =
+				FModuleManager::LoadModuleChecked<FAssetToolsModule>("AssetTools").Get().GetFolderPermissionList();
+			const FName PermissionOwner(TEXT("AIAssistantHostServicesTest"));
+
+			VisibleFolders->AddDenyListItem(PermissionOwner, Folder);
+			ON_SCOPE_EXIT { VisibleFolders->RemoveDenyListItem(PermissionOwner, Folder); };
+			TestEqual(TEXT("LinksAfterHiding"), ChangedLinks, TArray<FString>{ HiddenLink });
+
+			VisibleFolders->RemoveDenyListItem(PermissionOwner, Folder);
+			TestEqual(TEXT("LinksAfterShowing"), ChangedLinks, TArray<FString>{ HiddenLink, HiddenLink });
+		});
+
+		It(TEXT("names a link whose package the Content Browser starts to hide"), [this]
+		{
+			const FWebHostServices HostServices = CreateEditorWebApplicationHostServices();
+			const FString HiddenLink = TEXT("/Engine/EngineMaterials/DefaultMaterial");
+			(void)HostServices.GetAssetInfo(HiddenLink);
+			TArray<FString> ChangedLinks;
+			const TArray<UE::ToolsetRegistry::FDelegateHandleRaii> Subscriptions = HostServices.SubscribeToAssetInfoChanges(
+				[&ChangedLinks](const TArray<FString>& Links) { ChangedLinks.Append(Links); });
+			const FName Package(TEXT("/Engine/EngineMaterials/DefaultMaterial"));
+			const TSharedRef<FNamePermissionList>& VisiblePackages =
+				FModuleManager::LoadModuleChecked<FAssetToolsModule>("AssetTools").Get().GetAssetPermissionList();
+			const FName PermissionOwner(TEXT("AIAssistantHostServicesTest"));
+
+			VisiblePackages->AddDenyListItem(PermissionOwner, Package);
+			ON_SCOPE_EXIT { VisiblePackages->RemoveDenyListItem(PermissionOwner, Package); };
+
+			TestEqual(TEXT("ChangedLinks"), ChangedLinks, TArray<FString>{ HiddenLink });
+		});
+
+		It(TEXT("names a link whose class the Content Browser starts to hide"), [this]
+		{
+			const FWebHostServices HostServices = CreateEditorWebApplicationHostServices();
+			const FString HiddenLink = TEXT("/Engine/EngineMaterials/DefaultMaterial");
+			(void)HostServices.GetAssetInfo(HiddenLink);
+			TArray<FString> ChangedLinks;
+			const TArray<UE::ToolsetRegistry::FDelegateHandleRaii> Subscriptions = HostServices.SubscribeToAssetInfoChanges(
+				[&ChangedLinks](const TArray<FString>& Links) { ChangedLinks.Append(Links); });
+			const TCHAR* const Class = TEXT("/Script/Engine.Material");
+			const TSharedRef<FPathPermissionList>& VisibleClasses =
+				FModuleManager::LoadModuleChecked<FAssetToolsModule>("AssetTools").Get().GetAssetClassPathPermissionList(EAssetClassAction::ViewAsset);
+			const FName PermissionOwner(TEXT("AIAssistantHostServicesTest"));
+
+			VisibleClasses->AddDenyListItem(PermissionOwner, Class);
+			ON_SCOPE_EXIT { VisibleClasses->RemoveDenyListItem(PermissionOwner, Class); };
+
+			TestEqual(TEXT("ChangedLinks"), ChangedLinks, TArray<FString>{ HiddenLink });
+		});
+
+		It(TEXT("names a link that an alias in a visible folder starts to show"), [this]
+		{
+			const TCHAR* const Folder = TEXT("/Engine/EngineMaterials");
+			const TSharedRef<FPathPermissionList>& VisibleFolders =
+				FModuleManager::LoadModuleChecked<FAssetToolsModule>("AssetTools").Get().GetFolderPermissionList();
+			const FName PermissionOwner(TEXT("AIAssistantHostServicesTest"));
+			VisibleFolders->AddDenyListItem(PermissionOwner, Folder);
+			ON_SCOPE_EXIT { VisibleFolders->RemoveDenyListItem(PermissionOwner, Folder); };
+			const FWebHostServices HostServices = CreateEditorWebApplicationHostServices();
+			const FString AliasedLink = TEXT("/Engine/EngineMaterials/DefaultMaterial");
+			(void)HostServices.GetAssetInfo(AliasedLink);
+			TArray<FString> ChangedLinks;
+			const TArray<UE::ToolsetRegistry::FDelegateHandleRaii> Subscriptions = HostServices.SubscribeToAssetInfoChanges(
+				[&HostServices, &ChangedLinks](const TArray<FString>& Links)
+				{
+					ChangedLinks.Append(Links);
+					for (const FString& Link : Links)
+					{
+						(void)HostServices.GetAssetInfo(Link);
+					}
+				});
+			UContentBrowserDataSubsystem* const ContentBrowserData = IContentBrowserDataModule::Get().GetSubsystem();
+			const TStrongObjectPtr<UAIAssistantTestAliasDataSource> AliasSource(NewObject<UAIAssistantTestAliasDataSource>());
+			AliasSource->Initialize();
+			ContentBrowserData->ActivateDataSource(AliasSource->GetFName());
+			ON_SCOPE_EXIT { AliasSource->Shutdown(); };
+			FTSTicker::GetCoreTicker().Tick(1.0f);
+			FTSTicker::GetCoreTicker().Tick(1.0f);
+			TestEqual(TEXT("LinksBeforeAlias"), ChangedLinks, TArray<FString>());
+
+			AliasSource->AddAlias(
+				FSoftObjectPath(TEXT("/Engine/EngineMaterials/DefaultMaterial.DefaultMaterial")), TEXT("/Engine/BasicShapes/DefaultMaterial"));
+			FTSTicker::GetCoreTicker().Tick(1.0f);
+
+			TestEqual(TEXT("LinksAfterAlias"), ChangedLinks, TArray<FString>{ AliasedLink });
+		});
+
+		It(TEXT("reports that the Content Browser hides an asset"), [this]
+		{
+			const TCHAR* const Folder = TEXT("/Engine/EngineMaterials");
+			const TSharedRef<FPathPermissionList>& VisibleFolders =
+				FModuleManager::LoadModuleChecked<FAssetToolsModule>("AssetTools").Get().GetFolderPermissionList();
+			const FName PermissionOwner(TEXT("AIAssistantHostServicesTest"));
+			VisibleFolders->AddDenyListItem(PermissionOwner, Folder);
+			ON_SCOPE_EXIT { VisibleFolders->RemoveDenyListItem(PermissionOwner, Folder); };
+
+			const TOptional<FAssistantAssetInfo> Info = CreateEditorWebApplicationHostServices().GetAssetInfo(TEXT("/Engine/EngineMaterials/DefaultMaterial"));
+			if (TestTrue(TEXT("AssetInfo"), Info.IsSet()))
+			{
+				TestTrue(TEXT("HiddenInContentBrowser"), Info->bHiddenInContentBrowser);
+				TestFalse(TEXT("OpensInContentBrowser"), Info->bOpensInContentBrowser);
+				TestEqual(TEXT("AssetType"), Info->AssetType, FString(TEXT("Material")));
+			}
+		});
+
+		It(TEXT("reports that the Content Browser hides an asset whose link asks to open its editor"), [this]
+		{
+			const TCHAR* const Folder = TEXT("/Engine/EngineMaterials");
+			const TSharedRef<FPathPermissionList>& VisibleFolders =
+				FModuleManager::LoadModuleChecked<FAssetToolsModule>("AssetTools").Get().GetFolderPermissionList();
+			const FName PermissionOwner(TEXT("AIAssistantHostServicesTest"));
+			VisibleFolders->AddDenyListItem(PermissionOwner, Folder);
+			ON_SCOPE_EXIT { VisibleFolders->RemoveDenyListItem(PermissionOwner, Folder); };
+
+			const TOptional<FAssistantAssetInfo> Info = CreateEditorWebApplicationHostServices().GetAssetInfo(TEXT("/Engine/EngineMaterials/DefaultMaterial?open"));
+			if (TestTrue(TEXT("AssetInfo"), Info.IsSet()))
+			{
+				TestTrue(TEXT("HiddenInContentBrowser"), Info->bHiddenInContentBrowser);
+			}
+		});
+
+		It(TEXT("doesn't report as hidden a link that opens an editor for an asset the Content Browser hides"), [this]
+		{
+			const TSharedRef<FPathPermissionList>& VisibleFolders =
+				FModuleManager::LoadModuleChecked<FAssetToolsModule>("AssetTools").Get().GetFolderPermissionList();
+			const FName PermissionOwner(TEXT("AIAssistantHostServicesTest"));
+			VisibleFolders->AddDenyListItem(PermissionOwner, TEXT("/Engine/EngineMaterials"));
+			VisibleFolders->AddDenyListItem(PermissionOwner, TEXT("/Engine/EditorBlueprintResources"));
+			ON_SCOPE_EXIT { VisibleFolders->UnregisterOwner(PermissionOwner); };
+
+			const FWebHostServices HostServices = CreateEditorWebApplicationHostServices();
+			for (const TCHAR* const Link : {
+				TEXT("/Engine/EditorBlueprintResources/StandardMacros"),
+				TEXT("/Engine/EngineMaterials/DefaultMaterial.DefaultMaterial:SomeExpression") })
+			{
+				const TOptional<FAssistantAssetInfo> Info = HostServices.GetAssetInfo(Link);
+				if (TestTrue(Link, Info.IsSet()))
+				{
+					TestFalse(Link, Info->bHiddenInContentBrowser);
+				}
 			}
 		});
 

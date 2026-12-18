@@ -531,6 +531,29 @@ void FAIAssistantActorLinkTest::Define()
 			TestTrue(TEXT("AssetType"), Info->AssetType.IsEmpty());
 			TestTrue(TEXT("Thumbnail"), Info->Thumbnail.IsEmpty());
 			TestTrue(TEXT("OpensInContentBrowser"), Info->bOpensInContentBrowser);
+			TestFalse(TEXT("HiddenInContentBrowser"), Info->bHiddenInContentBrowser);
+		});
+
+		It(TEXT("reports that the Content Browser hides the level of an actor in a level that isn't open"), [this]
+		{
+			if (!TestTrue(TEXT("MapInRegistry"), IAssetRegistry::GetChecked().GetAssetByObjectPath(FSoftObjectPath(TEXT("/Engine/Maps/Entry.Entry"))).IsValid()))
+			{
+				return;
+			}
+			const TCHAR* const Folder = TEXT("/Engine/Maps");
+			const TSharedRef<FPathPermissionList>& VisibleFolders =
+				FModuleManager::LoadModuleChecked<FAssetToolsModule>("AssetTools").Get().GetFolderPermissionList();
+			const FName PermissionOwner(TEXT("AIAssistantActorLinkTest"));
+			VisibleFolders->AddDenyListItem(PermissionOwner, Folder);
+			ON_SCOPE_EXIT { VisibleFolders->RemoveDenyListItem(PermissionOwner, Folder); };
+
+			const TOptional<FAssistantAssetInfo> Info =
+				CreateEditorWebApplicationHostServices().GetAssetInfo(TEXT("/Engine/Maps/Entry.Entry:PersistentLevel.Torch_3"));
+			if (TestTrue(TEXT("Found"), Info.IsSet()))
+			{
+				TestTrue(TEXT("HiddenInContentBrowser"), Info->bHiddenInContentBrowser);
+				TestFalse(TEXT("OpensInContentBrowser"), Info->bOpensInContentBrowser);
+			}
 		});
 
 		It(TEXT("names the actor links it answered when the editor's map changes"), [this]

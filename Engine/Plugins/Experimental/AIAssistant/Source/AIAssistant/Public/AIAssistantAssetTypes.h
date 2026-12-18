@@ -66,6 +66,9 @@ namespace UE::AIAssistant
 		// Whether opening the path shows it in the Content Browser rather than opening an editor or selecting an actor,
 		// so the chip can show where a click takes the user before it is clicked.
 		bool bOpensInContentBrowser = false;
+		// Whether a click would show the asset in the Content Browser, which hides it, as UEFN's does for content other
+		// than the project's, so the frontend can show its name as text instead of a link.
+		bool bHiddenInContentBrowser = false;
 		// The name of the editor that the path's ?open link opens, such as "Canvas", set only for a path that opens in the
 		// Content Browser; empty when that editor has no name. Unset otherwise, such as for a map, a Blueprint, or a link
 		// that already holds ?open.
@@ -76,6 +79,7 @@ namespace UE::AIAssistant
 			JSON_SERIALIZE("assetType", AssetType);
 			JSON_SERIALIZE("thumbnail", Thumbnail);
 			JSON_SERIALIZE("opensInContentBrowser", bOpensInContentBrowser);
+			JSON_SERIALIZE("hiddenInContentBrowser", bHiddenInContentBrowser);
 			JSON_SERIALIZE_OPTIONAL("editorName", EditorName);
 		END_JSON_SERIALIZER
 	};
