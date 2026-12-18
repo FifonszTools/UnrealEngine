@@ -17,6 +17,18 @@ DEFINE_LOG_CATEGORY(LogSpeech2FaceSolver)
 
 #if WITH_EDITOR
 
+namespace
+{
+
+// Combines the face model blink value with the blink model value so that the blink track closes the eye by the
+// remaining amount only, preserving face model eye shapes such as squinting.
+float CombineBlinkValues(const float InFaceBlinkValue, const float InBlinkModelValue)
+{
+	return InFaceBlinkValue + InBlinkModelValue * (1.0f - InFaceBlinkValue);
+}
+
+}
+
 FSpeech2FaceInternal::FSpeech2FaceInternal() = default;
 
 TUniquePtr<FSpeech2FaceInternal> FSpeech2FaceInternal::Create(const FAudioDrivenAnimationModels& InModels)
@@ -149,7 +161,7 @@ bool FSpeech2FaceInternal::GenerateFaceAnimation(const FSpeech2Face::FAudioParam
 
 	UE_LOGF(LogSpeech2FaceSolver, Log, "Running predictor");
 
-	if (!RunPredictor(RigControlNames.Num(), BlinkRigControlNames.Num(), Samples.Num(), ExtractedAudioData, RigLogicValues, RigLogicBlinkValues, RigLogicHeadValues))
+	if (!RunPredictor(RigControlNames.Num(), BlinkRigControlNames.Num(), ExtractedAudioData, RigLogicValues, RigLogicBlinkValues, RigLogicHeadValues))
 	{
 		return false;
 	}
@@ -185,7 +197,8 @@ bool FSpeech2FaceInternal::GenerateFaceAnimation(const FSpeech2Face::FAudioParam
 			{
 				for (int32 BlinkControlIndex = 0; BlinkControlIndex < BlinkRigControlNames.Num(); BlinkControlIndex++)
 				{
-					OutAnimation.Last()[BlinkRigControlNames[BlinkControlIndex]] = RigLogicBlinkValues[FrameIndex * BlinkRigControlNames.Num() + BlinkControlIndex];
+					float& FaceBlinkValue = OutAnimation.Last()[BlinkRigControlNames[BlinkControlIndex]];
+					FaceBlinkValue = CombineBlinkValues(FaceBlinkValue, RigLogicBlinkValues[FrameIndex * BlinkRigControlNames.Num() + BlinkControlIndex]);
 				}
 			}
 
@@ -226,7 +239,8 @@ bool FSpeech2FaceInternal::GenerateFaceAnimation(const FSpeech2Face::FAudioParam
 			{
 				for (const FString& BlinkControlName : BlinkRigControlNames)
 				{
-					OutAnimation[FrameIndex][BlinkControlName] += BlinkAnimation[FrameIndex][BlinkControlName];
+					float& FaceBlinkValue = OutAnimation[FrameIndex][BlinkControlName];
+					FaceBlinkValue = CombineBlinkValues(FaceBlinkValue, BlinkAnimation[FrameIndex][BlinkControlName]);
 				}
 			}
 		}
@@ -315,7 +329,6 @@ bool FSpeech2FaceInternal::ExtractAudioFeatures(const FloatSamples& Samples, con
 bool FSpeech2FaceInternal::RunPredictor(
 	const uint32 InFaceControlNum,
 	const uint32 InBlinkControlNum,
-	const uint32 InSamplesNum,
 	const TArray<float>& InAudioData,
 	TArray<float>& OutRigLogicValues,
 	TArray<float>& OutRigLogicBlinkValues,
@@ -324,8 +337,9 @@ bool FSpeech2FaceInternal::RunPredictor(
 {
 	using namespace UE::NNE;
 
-	const uint32 NumFrames = static_cast<uint32>(InSamplesNum / SamplesPerFrame);
-	TArray<uint32, TInlineAllocator<2>> AudioShapeData = { 1, NumFrames, 512 };
+	// Number of 50fps feature frames produced by the audio encoder
+	const uint32 NumInputFrames = static_cast<uint32>(InAudioData.Num() / 512);
+	TArray<uint32, TInlineAllocator<3>> AudioShapeData = { 1, NumInputFrames, 512 };
 
 	const int32 MoodIndex = GetModelMoodIndex();
 	const TArray<int32, TInlineAllocator<1>> MoodIndexArray = { MoodIndex, };
@@ -347,6 +361,12 @@ bool FSpeech2FaceInternal::RunPredictor(
 		return false;
 	}
 
+	// The predictor outputs at RigLogicPredictorOutputFps, which differs from the input feature rate. Size the buffers from
+	// the nominal rate ratio, rounded up with a small margin to cover however the model rounds. Oversized buffers are fine
+	// as the result is trimmed to the real frame count after the run.
+	constexpr int32 OutputFrameCountMargin = 2;
+	const uint32 NumFrames = static_cast<uint32>(FMath::CeilToInt32(NumInputFrames * RigLogicPredictorOutputFps / AudioEncoderFeatureFps) + OutputFrameCountMargin);
+
 	// Bind the inputs
 
 	// Tensor binding requires non-const void* - we're trusting it not to mutate the input data.
@@ -360,32 +380,22 @@ bool FSpeech2FaceInternal::RunPredictor(
 		{MoodIntensityDataPtr, MoodIntensityArray.Num() * sizeof(float)}
 	};
 
-	// Bind the outputs
-	TArray<float> FaceParameters;
-	TArray<uint32, TInlineAllocator<3>> FaceParametersShapeData = { 1, NumFrames,  InFaceControlNum };
-	TArray<FTensorShape, TInlineAllocator<1>> FaceParametersShape = { FTensorShape::Make(FaceParametersShapeData) };
-	FaceParameters.SetNumUninitialized(FaceParametersShape[0].Volume());
-
-	TArray<float> BlinkParameters;
-	TArray<uint32, TInlineAllocator<3>> BlinkParametersShapeData = { 1, NumFrames,  InBlinkControlNum };
-	TArray<FTensorShape, TInlineAllocator<1>> BlinkParametersShape = { FTensorShape::Make(BlinkParametersShapeData) };
-	BlinkParameters.SetNumUninitialized(BlinkParametersShape[0].Volume());
-
 	const uint32 NumOutputHeadControls = static_cast<uint32>(ModelHeadControls.Num());
 
+	TArray<float> FaceParameters;
+	TArray<float> BlinkParameters;
 	TArray<float> HeadParameters;
-	TArray<uint32, TInlineAllocator<3>> HeadParametersShapeData = { 1, NumFrames,  NumOutputHeadControls };
-	TArray<FTensorShape, TInlineAllocator<1>> HeadParametersShape = { FTensorShape::Make(HeadParametersShapeData) };
-	HeadParameters.SetNumUninitialized(HeadParametersShape[0].Volume());
 
-	void* FaceParametersPtr = static_cast<void*>(FaceParameters.GetData());
-	void* BlinkParametersPtr = static_cast<void*>(BlinkParameters.GetData());
-	void* HeadParametersPtr = static_cast<void*>(HeadParameters.GetData());
+	// The model output shapes are dynamic, so the real frame count is only known after running. NNE silently skips copying
+	// an output that does not fit in its binding, so the real frame count is checked against the buffers after the run.
+	FaceParameters.SetNumUninitialized(static_cast<int32>(NumFrames * InFaceControlNum));
+	BlinkParameters.SetNumUninitialized(static_cast<int32>(NumFrames * InBlinkControlNum));
+	HeadParameters.SetNumUninitialized(static_cast<int32>(NumFrames * NumOutputHeadControls));
 
-	TArray<FTensorBindingCPU, TInlineAllocator<2>> OutputBindings = {
-		{FaceParametersPtr, FaceParameters.Num() * sizeof(float)},
-		{BlinkParametersPtr, BlinkParameters.Num() * sizeof(float)},
-		{HeadParametersPtr, HeadParameters.Num() * sizeof(float) }
+	TArray<FTensorBindingCPU, TInlineAllocator<3>> OutputBindings = {
+		{FaceParameters.GetData(), FaceParameters.Num() * sizeof(float)},
+		{BlinkParameters.GetData(), BlinkParameters.Num() * sizeof(float)},
+		{HeadParameters.GetData(), HeadParameters.Num() * sizeof(float)}
 	};
 
 	if (RigLogicPredictor->RunSync(InputBindings, OutputBindings) != IModelInstanceCPU::ESetInputTensorShapesStatus::Ok)
@@ -393,6 +403,36 @@ bool FSpeech2FaceInternal::RunPredictor(
 		UE_LOGF(LogSpeech2FaceSolver, Error, "The rig logic model failed to execute");
 		return false;
 	}
+
+	const TConstArrayView<FTensorShape> RunOutputShapes = RigLogicPredictor->GetOutputTensorShapes();
+	const uint32 ExpectedControlNums[3] = { InFaceControlNum, InBlinkControlNum, NumOutputHeadControls };
+	bool bAreOutputShapesValid = RunOutputShapes.Num() == 3;
+	for (int32 OutputIndex = 0; bAreOutputShapesValid && OutputIndex < 3; ++OutputIndex)
+	{
+		const FTensorShape& OutputShape = RunOutputShapes[OutputIndex];
+		bAreOutputShapesValid = OutputShape.Rank() == 3
+			&& OutputShape.GetData()[1] == RunOutputShapes[0].GetData()[1]
+			&& OutputShape.GetData()[2] == ExpectedControlNums[OutputIndex];
+	}
+
+	if (!bAreOutputShapesValid)
+	{
+		UE_LOGF(LogSpeech2FaceSolver, Error, "The rig logic model output shapes are not the expected [1, frames, controls] for face, blink and head");
+		return false;
+	}
+
+	const uint32 ActualNumFrames = RunOutputShapes[0].GetData()[1];
+	if (ActualNumFrames > NumFrames)
+	{
+		UE_LOGF(LogSpeech2FaceSolver, Error, "The rig logic model produced %d output frames from %d input frames, which exceeds the %d frames expected at %f fps. The output was not copied.",
+			ActualNumFrames, NumInputFrames, NumFrames, RigLogicPredictorOutputFps);
+		return false;
+	}
+
+	// The model may have produced fewer frames than the buffers were sized for
+	FaceParameters.SetNum(static_cast<int32>(ActualNumFrames * InFaceControlNum), EAllowShrinking::No);
+	BlinkParameters.SetNum(static_cast<int32>(ActualNumFrames * InBlinkControlNum), EAllowShrinking::No);
+	HeadParameters.SetNum(static_cast<int32>(ActualNumFrames * NumOutputHeadControls), EAllowShrinking::No);
 
 	OutRigLogicValues = MoveTemp(FaceParameters);
 	OutRigLogicBlinkValues = MoveTemp(BlinkParameters);

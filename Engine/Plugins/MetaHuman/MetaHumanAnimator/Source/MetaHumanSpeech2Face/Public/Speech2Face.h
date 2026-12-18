@@ -70,7 +70,9 @@ public:
 	/**
 	 * Generates RigLogic face animation based on the input audio. Generated animation uses the so called "face board" rig controls.
 	 * 
-	 * Raw animation is generated at 50 FPS which is then resampled to the specified FPS using the nearest neighbour algorithm.
+	 * Raw animation is generated at 60 FPS which is then resampled to the specified FPS using linear interpolation.
+	 * When blinks are generated, the blink model output is combined with the face model blink controls as
+	 * face + blink * (1 - face).
 	 *
 	 * @param InAudioParams Parameters for the audio - USoundWave asset, start offset and channel from the asset that should be used.
 	 * @param InOutputAnimationFps The FPS that the output animation should have.

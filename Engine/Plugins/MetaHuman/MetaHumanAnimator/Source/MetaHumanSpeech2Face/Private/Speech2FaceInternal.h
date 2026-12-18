@@ -28,8 +28,8 @@ public:
 	void SetMoodIntensity(float InMoodIntensity);
 
 public:
-	/** Predictor generates animation at 50fps*/
-	static constexpr float RigLogicPredictorOutputFps = 50.0f;
+	/** Predictor generates animation at 60fps */
+	static constexpr float RigLogicPredictorOutputFps = 60.0f;
 	
 private:
 	using FloatSamples = Audio::VectorOps::FAlignedFloatBuffer;
@@ -45,7 +45,6 @@ private:
 	bool RunPredictor(
 		uint32 ControlNum, 
 		uint32 BlinkControlNum, 
-		uint32 SamplesNum, 
 		const TArray<float>& AudioData, 
 		TArray<float>& OutRigLogicValues, 
 		TArray<float>& OutRigLogicBlinkValues,
@@ -62,7 +61,9 @@ private:
 	/** The model does not allow processing of more than 30 seconds of audio */
 	static constexpr float RigLogicPredictorMaxAudioSamples = AudioEncoderSampleRateHz * 30;
 	static constexpr float RigLogicPredictorFrameDuration = 1.f / RigLogicPredictorOutputFps;
-	static constexpr float SamplesPerFrame = AudioEncoderSampleRateHz * RigLogicPredictorFrameDuration;
+	/** The audio encoder produces features at 50fps, independent of the predictor output rate */
+	static constexpr float AudioEncoderFeatureFps = 50.0f;
+	static constexpr float SamplesPerFrame = AudioEncoderSampleRateHz / AudioEncoderFeatureFps;
 
 	TSharedPtr<UE::NNE::IModelInstanceCPU> AudioExtractor;
 	TSharedPtr<UE::NNE::IModelInstanceCPU> RigLogicPredictor;

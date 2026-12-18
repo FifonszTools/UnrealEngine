@@ -72,6 +72,10 @@ bool TSpeech2FaceTest::ProcessAudioAndCompareOutput(const FString& InAssetName, 
 
 	FString ValidationJsonPath = TestDataDir + InValidationDataJson;
 
+	// To regenerate the validation JSONs from the current output, uncomment the block below, run the spec, then comment it out again.
+	// GenerateValidationData(ValidationJsonPath, Animation);
+	// AddInfo(TEXT("Regenerated validation data: ") + ValidationJsonPath);
+
 	TArray<FSpeech2Face::FAnimationFrame> ValidationData;
 	bIsSuccess = LoadValidationDataFromJsonFile(ValidationJsonPath, ValidationData);
 	UTEST_TRUE(TEXT("Validation data loaded successfully"), bIsSuccess);
