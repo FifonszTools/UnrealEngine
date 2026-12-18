@@ -1242,6 +1242,7 @@ bool FRigVMRegistry_NoLock::OnModulesUnloadedInternal(const TArray<FString>& Mod
 			continue;
 		}
 
+		bool bHasFunctionWithinPlugin = false;
 		bool bHasFunctionOutsideOfPlugin = false;
 		for (int32 FunctionIndex = 0; FunctionIndex < Templates[Index].NumPermutations_NoLock(ThisHandle); FunctionIndex++)
 		{
@@ -1254,13 +1255,18 @@ bool FRigVMRegistry_NoLock::OnModulesUnloadedInternal(const TArray<FString>& Mod
 			check(Function->Struct);
 			check(Function->Factory == nullptr);
 
-			if (!IsWithinPlugin(ModulePrefixes, Function->Struct))
+			if (IsWithinPlugin(ModulePrefixes, Function->Struct))
+			{
+				bHasFunctionWithinPlugin = true;
+			}
+			else
 			{
 				bHasFunctionOutsideOfPlugin = true;
 			}
 		}
 
-		if (bHasFunctionOutsideOfPlugin)
+		// A template registered from arguments alone has no function, so no plugin can be said to define it.
+		if (bHasFunctionOutsideOfPlugin || !bHasFunctionWithinPlugin)
 		{
 			continue;
 		}
@@ -3047,6 +3053,13 @@ bool FRigVMRegistry_NoLock::RemoveTemplate_NoLock(int32 InTemplateIndex)
 	const FName Notation = Templates[InTemplateIndex].GetNotation();
 	TemplateNotationToIndex.Remove(Notation);
 	PreviousTemplateNotationToIndex.FindOrAdd(Notation, INDEX_NONE) = InTemplateIndex;
+
+	// Type propagation visits every template listed for a category and requires each one to belong to this registry.
+	for (TPair<FRigVMTemplateArgument::ETypeCategory, TArray<int32>>& Pair : TemplatesPerCategory)
+	{
+		Pair.Value.Remove(InTemplateIndex);
+	}
+
 	Templates[InTemplateIndex] = FRigVMTemplate();
 
 	return true;
