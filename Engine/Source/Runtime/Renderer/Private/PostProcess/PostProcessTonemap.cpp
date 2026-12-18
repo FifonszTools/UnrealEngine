@@ -403,7 +403,7 @@ static FTonemapperOutputDeviceParameters GetOutputDeviceParameters(const FSceneV
 	}
 	else
 	{
-		OutputDeviceValue = Family.RenderTarget->GetDisplayOutputFormat();
+		OutputDeviceValue = HDRResolveDisplayOutputFormat(Family.RenderTarget->GetDisplayOutputFormat());
 		bIsHDR = Family.RenderTarget->GetSceneHDREnabled();
 	}
 
@@ -421,8 +421,8 @@ static FTonemapperOutputDeviceParameters GetOutputDeviceParameters(const FSceneV
 		Gamma = 2.2f;
 	}
 
-	// Enforce user-controlled ramp over sRGB or Rec709
-	if (Gamma > 0.0f && (OutputDeviceValue == EDisplayOutputFormat::SDR_sRGB || OutputDeviceValue == EDisplayOutputFormat::SDR_Rec709))
+	// Enforce user-controlled ramp over sRGB
+	if (Gamma > 0.0f && OutputDeviceValue == EDisplayOutputFormat::SDR_sRGB)
 	{
 		OutputDeviceValue = EDisplayOutputFormat::SDR_ExplicitGammaMapping;
 	}

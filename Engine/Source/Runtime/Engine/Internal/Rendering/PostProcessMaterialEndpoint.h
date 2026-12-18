@@ -46,16 +46,15 @@ enum class EPostProcessMaterialTransfer : uint8
 	/** sRGB, extended above 1.0 when SDR-referred. */
 	SRGB,
 
-	/** BT.709 (SDR_Rec709 output device). */
-	Rec709,
+	// Value 2 was Rec709. Preserve the remaining values exposed to Python.
 
 	/** A power of Gamma: the display gamma (gamma-only tonemapper, explicit gamma mapping), or BT.1886 (2.4). */
-	Gamma,
+	Gamma = 3,
 
 	/** SMPTE ST 2084 (PQ). */
 	PQ,
 
-	/** A curve the others don't describe: sRGB or BT.709 with the Filmic tonemapper's display gamma adjustment (a display gamma other than 2.2). */
+	/** A curve the others don't describe: sRGB with the Filmic tonemapper's display gamma adjustment (a display gamma other than 2.2). */
 	Other,
 };
 

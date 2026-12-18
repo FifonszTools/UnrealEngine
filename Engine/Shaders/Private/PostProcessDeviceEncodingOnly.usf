@@ -83,25 +83,13 @@ float4 DeviceEncodingOnlyCommonPS(
 	// sRGB, user specified gamut
 	if( GetOutputDevice() == TONEMAPPER_OUTPUT_sRGB)
 	{
-		// Convert from sRGB to specified output gamut	
-		//float3 OutputGamutColor = mul( AP1_2_Output, mul( sRGB_2_AP1, FilmColor ) );
-
-		// FIXME: Workaround for UE-29935, pushing all colors with a 0 component to black output
-		// Default parameters seem to cancel out (sRGB->XYZ->AP1->XYZ->sRGB), so should be okay for a temp fix
-		float3 OutputGamutColor = WorkingColorSpace.bIsSRGB ? FilmColor : mul( AP1_2_Output, mul( (float3x3)WorkingColorSpace.ToAP1, FilmColor ) );
+		// Avoid the round trip through AP1 only when both gamuts are sRGB (UE-29935).
+		float3 OutputGamutColor = WorkingColorSpace.bIsSRGB && (OutputGamut == TONEMAPPER_GAMUT_sRGB_D65) ?
+			FilmColor :
+			mul( AP1_2_Output, mul( (float3x3)WorkingColorSpace.ToAP1, FilmColor ) );
 
 		// Apply conversion to sRGB (this must be an exact sRGB conversion else darks are bad).
 		OutDeviceColor = LinearToSrgb( OutputGamutColor );
-	}
-
-	// Rec 709, user specified gamut
-	else if( GetOutputDevice() == TONEMAPPER_OUTPUT_Rec709)
-	{
-		// Convert from the working color space to specified output gamut
-		float3 OutputGamutColor = mul( AP1_2_Output, mul( (float3x3)WorkingColorSpace.ToAP1, FilmColor ) );
-
-		// Didn't profile yet if the branching version would be faster (different linear segment).
-		OutDeviceColor = LinearTo709Branchless( OutputGamutColor );
 	}
 
 	// ACES transform with PQ/2084 encoding, user specified gamut 

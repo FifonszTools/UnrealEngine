@@ -522,15 +522,6 @@ float4 CombineLUTsCommon(float3 LUTEncodedColor)
 		}
 	}
 
-	// Rec 709, user specified gamut
-	else BRANCH if( GetOutputDevice() == TONEMAPPER_OUTPUT_Rec709)
-	{
-		float3 OutputGamutColor = ApplyToneCurve(ColorAP1, AP1_2_Output, INVEOTF_LINEAR);
-
-		// Didn't profile yet if the branching version would be faster (different linear segment).
-		OutDeviceColor = LinearTo709Branchless(OutputGamutColor);
-	}
-
 	// Transform with PQ/2084 encoding, user specified gamut
 	else BRANCH if( GetOutputDevice() == TONEMAPPER_OUTPUT_ACES1000nitST2084 || GetOutputDevice() == TONEMAPPER_OUTPUT_ACES2000nitST2084)
 	{

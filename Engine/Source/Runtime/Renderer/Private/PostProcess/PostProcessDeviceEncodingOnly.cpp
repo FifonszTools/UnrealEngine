@@ -54,7 +54,7 @@ FDeviceEncodingOnlyOutputDeviceParameters GetDeviceEncodingOnlyOutputDeviceParam
 	}
 	else
 	{
-		OutputDeviceValue = Family.RenderTarget->GetDisplayOutputFormat();
+		OutputDeviceValue = HDRResolveDisplayOutputFormat(Family.RenderTarget->GetDisplayOutputFormat());
 		bIsHDR = Family.RenderTarget->GetSceneHDREnabled();
 	}
 
@@ -66,8 +66,8 @@ FDeviceEncodingOnlyOutputDeviceParameters GetDeviceEncodingOnlyOutputDeviceParam
 		Gamma = 2.2f;
 	}
 
-	// Enforce user-controlled ramp over sRGB or Rec709
-	if (Gamma > 0.0f && (OutputDeviceValue == EDisplayOutputFormat::SDR_sRGB || OutputDeviceValue == EDisplayOutputFormat::SDR_Rec709))
+	// Enforce user-controlled ramp over sRGB
+	if (Gamma > 0.0f && OutputDeviceValue == EDisplayOutputFormat::SDR_sRGB)
 	{
 		OutputDeviceValue = EDisplayOutputFormat::SDR_ExplicitGammaMapping;
 		bIsHDR = false;

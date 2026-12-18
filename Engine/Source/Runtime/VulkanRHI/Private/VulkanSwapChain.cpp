@@ -13,6 +13,7 @@
 #include "VulkanSubmission.h"
 #include "HAL/PlatformFramePacer.h"
 #include "Misc/CommandLine.h"
+#include "HDRHelper.h"
 #include "RHIUtilities.h"
 #if WITH_ENGINE
 #include "IHeadMountedDisplayModule.h"
@@ -278,18 +279,13 @@ FVulkanSwapChain* FVulkanSwapChain::Create(
 	{
 		if (Formats[Index].colorSpace != RequestedColorSpace)
 		{
-			static const auto CVarHDROutputDevice = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.HDR.Display.OutputDevice"));
-			EDisplayOutputFormat OutputDevice = CVarHDROutputDevice ? (EDisplayOutputFormat)CVarHDROutputDevice->GetValueOnAnyThread() : EDisplayOutputFormat::SDR_sRGB;
+			const EDisplayOutputFormat OutputDevice = HDRGetDefaultDisplayOutputFormat();
 			switch (OutputDevice)
 			{
 			case EDisplayOutputFormat::SDR_sRGB:
 				RequestedColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
 				break;
-			case EDisplayOutputFormat::SDR_Rec709:
-				RequestedColorSpace = VK_COLOR_SPACE_BT709_NONLINEAR_EXT;
-				break;
 			case EDisplayOutputFormat::HDR_ST2084:
-			case EDisplayOutputFormat::HDR_ACES_2000nit_ST2084_DEPRECATED:
 				RequestedColorSpace = VK_COLOR_SPACE_HDR10_ST2084_EXT;
 				break;
 			default:

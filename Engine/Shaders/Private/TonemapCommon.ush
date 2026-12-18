@@ -26,7 +26,6 @@
 
 /** Values of output device (matching C++'s EDisplayOutputFormat) */
 #define TONEMAPPER_OUTPUT_sRGB 0
-#define TONEMAPPER_OUTPUT_Rec709 1
 #define TONEMAPPER_OUTPUT_ExplicitGammaMapping 2
 #define TONEMAPPER_OUTPUT_ACES1000nitST2084 3
 #define TONEMAPPER_OUTPUT_ACES2000nitST2084 4
@@ -562,8 +561,6 @@ float3 DecodeOutputDeviceColor(float3 Color, uint InOutputDevice, uint InSDRInvE
 	case TONEMAPPER_OUTPUT_sRGB:
 		Color = max(Color, 0.0f);
 		return pow(InSDRInvEOTF == TONEMAPPING_SDR_INVEOTF_BT1886 ? pow(Color, Bt1886Gamma) : sRGBToLinear(Color), rcp(DisplayGammaAdjustment));
-	case TONEMAPPER_OUTPUT_Rec709:
-		return pow(Rec709ToLinear(max(Color, 0.0f)), rcp(DisplayGammaAdjustment));
 	case TONEMAPPER_OUTPUT_ExplicitGammaMapping:
 		return pow(max(Color, 0.0f), rcp(DisplayGammaAdjustment * InverseGamma.z));
 	case TONEMAPPER_OUTPUT_ACES1000nitST2084:
@@ -585,8 +582,6 @@ float3 EncodeOutputDeviceColor(float3 Color, uint InOutputDevice, uint InSDRInvE
 	case TONEMAPPER_OUTPUT_sRGB:
 		Color = pow(max(Color, 0.0f), DisplayGammaAdjustment);
 		return InSDRInvEOTF == TONEMAPPING_SDR_INVEOTF_BT1886 ? pow(Color, rcp(Bt1886Gamma)) : LinearToSrgb(Color);
-	case TONEMAPPER_OUTPUT_Rec709:
-		return LinearTo709Branchless(pow(max(Color, 0.0f), DisplayGammaAdjustment));
 	case TONEMAPPER_OUTPUT_ExplicitGammaMapping:
 		return pow(max(Color, 0.0f), DisplayGammaAdjustment * InverseGamma.z);
 	case TONEMAPPER_OUTPUT_ACES1000nitST2084:

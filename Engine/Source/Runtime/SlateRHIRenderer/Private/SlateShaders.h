@@ -101,8 +101,6 @@ public:
 		VirtualTextureParams.Bind(Initializer.ParameterMap, TEXT("SlateElementVirtualTextureParams"));
 	}
 
-	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment);
-
 	/**
 	 * Sets the texture used by this shader 
 	 *
@@ -187,8 +185,6 @@ public:
 		OutEnvironment.SetDefine(TEXT("USE_MATERIALS"), (uint32)0);
 		OutEnvironment.SetDefine(TEXT("USE_TEXTURE_GRAYSCALE"), (uint32)(bUseTextureGrayscale ? 1 : 0));
 		OutEnvironment.SetDefine(TEXT("SAMPLE_VIRTUAL_TEXTURE"), (uint32)(bIsVirtualTexture ? 1 : 0));
-		
-		FSlateElementPS::ModifyCompilationEnvironment( Parameters, OutEnvironment );
 	}
 };
 

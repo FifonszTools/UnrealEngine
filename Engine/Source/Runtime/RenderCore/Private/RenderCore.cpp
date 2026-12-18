@@ -372,7 +372,7 @@ TAutoConsoleVariable<int32> CVarDisplayOutputDevice(
 	0,
 	TEXT("Device format of the output display:\n")
 	TEXT("0: sRGB (LDR)\n")
-	TEXT("1: Rec709 (LDR)\n")
+	TEXT("1: Deprecated Rec. 709 OETF. Resolves to 0 (sRGB), changing the transfer function.\n")
 	TEXT("2: Explicit gamma mapping (LDR)\n")
 	TEXT("3: ST-2084 (PQ) (HDR)\n")
 	TEXT("4: Deprecated, resolves to 3. Peak luminance is set separately (r.HDR.Display.MaxLuminance)\n")
@@ -534,16 +534,9 @@ RENDERCORE_API bool IsDefaultBackBufferLinearSDR()
 RENDERCORE_API EDisplayOutputFormat HDRGetDefaultDisplayOutputFormat()
 {
 	const EDisplayOutputFormat OutputFormat = static_cast<EDisplayOutputFormat>(FMath::Clamp(CVarDisplayOutputDevice.GetValueOnAnyThread(), 0, static_cast<int32>(EDisplayOutputFormat::MAX) - 1));
-	EDisplayOutputFormat ResolvedFormat;
-	switch (OutputFormat)
+	const EDisplayOutputFormat ResolvedFormat = HDRResolveDisplayOutputFormat(OutputFormat);
+	if (OutputFormat == ResolvedFormat)
 	{
-	case EDisplayOutputFormat::HDR_ACES_2000nit_ST2084_DEPRECATED:
-		ResolvedFormat = EDisplayOutputFormat::HDR_ST2084;
-		break;
-	case EDisplayOutputFormat::HDR_ACES_2000nit_ScRGB_DEPRECATED:
-		ResolvedFormat = EDisplayOutputFormat::HDR_scRGB;
-		break;
-	default:
 		return OutputFormat;
 	}
 
@@ -553,9 +546,17 @@ RENDERCORE_API EDisplayOutputFormat HDRGetDefaultDisplayOutputFormat()
 	if ((WarnedOutputFormats.load(std::memory_order_relaxed) & WarningBit) == 0 &&
 		(WarnedOutputFormats.fetch_or(WarningBit, std::memory_order_relaxed) & WarningBit) == 0)
 	{
-		UE_LOGF(LogRendererCore, Warning,
-			"r.HDR.Display.OutputDevice=%d is deprecated and resolves to %d, which uses the same encoding. Peak luminance is set separately (r.HDR.Display.MaxLuminance). This warning is logged once per deprecated value per process.",
-			static_cast<int32>(OutputFormat), static_cast<int32>(ResolvedFormat));
+		if (OutputFormat == EDisplayOutputFormat::SDR_Rec709_DEPRECATED)
+		{
+			UE_LOGF(LogRendererCore, Warning,
+				"r.HDR.Display.OutputDevice=1 is deprecated and resolves to 0 (sRGB). The transfer function has changed from the Rec. 709 OETF, which may affect brightness.");
+		}
+		else
+		{
+			UE_LOGF(LogRendererCore, Warning,
+				"r.HDR.Display.OutputDevice=%d is deprecated and resolves to %d, which uses the same encoding. Peak luminance is set separately (r.HDR.Display.MaxLuminance). This warning is logged once per deprecated value per process.",
+				static_cast<int32>(OutputFormat), static_cast<int32>(ResolvedFormat));
+		}
 	}
 	return ResolvedFormat;
 }
@@ -605,7 +606,7 @@ RENDERCORE_API void HDRAddCustomMetaData(void* OSWindow, EDisplayOutputFormat Di
 	}
 	FScopeLock Lock(&GWindowsWithDefaultParamsCS);
 	FHDRMetaData& HDRMetaData = GWindowsWithDefaultParams.Emplace(OSWindow);
-	HDRMetaData.DisplayOutputFormat = DisplayOutputFormat;
+	HDRMetaData.DisplayOutputFormat = HDRResolveDisplayOutputFormat(DisplayOutputFormat);
 	HDRMetaData.DisplayColorGamut = DisplayColorGamut;
 	// TODO: Plumb color space.
 	HDRMetaData.LimitingColorSpace = bHDREnabled ?

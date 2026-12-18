@@ -475,7 +475,8 @@ ENUM_CLASS_FLAGS(EInputOutputFlags);
 enum class EDisplayOutputFormat
 {
 	SDR_sRGB = 0,
-	SDR_Rec709 = 1,
+	// Legacy value. Resolves to SDR_sRGB with a change in transfer function.
+	SDR_Rec709_DEPRECATED = 1,
 	SDR_ExplicitGammaMapping = 2,
 	/** PQ encoding; tone mapping and peak luminance are configured separately. */
 	HDR_ST2084 = 3,
@@ -491,6 +492,7 @@ enum class EDisplayOutputFormat
 
 	MAX,
 
+	SDR_Rec709 UE_DEPRECATED(6.0, "Use SDR_sRGB. Rec. 709 output now resolves to SDR_sRGB with a different transfer function.") = SDR_Rec709_DEPRECATED,
 	HDR_ACES_1000nit_ST2084 UE_DEPRECATED(6.0, "Use HDR_ST2084. Tone mapping and peak luminance are configured separately.") = HDR_ST2084,
 	HDR_ACES_1000nit_ScRGB UE_DEPRECATED(6.0, "Use HDR_scRGB. Tone mapping and peak luminance are configured separately.") = HDR_scRGB,
 	HDR_ACES_2000nit_ST2084 UE_DEPRECATED(6.0, "Use HDR_ST2084. Peak luminance is set separately.") = HDR_ACES_2000nit_ST2084_DEPRECATED,

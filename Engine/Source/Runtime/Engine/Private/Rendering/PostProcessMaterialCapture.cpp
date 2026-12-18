@@ -73,9 +73,7 @@ namespace UE::PostProcessMaterialCapture
 			{
 			case EPostProcessMaterialTransfer::Linear:
 				return EGammaSpace::Linear;
-			// BT.709's curve is close to sRGB's, which decodes it within a few code values.
 			case EPostProcessMaterialTransfer::SRGB:
-			case EPostProcessMaterialTransfer::Rec709:
 				return EGammaSpace::sRGB;
 			case EPostProcessMaterialTransfer::Gamma:
 				return FMath::IsNearlyEqual(Data->Gamma, 2.2f, 0.01f) ? EGammaSpace::Pow22 : EGammaSpace::Invalid;

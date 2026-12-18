@@ -371,7 +371,6 @@ float GetTonemappingMax(const FTonemapperOutputDeviceParameters& Parameters, ETo
 		switch (static_cast<EDisplayOutputFormat>(Parameters.OutputDevice))
 		{
 		case EDisplayOutputFormat::SDR_sRGB:
-		case EDisplayOutputFormat::SDR_Rec709:
 		case EDisplayOutputFormat::HDR_LinearWithToneCurve:
 				LUTMax =  1.05f;
 		}

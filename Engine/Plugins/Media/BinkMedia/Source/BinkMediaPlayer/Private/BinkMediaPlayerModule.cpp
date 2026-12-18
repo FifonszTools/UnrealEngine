@@ -53,7 +53,6 @@ EBinkHDRColorConvert BinkGetHDRColorConvert(bool bRec2020Target, bool bRec709Col
 void BinkGetHDRSettings(bool bRec709Colors, int32& OutTonemap, int32& OutNits, EBinkHDRColorConvert& OutColorConvert)
 {
 	static const auto CVarHDROutputEnabled    = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.HDR.EnableHDROutput"));
-	static const auto CVarDisplayOutputDevice = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.HDR.Display.OutputDevice"));
 	static const auto CVarDisplayColorGamut   = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.HDR.Display.ColorGamut"));
 
 	OutTonemap = 1;
@@ -61,12 +60,10 @@ void BinkGetHDRSettings(bool bRec709Colors, int32& OutTonemap, int32& OutNits, E
 
 	if (GRHISupportsHDROutput && CVarHDROutputEnabled->GetValueOnRenderThread() != 0)
 	{
-		EDisplayOutputFormat outDev = static_cast<EDisplayOutputFormat>(CVarDisplayOutputDevice->GetValueOnRenderThread());
 		float DisplayMaxLuminance  = HDRGetDisplayMaximumLuminance();
-		switch (outDev)
+		switch (HDRGetDefaultDisplayOutputFormat())
 		{
 		case EDisplayOutputFormat::SDR_sRGB:
-		case EDisplayOutputFormat::SDR_Rec709:
 		case EDisplayOutputFormat::SDR_ExplicitGammaMapping:
 			OutTonemap = 1;
 			OutNits    = 80;
@@ -76,14 +73,6 @@ void BinkGetHDRSettings(bool bRec709Colors, int32& OutTonemap, int32& OutNits, E
 			OutNits    = (int32)DisplayMaxLuminance;
 			break;
 		case EDisplayOutputFormat::HDR_scRGB:
-			OutTonemap = 1;
-			OutNits    = (int32)DisplayMaxLuminance;
-			break;
-		case EDisplayOutputFormat::HDR_ACES_2000nit_ST2084_DEPRECATED:
-			OutTonemap = 2;
-			OutNits    = (int32)DisplayMaxLuminance;
-			break;
-		case EDisplayOutputFormat::HDR_ACES_2000nit_ScRGB_DEPRECATED:
 			OutTonemap = 1;
 			OutNits    = (int32)DisplayMaxLuminance;
 			break;

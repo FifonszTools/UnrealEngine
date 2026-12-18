@@ -2,11 +2,6 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 
-half3 LinearTo709Branchless(half3 lin) 
-{
-	return min(lin * 4.5, pow(max(lin, 0.018), 0.45) * 1.099 - 0.099);
-}
-
 half3 LinearToSrgbBranchless(half3 lin) 
 {
 	return min(lin * 12.92, pow(max(lin, 0.00313067), 1.0/2.4) * 1.055 - 0.055);
@@ -40,13 +35,5 @@ half3 ApplyGammaCorrection(float3 LinearColor, float GammaCurveRatio)
 {
 	// Apply "gamma" curve adjustment.
 	float3 CorrectedColor = pow(LinearColor, GammaCurveRatio);
-
-#if USE_709
-	// Didn't profile yet if the branching version would be faster (different linear segment).
-	CorrectedColor = LinearTo709Branchless(CorrectedColor);
-#else
-	CorrectedColor = LinearToSrgbBranching(CorrectedColor);
-#endif
-
-	return CorrectedColor;
+	return LinearToSrgbBranching(CorrectedColor);
 }

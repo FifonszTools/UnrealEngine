@@ -38,7 +38,7 @@ bool FHDROutputDeviceCompatibilityTest::RunTest(const FString& Parameters)
 		ColorGamut->SetWithCurrentPriority(OriginalColorGamut);
 	};
 
-	const int32 DeprecatedValues[] = { 4, 6 };
+	const int32 DeprecatedValues[] = { 1, 4, 6 };
 	for (int32 DeprecatedValue : DeprecatedValues)
 	{
 		// The warning is logged once per process, so earlier queries may already have emitted it; ignore it here.
@@ -46,8 +46,8 @@ bool FHDROutputDeviceCompatibilityTest::RunTest(const FString& Parameters)
 			ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, -1, false);
 	}
 
-	// Only the 2000 nit values are deprecated; each resolves to the active value with the same encoding.
-	const int32 ExpectedFormats[] = { 0, 1, 2, 3, 3, 5, 5, 7, 8, 9 };
+	// Device 1 switches to sRGB. The legacy 2000 nit values keep their encodings.
+	const int32 ExpectedFormats[] = { 0, 0, 2, 3, 3, 5, 5, 7, 8, 9 };
 	for (int32 ConfiguredGamut : { static_cast<int32>(EDisplayColorGamut::sRGB_D65), static_cast<int32>(EDisplayColorGamut::Rec2020_D65) })
 	{
 		ColorGamut->SetWithCurrentPriority(ConfiguredGamut);

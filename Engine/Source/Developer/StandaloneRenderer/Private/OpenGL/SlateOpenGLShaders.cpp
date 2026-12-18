@@ -7,8 +7,6 @@
 
 #include "OpenGL/SlateOpenGLRenderer.h"
 
-#define USE_709 0
-
 /**
  * Returns the current program log for a GLSL program                   
  */
@@ -117,12 +115,6 @@ void FSlateOpenGLShader::CompileShader( const FString& Filename, GLenum ShaderTy
 	Header.Append("#define PLATFORM_MAC 1\n");
 #else
 	Header.Append("#define PLATFORM_MAC 0\n");
-#endif
-	
-#if USE_709
-	Header.Append("#define USE_709 1\n");
-#else
-	Header.Append("#define USE_709 0\n");
 #endif
 	
 	// Allocate a buffer big enough to store the string in ascii format

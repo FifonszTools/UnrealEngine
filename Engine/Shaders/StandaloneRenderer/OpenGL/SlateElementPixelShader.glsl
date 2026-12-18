@@ -9,10 +9,6 @@ precision highp float;
 #extension GL_EXT_gpu_shader4 : enable
 #endif
 
-#ifndef USE_709
-#define USE_709 0
-#endif // USE_709
-
 // Shader types
 #define ST_Default			0
 #define ST_Border			1
@@ -58,11 +54,6 @@ vec3 powScalar(vec3 values, float power)
 	return vec3(pow(values.x, power), pow(values.y, power), pow(values.z, power));
 }
 
-vec3 LinearTo709Branchless(vec3 lin)
-{
-	return min(lin * 4.5, powScalar(maxWithScalar(0.018, lin), 0.45) * 1.099 - 0.099);
-}
-
 vec3 LinearToSrgbBranchless(vec3 lin)
 {
 	return min(lin * 12.92, powScalar(maxWithScalar(0.00313067, lin), 1.0/2.4) * 1.055 - 0.055);
@@ -103,15 +94,7 @@ vec3 ApplyGammaCorrection(vec3 LinearColor, float GammaCurveRatio)
 {
 	// Apply "gamma" curve adjustment.
 	vec3 CorrectedColor = powScalar(LinearColor, GammaCurveRatio);
-
-#if USE_709
-	// Didn't profile yet if the branching version would be faster (different linear segment).
-	CorrectedColor = LinearTo709Branchless(CorrectedColor);
-#else
-	CorrectedColor = LinearToSrgbBranching(CorrectedColor);
-#endif
-
-	return CorrectedColor;
+	return LinearToSrgbBranching(CorrectedColor);
 }
 
 vec3 GammaCorrect(vec3 InColor)

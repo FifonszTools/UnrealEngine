@@ -79,7 +79,7 @@ static TConstArrayView<const UE::Renderer::Requests::FRequest*> OfferPostProcess
 		"material's output is SDR color that's converted to HDR output after it (SDRReferredEncoding): extended sRGB\n"
 		"(r.HDR.SDRReferredAfterTonemapMaterials, after-tonemapping materials) or BT.1886, gamma 2.4, clipped to [0, 1]\n"
 		"(r.HDR.Display.SDRScene, replacing-tonemapper and after-tonemapping materials).\n"
-		"Transfer and Gamma: the transfer function of Color (linear, sRGB, BT.709, a power of Gamma, PQ, or Other), to decode it.\n"
+		"Transfer and Gamma: the transfer function of Color (linear, sRGB, a power of Gamma, PQ, or Other), to decode it.\n"
 		"At TranslucencyAfterDOF, the scene color input already holds the translucency when depth of field composes it.\n"
 		"Unavailable when the location doesn't run in this render, e.g. TranslucencyAfterDOF on mobile, or SceneColorBeforeFog in\n"
 		"scene captures, with MSAA or with forward shading.\n"
@@ -160,9 +160,6 @@ static void SetTransfer(FPostProcessMaterialResponseData& Data, const FViewInfo&
 		{
 			Data.Transfer = bDisplayGammaAdjusted ? EPostProcessMaterialTransfer::Other : EPostProcessMaterialTransfer::SRGB;
 		}
-		break;
-	case EDisplayOutputFormat::SDR_Rec709:
-		Data.Transfer = bDisplayGammaAdjusted ? EPostProcessMaterialTransfer::Other : EPostProcessMaterialTransfer::Rec709;
 		break;
 	case EDisplayOutputFormat::SDR_ExplicitGammaMapping:
 		Data.Transfer = EPostProcessMaterialTransfer::Gamma;

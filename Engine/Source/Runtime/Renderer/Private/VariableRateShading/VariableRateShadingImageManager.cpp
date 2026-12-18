@@ -360,7 +360,6 @@ void FVariableRateShadingImageManager::SetNeedStaticMeshUpdate(bool bInNeedStati
 bool FVariableRateShadingImageManager::IsVRSCompatibleWithOutputType(const EDisplayOutputFormat& OutputFormat)
 {
 	return OutputFormat == EDisplayOutputFormat::SDR_sRGB
-		|| OutputFormat == EDisplayOutputFormat::SDR_Rec709
 		|| OutputFormat == EDisplayOutputFormat::SDR_ExplicitGammaMapping
 		|| OutputFormat == EDisplayOutputFormat::HDR_ST2084
 		|| OutputFormat == EDisplayOutputFormat::HDR_ACES_2000nit_ST2084_DEPRECATED;

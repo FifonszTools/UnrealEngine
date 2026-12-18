@@ -50,6 +50,23 @@ RENDERCORE_API float HDRRetargetLuminance(float LuminanceInNits, float FromPeakI
  * MaxLuminanceInNits is the tonemapping peak; 0 means unknown.
  */
 RENDERCORE_API float HDRGetUILuminance(float HDRPaperWhiteInNits, float MaxLuminanceInNits);
+
+/** Custom render targets can supply legacy values without going through the display CVar. */
+inline constexpr EDisplayOutputFormat HDRResolveDisplayOutputFormat(EDisplayOutputFormat OutputFormat)
+{
+	switch (OutputFormat)
+	{
+	case EDisplayOutputFormat::SDR_Rec709_DEPRECATED:
+		return EDisplayOutputFormat::SDR_sRGB;
+	case EDisplayOutputFormat::HDR_ACES_2000nit_ST2084_DEPRECATED:
+		return EDisplayOutputFormat::HDR_ST2084;
+	case EDisplayOutputFormat::HDR_ACES_2000nit_ScRGB_DEPRECATED:
+		return EDisplayOutputFormat::HDR_scRGB;
+	default:
+		return OutputFormat;
+	}
+}
+
 RENDERCORE_API EDisplayOutputFormat HDRGetDefaultDisplayOutputFormat();
 RENDERCORE_API EDisplayColorGamut HDRGetDefaultDisplayColorGamut();
 RENDERCORE_API float HDRGetDisplayMaximumLuminance();
