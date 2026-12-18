@@ -2276,6 +2276,7 @@ FPrimitiveViewRelevance FLandscapeComponentSceneProxy::GetViewRelevance(const FS
 		Result.bStaticRelevance = true;
 #if WITH_EDITOR
 		Result.bEditorVisualizeLevelInstanceRelevance = IsEditingLevelInstanceChild();
+		Result.bEditorStaticSelectionRelevance = WantsEditorEffects();
 #endif
 	}
 
