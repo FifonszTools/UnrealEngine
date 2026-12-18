@@ -320,6 +320,10 @@ uint32 FTexturePagePool::Alloc(FVirtualTextureSystem* System, uint32 Frame, cons
 	if (bLock)
 	{
 		FreeHeap.Pop();
+		if (bLazyLru)
+		{
+			UsageKeys[pAddress] = 0u;
+		}
 	}
 	else
 	{
@@ -356,6 +360,10 @@ void FTexturePagePool::Lock(uint16 pAddress)
 {
 	// 'Remove' checks IsPresent(), so this will be a nop if address is already locked
 	FreeHeap.Remove(pAddress);
+	if (bLazyLru)
+	{
+		UsageKeys[pAddress] = 0u;
+	}
 }
 
 void FTexturePagePool::UpdateUsage(uint32 Frame, uint16 pAddress)
@@ -363,8 +371,13 @@ void FTexturePagePool::UpdateUsage(uint32 Frame, uint16 pAddress)
 	const FPageEntry& PageEntry = Pages[pAddress];
 	if (bLazyLru)
 	{
-		// Also written for a locked page, which is harmless: Unlock sets the key again.
-		UsageKeys[pAddress] = (Frame << 4) + PageEntry.Local_vLevel;
+		// A locked page keeps the key 0 until Unlock sets it, so GetNumVisiblePages does not count it twice.
+		// An unlocked allocated page never has the key 0 because frames start at 1024 (see FVirtualTextureSystem constructor).
+		uint32& UsageKey = UsageKeys[pAddress];
+		if (UsageKey != 0u)
+		{
+			UsageKey = (Frame << 4) + PageEntry.Local_vLevel;
+		}
 		return;
 	}
 
@@ -412,6 +425,26 @@ uint16 FTexturePagePool::GetLeastRecentlyUsedPage()
 }
 
 uint32 FTexturePagePool::GetNumVisiblePages(uint32 Frame) const
+{
+	if (bLazyLru)
+	{
+		// Locked and free pages have the usage key 0, which is never newer than Frame, so one pass over the keys
+		// counts the visible unlocked pages without looking at FreeHeap.
+		uint32 const* RESTRICT Keys = UsageKeys.GetData();
+		uint32 NumVisibleUnlocked = 0;
+		for (uint32 i = NumReservedPages; i < NumPages; ++i)
+		{
+			NumVisibleUnlocked += (Keys[i] >> 4) > Frame ? 1u : 0u;
+		}
+		const uint32 NumVisible = GetNumLockedPages() + NumVisibleUnlocked;
+		checkSlow(NumVisible == GetNumVisiblePagesFromHeap(Frame));
+		return NumVisible;
+	}
+
+	return GetNumVisiblePagesFromHeap(Frame);
+}
+
+uint32 FTexturePagePool::GetNumVisiblePagesFromHeap(uint32 Frame) const
 {
 	uint32 Count = 0;
 	for (uint32 i = NumReservedPages; i < NumPages; ++i)

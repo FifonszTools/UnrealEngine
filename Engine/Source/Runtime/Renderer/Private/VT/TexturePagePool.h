@@ -199,6 +199,8 @@ private:
 	uint32 GetUsageKey(uint16 InpAddress) const;
 	/** The least recently used free page. With the lazy LRU, first moves stale pages from the top of FreeHeap to their real key. */
 	uint16 GetLeastRecentlyUsedPage();
+	/** GetNumVisiblePages using the legacy slower version of walking every page and asking FreeHeap whether it is locked. */
+	uint32 GetNumVisiblePagesFromHeap(uint32 Frame) const;
 
 	void UnmapPageMapping(FVirtualTextureSystem* System, uint32 MappingIndex, bool bMapAncestorPage);
 	void UnmapAllPages(FVirtualTextureSystem* System, uint16 pAddress, bool bMapAncestorPages);
@@ -260,6 +262,7 @@ private:
 	/**
 	 * For Lazy LRU UpdateUsage only stores the new key here, FreeHeap keeps an older key until the page reaches the top.
 	 * A key in FreeHeap is never newer than the one here, and lowering a key (freeing a page) updates both at once.
+	 * Locked pages have the key 0 here, so GetNumVisiblePages can count from this array alone.
 	 */
 	TArray<uint32> UsageKeys;
 
