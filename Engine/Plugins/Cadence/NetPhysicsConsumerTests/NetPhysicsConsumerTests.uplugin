@@ -1,0 +1,47 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "1.0",
+	"FriendlyName": "NetPhysics Consumer Tests",
+	"Description": "The engine consumers of networked physics on the test kit of the NetPhysicsTests plugin: a Chaos Mover character, a Chaos Mover pathed platform and a Chaos modular vehicle, each on a server and its clients, judged by role, by what it does when driven, beside predicted bodies and across forced resimulations; and the network data types of the wheeled Chaos vehicle.",
+	"Category": "Physics",
+	"CreatedBy": "Epic Games, Inc.",
+	"CreatedByURL": "https://epicgames.com",
+	"DocsURL": "",
+	"MarketplaceURL": "",
+	"SupportURL": "",
+	"CanContainContent": false,
+	"IsBetaVersion": false,
+	"IsExperimentalVersion": true,
+	"Installed": false,
+	"EnabledByDefault": false,
+	"Modules": [
+		{
+			"Name": "NetPhysicsConsumerTests",
+			"Type": "UncookedOnly"
+		}
+	],
+	"Plugins": [
+		{
+			"Name": "Mover",
+			"Enabled": true
+		},
+		{
+			"Name": "ChaosMover",
+			"Enabled": true
+		},
+		{
+			"Name": "ChaosModularVehicle",
+			"Enabled": true
+		},
+		{
+			"Name": "ChaosVehiclesPlugin",
+			"Enabled": true
+		},
+		{
+			"Name": "NetPhysicsTests",
+			"Enabled": true,
+			"TargetConfigurationDenyList": [ "Shipping", "Test" ]
+		}
+	]
+}

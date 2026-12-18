@@ -1,0 +1,28 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "1.0",
+	"FriendlyName": "NetPhysics Tests",
+	"Description": "Automation specs and a client/server test kit for networked physics: a settings scope, server and client worlds on async fixed-step physics ticked frame by frame, recorders, and cases that other test plugins extend with their own drivers and hosts.",
+	"Category": "Physics",
+	"CreatedBy": "Epic Games, Inc.",
+	"CreatedByURL": "https://epicgames.com",
+	"DocsURL": "",
+	"MarketplaceURL": "",
+	"SupportURL": "",
+	"CanContainContent": false,
+	"IsBetaVersion": false,
+	"IsExperimentalVersion": true,
+	"Installed": false,
+	"EnabledByDefault": false,
+	"Modules": [
+		{
+			"Name": "NetPhysicsTestKit",
+			"Type": "UncookedOnly"
+		},
+		{
+			"Name": "NetPhysicsTests",
+			"Type": "UncookedOnly"
+		}
+	]
+}

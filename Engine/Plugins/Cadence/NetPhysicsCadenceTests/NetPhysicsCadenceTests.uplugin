@@ -1,0 +1,47 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "1.0",
+	"FriendlyName": "NetPhysics Cadence Tests",
+	"Description": "The Cadence drivers of the networked physics tests: the cases of the NetPhysicsTests plugin on worlds ticked by the Cadence test fixture, with Cadence idle, in Fixed Tick and in Variable Tick, and the cases about the coupling of Cadence and networked physics.",
+	"Category": "Physics",
+	"CreatedBy": "Epic Games, Inc.",
+	"CreatedByURL": "https://epicgames.com",
+	"DocsURL": "",
+	"MarketplaceURL": "",
+	"SupportURL": "",
+	"CanContainContent": false,
+	"IsBetaVersion": false,
+	"IsExperimentalVersion": true,
+	"Installed": false,
+	"EnabledByDefault": false,
+	"Modules": [
+		{
+			"Name": "NetPhysicsCadenceTests",
+			"Type": "UncookedOnly"
+		}
+	],
+	"Plugins": [
+		{
+			"Name": "Cadence",
+			"Enabled": true
+		},
+		{
+			"Name": "CadenceInput",
+			"Enabled": true
+		},
+		{
+			"Name": "CadenceTests",
+			"Enabled": true
+		},
+		{
+			"Name": "EnhancedInput",
+			"Enabled": true
+		},
+		{
+			"Name": "NetPhysicsTests",
+			"Enabled": true,
+			"TargetConfigurationDenyList": [ "Shipping", "Test" ]
+		}
+	]
+}
