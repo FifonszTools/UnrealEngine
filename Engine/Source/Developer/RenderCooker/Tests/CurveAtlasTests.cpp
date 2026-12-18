@@ -153,15 +153,13 @@ TEST_CASE("RenderCooker::A curve atlas bakes its curves, follows their edits and
 	CHECK(!Atlas->GetEditorCurvePosition(Other, Position));
 	CHECK(Position == 0.0f);
 
-	// The deprecated lookups still find curves in the editor
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	// The runtime lookups use the curves when they're loaded
 	CHECK(Atlas->GetCurveIndex(Blue, Index));
 	CHECK(Index == 1);
 	CHECK(Atlas->GetCurvePosition(Blue, Position));
 	CHECK(Position == 1.0f);
 	CHECK(!Atlas->GetCurvePosition(Other, Position));
 	CHECK(Position == 0.0f);
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	// Editing a curve bakes its row again
 	SetConstantColor(*Red, FLinearColor::Green);
@@ -222,6 +220,24 @@ TEST_CASE("RenderCooker::A curve atlas bakes its curves, follows their edits and
 	SetConstantColor(*LoadedBlue, FLinearColor::White);
 	LoadedBlue->OnUpdateCurve.Broadcast(LoadedBlue, EPropertyChangeType::ValueSet);
 	CHECK(RowHasColor(*Loaded, 1, FLinearColor::White));
+
+	// Without its curves, as in a cooked game, the atlas finds a curve's row by the path name it saved
+	{
+		TArray<TObjectPtr<UCurveLinearColor>> LoadedCurves = MoveTemp(Loaded->GetGradientCurves());
+		Loaded->GetGradientCurves().Reset();
+		ON_SCOPE_EXIT
+		{
+			Loaded->GetGradientCurves() = MoveTemp(LoadedCurves);
+		};
+		CHECK(Loaded->GetCurveIndex(LoadedBlue, Index));
+		CHECK(Index == 1);
+		CHECK(Loaded->GetCurvePosition(LoadedBlue, Position));
+		CHECK(Position == 1.0f);
+		CHECK(!Loaded->GetCurvePosition(NewObject<UCurveLinearColor>(), Position));
+		CHECK(Position == 0.0f);
+		CHECK(!Loaded->GetCurveIndex(nullptr, Index));
+		CHECK(Index == INDEX_NONE);
+	}
 
 	// A cooked atlas keeps its rows on load: its curves are editor-only data, so a bake would have nothing to draw
 	SetConstantColor(*LoadedBlue, FLinearColor::Red);

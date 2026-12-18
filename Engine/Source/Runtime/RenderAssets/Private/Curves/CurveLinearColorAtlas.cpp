@@ -8,6 +8,7 @@
 #include "Curves/CurveLinearColorAtlas.h"
 #include "Curves/CurveLinearColor.h"
 #include "UObject/ObjectEditorOptionalSupport.h"
+#include "UObject/ObjectSaveContext.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(CurveLinearColorAtlas)
 
@@ -83,24 +84,40 @@ bool UCurveLinearColorAtlas::GetEditorCurvePosition(const UCurveLinearColor* InC
 }
 #endif // WITH_EDITORONLY_DATA
 
+void UCurveLinearColorAtlas::PreSave(FObjectPreSaveContext ObjectSaveContext)
+{
+	Super::PreSave(ObjectSaveContext);
+
+#if WITH_EDITORONLY_DATA
+	CurvePathNames.Reset(GetGradientCurves().Num());
+	for (const UCurveLinearColor* Curve : GetGradientCurves())
+	{
+		CurvePathNames.Add(Curve ? FName(*Curve->GetPathName()) : NAME_None);
+	}
+#endif
+}
+
 bool UCurveLinearColorAtlas::GetCurveIndex(UCurveLinearColor* InCurve, int32& Index)
 {
 #if WITH_EDITORONLY_DATA
-	return GetEditorCurveIndex(InCurve, Index);
-#else
-	Index = INDEX_NONE;
-	return false;
+	if (!GetGradientCurves().IsEmpty())
+	{
+		return GetEditorCurveIndex(InCurve, Index);
+	}
 #endif
+
+	// FNAME_Find gives None for a path no atlas saved, and None also marks empty rows
+	const FName PathName = InCurve ? FName(*InCurve->GetPathName(), FNAME_Find) : NAME_None;
+	Index = PathName.IsNone() ? INDEX_NONE : CurvePathNames.IndexOfByKey(PathName);
+	return Index != INDEX_NONE;
 }
 
 bool UCurveLinearColorAtlas::GetCurvePosition(UCurveLinearColor* InCurve, float& Position)
 {
-#if WITH_EDITORONLY_DATA
-	return GetEditorCurvePosition(InCurve, Position);
-#else
-	Position = 0.0f;
-	return false;
-#endif
+	int32 Index = INDEX_NONE;
+	const bool bFound = GetCurveIndex(InCurve, Index);
+	Position = bFound ? (float)Index : 0.0f;
+	return bFound;
 }
 
 void UCurveLinearColorAtlasEditorOnlyData::Serialize(FArchive& Ar)

@@ -46,17 +46,25 @@ private:
 public:
 #endif
 
-	UE_DEPRECATED(6.0, "Use GetEditorCurveIndex. Cooked games have no curves, so this finds no curve outside the editor.")
+	//~ Begin UObject Interface.
+	virtual void PreSave(FObjectPreSaveContext ObjectSaveContext) override;
+	//~ End UObject Interface.
+
+	/** Finds the curve's row: from the curves where they are loaded, otherwise by the curve's path name. */
 	UE_API bool GetCurveIndex(UCurveLinearColor* InCurve, int32& Index);
 
-	UE_DEPRECATED(6.0, "Use GetEditorCurvePosition. Cooked games have no curves, so this finds no curve outside the editor.")
-	UFUNCTION(BlueprintCallable, Category = "Math|Curves", meta = (DeprecatedFunction, DeprecationMessage = "Use Get Editor Curve Position in editor-only Blueprints. Cooked games have no curves, so this finds no curve in a cooked game."))
+	UFUNCTION(BlueprintCallable, Category = "Math|Curves")
 	UE_API bool GetCurvePosition(UCurveLinearColor* InCurve, float& Position);
+
+private:
+	/** The path name of each row's curve, saved so cooked games find a curve's row without the atlas referencing the curves. */
+	UPROPERTY()
+	TArray<FName> CurvePathNames;
 };
 
 /**
  * The gradient curves of an atlas. Optional, so cooks with -editoroptional write it to the package's optional segment, which
- * cooked editors such as UEFN load and cooked games never do: a game doesn't load the curves, and UEFN still finds a curve's row.
+ * cooked editors such as UEFN load and cooked games never do, so a game doesn't load the curves.
  */
 UCLASS(Optional, Within=CurveLinearColorAtlas, MinimalAPI, ScriptPackage=Engine)
 class UCurveLinearColorAtlasEditorOnlyData : public UObject
