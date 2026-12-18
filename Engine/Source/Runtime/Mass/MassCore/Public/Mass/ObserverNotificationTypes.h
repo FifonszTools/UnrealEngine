@@ -28,11 +28,9 @@ namespace UE::Mass
 		};
 
 		/**
-		 * One operation performed while an FObserverLock was active, as the registered observers see it.
+		 * One additive operation (CreateEntity or AddElement) performed while an FObserverLock was active, as the registered observers see it.
 		 * It carries what the lock needs to send the notification later: the operation, the observed types it touched, and the entities.
-		 * A Remove or Destroy entry exists only when the removal could not be delivered right away.
-		 * That is the buffered regime, or a removal raised while processing or off the game thread.
-		 * By the time it replays the removed data is gone, so it is not stored here either.
+		 * Removals are never buffered here: they are delivered immediately on the game thread outside processing, or rejected otherwise.
 		 */
 		struct FBufferedNotification
 		{
@@ -42,7 +40,7 @@ namespace UE::Mass
 			EMassObservedOperation Type;
 			/**
 			 * Set once this lock no longer owes the notification: it was sent ahead of the release
-			 * (see FMassObserverManager::DrainAdditiveNotifications) or handed to the lock an observer took during the release replay.
+			 * (see FMassObserverManager::DrainAddElementNotifications) or handed to the lock an observer took during the release replay.
 			 * Entries stay in place because a live creation context indexes this array.
 			 * The release replay skips flagged entries.
 			 */
@@ -56,6 +54,7 @@ namespace UE::Mass
 				, CompositionChange(Forward<FMassElementBitSet>(Composition))
 				, AffectedEntities(MoveTemp(Entities))
 			{
+				CheckAdditiveOperation(InType);
 			}
 
 			template<typename TEntities>
@@ -64,6 +63,7 @@ namespace UE::Mass
 				, CompositionChange(MoveTemp(Composition))
 				, AffectedEntities(TInPlaceType<typename TDecay<TEntities>::Type>(), Forward<TEntities>(Entities))
 			{
+				CheckAdditiveOperation(InType);
 			}
 
 			FBufferedNotification(const EMassObservedOperation InType, FMassElementBitSet&& Composition, const FMassArchetypeEntityCollection& Entities)
@@ -71,6 +71,7 @@ namespace UE::Mass
 				, CompositionChange(MoveTemp(Composition))
 				, AffectedEntities(TInPlaceType<typename TDecay<FEntityCollection>::Type>(), Entities)
 			{
+				CheckAdditiveOperation(InType);
 			}
 
 			template<typename TEntities>
@@ -78,12 +79,14 @@ namespace UE::Mass
 				: Type(InType)
 				, AffectedEntities(TInPlaceType<typename TDecay<TEntities>::Type>(), Forward<TEntities>(Entities))
 			{
+				CheckAdditiveOperation(InType);
 			}
 
 			FBufferedNotification(const EMassObservedOperation InType, const FMassArchetypeEntityCollection& Entities)
 				: Type(InType)
 				, AffectedEntities(TInPlaceType<typename TDecay<FEntityCollection>::Type>(), Entities)
 			{
+				CheckAdditiveOperation(InType);
 			}
 
 			bool IsCreationNotification() const
@@ -164,6 +167,12 @@ namespace UE::Mass
 			}
 
 		private:
+			static void CheckAdditiveOperation(const EMassObservedOperation InType)
+			{
+				checkf(InType == EMassObservedOperation::CreateEntity || InType == EMassObservedOperation::AddElement
+					, TEXT("FBufferedNotification only buffers additive operations (CreateEntity, AddElement), got %d."), static_cast<int32>(InType));
+			}
+
 			template<typename TEntities>
 			FEntityCollection& ConvertStoredHandleToCollection(TEntities&& InEntities)
 			{
@@ -205,8 +214,7 @@ namespace UE::Mass
 		/**
 		 * Created through FMassObserverManager::GetOrMakeObserverLock.
 		 * While it is alive, additive observer notifications are buffered and sent at its release through FMassObserverManager::ResumeExecution.
-		 * The delivery regime is sampled from mass.observers.DeliverRemovalsUnderLock when the lock is created and fixed for its lifetime.
-		 * FMassObserverManager::OnCompositionChanged documents what each regime does with removals.
+		 * Removals are never buffered: see FMassObserverManager::OnCompositionChanged.
 		 * The buffer bookkeeping lives here: the created-entity sets, the replayed flags and the hand-off to another lock.
 		 *
 		 * There's a special path for freshly created entities, see FCreationContext for more details.
@@ -376,12 +384,6 @@ namespace UE::Mass
 			 */
 			uint32 OwnerThreadId;
 
-			/** True when this lock sends removals before the data leaves the entity (see FMassObserverManager::OnCompositionChanged). */
-			bool DeliversRemovals() const
-			{
-				return bDeliverRemovals;
-			}
-
 			/**
 			 * Entities listed by the Create entries, replayed ones included: a Create that went out, or moved here from a released lock, still covers its entities' Adds.
 			 * Rebuilt when a Create entry changed; the rebuild walks the buffer under NotificationLock, since appends may come from worker threads during off-thread creation.
@@ -389,7 +391,12 @@ namespace UE::Mass
 			 */
 			UE_API const TSet<FMassEntityHandle>& GetCreatedEntities();
 
-			/** Entities whose Create entry has not been replayed yet: nothing has been sent for them, so they are owed no Remove. */
+			/**
+			 * Entities whose Create entry has not been replayed yet.
+			 * Create-pipeline observers have had nothing sent for them, so they are excluded from Remove delivery.
+			 * An observer registered for AddElement and RemoveElement but not CreateEntity can still receive an early Add
+			 * and never receives the Remove (tracked in UE-424196).
+			 */
 			UE_API const TSet<FMassEntityHandle>& GetEntitiesPendingCreation();
 
 			/** Marks the entry as no longer owed by this lock and advances the replay cursor past the replayed prefix. */
@@ -415,7 +422,7 @@ namespace UE::Mass
 			int32 FirstUnreplayedIndex = 0;
 
 			/**
-			 * Where the next drain starts scanning: every entry before it is replayed or not additive.
+			 * Where the next drain starts scanning: every entry before it is replayed or a Create.
 			 * Kept apart from FirstUnreplayedIndex because a live creation context's Create entry stays unreplayed for the lock's lifetime.
 			 */
 			int32 DrainCursor = 0;
@@ -433,8 +440,6 @@ namespace UE::Mass
 			uint32 LockSerialNumber = 0;
 	#endif // WITH_MASSENTITY_DEBUG
 
-			/** Sampled from mass.observers.DeliverRemovalsUnderLock when the lock is created. */
-			bool bDeliverRemovals = true;
 			bool bCreatedEntityCachesValid = false;
 			FMassArchetypeEntityCollection::EDuplicatesHandling CollectionCreationDuplicatesHandling = FMassArchetypeEntityCollection::EDuplicatesHandling::NoDuplicates;
 

@@ -8,9 +8,6 @@
 
 namespace UE::Mass::ObserverManager
 {
-	// mass.observers.DeliverRemovalsUnderLock, defined in ObserverManager.cpp; sampled once per lock
-	extern bool bDeliverRemovalsUnderLock;
-
 	namespace Private
 	{
 		TSharedRef<FObserverLock> GetDummyObserverLock()
@@ -28,7 +25,6 @@ namespace UE::Mass::ObserverManager
 	#if WITH_MASSENTITY_DEBUG
 		, LockSerialNumber(ObserverManager.LockedNotificationSerialNumber)
 	#endif // WITH_MASSENTITY_DEBUG
-		, bDeliverRemovals(bDeliverRemovalsUnderLock)
 		, WeakEntityManager(ObserverManager.EntityManager.AsWeak())
 	{
 		++ObserverManager.LocksCount;

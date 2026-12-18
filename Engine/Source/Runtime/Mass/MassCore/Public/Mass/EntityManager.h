@@ -340,8 +340,7 @@ public:
 	 *
 	 * The creation context is a specialized wrapper for an observers lock (@see GetOrMakeObserversLock).
 	 * While it is alive, operations on the entities it creates fold into their creation notification.
-	 * Other entities: with mass.observers.DeliverRemovalsUnderLock on when the lock was taken, their Adds are buffered and their removals
-	 * delivered as under any lock (see GetOrMakeObserversLock); with it off, their notifications are dropped.
+	 * For other entities, Adds are buffered and removals are delivered as under any lock (see GetOrMakeObserversLock).
 	 * An FMassObserverManager::FObserverLock can outlive the creation context: the lock is the lower-level concept.
 	 *
 	 * @return the existing (if valid) or a newly created creation context
@@ -350,7 +349,7 @@ public:
 
 	/**
 	 * Fetches the observers lock hosted by FMassObserverManager, creating one if none is active.
-	 * While the lock is alive, observer notifications are buffered and sent out when its last FMassObserverManager::FObserverLock holder goes away.
+	 * While the lock is alive, additive notifications are buffered until its last FMassObserverManager::FObserverLock holder releases.
 	 * If sending them out runs an observer, the release then flushes the whole Defer() buffer, including commands queued before the lock was taken.
 	 * During a command flush the release only appends the observers' commands to Defer(), and that flush runs them in its next round.
 	 * A lock already held when an observer notification starts, and released before that notification ends, is the exception:
@@ -358,13 +357,16 @@ public:
 	 * A lock still held when the manager deinitializes is detached and drops what it buffered.
 	 * Lock observers when an entity is configured through several operations and its observers should run once, after all of them.
 	 *
-	 * Without a lock, Remove observers run before the removal and can read the data about to be removed.
-	 * A buffered removal reaches them after that data is gone.
-	 * With mass.observers.DeliverRemovalsUnderLock on when the lock is taken, a removal raised on the game thread with no processing in flight
-	 * is sent before the data leaves the entity, lock or not, the batch destroy routes included.
+	 * A removal raised on the game thread with no processing in flight is always sent before the data leaves the entity, lock or not,
+	 * the batch destroy routes included, after draining any buffered Adds so Add(T) still precedes Remove(T).
 	 * Exception: an entity whose Create notification is still buffered gets no Remove.
-	 * Nothing was sent for it yet and its Create replay carries the final composition, so a Remove observer releasing an external resource has nothing to release for it.
-	 * A removal raised while processing or off the game thread is still buffered and reported through an ensure.
+	 * Create-pipeline observers have had nothing sent yet and their Create replay carries the final composition.
+	 * An observer registered for AddElement and RemoveElement but not CreateEntity can still receive the early Add via DrainAddElementNotifications
+	 * and never receives the Remove (tracked in UE-424196).
+	 * Where DO_CHECK is enabled, CHECK_SYNC_API guards sync removal routes and a locked batch destroy also checkfs that it runs on the game thread.
+	 * FNotificationScope's off-thread ensureMsgf reports once and does not stop the call.
+	 * A removal reaching the locked branch of OnCompositionChanged while processing or off the game thread hits testableEnsureAlwaysMsgf
+	 * (capped by core.EnsureMaxReportsPerCallsite, silent when DO_ENSURE == 0 outside test scopes) and is dropped without buffering.
 	 */
 	TSharedRef<UE::Mass::ObserverManager::FObserverLock> GetOrMakeObserversLock();
 
@@ -1166,15 +1168,16 @@ public:
 	}
 
 	/**
-	 * Authoritative answer to "may entity data be mutated synchronously right now, removals included?". True when no
-	 * deferred-command requirement is in effect (see RequiresDeferredCommands) and observers are either unlocked or
-	 * the active lock delivers removals before the data goes. A false result means mutations must be routed through
-	 * Defer().
+	 * Negation of RequiresDeferredCommands(): true when entity data may be mutated synchronously on the game thread outside processing,
+	 * removals included.
+	 * Observer locks buffer only additive notifications and deliver removals before the data leaves the entity.
+	 * When false, mutations must be deferred - through Defer() on the game thread, or, off the game thread, through the command buffer
+	 * owned by the executing thread (the one a processor execution context was handed), since a command buffer may only be pushed to
+	 * from its owning thread.
 	 */
 	bool CanMutateSynchronously() const
 	{
-		return RequiresDeferredCommands() == false
-			&& (ObserverManager.IsLocked() == false || ObserverManager.DeliversRemovalsUnderLock());
+		return RequiresDeferredCommands() == false;
 	}
 
 	FMassCommandBuffer& Defer() const

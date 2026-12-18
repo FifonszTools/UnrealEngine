@@ -11,8 +11,6 @@ UE_DISABLE_OPTIMIZATION_SHIP
 
 namespace UE::Mass::Test::ObserverReplayEdgeCases
 {
-using UE::Mass::Testing::FScopedDeliverRemovalsUnderLock;
-
 struct FReplayEdgeCaseTestBase : FEntityTestBase
 {
 	int32 ObservedCount = 0;
@@ -52,15 +50,15 @@ struct FSingleCreateDestroyedUnderLock : FReplayEdgeCaseTestBase
 };
 IMPLEMENT_AI_INSTANT_TEST(FSingleCreateDestroyedUnderLock, "System.Mass.Observer.Replay.SingleCreateDestroyedUnderLock");
 
-struct FSingleAddDestroyedUnderBufferedLock : FReplayEdgeCaseTestBase
+struct FSingleAddDestroyedUnderLock : FReplayEdgeCaseTestBase
 {
 	virtual bool InstantTest() override
 	{
 		const FMassEntityHandle Entity = EntityManager->CreateEntity(IntsArchetype);
 		const FMassEntityHandle Survivor = EntityManager->CreateEntity(IntsArchetype);
+		// no Destroy observer is registered, so DestroyEntity does not drain the buffered Add
 		AddCountingObserver(EMassObservedOperationFlags::AddElement);
 		{
-			const FScopedDeliverRemovalsUnderLock BufferedRegime(false);
 			TSharedRef<FMassObserverManager::FObserverLock> ObserversLock = EntityManager->GetOrMakeObserversLock();
 			EntityManager->AddFragmentToEntity(Entity, FTestFragment_Float::StaticStruct());
 			EntityManager->DestroyEntity(Entity);
@@ -69,7 +67,6 @@ struct FSingleAddDestroyedUnderBufferedLock : FReplayEdgeCaseTestBase
 
 		// control in its own lock: a second Add in the scope above would coalesce into a collection entry
 		{
-			const FScopedDeliverRemovalsUnderLock BufferedRegime(false);
 			TSharedRef<FMassObserverManager::FObserverLock> ObserversLock = EntityManager->GetOrMakeObserversLock();
 			EntityManager->AddFragmentToEntity(Survivor, FTestFragment_Float::StaticStruct());
 		}
@@ -77,7 +74,7 @@ struct FSingleAddDestroyedUnderBufferedLock : FReplayEdgeCaseTestBase
 		return true;
 	}
 };
-IMPLEMENT_AI_INSTANT_TEST(FSingleAddDestroyedUnderBufferedLock, "System.Mass.Observer.Replay.SingleAddDestroyedUnderBufferedLock");
+IMPLEMENT_AI_INSTANT_TEST(FSingleAddDestroyedUnderLock, "System.Mass.Observer.Replay.SingleAddDestroyedUnderLock");
 
 struct FCreationContextCoversOnlyItsOwnEntities : FEntityTestBase
 {

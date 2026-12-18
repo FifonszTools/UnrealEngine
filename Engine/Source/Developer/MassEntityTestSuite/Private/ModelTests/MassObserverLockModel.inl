@@ -23,8 +23,8 @@
 // the driver is FObserverNotificationsDriver with the lock steps added, bands of its own for the operation roll,
 // and picks that favour the entities the lock created or owes an add for.
 //
-// The rules the model states, for calls made on the game thread, outside of processing, with mass.observers.DeliverRemovalsUnderLock on
-// and mass.observers.CoalesceBufferedNotifications off, which the driver sets for the length of a run and restores after it.
+// The rules the model states, for calls made on the game thread, outside of processing,
+// with mass.observers.CoalesceBufferedNotifications off, which the driver sets for the length of a run and restores after it.
 // Contract, stated by the observer manager's comments or pinned by MassObserverLockDeliveryTest:
 // - an add of an element that has an AddElement observer is buffered while the lock is held and notifies nobody until it is sent
 // - a removal or a destruction that has an observer, of an entity that existed before the lock, first sends every add buffered so far,
@@ -63,7 +63,7 @@
 // - destroying entities while a creation context is alive
 // Not covered at all: an entity manager torn down with a lock alive, locks released while parked, which sends without flushing,
 // observers that take locks or change composition,
-// observers of equal priority, mass.observers.DeliverRemovalsUnderLock off, mass.observers.CoalesceBufferedNotifications on,
+// observers of equal priority, mass.observers.CoalesceBufferedNotifications on,
 // mass.commands.LockObserversDuringFlushing on, which is not its default and which the driver leaves as it finds it,
 // notifications raised by flushed commands, calls made off the game thread or while processing,
 // and everything ObserverNotificationsModel leaves out other than locks.
@@ -932,9 +932,8 @@ struct FAssumedConsoleVariable
 	const TCHAR* Name;
 	bool bValue;
 };
-/** mass.observers.DeliverRemovalsUnderLock is read when a lock is made, so the driver sets the variables before it takes its first lock. */
+/** The driver sets the assumed console variables before it takes its first lock and restores them on exit. */
 constexpr FAssumedConsoleVariable AssumedConsoleVariables[] = {
-	{ TEXT("mass.observers.DeliverRemovalsUnderLock"), true },
 	{ TEXT("mass.observers.CoalesceBufferedNotifications"), false },
 };
 
@@ -1246,8 +1245,7 @@ private:
 	FObserverLockCoverage Coverage;
 	/** The kind of the step that failed, MAX if none did. */
 	EStepKind StepKindOfMismatch = EStepKind::MAX;
-	FScopedCVar<bool> DeliverRemovalsUnderLock{ AssumedConsoleVariables[0].Name, AssumedConsoleVariables[0].bValue };
-	FScopedCVar<bool> CoalesceBufferedNotifications{ AssumedConsoleVariables[1].Name, AssumedConsoleVariables[1].bValue };
+	FScopedCVar<bool> CoalesceBufferedNotifications{ AssumedConsoleVariables[0].Name, AssumedConsoleVariables[0].bValue };
 };
 
 /**

@@ -16,9 +16,8 @@ DECLARE_CYCLE_STAT(TEXT("Mass Flush Commands"), STAT_Mass_FlushCommands, STATGRO
 namespace UE::Mass::Command
 {
 	/**
-	 * Note that we default to `false` because the correctness of the feature's behavior depends on use cases.
-	 * If there are no observers watching fragment removal, everything will be great. If not, enabling the feature
-	 * will result in the data removed no longer being available when the removal-observers get triggered upon lock's release
+	 * Controls whether an observer lock is held during command flushing to batch additive observer notifications.
+	 * Removals are delivered immediately under the lock before the removed data leaves the entity.
 	 */
 	bool bLockObserversDuringFlushing = false;
 	FAutoConsoleVariableRef CVarLockObserversDuringFlushing(TEXT("mass.commands.LockObserversDuringFlushing"), bLockObserversDuringFlushing
@@ -126,18 +125,6 @@ bool FMassCommandBuffer::Flush(FMassEntityManager& EntityManager)
 		6, // Destroy
 	};
 
-	/**
-	 * First command group that removes data.
-	 * A lock in the buffered regime would notify the remove observers after the data is gone, so it is released before this group.
-	 * A lock in the immediate regime (see FMassObserverManager::DeliversRemovalsUnderLock) delivers removals before the data goes.
-	 * It is kept through every group, which also batches the Adds of the later groups.
-	 */
-	constexpr int32 CommandTypeGroupToReleaseObserverLock = FMath::Min3(
-		CommandTypeOrder[static_cast<uint8>(EMassCommandOperationType::Remove)]
-		, CommandTypeOrder[static_cast<uint8>(EMassCommandOperationType::ChangeComposition)]
-		, CommandTypeOrder[static_cast<uint8>(EMassCommandOperationType::Destroy)]
-	);
-
 	struct FBatchedCommandsSortedIndex
 	{
 		FBatchedCommandsSortedIndex(const int32 InIndex, const int32 InGroupOrder)
@@ -176,22 +163,22 @@ bool FMassCommandBuffer::Flush(FMassEntityManager& EntityManager)
 
 	TSharedPtr<FMassObserverManager::FObserverLock> ObserverLock;
 	TSharedPtr<FMassObserverManager::FCreationContext> CreationLock;
-	// empty only when this buffer holds no slots at all, e.g. a fresh target whose MoveAppend sources held only counted pushes without work
+	// Acquire the lock only when there is Create or Add work to batch.
+	// Once acquired it stays held through the flush because removals are delivered immediately under a lock before data leaves the entity.
+	// CommandsOrder is empty only when this buffer holds no slots at all,
+	// e.g. a fresh target whose MoveAppend sources held only counted pushes without work.
 	if (UE::Mass::Command::bLockObserversDuringFlushing
 		&& CommandsOrder.Num() > 0
-		&& CommandsOrder[0].GroupOrder < CommandTypeGroupToReleaseObserverLock)
+		&& CommandsOrder[0].GroupOrder <= CommandTypeOrder[static_cast<uint8>(EMassCommandOperationType::Add)])
 	{
 		ObserverLock = EntityManager.GetOrMakeObserversLock();
-		//  we only want to create CreationLock if the very first command is of `Create` type.
+		// we only want to create CreationLock if the very first command is of `Create` type.
 		if (CommandsOrder[0].GroupOrder == CommandTypeOrder[static_cast<uint8>(EMassCommandOperationType::Create)])
 		{
 			CreationLock = EntityManager.GetOrMakeCreationContext();
 		}
 	}
-	bool bObserversLock = ObserverLock.IsValid();
 	bool bCreationLock = CreationLock.IsValid();
-	// sampled once: the flush runs on the game thread outside processing, and a lock keeps its regime for its lifetime
-	const bool bKeepObserversLockThroughRemovals = bObserversLock && EntityManager.GetObserverManager().DeliversRemovalsUnderLock();
 
 	for (int32 k = 0; k < CommandsOrder.Num() && CommandsOrder[k].IsValid(); ++k)
 	{
@@ -199,11 +186,6 @@ bool FMassCommandBuffer::Flush(FMassEntityManager& EntityManager)
 		{
 			bCreationLock = false;
 			CreationLock.Reset();
-		}
-		if (bObserversLock && bKeepObserversLockThroughRemovals == false && CommandsOrder[k].GroupOrder >= CommandTypeGroupToReleaseObserverLock)
-		{
-			bObserversLock = false;
-			ObserverLock.Reset();
 		}
 
 		const int32 CommandIndex = CommandsOrder[k].Index;

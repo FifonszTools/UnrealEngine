@@ -204,7 +204,11 @@ namespace UE::InstancedActors
 		FAutoConsoleVariableRef CVarDeferDespawnEntityDestructionWhenLocked(
 			TEXT("IA.DeferDespawnEntityDestructionWhenLocked"),
 			bDeferDespawnEntityDestructionWhenLocked,
-			TEXT("If enabled UInstancedActorsData::DespawnEntities defers entity and resource teardown into a Mass command when observers are locked"),
+			TEXT("If enabled, UInstancedActorsData::DespawnEntities defers entity and resource teardown into a Mass command")
+			TEXT(" when Mass cannot mutate synchronously (requires deferred commands), and CreateEntityTemplate refreshes")
+			TEXT(" the shared fragment and template defaults for the current life.")
+			TEXT(" Pending entity batches still defer despawn and a despawned shared fragment still triggers the")
+			TEXT(" CreateEntityTemplate refresh regardless of this setting."),
 			ECVF_Default);
 	} // CVars
 
@@ -856,9 +860,10 @@ void UInstancedActorsData::DespawnEntities()
 	TArray<FMassArchetypeEntityCollection> EntityCollectionsToDestroy;
 	UE::Mass::Utils::CreateEntityCollections(MassEntityManager, Entities, FMassArchetypeEntityCollection::NoDuplicates, EntityCollectionsToDestroy);
 
-	// Use Mass mutation permission rather than assuming observer locks permit immediate destruction
+	// Use Mass mutation permission rather than treating observer locks as blocking immediate destruction
 	const bool bHasPendingEntityBatches = DeferredDespawnResources && DeferredDespawnResources->NumPendingEntityBatches > 0;
-	const bool bDeferDestruction = bHasPendingEntityBatches || (UE::InstancedActors::CVars::bDeferDespawnEntityDestructionWhenLocked && !MassEntityManager.CanMutateSynchronously());
+	const bool bDeferDestruction = bHasPendingEntityBatches
+		|| (UE::InstancedActors::CVars::bDeferDespawnEntityDestructionWhenLocked && !MassEntityManager.CanMutateSynchronously());
 	FMassExecutionContext ExecutionContext(MassEntityManager);
 	if (bReconstructInstanceTransforms)
 	{

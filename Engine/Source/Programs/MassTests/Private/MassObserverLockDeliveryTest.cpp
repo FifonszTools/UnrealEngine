@@ -4,12 +4,12 @@
 #include "MassEntityLLTFixture.h"
 #include "MassEntityLLTProcessors.h"
 #include "MassEntityLLTTypes.h"
-#include "MassObserverLockTestUtils.h"
 
+#include "Async/Async.h"
 #include "HAL/IConsoleManager.h"
+#include "HAL/PlatformProcess.h"
 #include "Mass/Element.h"
 #include "Mass/EntityManager.h"
-#include "Mass/EntityUtils.h"
 #include "Mass/ExecutionContext.h"
 #include "Mass/ObserverManager.h"
 #include "Mass/ObserverNotificationTypes.h"
@@ -24,17 +24,13 @@ namespace UE::Mass::LLT::ObserverLockDelivery
 namespace
 {
 
-/**
- * Forces a boolean console variable for the scope and restores the previous value.
- * Construct the mass.observers.DeliverRemovalsUnderLock override before taking a lock:
- * a lock samples the variable once and keeps that regime for its lifetime.
- */
+/** Forces a boolean console variable for the scope and restores the previous value. */
 struct FScopedCVarOverride
 {
 	FScopedCVarOverride(const TCHAR* Name, const bool bValue)
 		: Variable(IConsoleManager::Get().FindConsoleVariable(Name))
 	{
-		// a renamed variable would leave the spec running against the ambient regime
+		// a renamed variable would leave the spec running against the ambient default
 		INFO("The overridden console variable exists");
 		REQUIRE(Variable != nullptr);
 		bPrevious = Variable->GetBool();
@@ -52,17 +48,6 @@ struct FScopedCVarOverride
 	IConsoleVariable* Variable = nullptr;
 	bool bPrevious = false;
 };
-
-struct FScopedDeliverRemovalsUnderLock : FScopedCVarOverride
-{
-	explicit FScopedDeliverRemovalsUnderLock(const bool bEnable = true)
-		: FScopedCVarOverride(TEXT("mass.observers.DeliverRemovalsUnderLock"), bEnable)
-	{
-	}
-};
-
-// FObserverLockDiagnosticCounter proves the immediate regime delivered rather than fell back to buffering, which would not otherwise fail a spec
-using FDiagnosticCounter = FObserverLockDiagnosticCounter;
 
 struct FObservation
 {
@@ -176,12 +161,6 @@ struct FLockTakenDuringReplayFixture : FDeliveryFixture
 	}
 };
 
-/** The observer lambda outlives the test body, so what it records lives on the fixture. */
-struct FBufferedBatchRemovalFixture : FDeliveryFixture
-{
-	TArray<FMassEntityHandle> LateRemoveObservations;
-};
-
 /**
  * Releasing a lock replays every buffered notification through one processing context.
  * The observer lambdas outlive the test body, so what they record lives on the fixture.
@@ -200,8 +179,7 @@ struct FReplayedOperationFixture : FDeliveryFixture
 	void MakeRecordingObserver(const EMassObservedOperation Operation, const EMassObservedOperationFlags OperationFlags)
 	{
 		UMassLLTProcessorBase* Observer = NewTestProcessor<UMassLLTProcessorBase>(EntityManager);
-		// the query does not require the observed fragment, so the Remove observer still matches after the buffered removal replays
-		Observer->EntityQuery.AddRequirement<FTestFragment_Int>(EMassFragmentAccess::ReadOnly);
+		Observer->EntityQuery.AddRequirement<FTestFragment_Float>(EMassFragmentAccess::ReadOnly);
 		Observer->ExecutionFunction = [RunsPtr = &Runs, Operation](FMassEntityManager&, FMassExecutionContext& Context)
 			{
 				FReplayedRun& Run = RunsPtr->AddDefaulted_GetRef();
@@ -220,10 +198,8 @@ struct FReplayedOperationFixture : FDeliveryFixture
 
 TEST_CASE_METHOD(FDeliveryFixture, "Mass::Observer::LockDelivery::RemoveUnderLockIsDeliveredBeforeTheMove", "[Mass][Observer][LockDelivery]")
 {
-	FScopedDeliverRemovalsUnderLock DeliverRemovals;
 	const FMassEntityHandle Entity = CreateFloatEntity(5.f);
 
-	FDiagnosticCounter Reported;
 	{
 		TSharedRef<FMassObserverManager::FObserverLock> ObserversLock = EntityManager->GetOrMakeObserversLock();
 		EntityManager->RemoveFragmentFromEntity(Entity, FTestFragment_Float::StaticStruct());
@@ -234,8 +210,6 @@ TEST_CASE_METHOD(FDeliveryFixture, "Mass::Observer::LockDelivery::RemoveUnderLoc
 		CHECK(Observations[0].Entity == Entity);
 		INFO("It reads the value about to be removed");
 		CHECK(Observations[0].Value == 5.f);
-		INFO("Nothing is reported as lost");
-		CHECK(Reported.GetCount() == 0);
 	}
 	INFO("Releasing the lock delivers nothing more");
 	CHECK(Observations.Num() == 1);
@@ -243,10 +217,8 @@ TEST_CASE_METHOD(FDeliveryFixture, "Mass::Observer::LockDelivery::RemoveUnderLoc
 
 TEST_CASE_METHOD(FDeliveryFixture, "Mass::Observer::LockDelivery::DestroyUnderLockIsDeliveredBeforeTheMove", "[Mass][Observer][LockDelivery]")
 {
-	FScopedDeliverRemovalsUnderLock DeliverRemovals;
 	const FMassEntityHandle Entity = CreateFloatEntity(6.f);
 
-	FDiagnosticCounter Reported;
 	{
 		TSharedRef<FMassObserverManager::FObserverLock> ObserversLock = EntityManager->GetOrMakeObserversLock();
 		EntityManager->DestroyEntity(Entity);
@@ -255,8 +227,6 @@ TEST_CASE_METHOD(FDeliveryFixture, "Mass::Observer::LockDelivery::DestroyUnderLo
 		REQUIRE(Observations.Num() == 1);
 		INFO("It reads the value about to be destroyed");
 		CHECK(Observations[0].Value == 6.f);
-		INFO("Nothing is reported as lost");
-		CHECK(Reported.GetCount() == 0);
 	}
 	INFO("The entity is gone");
 	CHECK_FALSE(EntityManager->IsEntityValid(Entity));
@@ -266,10 +236,8 @@ TEST_CASE_METHOD(FDeliveryFixture, "Mass::Observer::LockDelivery::DestroyUnderLo
 
 TEST_CASE_METHOD(FDeliveryFixture, "Mass::Observer::LockDelivery::RemoveUnderCreationContextIsDelivered", "[Mass][Observer][LockDelivery]")
 {
-	FScopedDeliverRemovalsUnderLock DeliverRemovals;
 	const FMassEntityHandle Entity = CreateFloatEntity(7.f);
 
-	FDiagnosticCounter Reported;
 	TArray<FMassEntityHandle> CreatedEntities;
 	{
 		TSharedRef<FMassEntityManager::FEntityCreationContext> CreationContext = EntityManager->BatchCreateEntities(FloatsArchetype, 2, CreatedEntities);
@@ -278,8 +246,6 @@ TEST_CASE_METHOD(FDeliveryFixture, "Mass::Observer::LockDelivery::RemoveUnderCre
 
 		INFO("The remove observer runs for the pre-existing entity before the call returns");
 		CHECK(CountObservations(EMassObservedOperationFlags::Remove, Entity) == 1);
-		INFO("Nothing is reported as lost");
-		CHECK(Reported.GetCount() == 0);
 	}
 	INFO("Releasing the context delivers the created entities' Add exactly once each");
 	CHECK(CountObservations(EMassObservedOperationFlags::Add, CreatedEntities[0]) + CountObservations(EMassObservedOperationFlags::Add, CreatedEntities[1]) == 2);
@@ -289,9 +255,6 @@ TEST_CASE_METHOD(FDeliveryFixture, "Mass::Observer::LockDelivery::RemoveUnderCre
 
 TEST_CASE_METHOD(FDeliveryFixture, "Mass::Observer::LockDelivery::RemoveOnEntityBeingCreatedIsSkipped", "[Mass][Observer][LockDelivery]")
 {
-	FScopedDeliverRemovalsUnderLock DeliverRemovals;
-
-	FDiagnosticCounter Reported;
 	const FMassEntityHandle PreExisting = CreateFloatEntity(9.f);
 
 	TArray<FMassEntityHandle> CreatedEntities;
@@ -302,12 +265,10 @@ TEST_CASE_METHOD(FDeliveryFixture, "Mass::Observer::LockDelivery::RemoveOnEntity
 		INFO("An entity still being created has had no Add yet, so it gets no Remove either");
 		CHECK(Observations.Num() == 0);
 
-		// the same call on an entity outside the creation collection is delivered: the skip is per entity, not per regime
+		// the same call on an entity outside the creation collection is delivered: the skip is per entity
 		EntityManager->RemoveFragmentFromEntity(PreExisting, FTestFragment_Float::StaticStruct());
 		INFO("The pre-existing entity's Remove is delivered");
 		CHECK(CountObservations(EMassObservedOperationFlags::Remove, PreExisting) == 1);
-		INFO("Nothing is reported as lost");
-		CHECK(Reported.GetCount() == 0);
 	}
 	INFO("The Create replay notifies the entity that kept the fragment");
 	CHECK(CountObservations(EMassObservedOperationFlags::Add, CreatedEntities[1]) == 1);
@@ -319,13 +280,11 @@ TEST_CASE_METHOD(FDeliveryFixture, "Mass::Observer::LockDelivery::RemoveOnEntity
 
 TEST_CASE_METHOD(FDeliveryFixture, "Mass::Observer::LockDelivery::BatchRemoveIsNarrowedToEntitiesNotBeingCreated", "[Mass][Observer][LockDelivery]")
 {
-	FScopedDeliverRemovalsUnderLock DeliverRemovals;
 	// entities keep an Int fragment: a batched composition change may not leave an archetype empty
 	const FMassEntityHandle PreExisting = EntityManager->CreateEntity(FloatsIntsArchetype);
 	EntityManager->GetFragmentDataChecked<FTestFragment_Float>(PreExisting).Value = 10.f;
 	Observations.Reset();
 
-	FDiagnosticCounter Reported;
 	TArray<FMassEntityHandle> CreatedEntities;
 	{
 		TSharedRef<FMassEntityManager::FEntityCreationContext> CreationContext = EntityManager->BatchCreateEntities(FloatsIntsArchetype, 2, CreatedEntities);
@@ -341,8 +300,6 @@ TEST_CASE_METHOD(FDeliveryFixture, "Mass::Observer::LockDelivery::BatchRemoveIsN
 		CHECK(Observations[0].Entity == PreExisting);
 		INFO("With its value");
 		CHECK(Observations[0].Value == 10.f);
-		INFO("Nothing is reported as lost");
-		CHECK(Reported.GetCount() == 0);
 	}
 	INFO("The created entity did lose the fragment");
 	CHECK_FALSE(EntityManager->GetArchetypeComposition(EntityManager->GetArchetypeForEntity(CreatedEntities[0])).Contains(FTestFragment_Float::StaticStruct()));
@@ -354,7 +311,6 @@ TEST_CASE_METHOD(FDeliveryFixture, "Mass::Observer::LockDelivery::BatchRemoveIsN
 
 TEST_CASE_METHOD(FDeliveryFixture, "Mass::Observer::LockDelivery::BatchAddUnderCreationContextReplaysOnlyOutsideEntities", "[Mass][Observer][LockDelivery]")
 {
-	FScopedDeliverRemovalsUnderLock DeliverRemovals;
 	const FMassEntityHandle PreExisting = EntityManager->CreateEntity(IntsArchetype);
 	Observations.Reset();
 
@@ -381,11 +337,9 @@ TEST_CASE_METHOD(FDeliveryFixture, "Mass::Observer::LockDelivery::BatchAddUnderC
 
 TEST_CASE_METHOD(FDeliveryFixture, "Mass::Observer::LockDelivery::AddThenRemoveUnderLockKeepsOrder", "[Mass][Observer][LockDelivery]")
 {
-	FScopedDeliverRemovalsUnderLock DeliverRemovals;
 	const FMassEntityHandle Entity = EntityManager->CreateEntity(IntsArchetype);
 	Observations.Reset();
 
-	FDiagnosticCounter Reported;
 	{
 		TSharedRef<FMassObserverManager::FObserverLock> ObserversLock = EntityManager->GetOrMakeObserversLock();
 		EntityManager->AddFragmentToEntity(Entity, FTestFragment_Float::StaticStruct());
@@ -405,8 +359,6 @@ TEST_CASE_METHOD(FDeliveryFixture, "Mass::Observer::LockDelivery::AddThenRemoveU
 		CHECK(Observations[1].Operation == EMassObservedOperationFlags::Remove);
 		INFO("The Remove sees the value about to be removed");
 		CHECK(Observations[1].Value == 8.f);
-		INFO("Nothing is reported as lost");
-		CHECK(Reported.GetCount() == 0);
 	}
 	INFO("Releasing the lock does not replay the drained Add");
 	CHECK(Observations.Num() == 2);
@@ -414,7 +366,6 @@ TEST_CASE_METHOD(FDeliveryFixture, "Mass::Observer::LockDelivery::AddThenRemoveU
 
 TEST_CASE_METHOD(FDeliveryFixture, "Mass::Observer::LockDelivery::AddOnOtherEntityUnderCreationContextIsDeliveredOnce", "[Mass][Observer][LockDelivery]")
 {
-	FScopedDeliverRemovalsUnderLock DeliverRemovals;
 	const FMassEntityHandle Entity = EntityManager->CreateEntity(IntsArchetype);
 	Observations.Reset();
 
@@ -440,8 +391,6 @@ TEST_CASE_METHOD(FDeliveryFixture, "Mass::Observer::LockDelivery::AddOnOtherEnti
 
 TEST_CASE_METHOD(FDeliveryFixture, "Mass::Observer::LockDelivery::AddOnCreatedEntityAfterContextReleaseIsNotDuplicated", "[Mass][Observer][LockDelivery]")
 {
-	FScopedDeliverRemovalsUnderLock DeliverRemovals;
-
 	TArray<FMassEntityHandle> CreatedEntities;
 	{
 		TSharedRef<FMassObserverManager::FObserverLock> ObserversLock = EntityManager->GetOrMakeObserversLock();
@@ -462,13 +411,11 @@ TEST_CASE_METHOD(FDeliveryFixture, "Mass::Observer::LockDelivery::AddOnCreatedEn
 	CHECK(Observations.Num() == 1);
 }
 
-/** The batch destroy routes deliver under a lock too, in the regime the delivery covers. */
+/** The batch destroy routes deliver under a lock too, before removing the entity data. */
 TEST_CASE_METHOD(FDeliveryFixture, "Mass::Observer::LockDelivery::BatchDestroyUnderLockIsDeliveredBeforeTheMove", "[Mass][Observer][LockDelivery]")
 {
-	FScopedDeliverRemovalsUnderLock DeliverRemovals;
 	const FMassEntityHandle Entity = CreateFloatEntity(6.f);
 
-	FDiagnosticCounter Reported;
 	{
 		TSharedRef<FMassObserverManager::FObserverLock> ObserversLock = EntityManager->GetOrMakeObserversLock();
 		EntityManager->BatchDestroyEntities({Entity});
@@ -477,8 +424,6 @@ TEST_CASE_METHOD(FDeliveryFixture, "Mass::Observer::LockDelivery::BatchDestroyUn
 		REQUIRE(Observations.Num() == 1);
 		INFO("It reads the value about to be destroyed");
 		CHECK(Observations[0].Value == 6.f);
-		INFO("Nothing is reported as lost");
-		CHECK(Reported.GetCount() == 0);
 	}
 	INFO("The entity is gone");
 	CHECK_FALSE(EntityManager->IsEntityValid(Entity));
@@ -487,12 +432,11 @@ TEST_CASE_METHOD(FDeliveryFixture, "Mass::Observer::LockDelivery::BatchDestroyUn
 }
 
 /**
- * With mass.commands.LockObserversDuringFlushing the flush keeps its lock through the Remove group when the lock delivers removals,
+ * With mass.commands.LockObserversDuringFlushing the flush keeps its lock through the Remove group,
  * so a deferred removal reaches the remove observer before the data goes and the flush's Adds stay batched.
  */
 TEST_CASE_METHOD(FFlushKeepsTheLockFixture, "Mass::Observer::LockDelivery::FlushKeepsTheLockThroughRemovals", "[Mass][Observer][LockDelivery]")
 {
-	FScopedDeliverRemovalsUnderLock DeliverRemovals;
 	FScopedCVarOverride LockDuringFlushing(TEXT("mass.commands.LockObserversDuringFlushing"), true);
 
 	const FMassEntityHandle Entity = CreateFloatEntity(7.f);
@@ -506,8 +450,8 @@ TEST_CASE_METHOD(FFlushKeepsTheLockFixture, "Mass::Observer::LockDelivery::Flush
 			}
 		};
 
-	// the Add command puts the flush in the locked groups
-	// the removal lands in the Remove group, where the flush would release its lock if the lock did not deliver removals
+	// The Add command puts the flush in the locked groups.
+	// The removal lands in the Remove group while the lock stays held.
 	EntityManager->Defer().AddFragment<FTestFragment_Int>(Entity);
 	EntityManager->Defer().RemoveFragment<FTestFragment_Float>(Entity);
 	EntityManager->FlushCommands();
@@ -525,7 +469,6 @@ TEST_CASE_METHOD(FFlushKeepsTheLockFixture, "Mass::Observer::LockDelivery::Flush
 /** An observer registered for AddElement alone is not part of a Create replay, so the created entity's buffered Add still reaches it. */
 TEST_CASE_METHOD(FAddElementOnlyObserverFixture, "Mass::Observer::LockDelivery::AddElementOnlyObserverHearsACreatedEntitysAdd", "[Mass][Observer][LockDelivery]")
 {
-	FScopedDeliverRemovalsUnderLock DeliverRemovals;
 	UMassLLTProcessorBase* AddElementObserver = NewTestProcessor<UMassLLTProcessorBase>(EntityManager);
 	AddElementObserver->EntityQuery.AddRequirement<FTestFragment_Float>(EMassFragmentAccess::ReadOnly);
 	AddElementObserver->ForEachEntityChunkExecutionFunction = [AddElementObservationsPtr = &AddElementObservations](FMassExecutionContext& Context)
@@ -560,7 +503,6 @@ TEST_CASE_METHOD(FAddElementOnlyObserverFixture, "Mass::Observer::LockDelivery::
  */
 TEST_CASE_METHOD(FDrainedObserverReleaseFixture, "Mass::Observer::LockDelivery::DrainedObserverReleasingTheLastHolderDefersTheRelease", "[Mass][Observer][LockDelivery]")
 {
-	FScopedDeliverRemovalsUnderLock DeliverRemovals;
 	const FMassEntityHandle Entity = EntityManager->CreateEntity(IntsArchetype);
 	Observations.Reset();
 
@@ -607,7 +549,6 @@ TEST_CASE_METHOD(FDrainedObserverReleaseFixture, "Mass::Observer::LockDelivery::
  */
 TEST_CASE_METHOD(FDeliveryFixture, "Mass::Observer::LockDelivery::RepeatedDrainsUnderALiveCreationContextSendEachAddOnce", "[Mass][Observer][LockDelivery]")
 {
-	FScopedDeliverRemovalsUnderLock DeliverRemovals;
 	const FMassEntityHandle First = EntityManager->CreateEntity(IntsArchetype);
 	const FMassEntityHandle Second = EntityManager->CreateEntity(IntsArchetype);
 	Observations.Reset();
@@ -650,9 +591,6 @@ TEST_CASE_METHOD(FDeliveryFixture, "Mass::Observer::LockDelivery::RepeatedDrains
 
 TEST_CASE_METHOD(FLockTakenDuringReplayFixture, "Mass::Observer::LockDelivery::CreatePendingWhenAnObserverTakesALockMovesToThatLock", "[Mass][Observer][LockDelivery]")
 {
-	// the handoff does not depend on the console variable
-	// pinned off so the spec reads the same as its sibling below
-	FScopedDeliverRemovalsUnderLock DeliverRemovals(/*bEnable=*/false);
 	TArray<FMassEntityHandle> FirstBatch;
 	TArray<FMassEntityHandle> SecondBatch;
 	{
@@ -684,7 +622,6 @@ TEST_CASE_METHOD(FLockTakenDuringReplayFixture, "Mass::Observer::LockDelivery::C
 /** The Create dedup survives a hand-off: the replayed Create's entities travel with the moved entries, so the moved Add is still skipped for them. */
 TEST_CASE_METHOD(FLockTakenDuringReplayFixture, "Mass::Observer::LockDelivery::AddOnCreatedEntityIsNotDuplicatedWhenAnObserverTakesALock", "[Mass][Observer][LockDelivery]")
 {
-	FScopedDeliverRemovalsUnderLock DeliverRemovals;
 	TArray<FMassEntityHandle> CreatedEntities;
 	{
 		TSharedRef<FMassObserverManager::FObserverLock> ObserversLock = EntityManager->GetOrMakeObserversLock();
@@ -708,114 +645,18 @@ TEST_CASE_METHOD(FLockTakenDuringReplayFixture, "Mass::Observer::LockDelivery::A
 	CHECK(Observations.Num() == 1);
 }
 
-/**
- * An entity whose Create is still buffered is owed no Remove in the buffered regime either: its Create replay carries the final composition.
- * The pending Create moves to the lock an observer takes and is delivered once there, with no removal before or after it.
- */
-TEST_CASE_METHOD(FLockTakenDuringReplayFixture, "Mass::Observer::LockDelivery::RemovalOnAPendingCreateIsSkippedInTheBufferedRegime", "[Mass][Observer][LockDelivery]")
-{
-	// a Remove observer for the tag whose query does not require the tag, so it matches after the removal too
-	// recorded as RemoveElement to tell it apart from the fixture's Float remove observer
-	UMassLLTProcessorBase* TagRemoveObserver = NewTestProcessor<UMassLLTProcessorBase>(EntityManager);
-	TagRemoveObserver->EntityQuery.AddRequirement<FTestFragment_Float>(EMassFragmentAccess::ReadOnly);
-	TagRemoveObserver->ForEachEntityChunkExecutionFunction = [ObservationsPtr = &Observations](FMassExecutionContext& Context)
-		{
-			for (FMassExecutionContext::FEntityIterator EntityIt = Context.CreateEntityIterator(); EntityIt; ++EntityIt)
-			{
-				ObservationsPtr->Add({EMassObservedOperationFlags::RemoveElement, Context.GetEntity(EntityIt), 0.f});
-			}
-		};
-	EntityManager->GetObserverManager().AddObserverInstance(FTestTag_A::StaticStruct(), EMassObservedOperationFlags::RemoveElement, TagRemoveObserver);
-
-	FScopedDeliverRemovalsUnderLock DeliverRemovals(/*bEnable=*/false);
-
-	TArray<FMassEntityHandle> FirstBatch;
-	TArray<FMassEntityHandle> SecondBatch;
-	{
-		TSharedRef<FMassObserverManager::FObserverLock> ObserversLock = EntityManager->GetOrMakeObserversLock();
-		{
-			TSharedRef<FMassEntityManager::FEntityCreationContext> CreationContext = EntityManager->BatchCreateEntities(FloatsArchetype, 1, FirstBatch);
-		}
-		{
-			TSharedRef<FMassEntityManager::FEntityCreationContext> CreationContext = EntityManager->BatchCreateEntities(FloatsArchetype, 1, SecondBatch);
-		}
-		REQUIRE(SecondBatch.Num() == 1);
-		// buffer: Create(first), Create(second)
-		// the tag removal on the second entity is skipped, its Create is pending
-		// nothing observes the tag Add, so it buffers no entry
-		EntityManager->AddTagToEntity(SecondBatch[0], FTestTag_A::StaticStruct());
-		EntityManager->RemoveTagFromEntity(SecondBatch[0], FTestTag_A::StaticStruct());
-		INFO("Nothing is delivered while the lock is alive");
-		CHECK(Observations.Num() == 0);
-	}
-	INFO("The observer took a lock while the first Create was replayed");
-	CHECK(LockTakenByObserver.IsValid());
-	INFO("The second batch's Create waits for the lock the observer took");
-	CHECK(CountObservations(EMassObservedOperationFlags::Add, SecondBatch[0]) == 0);
-
-	LockTakenByObserver.Reset();
-	INFO("Releasing that lock notifies the second batch's Create once");
-	CHECK(CountObservations(EMassObservedOperationFlags::Add, SecondBatch[0]) == 1);
-	INFO("The tag removal is never delivered: the Create replay carried the final composition");
-	CHECK(CountObservations(EMassObservedOperationFlags::RemoveElement, SecondBatch[0]) == 0);
-	INFO("No other notification is delivered");
-	CHECK(Observations.Num() == 2);
-}
-
-/**
- * In the buffered regime a batch removal is narrowed to the entities not being created before it is buffered,
- * like the immediate regime narrows before delivering.
- */
-TEST_CASE_METHOD(FBufferedBatchRemovalFixture, "Mass::Observer::LockDelivery::BufferedBatchRemovalLeavesOutEntitiesBeingCreated", "[Mass][Observer][LockDelivery]")
-{
-	FScopedDeliverRemovalsUnderLock DeliverRemovals(/*bEnable=*/false);
-	// a Remove observer whose query does not require the removed fragment, so it still matches after the buffered removal replays
-	UMassLLTProcessorBase* LateRemoveObserver = NewTestProcessor<UMassLLTProcessorBase>(EntityManager);
-	LateRemoveObserver->EntityQuery.AddRequirement<FTestFragment_Int>(EMassFragmentAccess::ReadOnly);
-	LateRemoveObserver->ForEachEntityChunkExecutionFunction = [LateRemoveObservationsPtr = &LateRemoveObservations](FMassExecutionContext& Context)
-		{
-			LateRemoveObservationsPtr->Append(Context.GetEntities().GetData(), Context.GetEntities().Num());
-		};
-	EntityManager->GetObserverManager().AddObserverInstance(FTestFragment_Float::StaticStruct(), EMassObservedOperationFlags::Remove, LateRemoveObserver);
-
-	const FMassEntityHandle Existing = EntityManager->CreateEntity(FloatsIntsArchetype);
-	TArray<FMassEntityHandle> CreatedEntities;
-	{
-		TSharedRef<FMassObserverManager::FObserverLock> ObserversLock = EntityManager->GetOrMakeObserversLock();
-		{
-			TSharedRef<FMassEntityManager::FEntityCreationContext> CreationContext = EntityManager->BatchCreateEntities(FloatsIntsArchetype, 1, CreatedEntities);
-		}
-		REQUIRE(CreatedEntities.Num() == 1);
-		// one batch over both: the created entity's Create is still buffered
-		const TArray<FMassEntityHandle> Both = {Existing, CreatedEntities[0]};
-		TArray<FMassArchetypeEntityCollection> Collections;
-		UE::Mass::Utils::CreateEntityCollections(*EntityManager, Both, FMassArchetypeEntityCollection::FoldDuplicates, Collections);
-		FMassElementBitSet ElementsToRemove;
-		ElementsToRemove.Add(FTestFragment_Float::StaticStruct());
-		EntityManager->BatchChangeCompositionForEntities(Collections, FMassElementBitSet(), ElementsToRemove);
-		INFO("Nothing is delivered while the lock is alive");
-		CHECK(LateRemoveObservations.Num() == 0);
-	}
-	INFO("The buffered removal replays for the existing entity only");
-	REQUIRE(LateRemoveObservations.Num() == 1);
-	INFO("For the existing entity");
-	CHECK(LateRemoveObservations[0] == Existing);
-}
-
 /** Each replayed notification must reach its observers with its own operation, not the first replayed one's. */
 TEST_CASE_METHOD(FReplayedOperationFixture, "Mass::Observer::LockDelivery::ReplayedNotificationsCarryTheirOwnOperation", "[Mass][Observer][LockDelivery]")
 {
-	FScopedDeliverRemovalsUnderLock DeliverRemovals(/*bEnable=*/false);
+	MakeRecordingObserver(EMassObservedOperation::CreateEntity, EMassObservedOperationFlags::CreateEntity);
 	MakeRecordingObserver(EMassObservedOperation::AddElement, EMassObservedOperationFlags::AddElement);
-	MakeRecordingObserver(EMassObservedOperation::RemoveElement, EMassObservedOperationFlags::RemoveElement);
 
 	const FMassEntityHandle GainingFloat = EntityManager->CreateEntity(IntsArchetype);
-	const FMassEntityHandle LosingFloat = EntityManager->CreateEntity(FloatsIntsArchetype);
 	Runs.Reset();
 	{
 		TSharedRef<FMassObserverManager::FObserverLock> ObserversLock = EntityManager->GetOrMakeObserversLock();
+		EntityManager->CreateEntity(FloatsArchetype);
 		EntityManager->AddFragmentToEntity(GainingFloat, FTestFragment_Float::StaticStruct());
-		EntityManager->RemoveFragmentFromEntity(LosingFloat, FTestFragment_Float::StaticStruct());
 		INFO("Both operations are buffered by the lock");
 		CHECK(Runs.Num() == 0);
 	}
@@ -829,6 +670,128 @@ TEST_CASE_METHOD(FReplayedOperationFixture, "Mass::Observer::LockDelivery::Repla
 		INFO("The replayed observer sees its own operation");
 		CHECK(Run.ContextOperation == Run.ObserverOperation);
 	}
+}
+
+/** A removal raised while processing under a lock is rejected without being buffered for the release replay. */
+TEST_CASE_METHOD(FDeliveryFixture, "Mass::Observer::LockDelivery::RemoveWhileProcessingUnderLockIsRejected", "[Mass][Observer][LockDelivery]")
+{
+	const FMassEntityHandle Entity = CreateFloatEntity(5.f);
+	const FMassElementBitSet FloatBitSet(FTestFragment_Float::StaticStruct());
+	bool bFirstDelivered = true;
+	bool bSecondDelivered = true;
+	int32 ObservationsWhileLocked = 0;
+#if DO_ENSURE
+	int32 EnsureCount = 0;
+#endif // DO_ENSURE
+	{
+		TSharedRef<FMassObserverManager::FObserverLock> ObserversLock = EntityManager->GetOrMakeObserversLock();
+		{
+			const FMassEntityManager::FScopedProcessing ProcessingScope = EntityManager->NewProcessingScope();
+#if DO_ENSURE
+			FEnsureScopeNoBreak EnsureScope(EnsureMessageContains(TEXT("while processing")));
+#endif // DO_ENSURE
+			bFirstDelivered = EntityManager->GetObserverManager().OnPreEntityDestroyed(Entity, FloatBitSet);
+			bSecondDelivered = EntityManager->GetObserverManager().OnPreEntityDestroyed(Entity, FloatBitSet);
+#if DO_ENSURE
+			EnsureCount = EnsureScope.GetCount();
+#endif // DO_ENSURE
+		}
+		ObservationsWhileLocked = Observations.Num();
+	}
+#if DO_ENSURE
+	INFO("Each rejected removal raises the processing-window ensure without latching");
+	CHECK(EnsureCount == 2);
+#endif // DO_ENSURE
+	INFO("A removal raised while processing under a lock is not delivered immediately");
+	CHECK_FALSE(bFirstDelivered);
+	CHECK_FALSE(bSecondDelivered);
+	INFO("The remove observer does not run while the lock is held");
+	CHECK(ObservationsWhileLocked == 0);
+	INFO("Releasing the lock does not replay a rejected removal");
+	CHECK(Observations.Num() == 0);
+}
+
+/**
+ * A removal raised off the game thread under a lock is rejected without reading UObject names or owner paths
+ * (printing the type count and manager address instead) and without buffering for replay.
+ */
+TEST_CASE_METHOD(FDeliveryFixture, "Mass::Observer::LockDelivery::RemoveOffGameThreadUnderLockIsRejected", "[Mass][Observer][LockDelivery]")
+{
+	if (FPlatformProcess::SupportsMultithreading() == false)
+	{
+		SKIP("Requires multithreading so the removal runs off the game thread.");
+	}
+
+	const FMassEntityHandle Entity = CreateFloatEntity(5.f);
+	const FMassElementBitSet FloatBitSet(FTestFragment_Float::StaticStruct());
+	bool bRanOffGameThread = false;
+	bool bFirstDelivered = true;
+	bool bSecondDelivered = true;
+	int32 ObservationsWhileLocked = 0;
+#if DO_ENSURE
+	const FString ExpectedOwnerToken = FString::Printf(TEXT("<off-game-thread:%p>"), EntityManager.Get());
+	int32 OffThreadEnsureCount = 0;
+	int32 ExpectedTokenMatchCount = 0;
+#endif // DO_ENSURE
+	{
+		TSharedRef<FMassObserverManager::FObserverLock> ObserversLock = EntityManager->GetOrMakeObserversLock();
+		// Keep the game thread idle until the worker finishes so NotificationsInFlightCount has no concurrent writer.
+		TFuture<void> Worker = Async(EAsyncExecution::Thread,
+			[this, &Entity, &FloatBitSet, &bRanOffGameThread, &bFirstDelivered, &bSecondDelivered
+#if DO_ENSURE
+				, &ExpectedOwnerToken, &OffThreadEnsureCount, &ExpectedTokenMatchCount
+#endif // DO_ENSURE
+			]()
+			{
+				bRanOffGameThread = !IsInGameThread();
+#if DO_ENSURE
+				FEnsureScopeNoBreak EnsureScope(
+					[&ExpectedOwnerToken, &OffThreadEnsureCount, &ExpectedTokenMatchCount](const FEnsureHandlerArgs& Args)
+					{
+						if (Args.Message == nullptr)
+						{
+							return false;
+						}
+						// FNotificationScope's ensure fires on the worker when its latch is clear, so absorb it.
+						// Without ResetEnsureState, this test consumes that one-shot report for the rest of the process.
+						if (FCString::Stristr(Args.Message, TEXT("Observer notifications are game-thread-only")) != nullptr)
+						{
+							return true;
+						}
+						if (FCString::Stristr(Args.Message, TEXT("off the game thread")) != nullptr)
+						{
+							++OffThreadEnsureCount;
+							if (FCString::Stristr(Args.Message, TEXT("types off-game-thread")) != nullptr
+								&& FCString::Stristr(Args.Message, *ExpectedOwnerToken) != nullptr)
+							{
+								++ExpectedTokenMatchCount;
+							}
+							return true;
+						}
+						return false;
+					});
+#endif // DO_ENSURE
+				bFirstDelivered = EntityManager->GetObserverManager().OnPreEntityDestroyed(Entity, FloatBitSet);
+				bSecondDelivered = EntityManager->GetObserverManager().OnPreEntityDestroyed(Entity, FloatBitSet);
+			});
+		Worker.Wait();
+		ObservationsWhileLocked = Observations.Num();
+	}
+	INFO("The worker ran off the game thread");
+	CHECK(bRanOffGameThread);
+#if DO_ENSURE
+	INFO("Each rejected off-game-thread removal raises the ensure without latching");
+	CHECK(OffThreadEnsureCount == 2);
+	INFO("Each off-game-thread ensure formats safe type and owner tokens");
+	CHECK(ExpectedTokenMatchCount == 2);
+#endif // DO_ENSURE
+	INFO("A removal raised off the game thread under a lock is not delivered immediately");
+	CHECK_FALSE(bFirstDelivered);
+	CHECK_FALSE(bSecondDelivered);
+	INFO("The remove observer does not run while the lock is held");
+	CHECK(ObservationsWhileLocked == 0);
+	INFO("Releasing the lock does not replay a rejected off-game-thread removal");
+	CHECK(Observations.Num() == 0);
 }
 
 } // namespace UE::Mass::LLT::ObserverLockDelivery

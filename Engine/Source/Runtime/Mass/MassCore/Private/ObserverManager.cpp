@@ -31,20 +31,13 @@ namespace UE::Mass::ObserverManager
 	} // namespace Tweakables
 
 	bool bCoalesceBufferedNotifications = false;
-	bool bDeliverRemovalsUnderLock = true;
 
 	namespace Private
 	{
 		FAutoConsoleVariableRef ConsoleVariables[] =
 		{
 			FAutoConsoleVariableRef(TEXT("mass.observers.CoalesceBufferedNotifications"), bCoalesceBufferedNotifications
-				, TEXT("If enabled, when buffering new notification we'll check if it's the same type as the previously stored one, and if so then merge the two."), ECVF_Default),
-			FAutoConsoleVariableRef(TEXT("mass.observers.DeliverRemovalsUnderLock"), bDeliverRemovalsUnderLock
-				, TEXT("Observer locks buffer only additive notifications: a Remove or Destroy notification raised on the game thread with no processing in flight"
-					" is delivered before the data is removed even while observers are locked, after the lock's buffered Add notifications; entities whose Create"
-					" notification is still buffered are left out. Add notifications raised under a creation context on entities it is not creating are"
-					" buffered instead of dropped. Sampled when a lock is created: a lock keeps its regime for its lifetime."
-					" Set to 0 to restore the buffered and dropped removal notifications."), ECVF_Default)
+				, TEXT("If enabled, when buffering new notification we'll check if it's the same type as the previously stored one, and if so then merge the two."), ECVF_Default)
 		};
 
 		// a helper function to reduce code duplication in FMassObserverManager::Initialize
@@ -454,13 +447,19 @@ bool FMassObserverManager::OnCompositionChanged(FCollectionRefOrHandle&& EntityC
 	}
 	FMassElementBitSet OverlapBitSet = ObservedElements[OperationIndex].GetOverlap(CompositionDelta);
 
+#if DO_ENSURE || (!UE_BUILD_SHIPPING && !UE_BUILD_TEST)
 	auto DescribeOperation = [Operation]()
 		{
 			return UEnum::GetValueAsString(Operation);
 		};
 	// Struct names rather than DebugGetStringDesc: WITH_STRUCTUTILS_DEBUG compiles the latter out in Test builds, where the ensures below stay live.
-	auto DescribeTypes = [&OverlapBitSet]()
+	// Off the game thread, avoid UObject GetNameSafe reads against concurrent GC and report the element count instead.
+	auto DescribeTypes = [&OverlapBitSet]() -> FString
 		{
+			if (!IsInGameThread())
+			{
+				return FString::Printf(TEXT("<%d types off-game-thread>"), OverlapBitSet.CountStoredTypes());
+			}
 			TArray<const UScriptStruct*, TInlineAllocator<InlineAllocatorElementsForOverlapTypes>> Types;
 			OverlapBitSet.ExportTypes(Types);
 			TStringBuilder<256> Names;
@@ -470,92 +469,95 @@ bool FMassObserverManager::OnCompositionChanged(FCollectionRefOrHandle&& EntityC
 			}
 			return FString(Names);
 		};
-	// ensureMsgf reports once per site, so without the owner the first manager to trip one silences every other, PIE worlds included.
-	auto DescribeOwner = [this]()
+	// Identify the manager in both the latched ensureMsgf and the repeating testableEnsureAlwaysMsgf sites below, including PIE worlds.
+	// Off the game thread, avoid TWeakObjectPtr::Get() and GetPathNameSafe() against concurrent GC and print the manager address instead.
+	auto DescribeOwner = [this]() -> FString
 		{
-			return GetPathNameSafe(EntityManager.GetOwner());
+			return IsInGameThread()
+				? GetPathNameSafe(EntityManager.GetOwner())
+				: FString::Printf(TEXT("<off-game-thread:%p>"), &EntityManager);
 		};
+#endif // DO_ENSURE || (!UE_BUILD_SHIPPING && !UE_BUILD_TEST)
 
 	// set when the pending-creation filter below narrowed the caller's collection
 	TArray<FMassArchetypeEntityCollection> NarrowedCollections;
-	bool bBufferNarrowed = false;
-	TArray<FMassEntityHandle> RemainingHandles;
 	bool bDeliverNow = (Lock.IsValid() == false);
 
 	if (Lock.IsValid())
 	{
-		const bool bImmediateRegime = Lock->DeliversRemovals();
-		const TSharedPtr<FCreationContext> CreationContext = GetCreationContext();
-		if (CreationContext)
+		if (const TSharedPtr<FCreationContext> CreationContext = GetCreationContext())
 		{
 			// a composition mutating operation is taking place, while creation lock is active - this operation invalidates the stored collections
 			CreationContext->MarkDirty();
 		}
 
-		// Entities whose Create is still buffered have had nothing sent yet, and Create replays only run once the lock is gone.
-		// They are owed no Remove: their Create replay carries the final composition.
-		// Game thread only: Create entries may be appended from worker threads (off-thread creation is legal), the sets built from them are read here.
-		enum class ENarrowing : uint8 { Untouched, Narrowed, NothingLeft, Unnarrowable };
-		auto NarrowToEntitiesNotBeingCreated = [&Lock, &EntityCollection, &RemainingHandles]()
+		if (bIsRemoval)
+		{
+			if (!IsInGameThread() || EntityManager.IsProcessing())
 			{
-				const TSet<FMassEntityHandle>& PendingCreation = Lock->GetEntitiesPendingCreation();
-				if (PendingCreation.Num() == 0)
-				{
-					return ENarrowing::Untouched;
-				}
+				// Remove observers cannot run under a lock while processing or off the game thread.
+				// Dropping without buffering keeps BufferedNotifications additive-only and avoids running Remove observers after the data is gone.
+				testableEnsureAlwaysMsgf(false
+					, "%hs: %ls notification for %ls in %ls raised %hs - remove observers cannot run here and the notification is dropped"
+					, __FUNCTION__, *DescribeOperation(), *DescribeTypes(), *DescribeOwner()
+					, IsInGameThread() ? "while processing" : "off the game thread");
+				return false;
+			}
+
+			// Create-pipeline observers have had nothing sent yet for entities whose Create is still buffered.
+			// Create replays only run once the lock is gone and carry the final composition.
+			// An observer registered for AddElement and RemoveElement but not CreateEntity can still receive the early Add
+			// and never receives the Remove (tracked in UE-424196).
+			// Game thread only: Create entries may be appended off-thread, while the sets built from them are read here.
+			TArray<FMassEntityHandle> RemainingHandles;
+			bool bNarrowed = false;
+			if (const TSet<FMassEntityHandle>& PendingCreation = Lock->GetEntitiesPendingCreation(); PendingCreation.Num() > 0)
+			{
 				if (EntityCollection.EntityHandle.IsSet())
 				{
-					return PendingCreation.Contains(EntityCollection.EntityHandle) ? ENarrowing::NothingLeft : ENarrowing::Untouched;
-				}
-				if (EntityCollection.EntityCollection.IsUpToDate() == false || EntityCollection.EntityCollection.ExportEntityHandles(RemainingHandles) == false)
-				{
-					return ENarrowing::Unnarrowable;
-				}
-				const int32 NumPending = RemainingHandles.RemoveAllSwap([&PendingCreation](const FMassEntityHandle Handle)
+					if (PendingCreation.Contains(EntityCollection.EntityHandle))
 					{
-						return PendingCreation.Contains(Handle);
-					});
-				if (NumPending == 0)
-				{
-					return ENarrowing::Untouched;
+						return false;
+					}
 				}
-				return RemainingHandles.IsEmpty() ? ENarrowing::NothingLeft : ENarrowing::Narrowed;
-			};
-
-		if (bIsRemoval == false)
-		{
-			// Adds are buffered in both regimes; under a creation context in the immediate regime the created entities' Adds are deduplicated against their Create at replay.
-			// The buffered regime drops them under a creation context: the created entities are covered by their Create replay, the others get nothing.
-			if (CreationContext && bImmediateRegime == false)
-			{
-				return false;
+				else if (EntityCollection.EntityCollection.IsUpToDate() == false
+					|| EntityCollection.EntityCollection.ExportEntityHandles(RemainingHandles) == false)
+				{
+					ensureMsgf(false
+						, TEXT("%hs: %ls notification for %ls in %ls on a collection that cannot be narrowed to the entities not being created")
+							TEXT(" (out of date or reserved) - nothing is delivered")
+						, __FUNCTION__, *DescribeOperation(), *DescribeTypes(), *DescribeOwner());
+					return false;
+				}
+				else
+				{
+					const int32 NumPending = RemainingHandles.RemoveAllSwap([&PendingCreation](const FMassEntityHandle Handle)
+						{
+							return PendingCreation.Contains(Handle);
+						});
+					if (NumPending > 0)
+					{
+						if (RemainingHandles.IsEmpty())
+						{
+							return false;
+						}
+						bNarrowed = true;
+					}
+				}
 			}
-		}
-		else if (bImmediateRegime && IsInGameThread() && EntityManager.IsProcessing() == false)
-		{
+
 			// Immediate delivery: the removal reaches its observers before the data goes, lock or creation context or not.
-			const ENarrowing Narrowing = NarrowToEntitiesNotBeingCreated();
-			if (Narrowing == ENarrowing::NothingLeft)
-			{
-				return false;
-			}
-			if (Narrowing == ENarrowing::Unnarrowable)
-			{
-				ensureMsgf(false
-					, TEXT("%hs: %ls notification for %ls in %ls on a collection that cannot be narrowed to the entities not being created (out of date or reserved) - nothing is delivered")
-					, __FUNCTION__, *DescribeOperation(), *DescribeTypes(), *DescribeOwner());
-				return false;
-			}
-
-			// Add(T) before Remove(T) per entity: the buffered additive notifications go out first.
+			// Add(T) before Remove(T) per entity: the buffered AddElement notifications go out first.
 			// Observers mutate through commands only (CHECK_SYNC_API), so the caller's collection is still current afterwards.
-			DrainAdditiveNotifications(*Lock);
+			DrainAddElementNotifications(*Lock);
 			if (EntityCollection.EntityHandle.IsSet() == false && EntityCollection.EntityCollection.IsUpToDate() == false)
 			{
-				ensureMsgf(false, TEXT("%hs: the drained additive observers left the caller's entity collection out of date - nothing is delivered"), __FUNCTION__);
+				ensureMsgf(false
+					, TEXT("%hs: the drained AddElement observers in %ls left the caller's entity collection out of date - nothing is delivered")
+					, __FUNCTION__, *DescribeOwner());
 				return false;
 			}
-			if (Narrowing == ENarrowing::Narrowed)
+			if (bNarrowed)
 			{
 				UE::Mass::Utils::CreateEntityCollections(EntityManager, RemainingHandles, FMassArchetypeEntityCollection::FoldDuplicates, NarrowedCollections);
 				if (NarrowedCollections.IsEmpty())
@@ -564,36 +566,6 @@ bool FMassObserverManager::OnCompositionChanged(FCollectionRefOrHandle&& EntityC
 				}
 			}
 			bDeliverNow = true;
-		}
-		else if (bImmediateRegime)
-		{
-			// Observers cannot run here: the removal was raised while processing or off the game thread, which the synchronous API rejects.
-			// It is buffered whole and goes out at release, after the data is gone; a drain before that may send later Adds ahead of it.
-			testableEnsureMsgf(false
-				, "%hs: %ls notification for %ls in %ls raised %hs - the remove observers will run after the data is gone"
-				, __FUNCTION__, *DescribeOperation(), *DescribeTypes(), *DescribeOwner(), IsInGameThread() ? "while processing" : "off the game thread");
-		}
-		else
-		{
-			// Buffered regime, mass.observers.DeliverRemovalsUnderLock off when the lock was taken.
-			// The removal goes out at release, after the data is gone, or is dropped under a creation context.
-			// Entities being created are left out here too; an un-narrowable collection is buffered whole.
-			if (IsInGameThread())
-			{
-				const ENarrowing Narrowing = NarrowToEntitiesNotBeingCreated();
-				if (Narrowing == ENarrowing::NothingLeft)
-				{
-					return false;
-				}
-				bBufferNarrowed = (Narrowing == ENarrowing::Narrowed);
-			}
-			UE_LOGF(LogMass, Log, "%hs: %ls notification for %ls in %ls raised while observers are %hs - the remove observers will not see the data being removed"
-				, __FUNCTION__, *DescribeOperation(), *DescribeTypes(), *DescribeOwner()
-				, CreationContext ? "held by a creation context (notification dropped)" : "locked (notification deferred until after the removal)");
-			if (CreationContext)
-			{
-				return false;
-			}
 		}
 	}
 
@@ -608,10 +580,6 @@ bool FMassObserverManager::OnCompositionChanged(FCollectionRefOrHandle&& EntityC
 			{
 				Lock->AddNotification(Operation, EntityCollection.EntityHandle, MoveTemp(OverlapBitSet));
 			}
-			else if (bBufferNarrowed)
-			{
-				Lock->AddNotification(Operation, UE::Mass::FEntityCollection(RemainingHandles), MoveTemp(OverlapBitSet));
-			}
 			else
 			{
 				Lock->AddNotification(Operation, EntityCollection.EntityCollection, MoveTemp(OverlapBitSet));
@@ -625,10 +593,6 @@ bool FMassObserverManager::OnCompositionChanged(FCollectionRefOrHandle&& EntityC
 			if (EntityCollection.EntityHandle.IsSet())
 			{
 				Entities.Emplace<FMassEntityHandle>(EntityCollection.EntityHandle);
-			}
-			else if (bBufferNarrowed)
-			{
-				Entities.Emplace<UE::Mass::FEntityCollection>(TConstArrayView<FMassEntityHandle>(RemainingHandles));
 			}
 			else
 			{
@@ -884,12 +848,6 @@ TSharedRef<FMassObserverManager::FObserverLock> FMassObserverManager::GetOrMakeO
 	}
 }
 
-bool FMassObserverManager::DeliversRemovalsUnderLock() const
-{
-	const TSharedPtr<FObserverLock> Lock = ActiveObserverLock.Pin();
-	return Lock.IsValid() && Lock->DeliversRemovals() && IsInGameThread() && EntityManager.IsProcessing() == false;
-}
-
 TSharedRef<FMassObserverManager::FCreationContext> FMassObserverManager::GetOrMakeCreationContext()
 {
 	if (ActiveCreationContext.IsValid())
@@ -1135,7 +1093,7 @@ void FMassObserverManager::ResumeExecution(FObserverLock& LockBeingReleased)
 
 		// a parked release runs under a caller's mutation: its observers' commands wait for the next flush
 		UE::Mass::FProcessingContext ProcessingContext(EntityManager, /*DeltaSeconds=*/0.f, /*bFlushCommandBuffer=*/bReleasingParkedLocks == false);
-		ReplayBufferedNotifications(LockBeingReleased, ProcessingContext, /*bAdditiveOnly=*/false);
+		ReplayBufferedNotifications(LockBeingReleased, ProcessingContext, /*bAddElementOnly=*/false);
 #if WITH_MASSENTITY_DEBUG
 		++DebugNonTrivialResumeExecutionCount;
 #endif // WITH_MASSENTITY_DEBUG
@@ -1146,7 +1104,8 @@ void FMassObserverManager::ResumeExecution(FObserverLock& LockBeingReleased)
 	TryApplyParkedUnloadSweep();
 }
 
-void FMassObserverManager::ReplayBufferedNotifications(FObserverLock& Lock, UE::Mass::FProcessingContext& ProcessingContext, const bool bAdditiveOnly)
+void FMassObserverManager::ReplayBufferedNotifications(
+	FObserverLock& Lock, UE::Mass::FProcessingContext& ProcessingContext, const bool bAddElementOnly)
 {
 	using namespace UE::Mass::ObserverManager;
 
@@ -1155,14 +1114,15 @@ void FMassObserverManager::ReplayBufferedNotifications(FObserverLock& Lock, UE::
 
 	// index-based: observers run below may append to the buffer, and those entries get replayed by this same loop
 	// a drain starts at its own cursor: a live creation context's Create entry keeps the release cursor at the front
-	for (int32 EntryIndex = bAdditiveOnly ? Lock.DrainCursor : Lock.GetFirstUnreplayedIndex(); EntryIndex < Lock.BufferedNotifications.Num(); ++EntryIndex)
+	const int32 StartEntryIndex = bAddElementOnly ? Lock.DrainCursor : Lock.GetFirstUnreplayedIndex();
+	for (int32 EntryIndex = StartEntryIndex; EntryIndex < Lock.BufferedNotifications.Num(); ++EntryIndex)
 	{
 		if (Lock.BufferedNotifications[EntryIndex].bReplayed)
 		{
 			continue;
 		}
 
-		if (bAdditiveOnly == false && LocksCount > 0)
+		if (bAddElementOnly == false && LocksCount > 0)
 		{
 			// An observer replayed earlier in this loop took a lock.
 			// Create replays cannot run under a lock, and sending the rest now would put it ahead of the Creates it may follow, so the remainder moves to that lock in order.
@@ -1176,7 +1136,7 @@ void FMassObserverManager::ReplayBufferedNotifications(FObserverLock& Lock, UE::
 		if (OpType == EMassObservedOperation::CreateEntity)
 		{
 			// Create replays only run once every lock is gone: OnCollectionsCreatedImpl checks LocksCount == 0, and the single-handle path would re-buffer.
-			if (bAdditiveOnly)
+			if (bAddElementOnly)
 			{
 				continue;
 			}
@@ -1188,11 +1148,8 @@ void FMassObserverManager::ReplayBufferedNotifications(FObserverLock& Lock, UE::
 			continue;
 		}
 
-		if (bAdditiveOnly && (OpType == EMassObservedOperation::RemoveElement || OpType == EMassObservedOperation::DestroyEntity))
-		{
-			// a removal buffered from the processing or off-thread regime goes out at release, as before; the Adds behind it do not wait for it
-			continue;
-		}
+		checkf(OpType == EMassObservedOperation::AddElement
+			, TEXT("%hs: unexpected non-additive buffered notification %d."), __FUNCTION__, static_cast<int32>(OpType));
 
 		Lock.MarkReplayed(EntryIndex);
 		DeliverBufferedNotification(Lock, EntryIndex, ProcessingContext);
@@ -1281,9 +1238,9 @@ void FMassObserverManager::DeliverBufferedNotification(FObserverLock& Lock, cons
 	Deliver(MakeArrayView(&AsEntityCollection, 1), bCreated ? CreatePipeline : nullptr);
 }
 
-void FMassObserverManager::DrainAdditiveNotifications(FObserverLock& Lock)
+void FMassObserverManager::DrainAddElementNotifications(FObserverLock& Lock)
 {
-	// Move the drain cursor past everything a drain never sends: replayed entries, Creates, buffered removals.
+	// Move the drain cursor past everything a drain never sends: replayed entries and Create entries.
 	// Nothing to do when it reaches the end.
 	while (Lock.DrainCursor < Lock.BufferedNotifications.Num())
 	{
@@ -1299,13 +1256,13 @@ void FMassObserverManager::DrainAdditiveNotifications(FObserverLock& Lock)
 		return;
 	}
 
-	TRACE_CPUPROFILER_EVENT_SCOPE(MassObserver_DrainAdditiveNotifications);
+	TRACE_CPUPROFILER_EVENT_SCOPE(MassObserver_DrainAddElementNotifications);
 
 	const FNotificationScope NotificationScope(*this);
 
 	// non-flushing: the caller is mid-mutation and holds archetype pointers a flush would restructure
 	UE::Mass::FProcessingContext ProcessingContext(EntityManager, /*DeltaSeconds=*/0.f, /*bFlushCommandBuffer=*/false);
-	ReplayBufferedNotifications(Lock, ProcessingContext, /*bAdditiveOnly=*/true);
+	ReplayBufferedNotifications(Lock, ProcessingContext, /*bAddElementOnly=*/true);
 
 	// every Add up to here went out; observers run under a processing scope, so none was appended meanwhile
 	Lock.DrainCursor = Lock.BufferedNotifications.Num();

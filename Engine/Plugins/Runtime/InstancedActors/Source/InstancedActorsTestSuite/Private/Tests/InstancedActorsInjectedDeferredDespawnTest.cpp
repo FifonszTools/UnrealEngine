@@ -24,8 +24,8 @@ IMPLEMENT_COMPLEX_AUTOMATION_TEST(FInstancedActorsInjectedDeferredDespawnTest, "
 void FInstancedActorsInjectedDeferredDespawnTest::GetTests(TArray<FString>& Names, TArray<FString>& Commands) const
 {
 	for (const TCHAR* Scenario : { TEXT("QueuePreFlush"), TEXT("QueueObserver"),
-		TEXT("LegacyObserver"), TEXT("QueueRemovalObserver"), TEXT("QueueRemovalObserverImmediate"),
-		TEXT("QueueTwoBatches"), TEXT("QueueRestart"), TEXT("QueueRestartImmediate"),
+		TEXT("LegacyObserver"), TEXT("QueueRemovalObserver"),
+		TEXT("QueueTwoBatches"), TEXT("QueueRestart"),
 		TEXT("Coalesced"), TEXT("CoalescedAppend"),
 		TEXT("MultiSource"), TEXT("MultiSourceQueuedRemovals"), TEXT("PendingRemovalForcesDeferral") })
 	{
@@ -42,8 +42,6 @@ bool FInstancedActorsInjectedDeferredDespawnTest::RunTest(const FString& Scenari
 	DeferSpawning.Set(TEXT("1"));
 	FTestConsoleVariable DeferDestruction(TEXT("IA.DeferDespawnEntityDestructionWhenLocked"));
 	DeferDestruction.Set(Scenario.StartsWith(TEXT("PendingRemovalForcesDeferral")) ? TEXT("0") : TEXT("1"));
-	FTestConsoleVariable DeliverRemovals(TEXT("mass.observers.DeliverRemovalsUnderLock"));
-	DeliverRemovals.Set(Scenario.EndsWith(TEXT("Immediate")) ? TEXT("1") : TEXT("0"));
 	FTestConsoleVariable DeferRemoval(TEXT("IA.DeferRuntimeRemoveInstancesEntityDestruction"));
 	DeferRemoval.Set(TEXT("1"));
 	FTestConsoleVariable ReleaseTemplates(TEXT("IA.EnableReleasingEntityTemplatesAndExemplarActors"));
@@ -197,7 +195,7 @@ bool FInstancedActorsInjectedDeferredDespawnTest::RunTest(const FString& Scenari
 			Mass.AppendCommands(RemovalBuffer);
 		}
 		{
-			TSharedPtr<FMassObserverManager::FObserverLock> Lock = Mass.GetOrMakeObserversLock();
+			const FMassEntityManager::FScopedProcessing ProcessingScope = Mass.NewProcessingScope();
 			Manager->DespawnAllEntities();
 			for (UInstancedActorsInjectedTestData* Data : Sources)
 			{

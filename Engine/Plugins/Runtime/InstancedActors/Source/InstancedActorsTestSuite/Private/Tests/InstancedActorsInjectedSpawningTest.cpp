@@ -339,7 +339,7 @@ IMPLEMENT_COMPLEX_AUTOMATION_TEST(FInstancedActorsInjectedRequestTest, "System.I
 
 void FInstancedActorsInjectedRequestTest::GetTests(TArray<FString>& OutBeautifiedNames, TArray<FString>& OutTestCommands) const
 {
-	for (const TCHAR* Name : { TEXT("ObserverLock"), TEXT("RemovalsObserverLock"), TEXT("ProcessingScope"),
+	for (const TCHAR* Name : { TEXT("ObserverLock"), TEXT("ProcessingScope"),
 		TEXT("Reentry"), TEXT("EndPlayPending"), TEXT("InitializeEndPlay"), TEXT("ObserverEndPlay"),
 		TEXT("Migration"), TEXT("Reactivation"), TEXT("TemplateReadiness") })
 	{
@@ -384,7 +384,7 @@ bool FInstancedActorsInjectedRequestTest::RunTest(const FString& Parameters)
 	FMassEntityManager& EntityManager = Manager->GetMassEntityManagerChecked();
 
 	UInstancedActorsInjectedTestData* BlockedData = nullptr;
-	const bool bObserverLock = Parameters == TEXT("ObserverLock") || Parameters == TEXT("RemovalsObserverLock");
+	const bool bObserverLock = Parameters == TEXT("ObserverLock");
 	if (bObserverLock || Parameters == TEXT("ProcessingScope"))
 	{
 		BlockedData = Cast<UInstancedActorsInjectedTestData>(Manager->SeedInjectedTransforms(AInstancedActorsInjectedTestReplacementActor::StaticClass(), FInstancedActorsTagSet(), Input, FirstRecord));
@@ -411,10 +411,8 @@ bool FInstancedActorsInjectedRequestTest::RunTest(const FString& Parameters)
 	};
 	if (bObserverLock)
 	{
-		FTestConsoleVariable DeliverRemovals(TEXT("mass.observers.DeliverRemovalsUnderLock"));
-		DeliverRemovals.Set(Parameters == TEXT("RemovalsObserverLock") ? TEXT("1") : TEXT("0"));
 		TSharedPtr<FMassObserverManager::FObserverLock> Lock = EntityManager.GetOrMakeObserversLock();
-		TestEqual(TEXT("Removal delivery can allow mutation while creation observers still wait"), EntityManager.CanMutateSynchronously(), Parameters == TEXT("RemovalsObserverLock"));
+		TestTrue(TEXT("Removal delivery allows synchronous mutation while creation observers still wait"), EntityManager.CanMutateSynchronously());
 		VerifyBlockedPass();
 	}
 	if (Parameters == TEXT("ProcessingScope"))

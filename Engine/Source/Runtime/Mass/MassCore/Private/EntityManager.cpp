@@ -466,8 +466,7 @@ void FMassEntityManager::Initialize(const FMassEntityManagerStorageInitParams& I
 				{
 				case UE::Mass::EModuleUnloadStage::SafePoint:
 					// the sweep is a synchronous batch mutation and opens with its own command flush, so an active
-					// processing scope, an observer lock that cannot deliver removals, or a flush already on the
-					// stack all defer the whole event
+					// processing scope, an off-game-thread call, or a flush already on the stack all defer the whole event
 					if (CanMutateSynchronously() == false || IsFlushingCommands())
 					{
 						Context.RequestSweepDeferral();
@@ -1244,10 +1243,11 @@ void FMassEntityManager::DestroyEntity(FMassEntityHandle Entity)
 void FMassEntityManager::BatchDestroyEntities(TConstArrayView<FMassEntityHandle> InEntities)
 {
 	CHECK_SYNC_API();
-	// A locked destroy is fine when the lock delivers removals before the data goes (see FMassObserverManager::OnCompositionChanged).
-	checkf(ObserverManager.IsLocked() == false || ObserverManager.DeliversRemovalsUnderLock()
-		, TEXT("%hs: destroying entities while observers are locked and the lock cannot deliver removals before the data is gone"
-			" (mass.observers.DeliverRemovalsUnderLock was off when the lock was taken, or this runs while processing or off the game thread)."), __FUNCTION__);
+	// A locked destroy delivers removals before the data goes on the game thread (see FMassObserverManager::OnCompositionChanged).
+	checkf(ObserverManager.IsLocked() == false || IsInGameThread()
+		, TEXT("%hs: destroying entities off the game thread while observers are locked prevents remove observers from running")
+			TEXT(" before the data is gone.")
+		, __FUNCTION__);
 
 	TRACE_CPUPROFILER_EVENT_SCOPE(Mass_BatchDestroyEntities);
 
@@ -1269,10 +1269,11 @@ void FMassEntityManager::BatchDestroyEntityChunks(const FMassArchetypeEntityColl
 void FMassEntityManager::BatchDestroyEntityChunks(TConstArrayView<FMassArchetypeEntityCollection> Collections)
 {
 	CHECK_SYNC_API();
-	// A locked destroy is fine when the lock delivers removals before the data goes (see FMassObserverManager::OnCompositionChanged).
-	checkf(ObserverManager.IsLocked() == false || ObserverManager.DeliversRemovalsUnderLock()
-		, TEXT("%hs: destroying entities while observers are locked and the lock cannot deliver removals before the data is gone"
-			" (mass.observers.DeliverRemovalsUnderLock was off when the lock was taken, or this runs while processing or off the game thread)."), __FUNCTION__);
+	// A locked destroy delivers removals before the data goes on the game thread (see FMassObserverManager::OnCompositionChanged).
+	checkf(ObserverManager.IsLocked() == false || IsInGameThread()
+		, TEXT("%hs: destroying entities off the game thread while observers are locked prevents remove observers from running")
+			TEXT(" before the data is gone.")
+		, __FUNCTION__);
 
 	TRACE_CPUPROFILER_EVENT_SCOPE(Mass_BatchDestroyEntityChunks);
 
@@ -2429,7 +2430,7 @@ void FMassEntityManager::MigrateEntitiesOffUnloadingTypes(const UE::Mass::FModul
 
 	// the SafePoint veto upholds this for the ledger-driven path, and direct callers get the same gate
 	if (!testableEnsureMsgf(CanMutateSynchronously() && IsFlushingCommands() == false
-		, "%hs: called while synchronous mutation is unsafe (processing, locked observers, or a flush in progress)", __FUNCTION__))
+		, "%hs: called while synchronous mutation is unsafe (processing, off the game thread, or a flush in progress)", __FUNCTION__))
 	{
 		return;
 	}

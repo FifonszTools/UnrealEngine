@@ -10,7 +10,6 @@
 #include "MassRepresentationFragments.h"
 #include "MassSpawnerSubsystem.h"
 #include "Mass/EntityManager.h"
-#include "Mass/ObserverManager.h"
 #include "UObject/GarbageCollection.h"
 
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
@@ -22,9 +21,9 @@ IMPLEMENT_COMPLEX_AUTOMATION_TEST(FInstancedActorsInjectedDetachTest, "System.In
 void FInstancedActorsInjectedDetachTest::GetTests(TArray<FString>& Names, TArray<FString>& Commands) const
 {
 	for (const TCHAR* Scenario : { TEXT("Replacement"), TEXT("DeferredGC"), TEXT("PendingRemoval"),
-		TEXT("RestartBeforeFlush"), TEXT("BeforeMaterialization"), TEXT("RepeatedReplacement"), TEXT("PendingRemovalLocked"),
+		TEXT("RestartBeforeFlush"), TEXT("BeforeMaterialization"), TEXT("RepeatedReplacement"), TEXT("PendingRemovalWhileProcessing"),
 		TEXT("ReplicatedActorReassigned"), TEXT("InitializedWithoutSpawn"), TEXT("EmptySpawn"), TEXT("DetachThenEndPlay"),
-		TEXT("HeterogeneousSourcesDeferred"), TEXT("StaleHandleSpawned"), TEXT("StaleHandleLocked"),
+		TEXT("HeterogeneousSourcesDeferred"), TEXT("StaleHandleSpawned"), TEXT("StaleHandleWhileProcessing"),
 		TEXT("BoundsShrinkWithCooked"), TEXT("BoundsShrinkEmptyManager"), TEXT("DroppedActorLinksWarning"),
 		TEXT("SharedOwnerMatching1"), TEXT("SharedOwnerForeign1"),
 		TEXT("ReleasePolicyReceived0"), TEXT("ReleasePolicyReceived3"), TEXT("ReleasePolicyCooked3") })
@@ -42,8 +41,6 @@ bool FInstancedActorsInjectedDetachTest::RunTest(const FString& Scenario)
 	DeferSpawning.Set(TEXT("1"));
 	FTestConsoleVariable DeferDestruction(TEXT("IA.DeferDespawnEntityDestructionWhenLocked"));
 	DeferDestruction.Set(TEXT("1"));
-	FTestConsoleVariable DeliverRemovals(TEXT("mass.observers.DeliverRemovalsUnderLock"));
-	DeliverRemovals.Set(TEXT("0"));
 	FTestConsoleVariable DeferRemoval(TEXT("IA.DeferRuntimeRemoveInstancesEntityDestruction"));
 	DeferRemoval.Set(TEXT("1"));
 	FTestConsoleVariable ReleaseTemplates(TEXT("IA.EnableReleasingEntityTemplatesAndExemplarActors"));
@@ -187,9 +184,13 @@ bool FInstancedActorsInjectedDetachTest::RunTest(const FString& Scenario)
 		const TArray<FMassEntityHandle> LiveEntities = Data->Entities;
 		const FInstancedActorsInstanceHandle StaleHandle(*Data, FInstancedActorsInstanceIndex(0));
 		const FInstancedActorsInstanceIndex Second(1);
+		if (Scenario == TEXT("StaleHandleWhileProcessing"))
 		{
-			TSharedPtr<FMassObserverManager::FObserverLock> Lock;
-			if (Scenario == TEXT("StaleHandleLocked")) { Lock = Mass.GetOrMakeObserversLock(); }
+			const FMassEntityManager::FScopedProcessing ProcessingScope = Mass.NewProcessingScope();
+			Manager->OnSubobjectDestroyFromReplication(Data.Get());
+		}
+		else
+		{
 			Manager->OnSubobjectDestroyFromReplication(Data.Get());
 		}
 		Mass.FlushCommands();
@@ -345,12 +346,15 @@ bool FInstancedActorsInjectedDetachTest::RunTest(const FString& Scenario)
 		const FMassEntityTemplateID FinalizedID = Data.EntityTemplateID;
 		const FMassEntityTemplateID BaseID = FMassEntityTemplateIDFactory::MakeFlavor(FinalizedID, 0);
 		const TArray<FMassEntityHandle> BeforeEntities = Data.Entities;
-		TSharedPtr<FMassObserverManager::FObserverLock> Lock = Mass.GetOrMakeObserversLock();
-		Data.DespawnEntities();
-		Data.Deinitialize();
-		TestEqual(TEXT("Cooked retirement invalidates the cache while locked"), TemplateRegistry.FindTemplateFromTemplateID(FinalizedID) == nullptr, !bReceived && (bRelease || bReleaseVisualization));
-		TestNotNull(TEXT("Cleanup retains the base template while locked"), TemplateRegistry.FindTemplateFromTemplateID(BaseID));
-		Lock.Reset();
+		{
+			const FMassEntityManager::FScopedProcessing ProcessingScope = Mass.NewProcessingScope();
+			Data.DespawnEntities();
+			Data.Deinitialize();
+			TestEqual(TEXT("Cooked retirement invalidates the cache while processing")
+				, TemplateRegistry.FindTemplateFromTemplateID(FinalizedID) == nullptr
+				, !bReceived && (bRelease || bReleaseVisualization));
+			TestNotNull(TEXT("Cleanup retains the base template while processing"), TemplateRegistry.FindTemplateFromTemplateID(BaseID));
+		}
 		Mass.FlushCommands();
 		const bool bReleaseFinalized = bRelease || bReleaseVisualization;
 		TestEqual(TEXT("Finalized template follows release policy"), TemplateRegistry.FindTemplateFromTemplateID(FinalizedID) == nullptr, bReleaseFinalized);
@@ -370,16 +374,27 @@ bool FInstancedActorsInjectedDetachTest::RunTest(const FString& Scenario)
 		Old->RuntimeRemoveInstances(MakeArrayView(&Index, 1));
 		TestTrue(TEXT("Removal waits for the removal processor"), Mass.IsEntityValid(InitialEntities[0]));
 	}
-	const bool bDeferDestruction = Scenario == TEXT("DeferredGC") || Scenario == TEXT("RestartBeforeFlush") || Scenario == TEXT("PendingRemovalLocked") || Scenario == TEXT("DetachThenEndPlay") || Scenario == TEXT("HeterogeneousSourcesDeferred");
-	TSharedPtr<FMassObserverManager::FObserverLock> ObserverLock;
-	ON_SCOPE_EXIT { ObserverLock.Reset(); Mass.FlushCommands(); };
-	if (bDeferDestruction) { ObserverLock = Mass.GetOrMakeObserversLock(); }
+	const bool bDeferDestruction = Scenario == TEXT("DeferredGC")
+		|| Scenario == TEXT("RestartBeforeFlush")
+		|| Scenario == TEXT("PendingRemovalWhileProcessing")
+		|| Scenario == TEXT("DetachThenEndPlay")
+		|| Scenario == TEXT("HeterogeneousSourcesDeferred");
+	TUniquePtr<FMassEntityManager::FScopedProcessing> ProcessingScope;
+	ON_SCOPE_EXIT
+	{
+		ProcessingScope.Reset();
+		Mass.FlushCommands();
+	};
+	if (bDeferDestruction)
+	{
+		ProcessingScope.Reset(new FMassEntityManager::FScopedProcessing(Mass.NewProcessingScope()));
+	}
 	if (Scenario == TEXT("RestartBeforeFlush"))
 	{
 		Old->DespawnEntities();
 		TestEqual(TEXT("The first despawn notifies once"), Old->DespawnCount, 1);
 		Old->Deinitialize();
-		ObserverLock.Reset();
+		ProcessingScope.Reset();
 		TestTrue(TEXT("The old entity still awaits the deferred flush"), Mass.IsEntityValid(InitialEntities[0]));
 		TestNotNull(TEXT("The old template remains until its entities are destroyed"), TemplateRegistry.FindTemplateFromTemplateID(InitialTemplateID));
 		TestNotNull(TEXT("The old base template remains until its entities are destroyed"), TemplateRegistry.FindTemplateFromTemplateID(InitialBaseTemplateID));
@@ -395,7 +410,7 @@ bool FInstancedActorsInjectedDetachTest::RunTest(const FString& Scenario)
 		TestNotNull(TEXT("Old cleanup preserves the restarted base template"), TemplateRegistry.FindTemplateFromTemplateID(RestartedBaseTemplateID));
 		TestNull(TEXT("The first life's base template is released after flush"), TemplateRegistry.FindTemplateFromTemplateID(InitialBaseTemplateID));
 		TestTrue(TEXT("Old cleanup preserves the restarted entity"), Mass.IsEntityValid(RestartedEntities[0]));
-		ObserverLock = Mass.GetOrMakeObserversLock();
+		ProcessingScope.Reset(new FMassEntityManager::FScopedProcessing(Mass.NewProcessingScope()));
 	}
 
 	AActor* ReplicatedActor = nullptr;
@@ -454,7 +469,7 @@ bool FInstancedActorsInjectedDetachTest::RunTest(const FString& Scenario)
 	if (Scenario == TEXT("DetachThenEndPlay"))
 	{
 		Manager->RouteEndPlay(EEndPlayReason::RemovedFromWorld);
-		ObserverLock.Reset();
+		ProcessingScope.Reset();
 		Mass.FlushCommands();
 		TestFalse(TEXT("Pending detach cleanup survives manager EndPlay"), Mass.IsEntityValid(InitialEntities[0]));
 		TestFalse(TEXT("Pending detach components are released after EndPlay"), InitialComponent.IsValid() && InitialComponent->IsRegistered());
@@ -464,7 +479,7 @@ bool FInstancedActorsInjectedDetachTest::RunTest(const FString& Scenario)
 		return !HasAnyErrors();
 	}
 	auto Replacement = ReceiveSource(1);
-	ObserverLock.Reset();
+	ProcessingScope.Reset();
 	Mass.FlushCommands();
 	CheckDetachedLifeResources();
 	CheckSurvivors();

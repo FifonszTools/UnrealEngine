@@ -262,31 +262,6 @@ namespace UE::Editor::DataStorage::Tests
 			TedsInterface->UnregisterQuery(Query);
 		}
 
-		// Forces mass.observers.DeliverRemovalsUnderLock on or off for the scope; a Mass observer lock samples it once when taken.
-		struct FScopedDeliverRemovalsUnderLock
-		{
-			explicit FScopedDeliverRemovalsUnderLock(const bool bEnable)
-				: CVar(IConsoleManager::Get().FindConsoleVariable(TEXT("mass.observers.DeliverRemovalsUnderLock")))
-			{
-				if (CVar)
-				{
-					bPrevious = CVar->GetBool();
-					CVar->SetWithCurrentPriority(bEnable);
-				}
-			}
-
-			~FScopedDeliverRemovalsUnderLock()
-			{
-				if (CVar)
-				{
-					CVar->SetWithCurrentPriority(bPrevious);
-				}
-			}
-
-			IConsoleVariable* CVar = nullptr;
-			bool bPrevious = false;
-		};
-
 		// Pins TEDS.Feature.StagedColumnRegistry.BatchThreshold for the scope, so a test that needs one side of the
 		// threshold keeps exercising that side if the default is retuned.
 		struct FScopedBatchThreshold
@@ -309,10 +284,9 @@ namespace UE::Editor::DataStorage::Tests
 		};
 
 		// A processor that removes FTestColumnB from the rows it matches, so the removal goes through the deferred command path.
-		void TestDeferredRemoveNotifiesObserver(bool bDeliverRemovalsUnderLock)
+		void TestDeferredRemoveNotifiesObserver()
 		{
 			using namespace Queries;
-			FScopedDeliverRemovalsUnderLock DeliverRemovals(bDeliverRemovalsUnderLock);
 			const int64 PreviousRemoveCallCount = DataColumnB_RemoveObserverCallCount;
 			int32 RowsRemovedFrom = 0;
 			QueryHandle Query = TedsInterface->RegisterQuery(
@@ -520,7 +494,6 @@ namespace UE::Editor::DataStorage::Tests
 		{
 			using namespace Queries;
 			FScopedBatchThreshold ThresholdScope(Threshold);
-			FScopedDeliverRemovalsUnderLock DeliverRemovals(true);
 			CreateTestRows(2);
 			StagedRemoveObserverWatchedRow = CreatedRows[0];
 			StagedRemoveObserverTargetRow = CreatedRows[1];
@@ -4435,7 +4408,7 @@ namespace UE::Editor::DataStorage::Tests
 
 							It("Processor deferred RemoveColumns notifies the Remove observer", [this]()
 								{
-									TestDeferredRemoveNotifiesObserver(/*bDeliverRemovalsUnderLock=*/true);
+									TestDeferredRemoveNotifiesObserver();
 								});
 
 							It("should bind a callback taking only a context per batch", [this]()
