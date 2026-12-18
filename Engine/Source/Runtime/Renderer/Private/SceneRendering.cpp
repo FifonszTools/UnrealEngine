@@ -6028,6 +6028,11 @@ IAllocatedVirtualTexture* FRendererModule::AllocateVirtualTexture(FRHICommandLis
 	return FVirtualTextureSystem::Get().AllocateVirtualTexture(RHICmdList, Desc);
 }
 
+IAllocatedVirtualTexture* FRendererModule::TryAllocateVirtualTexture(FRHICommandListBase& InRHICmdList, FAllocatedVTDescription const& InDesc, FVTAllocationFallback& OutFallback)
+{
+	return FVirtualTextureSystem::Get().TryAllocateVirtualTexture(InRHICmdList, InDesc, OutFallback);
+}
+
 void FRendererModule::DestroyVirtualTexture(IAllocatedVirtualTexture* AllocatedVT)
 {
 	FVirtualTextureSystem::Get().DestroyVirtualTexture(AllocatedVT);
@@ -6066,6 +6071,11 @@ void FRendererModule::AddVirtualTextureProducerDestroyedCallback(const FVirtualT
 uint32 FRendererModule::RemoveAllVirtualTextureProducerDestroyedCallbacks(const void* Baton)
 {
 	return FVirtualTextureSystem::Get().RemoveAllProducerDestroyedCallbacks(Baton);
+}
+
+void FRendererModule::AddVirtualTextureDeferredAllocationCallback(FVTDeferredAllocationFunction* InFunction, void* InBaton)
+{
+	FVirtualTextureSystem::Get().AddDeferredAllocationCallback(InFunction, InBaton);
 }
 
 void FRendererModule::RequestVirtualTextureTiles(const FVector2D& InScreenSpaceSize, int32 InMipLevel)

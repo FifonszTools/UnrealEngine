@@ -166,18 +166,26 @@ static TAutoConsoleVariable<float> CVarVTAsyncPageRequestTaskEarlyOut(
 	TEXT("0 (default) of less disables. A value above 0 enables and is the minimum time in milliseconds before we allow the early out."),
 	ECVF_RenderThreadSafe
 );
-static TAutoConsoleVariable<int32> CVarVTWaitBeforeUpdate(
-	TEXT("r.VT.WaitBeforeUpdate"),
-	0,
-	TEXT("Wait on the SceneRenderBuilder before kicking VT async update."),
+
+static TAutoConsoleVariable<int32> CVarVTDeferAllocationsDuringUpdate(
+	TEXT("r.VT.DeferAllocationsDuringUpdate"),
+	1,
+	TEXT("1 (default) materials that need to allocate a virtual texture during the virtual texture async task use fallback colors for one frame.\n")
+	TEXT("0 stalls on the task before allocating. A view family that overrides virtual texture throttling always stalls."),
 	ECVF_RenderThreadSafe
 );
+
 static TAutoConsoleVariable<int32> CVarVTSortTileRequestsByPriority(
 	TEXT("r.VT.SortTileRequestsByPriority"),
 	1,
 	TEXT("Sorts the list of tile requests by priority before submitting. This allows priority requests to get processed before others in case of throttling"),
 	ECVF_RenderThreadSafe
 );
+
+static bool ShouldDeferAllocationsDuringUpdate()
+{
+	return CVarVTDeferAllocationsDuringUpdate.GetValueOnRenderThread() != 0;
+}
 
 static bool ShouldSyncProduceLockedTiles()
 {
@@ -215,6 +223,7 @@ FVirtualTextureUpdateSettings::FVirtualTextureUpdateSettings()
 	bSyncProduceAllTiles = false;
 	bSyncProduceLockedTiles = ShouldSyncProduceLockedTiles();
 	bEnableAsyncTasks = CVarVTAsyncPageRequestTask.GetValueOnRenderThread() != 0;
+	bDeferAllocationsDuringUpdate = ShouldDeferAllocationsDuringUpdate();
 	MaxRVTPageUploads = VirtualTextureScalability::GetMaxUploadsPerFrame();
 	MaxSVTPageUploads = VirtualTextureScalability::GetMaxUploadsPerFrameForStreamingVT();
 	MaxPagesProduced = VirtualTextureScalability::GetMaxPagesProducedPerFrame();
@@ -579,6 +588,16 @@ void FVirtualTextureSystem::SaveAllocatorImagesFromConsole()
 
 IAllocatedVirtualTexture* FVirtualTextureSystem::AllocateVirtualTexture(FRHICommandListBase& RHICmdList, const FAllocatedVTDescription& Desc)
 {
+	return AllocateVirtualTextureInternal(RHICmdList, Desc, nullptr);
+}
+
+IAllocatedVirtualTexture* FVirtualTextureSystem::TryAllocateVirtualTexture(FRHICommandListBase& InRHICmdList, FAllocatedVTDescription const& InDesc, FVTAllocationFallback& OutFallback)
+{
+	return AllocateVirtualTextureInternal(InRHICmdList, InDesc, &OutFallback);
+}
+
+IAllocatedVirtualTexture* FVirtualTextureSystem::AllocateVirtualTextureInternal(FRHICommandListBase& RHICmdList, FAllocatedVTDescription const& Desc, FVTAllocationFallback* OutFallback)
+{
 	check(Desc.NumTextureLayers <= VIRTUALTEXTURE_SPACE_MAXLAYERS);
 
 	UE::TScopeLock Lock(Mutex);
@@ -597,6 +616,23 @@ IAllocatedVirtualTexture* FVirtualTextureSystem::AllocateVirtualTexture(FRHIComm
 		}
 
 		return AllocatedVT;
+	}
+
+	// A new allocation changes spaces, page tables and tile locks, which the update task reads without a lock.
+	// Taking a reference on an existing allocation, above, is safe at any time.
+	if (bUpdating && OutFallback != nullptr)
+	{
+		DeferredAllocationDescriptions.Add(Desc);
+
+		// The caller fills its uniforms with the fallback color of each layer, and allocates when it is called back before the next update.
+		for (uint32 LayerIndex = 0u; LayerIndex < Desc.NumTextureLayers; ++LayerIndex)
+		{
+			if (FVirtualTextureProducer const* Producer = Producers.FindProducer(Desc.ProducerHandle[LayerIndex]))
+			{
+				OutFallback->PackedLayerColor[LayerIndex] = Producer->GetDescription().LayerFallbackColor[Desc.ProducerLayerIndex[LayerIndex]].ToFColor(false).DWColor();
+			}
+		}
+		return nullptr;
 	}
 
 	uint32 BlockWidthInTiles = 0u;
@@ -791,16 +827,33 @@ bool FVirtualTextureSystem::TryReleaseProducer(const FVirtualTextureProducerHand
 
 void FVirtualTextureSystem::AddProducerDestroyedCallback(const FVirtualTextureProducerHandle& Handle, FVTProducerDestroyedFunction* Function, void* Baton)
 {
-	check(!bUpdating);
 	UE::TScopeLock Lock(Mutex);
 	Producers.AddDestroyedCallback(Handle, Function, Baton);
 }
 
 uint32 FVirtualTextureSystem::RemoveAllProducerDestroyedCallbacks(const void* Baton)
 {
-	check(!bUpdating);
 	UE::TScopeLock Lock(Mutex);
+	DeferredAllocations.RemoveAllSwap([Baton](FDeferredAllocation const& InEntry) { return InEntry.Baton == Baton; }, EAllowShrinking::No);
+	for (FDeferredAllocation& Entry : DispatchingDeferredAllocations)
+	{
+		if (Entry.Baton == Baton)
+		{
+			Entry.Baton = nullptr;
+		}
+	}
 	return Producers.RemoveAllCallbacks(Baton);
+}
+
+void FVirtualTextureSystem::AddDeferredAllocationCallback(FVTDeferredAllocationFunction* InFunction, void* InBaton)
+{
+	check(InFunction != nullptr && InBaton != nullptr);
+	UE::TScopeLock Lock(Mutex);
+	const bool bAlreadyAdded = DeferredAllocations.ContainsByPredicate([InBaton](FDeferredAllocation const& InEntry) { return InEntry.Baton == InBaton; });
+	if (!bAlreadyAdded)
+	{
+		DeferredAllocations.Add({ InFunction, InBaton });
+	}
 }
 
 FVirtualTextureProducer* FVirtualTextureSystem::FindProducer(const FVirtualTextureProducerHandle& Handle)
@@ -2837,15 +2890,6 @@ void FVirtualTextureSystem::GatherPackedTileRequests(FConcurrentLinearBulkObject
 
 void FVirtualTextureSystem::BeginUpdate(FRDGBuilder& GraphBuilder, FVirtualTextureUpdater* Updater)
 {
-	if (CVarVTWaitBeforeUpdate.GetValueOnRenderThread())
-	{
-		// Wait for SceneRenderBuilder deferred deletion.
-		// Otherwise scene renderer deletion may happen during virtual texture update.
-		// This can trigger material proxy deletion and calls to RemoveAllProducerDestroyedCallbacks().
-		// RemoveAllProducerDestroyedCallbacks() can't be called during a virtual texture update.
-		FSceneRenderBuilder::WaitForAsyncDeleteTask();
-	}
-
 	// Mark updating to true now that we are potentially launching async tasks.
 	bUpdating = true;
 
@@ -2878,8 +2922,75 @@ void FVirtualTextureSystem::CallPendingCallbacks()
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FVirtualTextureSystem::CallPendingCallbacks);
 	SCOPE_CYCLE_COUNTER(STAT_VirtualTextureSystem_Update);
+
+	// A scene renderer that is deleted asynchronously can delete material proxies that wait for a deferred allocation.
+	// Wait for it first, outside the lock that the proxy destructors take, so that no callback below reaches a proxy that is being destroyed.
+	bool bHasDeferredAllocationCallbacks = false;
+	{
+		UE::TScopeLock Lock(Mutex);
+		bHasDeferredAllocationCallbacks = !DeferredAllocations.IsEmpty();
+	}
+	if (bHasDeferredAllocationCallbacks)
+	{
+		FSceneRenderBuilder::WaitForAsyncDeleteTask();
+	}
+
 	UE::TScopeLock Lock(Mutex);
 	Producers.CallPendingCallbacks();
+
+	// The update is not running here, so what TryAllocateVirtualTexture deferred can now be allocated.
+	check(!bUpdating);
+	AllocateDeferredDescriptions();
+	CallDeferredAllocationCallbacks();
+}
+
+void FVirtualTextureSystem::AllocateDeferredDescriptions()
+{
+	// Allocate what was deferred and release it at once. It stays on the pending delete list for a while, where a request for the same
+	// description during the update finds it. This covers a proxy that only lives for one frame and so is never called back.
+	if (DeferredAllocationDescriptions.IsEmpty())
+	{
+		return;
+	}
+
+	FRHICommandListImmediate& RHICmdList = FRHICommandListImmediate::Get();
+	for (FAllocatedVTDescription const& Desc : DeferredAllocationDescriptions)
+	{
+		bool bAllProducersValid = true;
+		for (uint32 LayerIndex = 0u; LayerIndex < Desc.NumTextureLayers; ++LayerIndex)
+		{
+			if (Desc.ProducerHandle[LayerIndex].IsValid() && Producers.FindProducer(Desc.ProducerHandle[LayerIndex]) == nullptr)
+			{
+				bAllProducersValid = false;
+				break;
+			}
+		}
+		if (bAllProducersValid)
+		{
+			if (IAllocatedVirtualTexture* AllocatedVT = AllocateVirtualTextureInternal(RHICmdList, Desc, nullptr))
+			{
+				DestroyVirtualTexture(AllocatedVT);
+			}
+		}
+	}
+	DeferredAllocationDescriptions.Reset();
+}
+
+void FVirtualTextureSystem::CallDeferredAllocationCallbacks()
+{
+	// A callback can add entries, so the list is taken first. It can also remove the callbacks of a proxy that is not called yet, which clears their baton.
+	check(DispatchingDeferredAllocations.IsEmpty());
+	DispatchingDeferredAllocations = MoveTemp(DeferredAllocations);
+	DeferredAllocations.Reset();
+	for (int32 Index = 0; Index < DispatchingDeferredAllocations.Num(); ++Index)
+	{
+		const FDeferredAllocation Callback = DispatchingDeferredAllocations[Index];
+		if (Callback.Baton != nullptr)
+		{
+			Callback.Function(Callback.Baton);
+		}
+	}
+	DispatchingDeferredAllocations.Reset();
 }
 
 TUniquePtr<FVirtualTextureUpdater> FVirtualTextureSystem::BeginUpdate(FRDGBuilder& GraphBuilder, ERHIFeatureLevel::Type FeatureLevel, ISceneRenderer* SceneRenderer, const FVirtualTextureUpdateSettings& Settings)
@@ -2991,7 +3102,7 @@ TUniquePtr<FVirtualTextureUpdater> FVirtualTextureSystem::BeginUpdate(FRDGBuilde
 
 void FVirtualTextureSystem::WaitForTasks(FVirtualTextureUpdater* Updater)
 {
-	if (!Updater)
+	if (!Updater || Updater->Settings.bDeferAllocationsDuringUpdate)
 	{
 		return;
 	}
@@ -3028,9 +3139,14 @@ void FVirtualTextureSystem::EndUpdate(FRDGBuilder& GraphBuilder, TUniquePtr<FVir
 
 	if (Updater->bAsyncTaskAllowed)
 	{
-		SCOPE_CYCLE_COUNTER(STAT_ProcessRequests_WaitTasks);
-		CSV_SCOPED_SET_WAIT_STAT(VirtualTexture);
-		Updater->AsyncTask.Wait();
+		// As in WaitForTasks, which does not wait when the allocation fallback is on. The submit below reads the same flag, so it is cleared after the wait.
+		GAsyncTaskEarlyOut.store(true, std::memory_order_relaxed);
+		{
+			SCOPE_CYCLE_COUNTER(STAT_ProcessRequests_WaitTasks);
+			CSV_SCOPED_SET_WAIT_STAT(VirtualTexture);
+			Updater->AsyncTask.Wait();
+		}
+		GAsyncTaskEarlyOut.store(false, std::memory_order_relaxed);
 	}
 	else
 	{

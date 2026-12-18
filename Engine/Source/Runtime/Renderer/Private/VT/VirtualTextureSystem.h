@@ -49,6 +49,7 @@ struct FVirtualTextureUpdateSettings
 		if (!bEnable)
 		{
 			bSyncProduceAllTiles = true;
+			bDeferAllocationsDuringUpdate = false;
 			MaxRVTPageUploads = 99999;
 			MaxSVTPageUploads = 99999;
 			MaxPagesProduced = 99999;
@@ -89,6 +90,7 @@ struct FVirtualTextureUpdateSettings
 	bool bSyncProduceAllTiles = false;
 	bool bSyncProduceLockedTiles = false;
 	bool bEnableAsyncTasks = true;
+	bool bDeferAllocationsDuringUpdate = false;
 	int32 MaxRVTPageUploads = 0;
 	int32 MaxSVTPageUploads = 0;
 	int32 MaxPagesProduced = 0;
@@ -138,12 +140,13 @@ public:
 	void Update(FRDGBuilder& GraphBuilder, ERHIFeatureLevel::Type FeatureLevel, ISceneRenderer* SceneRenderer, const FVirtualTextureUpdateSettings& Settings);
 
 	/**
-	 * Fires the producer destroyed callbacks, which invalidate material uniform expression caches.
+	 * Fires the producer destroyed callbacks and the deferred allocation callbacks, which invalidate and evaluate material uniform expression caches.
 	 * Called in FSceneRenderer::OnRenderBegin before the scene update, never while the mesh draw command caching task can run.
 	 */
 	void CallPendingCallbacks();
 
 	TUniquePtr<FVirtualTextureUpdater> BeginUpdate(FRDGBuilder& GraphBuilder, ERHIFeatureLevel::Type FeatureLevel, ISceneRenderer* SceneRenderer, const FVirtualTextureUpdateSettings& Settings);
+	/** Waits for the task from BeginUpdate only if virtual texture allocation requires the task to be complete. */
 	void WaitForTasks(FVirtualTextureUpdater* Updater);
 	void EndUpdate(FRDGBuilder& GraphBuilder, TUniquePtr<FVirtualTextureUpdater>&& Updater, ERHIFeatureLevel::Type FeatureLevel);
 
@@ -152,6 +155,8 @@ public:
 	void ReleasePendingResources();
 
 	IAllocatedVirtualTexture* AllocateVirtualTexture(FRHICommandListBase& RHICmdList, const FAllocatedVTDescription& Desc);
+	/** Same as AllocateVirtualTexture, but legal while the update is running. In that case a new allocation will be deferred */
+	IAllocatedVirtualTexture* TryAllocateVirtualTexture(FRHICommandListBase& InRHICmdList, FAllocatedVTDescription const& InDesc, FVTAllocationFallback& OutFallback);
 	void DestroyVirtualTexture(IAllocatedVirtualTexture* AllocatedVT);
 
 	FVirtualTextureProducerHandle RegisterProducer(FRHICommandListBase& RHICmdList, const FVTProducerDescription& InDesc, IVirtualTexture* InProducer);
@@ -159,6 +164,8 @@ public:
 	bool TryReleaseProducer(const FVirtualTextureProducerHandle& Handle);
 	void AddProducerDestroyedCallback(const FVirtualTextureProducerHandle& Handle, FVTProducerDestroyedFunction* Function, void* Baton);
 	uint32 RemoveAllProducerDestroyedCallbacks(const void* Baton);
+	/** Registers a function that CallPendingCallbacks calls once, at the start of the next scene render. RemoveAllProducerDestroyedCallbacks removes it too. */
+	void AddDeferredAllocationCallback(FVTDeferredAllocationFunction* InFunction, void* InBaton);
 
 	IAdaptiveVirtualTexture* AllocateAdaptiveVirtualTexture(FRHICommandListBase& RHICmdList, const FAdaptiveVTDescription& AdaptiveVTDesc, const FAllocatedVTDescription& AllocatedVTDesc);
 	void DestroyAdaptiveVirtualTexture(IAdaptiveVirtualTexture* AdaptiveVT);
@@ -302,6 +309,24 @@ private:
 
 	TMap<FAllocatedVTDescription, FAllocatedVirtualTexture*> AllocatedVTs;
 	TArray<IAllocatedVirtualTexture*> AllocatedVTsToMap;
+
+	struct FDeferredAllocation
+	{
+		FVTDeferredAllocationFunction* Function = nullptr;
+		void* Baton = nullptr;
+	};
+	/** The callers of TryAllocateVirtualTexture that were given a fallback, to be called back by CallPendingCallbacks. Guarded by Mutex. */
+	TArray<FDeferredAllocation> DeferredAllocations;
+	/** The callbacks CallPendingCallbacks is calling. RemoveAllProducerDestroyedCallbacks clears the baton of the entries not called yet. Guarded by Mutex. */
+	TArray<FDeferredAllocation> DispatchingDeferredAllocations;
+	/** The descriptions TryAllocateVirtualTexture gave a fallback for, allocated by CallPendingCallbacks. Guarded by Mutex. */
+	TSet<FAllocatedVTDescription> DeferredAllocationDescriptions;
+
+	IAllocatedVirtualTexture* AllocateVirtualTextureInternal(FRHICommandListBase& InRHICmdList, FAllocatedVTDescription const& InDesc, FVTAllocationFallback* OutFallback);
+	/** Allocates and releases each description in DeferredAllocationDescriptions, so that a request for it during the next update finds it. Called with Mutex held. */
+	void AllocateDeferredDescriptions();
+	/** Calls the callbacks in DeferredAllocations. Called with Mutex held. */
+	void CallDeferredAllocationCallbacks();
 
 	/** AllocatedVTs by persistent hash. The hash isn't unique, so each entry holds every AllocatedVT that shares it. */
 	using FPersistentVTBucket = TArray<IAllocatedVirtualTexture*, TInlineAllocator<2>>;

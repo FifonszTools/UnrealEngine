@@ -46,6 +46,8 @@ FAutoConsoleVariableRef CVarVTForceRefreshOnMaterialRecache(
 	TEXT("When on, every stack is released on material invalidation and allocated again on the next evaluation."),
 	ECVF_RenderThreadSafe);
 
+FUniformExpressionCache::FUniformExpressionCache() = default;
+
 FUniformExpressionCache::~FUniformExpressionCache()
 {
 	ResetAllocatedVTs();
@@ -118,7 +120,7 @@ void FUniformExpressionCacheAsyncUpdateScope::WaitForTask()
 	GUniformExpressionCacheAsyncUpdateTask.Wait();
 }
 
-RENDERASSETS_API void FillMaterialUniformBuffer(const FMaterialRenderContext& Context, const FMaterialUniformTable& UniformTable, TConstArrayView<IAllocatedVirtualTexture*> AllocatedVTs, FMaterialUniformBuffer& Buffer);
+RENDERASSETS_API void FillMaterialUniformBuffer(const FMaterialRenderContext& Context, const FMaterialUniformTable& UniformTable, TConstArrayView<IAllocatedVirtualTexture*> AllocatedVTs, TConstArrayView<FVTAllocationFallback> InVTAllocationFallbacks, FMaterialUniformBuffer& Buffer);
 
 // Uploads the buffer of the vertex stage too when LayoutVS is given. Allocates from the mem stack of the thread.
 static void UpdateUniformBuffers(
@@ -126,6 +128,7 @@ static void UpdateUniformBuffers(
 	const FMaterialRenderContext& Context,
 	const FMaterialUniformTable& UniformTable,
 	TConstArrayView<IAllocatedVirtualTexture*> AllocatedVTs,
+	TConstArrayView<FVTAllocationFallback> InVTAllocationFallbacks,
 	const FRHIUniformBufferLayout& Layout,
 	const FRHIUniformBufferLayout* LayoutVS,
 	FUniformBufferRHIRef& InOutUniformBuffer,
@@ -135,7 +138,7 @@ static void UpdateUniformBuffers(
 	FMaterialUniformBuffer Buffer(MemStack, Layout, UniformTable.NumPrimitiveFloat4s, UniformTable.PreshaderData.Preshader2TemporarySize);
 
 	check(Context.MaterialRenderProxy);
-	FillMaterialUniformBuffer(Context, UniformTable, AllocatedVTs, Buffer);
+	FillMaterialUniformBuffer(Context, UniformTable, AllocatedVTs, InVTAllocationFallbacks, Buffer);
 
 	Buffer.Upload(RHICmdList, InOutUniformBuffer);
 	if (LayoutVS)
@@ -181,14 +184,14 @@ public:
 						{
 							FUniformBufferRHIRef UniformBuffer = Item.UniformBuffer;
 							FUniformBufferRHIRef UniformBufferVS = Item.UniformBufferVS;
-							UpdateUniformBuffers(RHICmdList, Context, *Item.UniformTable, Item.AllocatedVTs, *Item.UniformBufferLayout, UniformBufferVS ? Item.UniformBufferLayoutVS : nullptr, UniformBuffer, UniformBufferVS);
+							UpdateUniformBuffers(RHICmdList, Context, *Item.UniformTable, Item.AllocatedVTs, Item.VTAllocationFallbacks, *Item.UniformBufferLayout, UniformBufferVS ? Item.UniformBufferLayoutVS : nullptr, UniformBuffer, UniformBufferVS);
 							continue;
 						}
 
 						uint32 TempBufferSize = Item.UniformBufferLayout->ConstantBufferSize + Item.UniformExpressionSet->GetTemporaryBufferSize() * (4 * sizeof(float));
 						uint8* TempBuffer = FMemStack::Get().PushBytes(TempBufferSize, SHADER_PARAMETER_STRUCT_ALIGNMENT);
 
-						Item.UniformExpressionSet->FillUniformBuffer(Context, Item.AllocatedVTs, Item.UniformBufferLayout, TempBuffer, TempBufferSize);
+						Item.UniformExpressionSet->FillUniformBuffer(Context, Item.AllocatedVTs, Item.UniformBufferLayout, TempBuffer, TempBufferSize, Item.VTAllocationFallbacks);
 				
 						if (Item.UniformBufferVS)
 						{
@@ -219,6 +222,7 @@ private:
 			: UniformBuffer(InUniformExpressionCache->UniformBuffer)
 			, UniformBufferVS(InUniformExpressionCache->UniformBufferVS)
 			, AllocatedVTs(InUniformExpressionCache->AllocatedVTs)
+			, VTAllocationFallbacks(InUniformExpressionCache->VTAllocationFallbacks)
 			, UniformExpressionSet(&InCompilationOutput->UniformExpressionSet)
 			, UniformTable(InCompilationOutput->UsesUniformTable() ? &InCompilationOutput->UniformTable : nullptr)
 			, UniformBufferLayout(InUniformBufferLayout)
@@ -234,6 +238,7 @@ private:
 		TRefCountPtr<FRHIUniformBuffer> UniformBuffer;
 		TRefCountPtr<FRHIUniformBuffer> UniformBufferVS;
 		TArray<IAllocatedVirtualTexture*, FConcurrentLinearArrayAllocator> AllocatedVTs;
+		TArray<FVTAllocationFallback, FConcurrentLinearArrayAllocator> VTAllocationFallbacks;
 		const FUniformExpressionSet* UniformExpressionSet = nullptr;
 		const FMaterialUniformTable* UniformTable = nullptr;
 		const FRHIUniformBufferLayout* UniformBufferLayout = nullptr;
@@ -255,6 +260,7 @@ void FUniformExpressionCache::ResetAllocatedVTs()
 	}
 	AllocatedVTs.Reset();
 	OwnedAllocatedVTs.Reset();
+	VTAllocationFallbacks.Reset();
 }
 
 
@@ -386,6 +392,12 @@ static void InvalidateMaterialRenderProxyExpressionCache(FMaterialRenderProxy* M
 	});
 }
 
+// Called before the next virtual texture update for a proxy that filled its uniforms with fallback values, so that it can finally allocate its full stacks.
+static void OnVirtualTextureDeferredAllocationCB(void* Baton)
+{
+	InvalidateMaterialRenderProxyExpressionCache(static_cast<FMaterialRenderProxy*>(Baton));
+}
+
 void FMaterialRenderProxy::OnVirtualTextureDestroyedCB(const FVirtualTextureProducerHandle& ProducerHandle, void* Baton)
 {
 	FMaterialRenderProxy* MaterialProxy = static_cast<FMaterialRenderProxy*>(Baton);
@@ -420,6 +432,17 @@ void FMaterialRenderProxy::UpdateVirtualTextureCallbacks() const
 	{
 		UE::Materials::GetMaterialHost().AddVirtualTextureProducerDestroyedCallback(FVirtualTextureProducerHandle(PackedProducerHandle), &OnVirtualTextureDestroyedCB, const_cast<FMaterialRenderProxy*>(this));
 		bHasVirtualTextureCallbacks = true;
+	}
+
+	// The removal also dropped the deferred allocation callback, which another feature level may still be waiting on.
+	for (int32 FeatureLevelIndex = 0; FeatureLevelIndex < ERHIFeatureLevel::Num && !bMarkedTransient; ++FeatureLevelIndex)
+	{
+		if (!UniformExpressionCache[FeatureLevelIndex].VTAllocationFallbacks.IsEmpty())
+		{
+			UE::Materials::GetMaterialHost().AddVirtualTextureDeferredAllocationCallback(&OnVirtualTextureDeferredAllocationCB, const_cast<FMaterialRenderProxy*>(this));
+			bHasVirtualTextureCallbacks = true;
+			break;
+		}
 	}
 }
 
@@ -588,6 +611,7 @@ void FMaterialRenderProxy::EvaluateUniformExpressions(FRHICommandListBase& RHICm
 	TArray<IAllocatedVirtualTexture*, TInlineAllocator<8>> PreviousOwnedAllocatedVTs(OutUniformExpressionCache.OwnedAllocatedVTs);
 	OutUniformExpressionCache.AllocatedVTs.Empty(VTStacks.Num());
 	OutUniformExpressionCache.OwnedAllocatedVTs.Empty(VTStacks.Num());
+	OutUniformExpressionCache.VTAllocationFallbacks.Reset();
 
 	TArray<uint32> WatchedProducers;
 
@@ -626,7 +650,14 @@ void FMaterialRenderProxy::EvaluateUniformExpressions(FRHICommandListBase& RHICm
 				}
 				else
 				{
-					AllocatedVT = UE::Materials::GetMaterialHost().AllocateVirtualTexture(RHICmdList, VTDesc);
+					FVTAllocationFallback Fallback;
+					AllocatedVT = UE::Materials::GetMaterialHost().TryAllocateVirtualTexture(RHICmdList, VTDesc, Fallback);
+					if (AllocatedVT == nullptr)
+					{
+						// The virtual texture update is running, so the stack can't be allocated yet. The uniforms are filled with its fallback colors until the retry below.
+						OutUniformExpressionCache.VTAllocationFallbacks.SetNum(VTStacks.Num());
+						OutUniformExpressionCache.VTAllocationFallbacks[OutUniformExpressionCache.AllocatedVTs.Num()] = Fallback;
+					}
 				}
 
 				if (AllocatedVT != nullptr)
@@ -683,6 +714,15 @@ void FMaterialRenderProxy::EvaluateUniformExpressions(FRHICommandListBase& RHICm
 	{
 		OutUniformExpressionCache.WatchedVirtualTextureProducers = MoveTemp(WatchedProducers);
 		UpdateVirtualTextureCallbacks();
+	}
+
+	// A transient proxy can be deleted on another thread at the end of the frame, while the callbacks are called.
+	// The next transient proxy finds the stacks that were deferred here, the virtual texture system allocates them before the next update.
+	if (!OutUniformExpressionCache.VTAllocationFallbacks.IsEmpty() && !bMarkedTransient)
+	{
+		// Evaluate again before the next virtual texture update, when the stacks can be allocated. The retry is removed along with the producer callbacks.
+		UE::Materials::GetMaterialHost().AddVirtualTextureDeferredAllocationCallback(&OnVirtualTextureDeferredAllocationCB, const_cast<FMaterialRenderProxy*>(this));
+		bHasVirtualTextureCallbacks = true;
 	}
 
 	const FRHIUniformBufferLayout* UniformBufferLayout = ShaderMap->GetUniformBufferLayout();
@@ -763,7 +803,7 @@ void FMaterialRenderProxy::EvaluateUniformExpressions(FRHICommandListBase& RHICm
 		{
 			OutUniformExpressionCache.UniformBufferVS = nullptr;
 		}
-		UpdateUniformBuffers(RHICmdList, Context, *UniformTable, OutUniformExpressionCache.AllocatedVTs, *UniformBufferLayout, bShouldHaveDedicatedMaterialUB ? UniformBufferLayoutVS : nullptr, OutUniformExpressionCache.UniformBuffer, OutUniformExpressionCache.UniformBufferVS);
+		UpdateUniformBuffers(RHICmdList, Context, *UniformTable, OutUniformExpressionCache.AllocatedVTs, OutUniformExpressionCache.VTAllocationFallbacks, *UniformBufferLayout, bShouldHaveDedicatedMaterialUB ? UniformBufferLayoutVS : nullptr, OutUniformExpressionCache.UniformBuffer, OutUniformExpressionCache.UniformBufferVS);
 	}
 	else
 	{

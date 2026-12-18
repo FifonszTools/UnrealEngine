@@ -337,6 +337,8 @@ public:
 
 	virtual IAllocatedVirtualTexture* AllocateVirtualTexture(FRHICommandListBase& RHICmdList, const FAllocatedVTDescription& Desc) = 0;
 	UE_API IAllocatedVirtualTexture* AllocateVirtualTexture(const FAllocatedVTDescription& Desc);
+	/** Like AllocateVirtualTexture, but returns null where a new allocation must be deferred. OutFallback will hold the values needed immediate creation of a temporary fallback. */
+	virtual IAllocatedVirtualTexture* TryAllocateVirtualTexture(FRHICommandListBase& InRHICmdList, FAllocatedVTDescription const& InDesc, FVTAllocationFallback& OutFallback) = 0;
 
 	virtual void DestroyVirtualTexture(IAllocatedVirtualTexture* AllocatedVT) = 0;
 
@@ -350,6 +352,8 @@ public:
 	virtual void ReleaseVirtualTextureProducer(const FVirtualTextureProducerHandle& Handle) = 0;
 	virtual void AddVirtualTextureProducerDestroyedCallback(const FVirtualTextureProducerHandle& Handle, FVTProducerDestroyedFunction* Function, void* Baton) = 0;
 	virtual uint32 RemoveAllVirtualTextureProducerDestroyedCallbacks(const void* Baton) = 0;
+	/** Registers a function to call to handle the deferred virtual texture allocation. RemoveAllVirtualTextureProducerDestroyedCallbacks removes it too. */
+	virtual void AddVirtualTextureDeferredAllocationCallback(FVTDeferredAllocationFunction* InFunction, void* InBaton) = 0;
 	virtual void ReleaseVirtualTexturePendingResources() = 0;
 
 	virtual IVirtualTexture* FindProducer(const FVirtualTextureProducerHandle& Handle) = 0;
