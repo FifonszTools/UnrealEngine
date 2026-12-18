@@ -5,6 +5,7 @@
 
 #include "CoreMinimal.h"
 #include "AVBOITDefinitions.h"
+#include "Materials/MaterialDefinitions.h"
 #include "RenderGraphResources.h"
 #include "RenderGraphFwd.h"
 #include "ShaderParameterMacros.h"
