@@ -10,6 +10,10 @@
 #define UE_UOBJECT_TRACE_ENABLED UE_TRACE_MINIMAL_ENABLED
 #endif
 
+#ifndef UE_UOBJECT_TRACE_REFERENCES_ENABLED
+#define UE_UOBJECT_TRACE_REFERENCES_ENABLED UE_UOBJECT_TRACE_ENABLED
+#endif
+
 namespace UE::Trace
 {
 enum class EUObjectTraceFlags : uint32
@@ -26,6 +30,17 @@ enum class EUObjectTraceFlags : uint32
 	IncludeSkipped = 1 << 2,
 	/** Also trace objects flagged Garbage. They are fully constructed and are traced in full. */
 	IncludeGarbage = 1 << 3,
+	/**
+	 * Also trace the strong references the garbage collector follows between non-permanent objects, the FGCObjects
+	 * that reference objects, and each object's root, refcount and cluster state, so the analysis can tell what keeps
+	 * an object alive. Ignored where UE_UOBJECT_TRACE_REFERENCES_ENABLED is 0.
+	 */
+	IncludeReferences = 1 << 4,
+	/**
+	 * Run a full garbage collection before the snapshot, so objects that are already unreachable aren't measured and
+	 * repeated snapshots agree. It hitches the game thread for as long as a full collection takes.
+	 */
+	CollectGarbageFirst = 1 << 5,
 };
 } // namespace UE::Trace
 
