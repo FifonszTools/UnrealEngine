@@ -14,7 +14,7 @@
 namespace UE::UAF
 {
 	// Push a pose onto the stack from the provided FPoseValueBundleSnapshot.
-	// If the snapshot was captured against a schema other than the one currently being evaluated with it is treated as empty.
+	// Snapshots captured against a different schema or named set are treated as empty.
 	USTRUCT()
 	struct FUAFLoadPoseAnimOp : public FUAFAnimOp
 	{
