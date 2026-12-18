@@ -435,7 +435,7 @@ namespace UE::Net::LZ4PacketCodec::Private
 				return Bytes;
 			}
 
-			const FString Path = FPaths::Combine(FPaths::ProjectDir(), Profile.DictionaryPaths[DirectionIndex]);
+			const FString Path = GetDictionaryFilePath(Profile.DictionaryPaths[DirectionIndex]);
 			TUniquePtr<FArchive> Reader(IFileManager::Get().CreateFileReader(*Path, FILEREAD_Silent));
 			const int64 FileBytes = Reader.IsValid() ? Reader->TotalSize() : 0;
 
@@ -1296,6 +1296,18 @@ namespace UE::Net::LZ4PacketCodec
 		}
 
 		Private::RegisteredResources = nullptr;
+	}
+
+	FString GetDictionaryFilePath(const FString& ConfiguredPath)
+	{
+		int32 VolumeEnd = INDEX_NONE;
+		int32 FirstSlash = INDEX_NONE;
+		int32 FirstBackslash = INDEX_NONE;
+		const bool bHasVolume = ConfiguredPath.FindChar(TEXT(':'), VolumeEnd) && VolumeEnd > 0 &&
+								(!ConfiguredPath.FindChar(TEXT('/'), FirstSlash) || FirstSlash > VolumeEnd) &&
+								(!ConfiguredPath.FindChar(TEXT('\\'), FirstBackslash) || FirstBackslash > VolumeEnd);
+
+		return bHasVolume || !FPaths::IsRelative(ConfiguredPath) ? ConfiguredPath : FPaths::Combine(FPaths::ProjectDir(), ConfiguredPath);
 	}
 
 #if WITH_DEV_AUTOMATION_TESTS

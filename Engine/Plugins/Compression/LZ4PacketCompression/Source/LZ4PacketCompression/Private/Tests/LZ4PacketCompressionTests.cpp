@@ -969,12 +969,24 @@ bool FLZ4PacketCompressionDictionaryFileTest::RunTest(const FString& Parameters)
 	using namespace UE::Net;
 	using namespace UE::Net::LZ4PacketCodec::Private::Tests;
 
+	// Some platforms keep the transient dir on another drive than the project, where only the absolute path reaches the file.
+	auto MakeProfilePath = [](const FString& TargetPath)
+	{
+		FString RelativePath = TargetPath;
+
+		if (FPaths::MakePathRelativeTo(RelativePath, *FPaths::ConvertRelativePathToFull(FPaths::ProjectDir())) &&
+			FPaths::IsSamePath(FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectDir(), RelativePath)), TargetPath))
+		{
+			return RelativePath;
+		}
+
+		return TargetPath;
+	};
+
 	constexpr int32 PrefixBytes = 6000;
 	const FString FullPath = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::AutomationTransientDir(), TEXT("PacketCompressionDictionary.bin")));
-	FString RelativePath = FullPath;
+	const FString ProfilePath = MakeProfilePath(FullPath);
 	TArray<uint8> FileBytes = MakeRandomPacket(PrefixBytes, 3);
-
-	FPaths::MakePathRelativeTo(RelativePath, *FPaths::ConvertRelativePathToFull(FPaths::ProjectDir()));
 
 	while (FileBytes.Num() < PrefixBytes + 64 * 1024)
 	{
@@ -987,9 +999,8 @@ bool FLZ4PacketCompressionDictionaryFileTest::RunTest(const FString& Parameters)
 	}
 
 	const FString LateFullPath = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::AutomationTransientDir(), TEXT("PacketCompressionLateDictionary.bin")));
-	FString LateRelativePath = LateFullPath;
+	const FString LateProfilePath = MakeProfilePath(LateFullPath);
 
-	FPaths::MakePathRelativeTo(LateRelativePath, *FPaths::ConvertRelativePathToFull(FPaths::ProjectDir()));
 	IFileManager::Get().Delete(*LateFullPath);
 
 	ON_SCOPE_EXIT
@@ -999,8 +1010,8 @@ bool FLZ4PacketCompressionDictionaryFileTest::RunTest(const FString& Parameters)
 	};
 
 	{
-		const FScopedProfile Profile(FString::Printf(TEXT("(Name=LZ4.TestFileDict, Codec=LZ4Dict, ServerToClientDictionary=%s)"), *RelativePath));
-		const FScopedProfile HCProfile(FString::Printf(TEXT("(Name=LZ4.TestFileHCDict, Codec=LZ4HCDict, ServerToClientDictionary=\"%s\")"), *RelativePath));
+		const FScopedProfile Profile(FString::Printf(TEXT("(Name=LZ4.TestFileDict, Codec=LZ4Dict, ServerToClientDictionary=%s)"), *ProfilePath));
+		const FScopedProfile HCProfile(FString::Printf(TEXT("(Name=LZ4.TestFileHCDict, Codec=LZ4HCDict, ServerToClientDictionary=\"%s\")"), *ProfilePath));
 		const TArray<uint8> FirstBytes(TConstArrayView<uint8>(FileBytes).Left(300));
 		const TArray<uint8> LastBytes(TConstArrayView<uint8>(FileBytes).Right(300));
 
@@ -1012,8 +1023,18 @@ bool FLZ4PacketCompressionDictionaryFileTest::RunTest(const FString& Parameters)
 	}
 
 	{
+		const FScopedProfile Profile(FString::Printf(TEXT("(Name=LZ4.TestAbsoluteDict, Codec=LZ4Dict, ServerToClientDictionary=\"%s\")"), *FullPath));
+
+		TestTrue(TEXT("An absolute dictionary path is loaded as is"), IsPacketCompressionModeUsable(MakeMode(Profile.GetCodec(), LZ4PacketCodec::LZ4())));
+	}
+
+	TestEqual(TEXT("A volume-qualified dictionary path is used as is"), LZ4PacketCodec::GetDictionaryFilePath(TEXT("cache:/Dictionary.bin")), FString(TEXT("cache:/Dictionary.bin")));
+	TestEqual(TEXT("A relative dictionary path is under the project directory"), LZ4PacketCodec::GetDictionaryFilePath(TEXT("Content/Dictionary.bin")),
+				FPaths::Combine(FPaths::ProjectDir(), TEXT("Content/Dictionary.bin")));
+
+	{
 		const FScopedProfile Profile(FString::Printf(TEXT("(Name=LZ4.TestLateDict, Codec=LZ4Dict, ServerToClientDictionary=%s, ClientToServerDictionary=%s)"),
-														*LateRelativePath, *RelativePath));
+														*LateProfilePath, *ProfilePath));
 
 		PacketCompression::ResetLoggedMessagesForTests();
 

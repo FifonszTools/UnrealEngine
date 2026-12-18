@@ -185,7 +185,7 @@ namespace UE::Net::LZ4PacketCodec
 
 		/**
 		 * Shared ServerToClientDictionary and ClientToServerDictionary paths for LZ4Dict and LZ4HCDict, indexed by EPacketCompressionDirection.
-		 * Paths are relative to the project directory. Omit a path to disable that direction. An explicitly empty path rejects the profile.
+		 * Relative paths are relative to the project directory; absolute and volume-qualified paths are used as is. Omit a path to disable that direction. An explicitly empty path rejects the profile.
 		 * The first usability check for a direction loads the last 64 KB of its file, or the entire file if smaller.
 		 * The project must stage the files for cooked builds, for example with DirectoriesToAlwaysStageAsUFS.
 		 */
@@ -349,6 +349,12 @@ namespace UE::Net::LZ4PacketCodec
 	 */
 	bool DecodePacket(const FBlockCodecSettings& Settings, TConstArrayView<uint8> Packet, int32 PacketBits, FScopedCodecState& CodecState, TConstArrayView<uint8>& OutPacket,
 						int32& OutPacketBits, bool& bOutCompressed);
+
+	/**
+	 * The file a profile's dictionary path names: absolute and volume-qualified paths (such as cache:/File.dict) as is,
+	 * other paths relative to the project directory.
+	 */
+	FString GetDictionaryFilePath(const FString& ConfiguredPath);
 
 #if WITH_DEV_AUTOMATION_TESTS
 	/** Registers a test profile and returns its ID, or Default if parsing or registration fails. */
