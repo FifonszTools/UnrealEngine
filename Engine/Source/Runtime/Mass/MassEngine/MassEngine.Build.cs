@@ -34,6 +34,9 @@ namespace UnrealBuildTool.Rules
 				}
 			);
 
+			// Tests read the light proxies Mass creates.
+			PrivateIncludePathModuleNames.Add("Renderer");
+
 			if (Target.bBuildEditor)
 			{
 				PrivateDependencyModuleNames.AddRange(

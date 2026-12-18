@@ -260,7 +260,7 @@ void FLightSceneExtension::TransferStateStream(const FPendingAddedLights& Pendin
 
 	Consumer->ForeachDirtyComponents([&](const UE::StateStream::Light::FFunctionComponent& ComponentData, const FLightContext& Context)
 	{
-		GetLightSceneInfo(PendingAddedLights, Context.SceneDataId)->Proxy->LightFunctionMaterial = ComponentData.MaterialProxy;
+		GetLightSceneInfo(PendingAddedLights, Context.SceneDataId)->Proxy->LightFunctionMaterial = ComponentData.Material.ResolveRenderProxy();
 	});
 
 	Consumer->ForeachDirtyComponents([&](const UE::StateStream::Light::FTransmissionComponent& ComponentData, const FLightContext& Context)

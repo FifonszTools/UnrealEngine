@@ -12,9 +12,9 @@ class FViewInfo;
 
 namespace IESAtlas
 {
-	
+
 // Add an IES light texture to the atlas
-RENDERER_API uint32 AddTexture(UTextureLightProfile* IESTexture);
+RENDERER_API uint32 AddTexture(const UTextureLightProfile* IESTexture);
 
 // Remove an IES texture from the atlas
 RENDERER_API void RemoveTexture(uint32 InSlotId);

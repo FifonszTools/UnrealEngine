@@ -21,7 +21,7 @@ FRectLightSceneProxy::FRectLightSceneProxy(const FRectLightSceneProxyDesc& Light
 	, SourceHeight(FMath::Max(1, LightDesc.SourceHeight))
 	, BarnDoorAngle(FMath::Clamp(LightDesc.BarnDoorAngle, 0.f, GetRectLightBarnDoorMaxAngle()))
 	, BarnDoorLength(FMath::Max(0.1f, LightDesc.BarnDoorLength))
-	, SourceTexture(LightDesc.SourceTexture)
+	, SourceTextureHandle(LightDesc.SourceTextureHandle)
 	, RectAtlasId(~0u)
 	, LightFunctionConeAngleTangent(LightDesc.LightFunctionConeAngle > 0 ? FMath::Tan(FMath::Clamp(LightDesc.LightFunctionConeAngle, 0.0f, 89.0f) * (float)UE_PI / 180.0f) : 0.0f)
 	, SourceTextureScaleOffset(FVector4f(
@@ -30,6 +30,7 @@ FRectLightSceneProxy::FRectLightSceneProxy(const FRectLightSceneProxyDesc& Light
 		FMath::Clamp(LightDesc.SourceTextureOffset.X, 0.f, 1.f),
 		FMath::Clamp(LightDesc.SourceTextureOffset.Y, 0.f, 1.f)))
 {
+	checkSlow(SourceTextureHandle.IsValid() == (LightDesc.SourceTexture != nullptr)); // The producer skipped ResolveRenderInputs
 }
 
 FRectLightSceneProxy::~FRectLightSceneProxy() {}
@@ -41,7 +42,7 @@ bool FRectLightSceneProxy::IsRectLight() const
 
 bool FRectLightSceneProxy::HasSourceTexture() const
 {
-	return SourceTexture != nullptr;
+	return SourceTextureHandle.IsValid();
 }
 
 /** Accesses parameters needed for rendering the light. */

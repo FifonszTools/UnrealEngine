@@ -2004,7 +2004,7 @@ void FLumenSceneRenderer::BeginGatherLights(const FLumenSceneFrameTemporaries& F
 							}
 						}
 
-						TaskData->bHasIESLights |= LightSceneInfo->Proxy->GetIESTexture() != nullptr;
+						TaskData->bHasIESLights |= LightSceneInfo->Proxy->GetIESTextureHandle().IsValid();
 						TaskData->bHasRectLights |= GatheredLight.Type == ELumenLightType::Rect;
 						TaskData->bHasLightFunctions |= GatheredLight.LightFunctionMaterialProxy != nullptr;
 						TaskData->GatheredLights.Add(GatheredLight);

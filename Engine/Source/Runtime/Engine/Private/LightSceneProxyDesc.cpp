@@ -4,6 +4,7 @@
 #include "LightSceneProxyDesc.h"
 #include "Engine/Level.h"
 #include "Engine/MapBuildDataRegistry.h"
+#include "Engine/TextureLightProfile.h"
 #include "Components/LightComponent.h"
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
@@ -73,24 +74,23 @@ void FLightSceneProxyDesc::Serialize(FArchive& Ar)
 	Ar << DeepShadowLayerDistribution;
 }
 
-const FStaticShadowDepthMap* FLightSceneProxyDesc::GetStaticShadowDepthMap() const
+void FLightSceneProxyDesc::ResolveRenderInputs()
 {
-	return LightComponent ? LightComponent->GetStaticShadowDepthMap() : nullptr;
+	// Every field is written: a long-lived desc (Mass, FastGeo) may hold values resolved against another component.
+	StatId = LightComponent ? LightComponent->GetStatID(true) : TStatId();
+	StaticShadowDepthMap = LightComponent ? LightComponent->GetStaticShadowDepthMap() : nullptr;
+	LightFunctionMaterialHandle = UE::Lights::GetLightFunctionRenderHandle(LightFunctionMaterial, LightRenderingQuality);
+	IESTextureHandle = FLightProfileRenderHandle::FromLightProfile(IESTexture.Get());
 }
 
-TStatId FLightSceneProxyDesc::GetStatID() const
-{
-	return LightComponent ? LightComponent->GetStatID(true) : TStatId();
-}
-
-FMaterialRenderProxy* UE::Lights::GetLightFunctionRenderProxy(const UMaterialInterface* Material, ELightRenderingQuality Quality)
+FMaterialRenderHandle UE::Lights::GetLightFunctionRenderHandle(const UMaterialInterface* Material, ELightRenderingQuality Quality)
 {
 	// Concurrent: FastGeo builds proxies off the game thread.
 	if (Quality != ELightRenderingQuality::High || !Material || Material->GetMaterial_Concurrent()->MaterialDomain != MD_LightFunction)
 	{
-		return nullptr;
+		return FMaterialRenderHandle();
 	}
 	// Cached for the proxy's lifetime with no dependent to refresh: a proxy-less material instance materializes instead of handing out its parent's proxy.
 	UE::MaterialInstance::FScopedRenderProxyDependent DependencyScope(UE::MaterialInstance::ForceMaterializeRenderProxies);
-	return Material->GetRenderProxy();
+	return FMaterialRenderHandle::FromRenderProxy(Material->GetRenderProxy());
 }

@@ -5,11 +5,11 @@
 
 #include "EntityStateStream.h"
 #include "LightComponentId.h"
+#include "StateStream/RenderHandles.h"
 
 class FStaticShadowDepthMap;
 class FStaticShadowDepthMapData;
 class FLightSceneProxy;
-class FMaterialRenderProxy;
 
 /**
  * The light state stream: its entities and the components the light producers publish on them.
@@ -123,8 +123,8 @@ namespace UE::StateStream::Light
 
 	struct FFunctionComponent
 	{
-		/** Null when the light has no light function material. */
-		FMaterialRenderProxy* MaterialProxy = nullptr;
+		/** Invalid when the light has no light function material. */
+		FMaterialRenderHandle Material;
 	};
 
 	struct FSelectionComponent

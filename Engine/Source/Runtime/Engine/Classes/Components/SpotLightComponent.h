@@ -60,6 +60,7 @@ class USpotLightComponent : public UPointLightComponent
 	{
 		FSpotLightSceneProxyDesc ProxyDesc;
 		BuildSceneProxyDesc(InLightComponent, ProxyDesc);
+		ProxyDesc.ResolveRenderInputs();
 		return ProxyDesc;
 	}
 

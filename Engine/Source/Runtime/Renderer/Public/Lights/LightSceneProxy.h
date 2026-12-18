@@ -9,6 +9,7 @@
 #include "Math/Vector.h"
 #include "LightComponentId.h"
 #include "Misc/Optional.h"
+#include "StateStream/RenderHandles.h"
 #include "UObject/NameTypes.h"
 
 class ULightComponent;
@@ -217,7 +218,9 @@ public:
 	inline FVector GetLightFunctionScale() const { return LightFunctionScale; }
 	inline float GetLightFunctionFadeDistance() const { return LightFunctionFadeDistance; }
 	inline float GetLightFunctionDisabledBrightness() const { return LightFunctionDisabledBrightness; }
-	inline UTextureLightProfile* GetIESTexture() const { return IESTexture; }
+	UE_DEPRECATED(6.0, "Use GetIESTextureHandle.")
+	RENDERER_API UTextureLightProfile* GetIESTexture() const;
+	inline FLightProfileRenderHandle GetIESTextureHandle() const { return IESTextureHandle; }
 	RENDERER_API FTexture* GetIESTextureResource() const;
 	inline const FMaterialRenderProxy* GetLightFunctionMaterial() const { return LightFunctionMaterial; }
 	inline bool IsMovable() const { return bMovable; }
@@ -425,9 +428,9 @@ protected:
 
 	/**
 	 * IES texture (light profiles from real world measured data)
-	 * We are safe to store a U pointer as those objects get deleted deferred, storing an FTexture pointer would crash if we recreate the texture
+	 * Names the texture, not its FTexture: the texture is deleted deferred, while its FTexture is replaced when the texture is recreated
 	 */
-	UTextureLightProfile* IESTexture;
+	FLightProfileRenderHandle IESTextureHandle;
 
 	/** True: length of screen space ray trace for sharp contact shadows is in world space. False: in screen space. */
 	uint8 bContactShadowLengthInWS : 1;

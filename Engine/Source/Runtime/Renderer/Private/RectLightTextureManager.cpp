@@ -1525,7 +1525,7 @@ static void PackAtlas(
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 // API
 
-uint32 AddTexture(FStaticShaderPlatform Platform, UTexture* In, const FVector4f& ScaleOffset)
+uint32 AddTexture(FStaticShaderPlatform Platform, const UTexture* In, const FVector4f& ScaleOffset)
 {
 	check(IsInRenderingThread());
 
@@ -1583,7 +1583,7 @@ uint32 AddTexture(FStaticShaderPlatform Platform, UTexture* In, const FVector4f&
 	return SlotIndex;
 }
 
-uint32 AddTexture(UTexture* In, const FVector4f& ScaleOffset)
+uint32 AddTexture(const UTexture* In, const FVector4f& ScaleOffset)
 {
 	return AddTexture(GMaxRHIShaderPlatform, In, ScaleOffset);
 }

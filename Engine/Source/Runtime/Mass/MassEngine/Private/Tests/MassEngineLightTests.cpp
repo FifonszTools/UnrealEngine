@@ -38,10 +38,10 @@ namespace MassEngineLightTests
 // Pinned so a new desc field fails this file's compilation until TestLocalDescParity and the fragments account for it.
 // Editor builds only: FName grows with WITH_CASE_PRESERVING_NAME and OwnerNameOrLabel exists only with ACTOR_HAS_LABELS, so game targets see other sizes.
 #if PLATFORM_WINDOWS && WITH_EDITOR && ACTOR_HAS_LABELS
-static_assert(sizeof(FLocalLightSceneProxyDesc) == 320, "FLocalLightSceneProxyDesc changed; update TestLocalDescParity and the light fragments");
-static_assert(sizeof(FPointLightSceneProxyDesc) == 344, "FPointLightSceneProxyDesc changed; update TestPointDescParity and the light fragments");
-static_assert(sizeof(FSpotLightSceneProxyDesc) == 352, "FSpotLightSceneProxyDesc changed; update TestSpotDescParity and the light fragments");
-static_assert(sizeof(FRectLightSceneProxyDesc) == 368, "FRectLightSceneProxyDesc changed; update TestRectDescParity and the light fragments");
+static_assert(sizeof(FLocalLightSceneProxyDesc) == 352, "FLocalLightSceneProxyDesc changed; update TestLocalDescParity and the light fragments");
+static_assert(sizeof(FPointLightSceneProxyDesc) == 376, "FPointLightSceneProxyDesc changed; update TestPointDescParity and the light fragments");
+static_assert(sizeof(FSpotLightSceneProxyDesc) == 384, "FSpotLightSceneProxyDesc changed; update TestSpotDescParity and the light fragments");
+static_assert(sizeof(FRectLightSceneProxyDesc) == 408, "FRectLightSceneProxyDesc changed; update TestRectDescParity and the light fragments");
 #endif
 
 struct FLightAuthoring
@@ -253,8 +253,9 @@ const FLocalLightSceneProxyDesc& BuildDescFromFragments(TBuilder& Builder, const
 #define UE_MASS_LIGHT_TEST_BIT(Field) Test.TestEqual(What + TEXT(" " #Field), FromFragments.Field != 0, FromComponent.Field != 0)
 #define UE_MASS_LIGHT_TEST_ENUM(Field) Test.TestEqual(What + TEXT(" " #Field), static_cast<int32>(FromFragments.Field), static_cast<int32>(FromComponent.Field))
 
-// Every field of FLocalLightSceneProxyDesc, in declaration order, except the identity fields the entity owns.
-// Those are LightComponent, LightComponentId, SceneInterface, OwnerNameOrLabel, bSelected, ComponentName and LevelName.
+// Every field of FLocalLightSceneProxyDesc, in declaration order, except the identity fields the entity owns and the fields ResolveRenderInputs fills at creation.
+// Those are LightComponent, LightComponentId, SceneInterface, OwnerNameOrLabel, bSelected, ComponentName, LevelName, StatId, StaticShadowDepthMap,
+// LightFunctionMaterialHandle and IESTextureHandle (SourceTextureHandle for rect).
 void TestLocalDescParity(FAutomationTestBase& Test, const FString& What, const FLocalLightSceneProxyDesc& FromFragments, const FLocalLightSceneProxyDesc& FromComponent)
 {
 	UE_MASS_LIGHT_TEST_BIT(bContactShadowLengthInWS);

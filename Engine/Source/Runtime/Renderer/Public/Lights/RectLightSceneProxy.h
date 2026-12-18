@@ -21,7 +21,7 @@ public:
 	float		SourceHeight;
 	float		BarnDoorAngle;
 	float		BarnDoorLength;
-	UTexture*	SourceTexture;
+	FTextureRenderHandle SourceTextureHandle;
 	uint32		RectAtlasId;
 	float		LightFunctionConeAngleTangent;	// Use Ortho projection if 0
 	FVector4f	SourceTextureScaleOffset;

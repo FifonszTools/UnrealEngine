@@ -574,6 +574,7 @@ FLightSceneProxyDesc ULightComponent::BuildSceneProxyDesc(const ULightComponent&
 {
 	FLightSceneProxyDesc ProxyDesc;
 	BuildSceneProxyDesc(InLightComponent, ProxyDesc);
+	ProxyDesc.ResolveRenderInputs();
 	return ProxyDesc;
 }
 
@@ -1209,8 +1210,8 @@ void ULightComponent::SetLightFunctionMaterial(UMaterialInterface* NewLightFunct
 
 		PrecachePSOs();
 
-		FMaterialRenderProxy* MaterialProxy = UE::Lights::GetLightFunctionRenderProxy(LightFunctionMaterial, GetLightRenderingQuality());
-		StateStreamHandle.SetComponentData(UE::StateStream::Light::FFunctionComponent{ .MaterialProxy = MaterialProxy });
+		const FMaterialRenderHandle Material = UE::Lights::GetLightFunctionRenderHandle(LightFunctionMaterial, GetLightRenderingQuality());
+		StateStreamHandle.SetComponentData(UE::StateStream::Light::FFunctionComponent{ .Material = Material });
 	}
 }
 

@@ -21,8 +21,8 @@ struct FAtlasSlotDesc
 };
 	
 // Add a rect light source texture to the atlas
-RENDERER_API uint32 AddTexture(FStaticShaderPlatform Platform, UTexture* Texture, const FVector4f& ScaleOffset = FVector4f::One());
-RENDERER_API uint32 AddTexture(UTexture* Texture, const FVector4f& ScaleOffset = FVector4f::One());
+RENDERER_API uint32 AddTexture(FStaticShaderPlatform Platform, const UTexture* Texture, const FVector4f& ScaleOffset = FVector4f::One());
+RENDERER_API uint32 AddTexture(const UTexture* Texture, const FVector4f& ScaleOffset = FVector4f::One());
 
 // Remove a rect light source texture from the atlas
 RENDERER_API void RemoveTexture(uint32 InSlotId);

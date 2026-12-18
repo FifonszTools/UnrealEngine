@@ -142,6 +142,7 @@ public:
 	{
 		FLocalLightSceneProxyDesc ProxyDesc;
 		BuildSceneProxyDesc(InLightComponent, ProxyDesc);
+		ProxyDesc.ResolveRenderInputs();
 		return ProxyDesc;
 	}
 

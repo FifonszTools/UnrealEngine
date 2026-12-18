@@ -10,6 +10,10 @@ struct FRectLightSceneProxyDesc : public FLocalLightSceneProxyDesc
 	FRectLightSceneProxyDesc() = default;
 	virtual ~FRectLightSceneProxyDesc() = default;
 	ENGINE_API virtual void Serialize(FArchive& Ar) override;
+	ENGINE_API virtual void ResolveRenderInputs() override;
+
+	/** Resolved by ResolveRenderInputs */
+	FTextureRenderHandle SourceTextureHandle;
 
 	/** Width of light source rect. */
 	float SourceWidth = 0.0f;

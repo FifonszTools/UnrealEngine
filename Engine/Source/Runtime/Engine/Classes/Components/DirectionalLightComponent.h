@@ -362,6 +362,7 @@ class UDirectionalLightComponent : public ULightComponent
 	{
 		FDirectionalLightSceneProxyDesc ProxyDesc;
 		BuildSceneProxyDesc(InLightComponent, ProxyDesc);
+		ProxyDesc.ResolveRenderInputs();
 		return ProxyDesc;
 	}
 

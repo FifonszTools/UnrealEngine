@@ -62,12 +62,12 @@ FLightSceneProxy::FLightSceneProxy(const FLightSceneProxyDesc& InLightDesc)
 	, ShadowMapChannel(INDEX_NONE) // Initialized below
 	, PreviewShadowMapChannel(INDEX_NONE) // Initialized below
 	, RayStartOffsetDepthScale(InLightDesc.RayStartOffsetDepthScale)
-	, StaticShadowDepthMap(InLightDesc.GetStaticShadowDepthMap())
+	, StaticShadowDepthMap(InLightDesc.StaticShadowDepthMap)
 	, LightFunctionScale(InLightDesc.LightFunctionScale)
 	, LightFunctionFadeDistance(InLightDesc.LightFunctionFadeDistance * GetLightFunctionDistanceScale())
 	, LightFunctionDisabledBrightness(InLightDesc.LightFunctionDisabledBrightness)
-	, LightFunctionMaterial(nullptr) // Initialized below
-	, IESTexture(InLightDesc.IESTexture)
+	, LightFunctionMaterial(InLightDesc.LightFunctionMaterialHandle.ResolveRenderProxy())
+	, IESTextureHandle(InLightDesc.IESTextureHandle)
 	, bContactShadowLengthInWS(InLightDesc.bContactShadowLengthInWS)
 	, bMovable(InLightDesc.bMovable)
 	, bStaticLighting(InLightDesc.bStaticLighting)
@@ -104,7 +104,7 @@ FLightSceneProxy::FLightSceneProxy(const FLightSceneProxyDesc& InLightDesc)
 	, LightType(InLightDesc.LightType)
 	, LightingChannelMask(InLightDesc.LightingChannelMask)
 	, ViewLightingChannelMask(InLightDesc.ViewLightingChannelMask)
-	, StatId(InLightDesc.GetStatID())
+	, StatId(InLightDesc.StatId)
 	, ComponentName(InLightDesc.ComponentName)
 	, LevelName(InLightDesc.LevelName)
 	, VSMTexelDitherScale(1.0f)
@@ -144,11 +144,10 @@ FLightSceneProxy::FLightSceneProxy(const FLightSceneProxyDesc& InLightDesc)
 	// Use the preview channel if valid, otherwise fallback to the lighting build channel
 	PreviewShadowMapChannel = InLightDesc.PreviewShadowMapChannel != INDEX_NONE ? InLightDesc.PreviewShadowMapChannel : ShadowMapChannel;
 
-	LightFunctionMaterial = UE::Lights::GetLightFunctionRenderProxy(InLightDesc.LightFunctionMaterial, InLightDesc.LightRenderingQuality);
-
+	checkSlow(InLightDesc.IESTextureHandle.IsValid() == (InLightDesc.IESTexture != nullptr)); // The producer skipped ResolveRenderInputs
 	if (InLightDesc.LightRenderingQuality != ELightRenderingQuality::High)
 	{
-		IESTexture = nullptr;
+		IESTextureHandle = FLightProfileRenderHandle();
 	}
 
 	if (InLightDesc.LightRenderingQuality == ELightRenderingQuality::Low)
@@ -227,7 +226,13 @@ FSphere FLightSceneProxy::GetBoundingSphere() const
 	return FSphere(FVector::ZeroVector, UE_OLD_WORLD_MAX);
 }
 
+UTextureLightProfile* FLightSceneProxy::GetIESTexture() const
+{
+	return const_cast<UTextureLightProfile*>(IESTextureHandle.ResolveTexture());
+}
+
 FTexture* FLightSceneProxy::GetIESTextureResource() const
 {
+	UTextureLightProfile* IESTexture = const_cast<UTextureLightProfile*>(IESTextureHandle.ResolveTexture());
 	return IESTexture ? IESTexture->GetResource() : nullptr;
 }

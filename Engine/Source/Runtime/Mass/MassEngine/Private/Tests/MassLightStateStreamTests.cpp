@@ -6,11 +6,14 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Containers/Set.h"
+#include "Engine/Texture2D.h"
+#include "Engine/TextureLightProfile.h"
 #include "Engine/World.h"
 #include "Light/MassEngineLightFragments.h"
 #include "Light/MassEngineLightUtils.h"
 #include "Light/MassLightRenderStateFragment.h"
 #include "Light/MassLightRenderStateHelper.h"
+#include "Lights/RectLightSceneProxy.h"
 #include "Mass/EntityFragments.h"
 #include "Mass/EntityManager.h"
 #include "Mass/EntityView.h"
@@ -20,6 +23,8 @@
 #include "MassEngineTypes.h"
 #include "MassEntitySubsystem.h"
 #include "MassSignalSubsystem.h"
+#include "MaterialDomain.h"
+#include "Materials/Material.h"
 #include "Mesh/MassEngineRenderStateProcessors.h"
 #include "Mesh/MassRenderTransformFragments.h"
 #include "Misc/App.h"
@@ -27,6 +32,7 @@
 #include "StateStream/StateStreamGameInterface.h"
 #include "StructUtils/InstancedStruct.h"
 #include "Tests/AutomationCommon.h"
+#include "UObject/Package.h"
 #include "UObject/StrongObjectPtr.h"
 
 #define UE_MASS_LIGHT_STATE_STREAM_TEST_ROOT "System.Engine.Mass.MassEngine.Light.StateStream"
@@ -441,6 +447,70 @@ bool FMassLightStateStreamRenderOffsetTest::RunTest(const FString& Parameters)
 	});
 	LightWorld.Tick();
 	TestTrue(TEXT("Mesh override: the light stays where it is simulated"), IsDrawnAt(Simulated));
+
+	EntityManager.BatchDestroyEntities(Entities);
+	LightWorld.Tick();
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMassLightStateStreamRenderInputsTest,
+	UE_MASS_LIGHT_STATE_STREAM_TEST_ROOT ".RenderInputs",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMassLightStateStreamRenderInputsTest::RunTest(const FString& Parameters)
+{
+	using namespace MassLightStateStreamTests;
+
+	FLightWorld LightWorld;
+	if (!LightWorld.Initialize(*this))
+	{
+		return false;
+	}
+	if (!LightWorld.HasLightStateStream())
+	{
+		AddInfo(TEXT("Skipped: the test world has no light state stream (NullRHI)."));
+		return true;
+	}
+
+	const TStrongObjectPtr<UTextureLightProfile> IESTexture(NewObject<UTextureLightProfile>(GetTransientPackage(), NAME_None, RF_Transient));
+	const TStrongObjectPtr<UTexture2D> SourceTexture(UTexture2D::CreateTransient(4, 4));
+	UMaterial* LightFunction = UMaterial::GetDefaultMaterial(MD_LightFunction);
+	UTEST_NOT_NULL(TEXT("The source texture is created"), SourceTexture.Get());
+
+	FMassLightAssetsFragment Assets;
+	Assets.IESTexture = IESTexture.Get();
+	Assets.LightFunctionMaterial = LightFunction;
+	Assets.SourceTexture = SourceTexture.Get();
+
+	FMassEntityManager& EntityManager = *LightWorld.EntityManager;
+	FMassElementBitSet Composition;
+	Composition.Add<FTransformFragment>();
+	Composition.Add<FMassLightFragment>();
+	Composition.Add<FMassLightRadianceFragment>();
+	Composition.Add<FMassLightInfluenceFragment>();
+	Composition.Add<FMassLightAssetsFragment>();
+	FMassArchetypeSharedFragmentValues SharedValues;
+	SharedValues.Add(EntityManager.GetOrCreateConstSharedFragment(Assets));
+	SharedValues.Sort();
+	TArray<FMassEntityHandle> Entities;
+	{
+		const TSharedRef<FMassEntityManager::FEntityCreationContext> CreationContext
+			= EntityManager.BatchCreateEntities(EntityManager.CreateArchetype(Composition), SharedValues, /*Count*/1, Entities);
+		EntityManager.GetFragmentDataChecked<FTransformFragment>(Entities[0]).GetMutableTransform() = FTransform(FVector(0.0, 0.0, 300.0));
+		FMassLightFragment& LightFragment = EntityManager.GetFragmentDataChecked<FMassLightFragment>(Entities[0]);
+		LightFragment.LightType = EMassLightType::Rect;
+		LightFragment.bCastDynamicShadow = false;
+		EntityManager.GetFragmentDataChecked<FMassLightInfluenceFragment>(Entities[0]).AttenuationRadius = 600.0f;
+	}
+	LightWorld.Tick();
+
+	const FMassLightRenderStateHelper* Helper = LightWorld.FindHelper(Entities[0]);
+	const FRectLightSceneProxy* Proxy = Helper ? static_cast<const FRectLightSceneProxy*>(Helper->GetSceneProxy()) : nullptr;
+	UTEST_NOT_NULL(TEXT("The light has a proxy"), Proxy);
+	TestEqual(TEXT("The proxy takes the fragment's IES profile"), Proxy->GetIESTextureHandle().ResolveTexture(), static_cast<const UTextureLightProfile*>(IESTexture.Get()));
+	TestEqual(TEXT("The proxy takes the fragment's source texture"), Proxy->SourceTextureHandle.ResolveTexture(), static_cast<const UTexture*>(SourceTexture.Get()));
+	const FMaterialRenderProxy* LightFunctionProxy = LightFunction->GetRenderProxy();
+	TestEqual(TEXT("The proxy takes the fragment's light function"), Proxy->GetLightFunctionMaterial(), LightFunctionProxy);
 
 	EntityManager.BatchDestroyEntities(Entities);
 	LightWorld.Tick();

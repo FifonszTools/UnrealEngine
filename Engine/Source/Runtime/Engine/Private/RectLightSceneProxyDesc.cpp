@@ -16,3 +16,9 @@ void FRectLightSceneProxyDesc::Serialize(FArchive& Ar)
 	Ar << SourceTextureScale;
 	Ar << SourceTextureOffset;
 }
+
+void FRectLightSceneProxyDesc::ResolveRenderInputs()
+{
+	FLocalLightSceneProxyDesc::ResolveRenderInputs();
+	SourceTextureHandle = FTextureRenderHandle::FromTexture(SourceTexture.Get());
+}

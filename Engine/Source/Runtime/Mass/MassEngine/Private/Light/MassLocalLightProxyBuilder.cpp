@@ -111,6 +111,7 @@ template <typename TComponent, typename TDesc, ELightComponentType InLightType>
 FLightSceneProxy* TMassLocalLightProxyBuilder<TComponent, TDesc, InLightType>::CreateSceneProxy()
 {
 	checkf(Desc.SceneInterface && Desc.LightComponentId.IsValid(), TEXT("The create pass sets the scene and the light id before constructing a proxy"));
+	Desc.ResolveRenderInputs();
 	ILegacySceneProxyFactory* LegacyFactory = Desc.SceneInterface->GetLegacySceneProxyFactory();
 	return LegacyFactory ? UE::MassEngine::Light::Private::CreateLegacySceneProxy(*LegacyFactory, Desc) : nullptr;
 }

@@ -6336,11 +6336,11 @@ static void GatherReflectionCaptureLightMeshElements(TArrayView<FViewInfo> Views
 			if (bIsRectLight && (L | (FVector)LightParameters.Direction) < 0.0f)
 				continue;
 
-			UTexture* SurfaceTexture = nullptr;
+			const UTexture* SurfaceTexture = nullptr;
 			if (bIsRectLight)
 			{
 				const FRectLightSceneProxy* RectLightProxy = (const FRectLightSceneProxy*)Proxy;
-				SurfaceTexture = RectLightProxy->SourceTexture;
+				SurfaceTexture = RectLightProxy->SourceTextureHandle.ResolveTexture();
 			}
 
 			FMaterialRenderProxy* ColoredMeshInstance = nullptr;

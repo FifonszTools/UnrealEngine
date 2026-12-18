@@ -9,14 +9,18 @@
 #include "Components/DirectionalLightComponent.h"
 #include "Lights/DirectionalLightSceneProxy.h"
 #include "Components/PointLightComponent.h"
+#include "Components/RectLightComponent.h"
 #include "Engine/MapBuildDataRegistry.h"
 #include "Engine/PointLight.h"
+#include "Engine/Texture2D.h"
+#include "Engine/TextureLightProfile.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "LightFunctionAtlas.h"
 #include "LightSceneInfo.h"
 #include "Lights/LightSceneProxy.h"
 #include "Lights/LocalLightSceneProxy.h"
+#include "Lights/RectLightSceneProxy.h"
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
 #include "Misc/App.h"
@@ -577,6 +581,45 @@ bool FLightStateStreamLightFunctionQualityTest::RunTest(const FString& Parameter
 	LightWorld.UpdateScene();
 	UTEST_TRUE(TEXT("The recreated light is added"), LightWorld.IsLightAdded(*Light));
 	TestEqual(TEXT("A High light takes the light function"), Light->SceneProxy->GetLightFunctionMaterial(), static_cast<const FMaterialRenderProxy*>(LightFunction->GetRenderProxy()));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLightStateStreamTextureHandlesTest, UE_LIGHT_STATE_STREAM_TEST_ROOT ".TextureHandles", LightStateStreamTests::TestFlags)
+bool FLightStateStreamTextureHandlesTest::RunTest(const FString& Parameters)
+{
+	using namespace LightStateStreamTests;
+
+	FLightWorld LightWorld;
+	if (!LightWorld.Initialize(*this))
+	{
+		return !HasAnyErrors();
+	}
+
+	UTexture2D* SourceTexture = UTexture2D::CreateTransient(4, 4);
+	UTextureLightProfile* IESTexture = NewObject<UTextureLightProfile>(GetTransientPackage());
+	UTEST_NOT_NULL(TEXT("The source texture is created"), SourceTexture);
+	TStrongObjectPtr<UTexture2D> SourceTextureRef(SourceTexture);
+	TStrongObjectPtr<UTextureLightProfile> IESTextureRef(IESTexture);
+
+	URectLightComponent* Light = LightWorld.NewLight<URectLightComponent>(EComponentMobility::Movable);
+	Light->SourceTexture = SourceTexture;
+	Light->IESTexture = IESTexture;
+	Light->RegisterComponentWithWorld(LightWorld.World.Get());
+	LightWorld.UpdateScene();
+	UTEST_TRUE(TEXT("The scene update adds the light"), LightWorld.IsLightAdded(*Light));
+
+	const FRectLightSceneProxy* RectProxy = static_cast<const FRectLightSceneProxy*>(Light->SceneProxy);
+	TestTrue(TEXT("The rect proxy has a source texture"), RectProxy->HasSourceTexture());
+	TestEqual(TEXT("The source handle resolves to the component's texture"), RectProxy->SourceTextureHandle.ResolveTexture(), static_cast<const UTexture*>(SourceTexture));
+	TestEqual(TEXT("The IES handle resolves to the component's profile"), RectProxy->GetIESTextureHandle().ResolveTexture(), static_cast<const UTextureLightProfile*>(IESTexture));
+
+	// Below High, the proxy constructor drops the IES profile the desc carried.
+	Light->SetLightRenderingQuality(ELightRenderingQuality::Medium);
+	LightWorld.UpdateScene();
+	UTEST_TRUE(TEXT("The recreated light is added"), LightWorld.IsLightAdded(*Light));
+	TestFalse(TEXT("A below-High light has no IES profile"), Light->SceneProxy->GetIESTextureHandle().IsValid());
+	RectProxy = static_cast<const FRectLightSceneProxy*>(Light->SceneProxy);
+	TestEqual(TEXT("A below-High rect light keeps its source texture"), RectProxy->SourceTextureHandle.ResolveTexture(), static_cast<const UTexture*>(SourceTexture));
 	return true;
 }
 

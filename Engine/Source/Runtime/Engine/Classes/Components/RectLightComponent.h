@@ -123,6 +123,7 @@ public:
 	{
 		FRectLightSceneProxyDesc ProxyDesc;
 		BuildSceneProxyDesc(InLightComponent, ProxyDesc);
+		ProxyDesc.ResolveRenderInputs();
 		return ProxyDesc;
 	}
 

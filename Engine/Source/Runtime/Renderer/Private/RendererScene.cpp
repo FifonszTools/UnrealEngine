@@ -1335,13 +1335,13 @@ void FScene::AddLightSceneInfo_RenderThread(FLightSceneInfo* LightSceneInfo)
 	if (LightType == LightType_Rect)
 	{
 		FRectLightSceneProxy* RectProxy = (FRectLightSceneProxy*)LightSceneInfo->Proxy;
-		RectProxy->RectAtlasId = RectLightAtlas::AddTexture(ShaderPlatform, RectProxy->SourceTexture, RectProxy->SourceTextureScaleOffset);
+		RectProxy->RectAtlasId = RectLightAtlas::AddTexture(ShaderPlatform, RectProxy->SourceTextureHandle.ResolveTexture(), RectProxy->SourceTextureScaleOffset);
 	}
 
 	// Register IES texture
-	if (UTextureLightProfile* IESTexture = LightSceneInfo->Proxy->GetIESTexture())
+	if (const FLightProfileRenderHandle IESTexture = LightSceneInfo->Proxy->GetIESTextureHandle(); IESTexture.IsValid())
 	{
-		LightSceneInfo->Proxy->IESAtlasId = IESAtlas::AddTexture(IESTexture);
+		LightSceneInfo->Proxy->IESAtlasId = IESAtlas::AddTexture(IESTexture.ResolveTexture());
 	}
 
 	if (IsMobilePlatform(ShaderPlatform) && LightSceneInfo->Proxy->CastsDynamicShadow())
@@ -1826,7 +1826,7 @@ void FScene::RemoveLightSceneInfo_RenderThread(FLightSceneInfo* LightSceneInfo)
 		RectLightAtlas::RemoveTexture(RectProxy->RectAtlasId);
 	}
 
-	if (UTextureLightProfile* IESTexture = LightSceneInfo->Proxy->GetIESTexture())
+	if (LightSceneInfo->Proxy->GetIESTextureHandle().IsValid())
 	{
 		IESAtlas::RemoveTexture(LightSceneInfo->Proxy->IESAtlasId);
 	}

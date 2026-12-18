@@ -154,6 +154,7 @@ FLightSceneProxy* FFastGeoLocalLightComponent::CreateSceneProxy(ESceneProxyCreat
 	check(Scene);
 	FLocalLightSceneProxyDesc& SceneProxyDesc = GetLocalLightSceneProxyDesc();
 	SceneProxyDesc.SceneInterface = Scene;
+	SceneProxyDesc.ResolveRenderInputs();
 	return CreateTypedSceneProxy();
 }
 

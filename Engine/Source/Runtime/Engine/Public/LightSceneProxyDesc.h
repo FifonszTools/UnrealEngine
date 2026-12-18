@@ -9,6 +9,7 @@
 #include "GameFramework/Actor.h"
 #include "Math/Color.h"
 #include "UObject/ObjectPtr.h"
+#include "StateStream/RenderHandles.h"
 
 class FMaterialRenderProxy;
 class FSceneInterface;
@@ -21,8 +22,9 @@ struct FLightSceneProxyDesc
 	FLightSceneProxyDesc() = default;
 	virtual ~FLightSceneProxyDesc() = default;
 	ENGINE_API virtual void Serialize(FArchive& Ar);
-	ENGINE_API const FStaticShadowDepthMap* GetStaticShadowDepthMap() const;
-	ENGINE_API TStatId GetStatID() const;
+
+	/** Fills the resolved fields from LightComponent and the object fields, so the proxy reads no UObject. Call on the producer before each creation. */
+	ENGINE_API virtual void ResolveRenderInputs();
 
 	//
 	// Transient properties
@@ -36,6 +38,12 @@ struct FLightSceneProxyDesc
 
 	/** The scene the light is in. */
 	FSceneInterface* SceneInterface = nullptr;
+
+	// Resolved by ResolveRenderInputs
+	TStatId StatId;
+	const FStaticShadowDepthMap* StaticShadowDepthMap = nullptr;
+	FMaterialRenderHandle LightFunctionMaterialHandle;
+	FLightProfileRenderHandle IESTextureHandle;
 
 #if ACTOR_HAS_LABELS
 	// May store the label or name of the actor containing the component or if there is no actor the name of the component itself
@@ -224,6 +232,6 @@ struct FLightSceneProxyDesc
 
 namespace UE::Lights
 {
-	/** Shared by the proxy constructor and the component's in-place update, so both gate alike. */
-	ENGINE_API FMaterialRenderProxy* GetLightFunctionRenderProxy(const UMaterialInterface* Material, ELightRenderingQuality Quality);
+	/** Shared by ResolveRenderInputs and the component's in-place update, so both gate alike. */
+	ENGINE_API FMaterialRenderHandle GetLightFunctionRenderHandle(const UMaterialInterface* Material, ELightRenderingQuality Quality);
 }

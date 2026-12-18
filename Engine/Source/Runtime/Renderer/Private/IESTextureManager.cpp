@@ -280,7 +280,7 @@ static void AddSlotsPass(
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 // API
 
-uint32 AddTexture(UTextureLightProfile* In)
+uint32 AddTexture(const UTextureLightProfile* In)
 {
 	check(IsInRenderingThread());
 
