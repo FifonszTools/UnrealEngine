@@ -7,6 +7,8 @@
 #include "Widgets/Notifications/SNotificationList.h"
 #include "LoreSourceControlSchema.h"
 
+struct FLoreBranchExplorerRevisionData;
+
 namespace LoreSourceControlHandlers
 {
 	bool CanRevertAllChanges();
@@ -38,8 +40,6 @@ namespace LoreSourceControlHandlers
 	bool SyncToLatestRevision(const FString& InRepositoryRoot, const FString& InLatestRevisionId);
 	/** Brings the Branch History panel back into focus after the world reload, when it had it */
 	bool SyncToRevision(const FString& InRevisionId);
-	/** A zero InRevisionNumber means the latest revision, without naming its version */
-	void ShowNotCompatibleDialog(uint64 InRevisionNumber, const FString& InRevisionCompatibilityVersion);
 
 	/** Blocked while the active editor modes don't allow auto-saving, as the world reload could lose their work in progress */
 	bool CanCheckInChanges();
@@ -55,4 +55,30 @@ namespace LoreSourceControlHandlers
 
 	bool CanBackupLocalChanges();
 	bool BackupLocalChanges(bool bInInteractive);
+}
+
+/** Matches the button order of the Changes Made While Rewound dialog */
+enum class EChangesMadeWhileRewoundChoice : int32
+{
+	BringChanges = 0,
+	Revert = 1,
+	Cancel = 2,
+};
+
+namespace LoreSourceControlDialogs
+{
+	/** Asks whether to bring the changes made while rewound forward or revert them before syncing; cancels when the user can't be prompted */
+	EChangesMadeWhileRewoundChoice ShowChangesMadeWhileRewoundDialog(TConstArrayView<FString> InRewoundRepositoryRoots);
+
+	/** A zero InRevisionNumber means the latest revision, without naming its version */
+	void ShowNotCompatibleDialog(uint64 InRevisionNumber, const FString& InRevisionCompatibilityVersion);
+
+	/** Asks to restore the archived local branches, given as repository root and branch id, before checking in; true when the user can't be prompted */
+	bool ShowUnarchiveOnCheckInDialog(TConstArrayView<TPair<FString, FString>> InBranchesToUnarchive);
+
+	/** Asks to restore the archived local branch of InRepositoryRoot before Restore as Latest; true when the user can't be prompted */
+	bool ShowUnarchiveOnRestoreAsLatestDialog(const FString& InRepositoryRoot);
+
+	/** Lists the revisions Restore as Latest skips and asks for its description; returns false when the user cancels, otherwise the description they confirmed */
+	bool ShowRestoreAsLatestDialog(uint64 InSyncedNumber, const TArray<TSharedPtr<FLoreBranchExplorerRevisionData>>& InRevisionsToSkip, FString& OutDescription);
 }

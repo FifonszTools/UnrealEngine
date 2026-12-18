@@ -593,7 +593,7 @@ public:
 		TSharedPtr<FLoreSourceControlBranchHistoryData> Snapshot = *SnapshotPtr;
 		if (!Snapshot->bIsCompatible)
 		{
-			LoreSourceControlHandlers::ShowNotCompatibleDialog(Snapshot->Sequence, Snapshot->CompatibilityVersion);
+			LoreSourceControlDialogs::ShowNotCompatibleDialog(Snapshot->Sequence, Snapshot->CompatibilityVersion);
 			return FReply::Handled();
 		}
 
