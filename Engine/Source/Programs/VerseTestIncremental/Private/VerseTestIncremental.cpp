@@ -5956,11 +5956,12 @@ private:
 			return A.Counters.NumRun != B.Counters.NumRun ? A.Counters.NumRun > B.Counters.NumRun : A.Counters.NumRevalidated > B.Counters.NumRevalidated;
 		});
 
-		UE_LOGF(LogVerseTestIncremental, Display, "     Run   Checked  Reused finished  Reused in progress  Query");
+		UE_LOGF(LogVerseTestIncremental, Display, "     Run   Checked  Reused finished  Reused in progress  Handles read  Handles made  Query");
 		for (const FNamedQueryCounters& Query : Queries)
 		{
-			UE_LOGF(LogVerseTestIncremental, Display, "%8llu  %8llu  %15llu  %18llu  %hs",
-				Query.Counters.NumRun, Query.Counters.NumRevalidated, Query.Counters.NumReusedFinished, Query.Counters.NumReusedInProgress, Query.Name);
+			UE_LOGF(LogVerseTestIncremental, Display, "%8llu  %8llu  %15llu  %18llu  %12llu  %12llu  %hs",
+				Query.Counters.NumRun, Query.Counters.NumRevalidated, Query.Counters.NumReusedFinished, Query.Counters.NumReusedInProgress, Query.Counters.NumOpened,
+				Query.Counters.NumCreated, Query.Name);
 		}
 	}
 
@@ -6288,6 +6289,11 @@ AUTORTFM_DISABLE int main(int ArgC, char* ArgV[])
 	{
 		FTraceAuxiliary::Initialize(*MakeTraceCommandLine());
 	}
+	else
+	{
+		// Every channel is on until trace is initialized, and its events are then written for nothing
+		UE::Trace::FChannel::ToggleAll(false);
+	}
 	ON_SCOPE_EXIT
 	{
 		if (bTrace && FTraceAuxiliary::IsConnected())
@@ -6303,7 +6309,15 @@ AUTORTFM_DISABLE int main(int ArgC, char* ArgV[])
 		}
 	};
 
-	uLang::SSystemParams SystemParams = {ULANG_API_VERSION, &malloc, &realloc, &free, &uLang::DefaultAssertHandler, &uLang::DefaultLogMessage};
+	// The engine's allocator, as the engine gives the compiler
+	uLang::SSystemParams SystemParams = {
+		ULANG_API_VERSION,
+		[](size_t NumBytes) -> void* { return FMemory::Malloc(NumBytes); },
+		[](void* Memory, size_t NumBytes) -> void* { return FMemory::Realloc(Memory, NumBytes); },
+		&FMemory::Free,
+		&uLang::DefaultAssertHandler,
+		&uLang::DefaultLogMessage,
+	};
 	uLang::Initialize(SystemParams);
 
 	VerseLegacy::CommandLine::Init(ArgC, ArgV);

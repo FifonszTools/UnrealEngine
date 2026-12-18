@@ -4,6 +4,7 @@
 #pragma once
 
 #include "QueryEngine/QueryArguments.h"
+#include "QueryEngine/QueryCreatedIndex.h"
 #include "QueryEngine/QueryHandle.h"
 #include "QueryEngine/QueryHandleIndex.h"
 #include "QueryEngine/QueryIndex.h"
@@ -81,10 +82,6 @@ struct FOpenedHandle
 
 struct FQueryResult
 {
-	TArray<FQueryHash> HandleContentHashes; // Of each of FExecutionRecord::CreatedHandles. Zero for a forwarded one.
-	TArray<FHandleIndex> HandleForwards; // Handle each was forwarded to. Not valid if it was finalized.
-	TArray<FQueryHash> MetadataContentHashes; // As HandleContentHashes, of the metadata of each handle. Zero for none.
-	TArray<FHandleIndex> MetadataForwards; // As HandleForwards, of the metadata of each handle
 	FOpenedIndex FirstOpened; // The first of the handles the query opened, in the FOpenedHandleTable of the session. The others follow it.
 	uint32 NumOpened = 0;
 	FQueryHash ReuseResult; // FQueryRegistration::GetReuseResult when the query ran
@@ -112,8 +109,10 @@ struct FExecutionRecord
 	FQueryRequest Request;
 	FQueryResult Result;
 
-	// Handles the last run made, its output first. Kept when the result is not.
-	TArray<FHandleIndex> CreatedHandles;
+	// The first of the handles the last run made, in the FCreatedHandleTable of the session: its output. The others follow it.
+	// Kept when the result is not. What each was bound to is the result's.
+	FCreatedIndex FirstCreated;
+	uint32 NumCreated = 0;
 
 	// Where the session goes on from when it next looks at the query: those before it need no more looking at.
 	// Of a queued query, the index of the first of its inputs that may not be finalized.

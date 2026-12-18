@@ -12,9 +12,12 @@
 class FQueryContext final : public IQueryContext
 {
 public:
-	FQueryContext(IQuerySession& InSession, const FQueryHash& InQueryIdentity, const FQueryRegistration& InRegistration);
+	explicit FQueryContext(IQuerySession& InSession);
 	FQueryContext(const FQueryContext&) = delete;
 	FQueryContext& operator=(const FQueryContext&) = delete;
+
+	// Makes it the context of a run of the query, with nothing of the run before
+	void Reset(const FQueryHash& InQueryIdentity, const FQueryRegistration& InRegistration);
 
 	virtual IQueryFileSystem& GetFileSystem() override;
 
@@ -70,9 +73,9 @@ private:
 	IQuerySession& Session;
 
 	// Identity of the query that runs in the context
-	const FQueryHash QueryIdentity;
+	FQueryHash QueryIdentity;
 
-	const FQueryRegistration& Registration;
+	const FQueryRegistration* Registration = nullptr;
 
 	// Index of the next handle made without a key. 0 is the output.
 	uint32 NextHandleIndex = 1;

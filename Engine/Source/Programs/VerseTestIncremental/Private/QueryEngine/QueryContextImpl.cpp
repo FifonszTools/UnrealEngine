@@ -14,17 +14,45 @@
 
 DEFINE_LOG_CATEGORY_STATIC(LogVerseQueryContext, Display, All);
 
-FQueryContext::FQueryContext(IQuerySession& InSession, const FQueryHash& InQueryIdentity, const FQueryRegistration& InRegistration)
-	: Session(InSession)
-	, QueryIdentity(InQueryIdentity)
-	, Registration(InRegistration)
+// Empties the container. It keeps its memory for the next run, unless it grew past what a run usually needs.
+template <typename ContainerType>
+static void ResetForNextRun(ContainerType& Container)
 {
+	const SIZE_T MaxKeptBytes = 16 * 1024;
+	if (Container.GetAllocatedSize() > MaxKeptBytes)
+	{
+		Container.Empty();
+	}
+	else
+	{
+		Container.Reset();
+	}
+}
+
+FQueryContext::FQueryContext(IQuerySession& InSession)
+	: Session(InSession)
+{
+}
+
+void FQueryContext::Reset(const FQueryHash& InQueryIdentity, const FQueryRegistration& InRegistration)
+{
+	QueryIdentity = InQueryIdentity;
+	Registration = &InRegistration;
+	NextHandleIndex = 1;
+	WaitingOnHandle = FHandleIndex();
+
+	ResetForNextRun(OpenedHandles);
+	ResetForNextRun(OpenedHandleIndices);
+	ResetForNextRun(OpenedValues);
+	ResetForNextRun(CreatedHandles);
+	ResetForNextRun(KeyedHandles);
+
 	CreatedHandles.Add(MakeHandleIdentity(QueryIdentity, 0));
 }
 
 const void* FQueryContext::GetQueryData(const FDataItemType* Type)
 {
-	return Registration.GetData(Type);
+	return Registration->GetData(Type);
 }
 
 IQueryFileSystem& FQueryContext::GetFileSystem()
@@ -116,7 +144,7 @@ FQueryHash FQueryContext::CreateHandleIdentity()
 FQueryHash FQueryContext::CreateKeyedHandleIdentity(const FQueryHash& Key)
 {
 	const FQueryHash Identity = MakeKeyedHandleIdentity(QueryIdentity, Key);
-	checkf(!KeyedHandles.Contains(Identity), TEXT("Query %hs made two handles with one key, %s."), Registration.Name, *LexToString(Identity));
+	checkf(!KeyedHandles.Contains(Identity), TEXT("Query %hs made two handles with one key, %s."), Registration->Name, *LexToString(Identity));
 	Session.CreateDataItem(Identity, QueryIdentity);
 	KeyedHandles.Add(Identity);
 	CreatedHandles.Add(Identity);

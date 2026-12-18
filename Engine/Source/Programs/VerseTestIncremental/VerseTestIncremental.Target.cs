@@ -12,6 +12,9 @@ public class VerseTestIncrementalTarget : TargetRules
 		bUsesIntelTBB = false;
 		GlobalDefinitions.Add("UE_EXTERNAL_PROFILING_ENABLED=0");
 
+		// Development builds fill each block that is allocated or freed, which the timings of the queries then include
+		GlobalDefinitions.Add("UE_USE_MALLOC_FILL_BYTES=0");
+
 		DefaultBuildSettings = BuildSettingsVersion.Latest;
 		IncludeOrderVersion = EngineIncludeOrderVersion.Latest;
 
