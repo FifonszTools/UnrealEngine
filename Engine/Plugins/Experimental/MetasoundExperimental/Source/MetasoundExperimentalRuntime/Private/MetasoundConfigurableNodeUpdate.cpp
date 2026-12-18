@@ -105,9 +105,22 @@ namespace Metasound::Experimental::NodeUpdate
 
 		const FNodeClassRegistryKey NewClassKey = GetNewNodeClassKey();
 
+		// Captured from the old node.
+		const TInstancedStruct<FMetaSoundFrontendNodeConfiguration> OldConfiguration = MoveTemp(Data.NodeReplacementData.Configuration);
+
 		// Must be the replacement's registered type, or the builder discards it.
 		Data.NodeReplacementData.Configuration = INodeClassRegistry::GetChecked().CreateFrontendNodeConfiguration(NewClassKey);
 		ConfigureReplacement(Data.NodeReplacementData.Configuration);
+
+		// An old node saved before its class had a configuration has nothing to copy, so the replacement keeps its defaults.
+		if (Spec->CopyOldConfiguration && OldConfiguration.IsValid()
+			&& !Spec->CopyOldConfiguration(OldConfiguration, Data.NodeReplacementData.Configuration))
+		{
+			UE_LOGF(LogMetaSound, Error,
+				"MetaSound node update to '%ls' could not copy the old node's configuration, so the replacement keeps its own "
+				"defaults for those settings.",
+				*NewClassKey.ToString());
+		}
 
 		RemapConnections(Data.NodeReplacementData.InputConnections, Spec->InputVertexRemap, TEXT("input"), NewClassKey);
 		RemapConnections(Data.NodeReplacementData.OutputConnections, Spec->OutputVertexRemap, TEXT("output"), NewClassKey);

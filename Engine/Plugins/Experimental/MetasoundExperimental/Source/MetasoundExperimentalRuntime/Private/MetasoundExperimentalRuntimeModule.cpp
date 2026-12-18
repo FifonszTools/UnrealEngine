@@ -3,6 +3,7 @@
 
 #include "MetasoundExperimentalRuntimeModule.h"
 
+#include "MetasoundConfigurablePrintLogNode.h"
 #include "MetasoundDynamicInterfaceNodeUpdate.h"
 #include "MetasoundExperimentalNodeUpdates.h"
 #include "MetasoundFrontendModuleRegistrationMacros.h"
@@ -12,6 +13,10 @@ void FMetasoundExperimentalRuntimeModule::StartupModule()
 {
 	FModuleManager::Get().LoadModule("AudioExperimentalRuntime");
 	METASOUND_REGISTER_ITEMS_IN_MODULE
+
+#if WITH_EDITORONLY_DATA
+	Metasound::Experimental::ConfigurablePrintLogNode::RegisterCookTransforms();
+#endif // WITH_EDITORONLY_DATA
 
 #if WITH_EDITOR
 	// Must follow node registration: RegisterNodeUpdates resolves each replacement's registered minor version
@@ -57,6 +62,10 @@ void FMetasoundExperimentalRuntimeModule::ShutdownModule()
 	DynamicInterface::UnregisterNodeUpdates(NodeUpdateRegistrations);
 	NodeUpdateRegistrations.Empty();
 #endif // WITH_EDITOR
+
+#if WITH_EDITORONLY_DATA
+	Metasound::Experimental::ConfigurablePrintLogNode::UnregisterCookTransforms();
+#endif // WITH_EDITORONLY_DATA
 
 	METASOUND_UNREGISTER_ITEMS_IN_MODULE
 }

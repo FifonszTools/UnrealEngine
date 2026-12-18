@@ -40,6 +40,10 @@ namespace Metasound::Experimental::NodeUpdate
 		// Sets up the replacement's configuration. Returns false if it is the wrong type.
 		TFunction<bool(TInstancedStruct<FMetaSoundFrontendNodeConfiguration>&)> ConfigureReplacement;
 
+		// Copies settings from the old node's configuration, the first argument, onto the replacement's. Runs after
+		// ConfigureReplacement, and only for an old node that has a configuration. Returns false if either is the wrong type.
+		TFunction<bool(const TInstancedStruct<FMetaSoundFrontendNodeConfiguration>&, TInstancedStruct<FMetaSoundFrontendNodeConfiguration>&)> CopyOldConfiguration;
+
 		// Old vertex name -> new. Unlisted names are unchanged.
 		TMap<FName, FName> InputVertexRemap;
 		TMap<FName, FName> OutputVertexRemap;
