@@ -4,6 +4,7 @@
 #include "TP_PuzzlePawn.h"
 #include "TP_PuzzleBlock.h"
 #include "Camera/CameraComponent.h"
+#include "Components/InputComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "Engine/World.h"
 #include "DrawDebugHelpers.h"
