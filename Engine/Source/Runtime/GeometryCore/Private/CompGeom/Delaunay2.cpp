@@ -7,6 +7,7 @@
 #include "Spatial/ZOrderCurvePoints.h"
 #include "MathUtil.h"
 
+#include "Algo/RandomShuffle.h"
 #include "Algo/RemoveIf.h"
 
 #include "Async/ParallelFor.h"
@@ -32,20 +33,7 @@ struct FDelaunay2Connectivity
 		bHasDuplicates = false;
 		EdgeToVert.Empty(ExpectedMaxVertices * 2 * 3);
 		DisableVertexAdjacency();
-	}
-
-	// Add the triangles from another mesh directly to this one
-	void Append(const FDelaunay2Connectivity& ToAdd)
-	{
-		EdgeToVert.Reserve(EdgeToVert.Num() + ToAdd.EdgeToVert.Num());
-		for (const TPair<FIndex2i, int32>& EdgeV : ToAdd.EdgeToVert)
-		{
-			EdgeToVert.Add(EdgeV.Key, EdgeV.Value);
-			if (bUseAdjCache)
-			{
-				UpdateAdjCache(EdgeV.Key);
-			}
-		}
+		ConstrainedEdges.Empty();
 	}
 
 	// just turns on faster vertex->edge lookups, at cost of increased storage and bookkeeping
@@ -207,15 +195,9 @@ struct FDelaunay2Connectivity
 			{
 				FixDuplicatesOnEdge(Unoriented);
 			}
-			int32 Sign = 1;
-			if (Unoriented.A > Unoriented.B)
-			{
-				Unoriented.Swap();
-				if (FillMode != FDelaunay2::EFillMode::Solid)
-				{
-					Sign = -1;
-				}
-			}
+			bool bIsReversed = Unoriented.A > Unoriented.B;
+			Unoriented = AsUnorientedEdge(Unoriented);
+			int32 Sign = (bIsReversed && FillMode != FDelaunay2::EFillMode::Solid) ? -1 : 1;
 			int32& Delta = EdgeDelta.FindOrAdd(Unoriented, 0);
 			Delta += Sign;
 		}
@@ -231,13 +213,8 @@ struct FDelaunay2Connectivity
 
 		auto GetWindingChange = [&EdgeDelta](FIndex2i Edge)
 		{
-			int32 Winding = 0;
-			int32 Sign = -1;
-			if (Edge.A > Edge.B)
-			{
-				Sign = 1;
-				Swap(Edge.A, Edge.B);
-			}
+			int32 Sign = Edge.A > Edge.B ? 1 : -1;
+			Edge = AsUnorientedEdge(Edge);
 			int32* Change = EdgeDelta.Find(Edge);
 			if (!Change)
 			{
@@ -252,12 +229,7 @@ struct FDelaunay2Connectivity
 		{
 			if (FillMode == FDelaunay2::EFillMode::Solid)
 			{
-				FIndex2i Unoriented = Edge;
-				if (Unoriented.A > Unoriented.B)
-				{
-					Swap(Unoriented.A, Unoriented.B);
-				}
-				if (!EdgeDelta.Contains(Unoriented)) // in solid fill, only check if the edge is present
+				if (!EdgeDelta.Contains(AsUnorientedEdge(Edge))) // in solid fill, only check if the edge is present
 				{
 					ToWalk.Add({ FIndex2i(Edge.B, Edge.A), 1 });
 				}
@@ -394,7 +366,7 @@ struct FDelaunay2Connectivity
 				{
 					FixDuplicatesOnEdge(Edge);
 				}
-				Edge.Sort();
+				Edge = AsUnorientedEdge(Edge);
 				Set.Add(Edge);
 			}
 		};
@@ -411,8 +383,7 @@ struct FDelaunay2Connectivity
 
 		auto WalkOuter = [&ToWalkOuter, &ToWalkInner, &HoleSet, &BoundarySet](const FIndex2i& Edge)
 		{
-			FIndex2i Unoriented = Edge;
-			Unoriented.Sort();
+			FIndex2i Unoriented = AsUnorientedEdge(Edge);
 			if (HoleSet.Contains(Unoriented))
 			{
 				return;
@@ -430,8 +401,7 @@ struct FDelaunay2Connectivity
 
 		auto WalkInner = [&ToWalkInner, &HoleSet](const FIndex2i& Edge)
 		{
-			FIndex2i Unoriented = Edge;
-			Unoriented.Sort();
+			FIndex2i Unoriented = AsUnorientedEdge(Edge);
 			if (HoleSet.Contains(Unoriented))
 			{
 				return;
@@ -578,9 +548,9 @@ struct FDelaunay2Connectivity
 		return *V;
 	}
 
+	// Records a dropped duplicate even without duplicate tracking
 	void MarkDuplicateVertex(int32 Orig, int32 Duplicate)
 	{
-		checkSlow(bTrackDuplicateVertices);
 		DuplicateVertices.Add(Duplicate, Orig);
 	}
 
@@ -619,6 +589,32 @@ struct FDelaunay2Connectivity
 	{
 		const int32* Remap = DuplicateVertices.Find(Index);
 		return Remap ? *Remap : Index;
+	}
+
+	static FIndex2i AsUnorientedEdge(FIndex2i Edge)
+	{
+		Edge.Sort();
+		return Edge;
+	}
+
+	void AddConstrainedEdge(const FIndex2i& Edge)
+	{
+		ConstrainedEdges.Add(AsUnorientedEdge(Edge));
+	}
+
+	void RemoveConstrainedEdge(const FIndex2i& Edge)
+	{
+		ConstrainedEdges.Remove(AsUnorientedEdge(Edge));
+	}
+
+	bool IsEdgeConstrained(const FIndex2i& Edge) const
+	{
+		return ConstrainedEdges.Contains(AsUnorientedEdge(Edge));
+	}
+
+	bool HasAnyConstrainedEdges() const
+	{
+		return !ConstrainedEdges.IsEmpty();
 	}
 
 	// Get any edge BC opposite vertex A, such that triangle ABC is in the mesh (or return InvalidIndex edge if no such edge is present)
@@ -712,6 +708,9 @@ protected:
 	bool bTrackDuplicateVertices = false;
 	TMap<int32, int32> DuplicateVertices;
 
+	// Unoriented edges inserted as constraints
+	TSet<FIndex2i> ConstrainedEdges;
+
 	static inline int32 VertexIDToAdjIndex(int32 VertexID)
 	{
 		// Offset by 1 so that GhostIndex enters slot 0
@@ -735,23 +734,15 @@ protected:
 
 namespace DelaunayInternal
 {
-	// Helper to create a permutation array
-	TArray<int32> GetShuffledOrder(FRandomStream& Random, int32 Num, int32 StartIn = -1, int32 EndIn = -1)
+	// @return true if P is on the closed segment AB, given P is exactly on the line through A and B
+	template<typename RealType>
+	bool IsCollinearPointOnSegment(const TVector2<RealType>& A, const TVector2<RealType>& B, const TVector2<RealType>& P)
 	{
-		TArray<int32> Order;
-		Order.Reserve(Num);
-		for (int32 OrderIdx = 0; OrderIdx < Num; OrderIdx++)
+		if (A.X != B.X)
 		{
-			Order.Add(OrderIdx);
+			return TInterval1<RealType>::MakeFromUnordered(A.X, B.X).Contains(P.X);
 		}
-		int32 Start = StartIn >= 0 ? StartIn : 0;
-		int32 End = EndIn >= 0 ? EndIn : Num - 1;
-		for (int32 OrderIdx = EndIn; OrderIdx > Start; OrderIdx--)
-		{
-			int32 SwapIdx = Start + Random.RandHelper(OrderIdx - 1 - Start);
-			Swap(Order[SwapIdx], Order[OrderIdx]);
-		}
-		return Order;
+		return TInterval1<RealType>::MakeFromUnordered(A.Y, B.Y).Contains(P.Y);
 	}
 
 	// @return true if Vertex is inside the circumcircle of Tri
@@ -775,16 +766,7 @@ namespace DelaunayInternal
 			return false;
 		}
 		// Pred == 0 case: need to check if Vertex is *on* the edge
-		if (Vertices[GhostFirst.B].X != Vertices[GhostFirst.C].X)
-		{
-			TInterval1<RealType> XRange = TInterval1<RealType>::MakeFromUnordered(Vertices[GhostFirst.B].X, Vertices[GhostFirst.C].X);
-			return XRange.Contains(Vertices[Vertex].X);
-		}
-		else
-		{
-			TInterval1<RealType> YRange = TInterval1<RealType>::MakeFromUnordered(Vertices[GhostFirst.B].Y, Vertices[GhostFirst.C].Y);
-			return YRange.Contains(Vertices[Vertex].Y);
-		}
+		return IsCollinearPointOnSegment(Vertices[GhostFirst.B], Vertices[GhostFirst.C], Vertices[Vertex]);
 	}
 
 	// @return triangle containing Vertex
@@ -909,17 +891,35 @@ namespace DelaunayInternal
 		};
 		DeleteTri(OnTri);
 
+		const bool bHasConstrainedEdges = Connectivity.HasAnyConstrainedEdges();
 		TArray<FIndex2i> Border;
+		TArray<FIndex2i, TInlineAllocator<2>> SplitConstrainedEdges;
 		while (!ToConsider.IsEmpty())
 		{
 			FIndex2i Edge = ToConsider.Pop(EAllowShrinking::No);
 			int32 TriV = Connectivity.GetVertex(Edge);
 			if (TriV != FDelaunay2Connectivity::InvalidIndex) // tri still existed (wasn't deleted by earlier traversal)
 			{
+				// Constrained edges wall off the cavity.
+				// A vertex exactly on one splits it instead. The cavity crosses the edge, and the fan restores both halves.
+				bool bSplitsConstrainedEdge = false;
+				if (bHasConstrainedEdges && Connectivity.IsEdgeConstrained(Edge))
+				{
+					bSplitsConstrainedEdge = ExactPredicates::Orient2<RealType>(Vertices[Edge.A], Vertices[Edge.B], Vertices[ToInsertV]) == 0;
+					if (!bSplitsConstrainedEdge)
+					{
+						Border.Add(Edge);
+						continue;
+					}
+				}
 				FIndex3i ConsiderTri = FIndex3i(Edge.A, Edge.B, TriV);
 				if (InTriCircle(Vertices, ConsiderTri, ToInsertV))
 				{
 					DeleteTri(ConsiderTri);
+					if (bSplitsConstrainedEdge)
+					{
+						SplitConstrainedEdges.Add(Edge);
+					}
 				}
 				else
 				{
@@ -931,6 +931,12 @@ namespace DelaunayInternal
 		for (FIndex2i BorderEdge : Border)
 		{
 			Connectivity.AddTriangle(FIndex3i(BorderEdge.B, BorderEdge.A, ToInsertV));
+		}
+		for (const FIndex2i& SplitEdge : SplitConstrainedEdges)
+		{
+			Connectivity.RemoveConstrainedEdge(SplitEdge);
+			Connectivity.AddConstrainedEdge(FIndex2i(SplitEdge.A, ToInsertV));
+			Connectivity.AddConstrainedEdge(FIndex2i(ToInsertV, SplitEdge.B));
 		}
 
 		return Border.Num() > 0 ? FIndex3i(Border[0].B, Border[0].A, ToInsertV) : FIndex3i::Invalid();
@@ -1229,27 +1235,15 @@ namespace DelaunayInternal
 			{
 				Connectivity.FixDuplicatesOnEdge(Edge);
 			}
-			if (Edge.A > Edge.B)
-			{
-				Swap(Edge.A, Edge.B);
-			}
-			SkipSet.Add(Edge);
+			SkipSet.Add(FDelaunay2Connectivity::AsUnorientedEdge(Edge));
 		}
 
 		bool bFoundNonDelaunay = false;
 		Connectivity.EnumerateOrientedEdges([&Connectivity, &Vertices, &SkipSet, &bFoundNonDelaunay](const FIndex2i& Edge, int32 Vert) -> bool
 		{
-			if (SkipSet.Num())
+			if (SkipSet.Num() && SkipSet.Contains(FDelaunay2Connectivity::AsUnorientedEdge(Edge)))
 			{
-				FIndex2i Unoriented = Edge;
-				if (Unoriented.A > Unoriented.B)
-				{
-					Swap(Unoriented.A, Unoriented.B);
-				}
-				if (SkipSet.Contains(Unoriented))
-				{
-					return true;
-				}
+				return true;
 			}
 			if (Connectivity.IsGhost(Edge, Vert))
 			{
@@ -1276,20 +1270,10 @@ namespace DelaunayInternal
 		return !bFoundNonDelaunay;
 	}
 
+	// StartWalk must be a valid Connectivity.GetEdge(EdgeToConnect.A). EdgeToConnect must not be an edge of the mesh yet.
 	template<typename RealType>
-	bool GetFirstCrossingEdge(FDelaunay2Connectivity& Connectivity, TArrayView<const TVector2<RealType>> Vertices, const FIndex2i& EdgeToConnect, FIndex2i& CrossingEdgeOut)
+	bool GetFirstCrossingEdge(FDelaunay2Connectivity& Connectivity, TArrayView<const TVector2<RealType>> Vertices, const FIndex2i& EdgeToConnect, const FIndex2i& StartWalk, FIndex2i& CrossingEdgeOut)
 	{
-		if (Connectivity.HasEdge(EdgeToConnect))
-		{
-			return false; // nothing to dig
-		}
-
-		FIndex2i StartWalk = Connectivity.GetEdge(EdgeToConnect.A);
-		if (StartWalk.A == FDelaunay2Connectivity::InvalidIndex)
-		{
-			return false; // edge starts at a vertex that is not in the triangulation (e.g., could have been a duplicate that was rejected)
-		}
-
 		TVector2<RealType> VA = Vertices[EdgeToConnect.A];
 		TVector2<RealType> VB = Vertices[EdgeToConnect.B];
 
@@ -1341,82 +1325,147 @@ namespace DelaunayInternal
 		return true;
 	}
 
-	// @return vertex we need to fill to.  If EdgeToConnect.A, no fill needed; if EdgeToConnect.B, a normal re-triangulation needed; if other, digging failed in the middle and we need to fill partially
+	// Walks the path EdgeToConnect would be dug along and reports what blocks insertion. Doesn't mutate the mesh.
+	// PathEndOut is EdgeToConnect.B, or the first vertex exactly on the segment, for result SplitAtVertices.
+	// For Inserted and SplitAtVertices, records the path from A to PathEndOut for digging without re-evaluating predicates.
+	// TrianglesToDeleteOut gets the crossed triangles, and CavityLOut/CavityROut the cavity boundary on each side, ordered from A to PathEndOut.
+	// All three are empty if edge A-PathEndOut already exists.
 	template<typename RealType>
-	int32 DigCavity(FDelaunay2Connectivity& Connectivity, TArrayView<const TVector2<RealType>> Vertices, const FIndex2i& EdgeToConnect, TArray<int32>& CavityLOut, TArray<int32>& CavityROut, bool& bDigSuccess)
+	FDelaunay2::FConstrainEdgeResult ScanConstraintPath(FDelaunay2Connectivity& Connectivity, TArrayView<const TVector2<RealType>> Vertices, const FIndex2i& EdgeToConnect,
+		TArray<FIndex3i>& TrianglesToDeleteOut, TArray<int32>& CavityLOut, TArray<int32>& CavityROut, int32& PathEndOut)
 	{
-		bDigSuccess = false;
-
+		FDelaunay2::FConstrainEdgeResult Scan;
+		TrianglesToDeleteOut.Reset();
 		CavityLOut.Reset();
 		CavityROut.Reset();
-
-		FIndex2i FirstCross;
-		bool bFoundCross = GetFirstCrossingEdge<RealType>(Connectivity, Vertices, EdgeToConnect, FirstCross);
-		if (!bFoundCross)
+		PathEndOut = EdgeToConnect.B;
+		if (EdgeToConnect.A == EdgeToConnect.B)
 		{
-			bDigSuccess = true; // no-dig-needed case counts as a success
-			return EdgeToConnect.A;
+			Scan.Result = FDelaunay2::EConstrainEdgeResult::Degenerate;
+			return Scan;
+		}
+		// a negative index would match a ghost edge below
+		if (EdgeToConnect.A < 0 || EdgeToConnect.B < 0)
+		{
+			Scan.Result = FDelaunay2::EConstrainEdgeResult::MissingEndpoint;
+			Scan.BlockingElement.A = EdgeToConnect.A < 0 ? EdgeToConnect.A : EdgeToConnect.B;
+			return Scan;
+		}
+		if (Connectivity.HasEdge(EdgeToConnect))
+		{
+			Scan.Result = FDelaunay2::EConstrainEdgeResult::Inserted;
+			return Scan;
+		}
+		FIndex2i StartWalk = Connectivity.GetEdge(EdgeToConnect.A);
+		if (StartWalk.A == FDelaunay2Connectivity::InvalidIndex)
+		{
+			Scan.Result = FDelaunay2::EConstrainEdgeResult::MissingEndpoint;
+			Scan.BlockingElement.A = EdgeToConnect.A;
+			return Scan;
+		}
+		if (Connectivity.GetEdge(EdgeToConnect.B).A == FDelaunay2Connectivity::InvalidIndex)
+		{
+			Scan.Result = FDelaunay2::EConstrainEdgeResult::MissingEndpoint;
+			Scan.BlockingElement.A = EdgeToConnect.B;
+			return Scan;
 		}
 
-		// Delete the first triangle in the cavity
-		Connectivity.DeleteTriangle(FIndex3i(EdgeToConnect.A, FirstCross.A, FirstCross.B));
+		TVector2<RealType> VA = Vertices[EdgeToConnect.A];
+		TVector2<RealType> VB = Vertices[EdgeToConnect.B];
 
+		FIndex2i FirstCross;
+		if (!GetFirstCrossingEdge<RealType>(Connectivity, Vertices, EdgeToConnect, StartWalk, FirstCross))
+		{
+			// No crossing on a full cycle around A means a vertex adjacent to A lies exactly on the segment
+			FIndex2i WalkEdge = StartWalk;
+			int32 RingStepsTaken = 0;
+			do
+			{
+				if (!ensure(RingStepsTaken++ <= Connectivity.NumHalfEdges()))
+				{
+					return Scan;
+				}
+				int32 RingVertex = WalkEdge.A;
+				if (RingVertex >= 0 && RingVertex != EdgeToConnect.B
+					&& ExactPredicates::Orient2<RealType>(VA, VB, Vertices[RingVertex]) == 0
+					&& IsCollinearPointOnSegment(VA, VB, Vertices[RingVertex]))
+				{
+					Scan.Result = FDelaunay2::EConstrainEdgeResult::SplitAtVertices;
+					PathEndOut = RingVertex;
+					return Scan;
+				}
+				int32 NextVertex = Connectivity.GetVertex(FIndex2i(EdgeToConnect.A, WalkEdge.B));
+				WalkEdge = FIndex2i(WalkEdge.B, NextVertex);
+			} while (WalkEdge != StartWalk);
+			ensure(false);
+			return Scan;
+		}
+
+		if (Connectivity.IsEdgeConstrained(FirstCross))
+		{
+			Scan.Result = FDelaunay2::EConstrainEdgeResult::BlockedByEdge;
+			Scan.BlockingElement = FDelaunay2Connectivity::AsUnorientedEdge(FirstCross);
+			return Scan;
+		}
+
+		TrianglesToDeleteOut.Add(FIndex3i(EdgeToConnect.A, FirstCross.A, FirstCross.B));
 		CavityROut.Add(EdgeToConnect.A);
 		CavityLOut.Add(EdgeToConnect.A);
 		CavityROut.Add(FirstCross.A);
 		CavityLOut.Add(FirstCross.B);
 
-		TVector2<RealType> VA = Vertices[EdgeToConnect.A];
-		TVector2<RealType> VB = Vertices[EdgeToConnect.B];
-		
-		// by convention WalkCross is always crossing from left to right
-		int32 PrevVertex = EdgeToConnect.A;
 		FIndex2i WalkCross(FirstCross.B, FirstCross.A);
-		while (true) // Note: Can't loop infinitely because it is deleting triangles as it walks
+		int32 StepsTaken = 0;
+		while (true)
 		{
-			int32 NextV = Connectivity.GetVertex(WalkCross);
-			if (NextV == FDelaunay2Connectivity::InvalidIndex)
+			if (!ensure(StepsTaken++ <= Connectivity.NumHalfEdges()))
 			{
-				ensure(false); // walking off the triangulation would mean the triangulation is unrecoverably broken
-				return EdgeToConnect.A;
+				return Scan;
 			}
-			Connectivity.DeleteTriangle(FIndex3i(WalkCross.A, WalkCross.B, NextV)); // immediately delete where we walk
-
+			int32 NextV = Connectivity.GetVertex(WalkCross);
 			if (NextV == EdgeToConnect.B)
 			{
+				TrianglesToDeleteOut.Add(FIndex3i(WalkCross.A, WalkCross.B, NextV));
 				CavityROut.Add(EdgeToConnect.B);
 				CavityLOut.Add(EdgeToConnect.B);
-				bDigSuccess = true;
-				return EdgeToConnect.B;
+				Scan.Result = FDelaunay2::EConstrainEdgeResult::Inserted;
+				return Scan;
 			}
-
-			FIndex2i NextCross;
-
+			if (NextV < 0) // ghost or missing: walking off the triangulation implies inconsistent connectivity
+			{
+				ensure(false);
+				return Scan;
+			}
 			RealType OrientNextV = ExactPredicates::Orient2<RealType>(VA, VB, Vertices[NextV]);
 			if (OrientNextV == 0)
 			{
-				// can't reach target edge due to intersecting this vertex; just stop here
+				TrianglesToDeleteOut.Add(FIndex3i(WalkCross.A, WalkCross.B, NextV));
 				CavityROut.Add(NextV);
 				CavityLOut.Add(NextV);
-				return NextV;
+				Scan.Result = FDelaunay2::EConstrainEdgeResult::SplitAtVertices;
+				PathEndOut = NextV;
+				return Scan;
 			}
-			else if (OrientNextV < 0)
+			FIndex2i NextCross;
+			if (OrientNextV < 0)
 			{
-				PrevVertex = WalkCross.B;
-				NextCross = FIndex2i(WalkCross.A, NextV); // facing the next triangle
+				NextCross = FIndex2i(WalkCross.A, NextV);
 				CavityROut.Add(NextV);
 			}
 			else
 			{
-				PrevVertex = WalkCross.A;
-				NextCross = FIndex2i(NextV, WalkCross.B); // facing the next triangle
+				NextCross = FIndex2i(NextV, WalkCross.B);
 				CavityLOut.Add(NextV);
 			}
+			if (Connectivity.IsEdgeConstrained(NextCross))
+			{
+				Scan.Result = FDelaunay2::EConstrainEdgeResult::BlockedByEdge;
+				Scan.BlockingElement = FDelaunay2Connectivity::AsUnorientedEdge(NextCross);
+				return Scan;
+			}
+			TrianglesToDeleteOut.Add(FIndex3i(WalkCross.A, WalkCross.B, NextV));
 			WalkCross = NextCross;
 		}
-
-		check(false); // can't reach here
-		return EdgeToConnect.A;
 	}
 
 	// Note: previously this implemented the cavity CDT algorithm from "Delaunay Mesh Generation" page 76, 77, but that algorithm appears incorrect; see
@@ -1466,7 +1515,8 @@ namespace DelaunayInternal
 
 	template<typename RealType>
 	bool ConstrainEdges(FRandomStream& Random, FDelaunay2Connectivity& Connectivity,
-		TArrayView<const TVector2<RealType>> Vertices, TArrayView<const FIndex2i> Edges, bool bKeepFastEdgeAdjacencyData)
+		TArrayView<const TVector2<RealType>> Vertices, TArrayView<const FIndex2i> Edges, bool bKeepFastEdgeAdjacencyData,
+		TArray<FDelaunay2::FConstrainEdgeResult>* EdgeResultsOut)
 	{
 		constexpr int32 NeedFasterEdgeLookupThreshold = 4; // TODO: do some profiling to determine what this threshold should be
 		if (bKeepFastEdgeAdjacencyData || Edges.Num() > NeedFasterEdgeLookupThreshold)
@@ -1474,29 +1524,93 @@ namespace DelaunayInternal
 			Connectivity.EnableVertexAdjacency(Vertices.Num());
 		}
 
-		bool bSuccess = true;
+		if (EdgeResultsOut)
+		{
+			EdgeResultsOut->Reset();
+			EdgeResultsOut->SetNum(Edges.Num());
+		}
 
+		bool bAllInserted = true;
+
+		TArray<FIndex3i> TrianglesToDelete;
 		TArray<int32> CavityVerts[2];
 
-		// Random insertion order to improve expected performance
-		TArray<int32> EdgeOrder = GetShuffledOrder(Random, Edges.Num());
+		// Randomized to avoid worst-case cavity sizes on structured input, e.g. stacked near-parallel constraints. Deterministic per RandomStream.
+		// Conflict winners follow this order. Constrain in separate calls to control which constraint wins.
+		TArray<int32> EdgeOrder;
+		EdgeOrder.Reserve(Edges.Num());
+		for (int32 InputIdx = 0; InputIdx < Edges.Num(); InputIdx++)
+		{
+			EdgeOrder.Add(InputIdx);
+		}
+		Algo::RandomShuffle(EdgeOrder, Random);
+
 		for (int32 OrderIdx = 0; OrderIdx < Edges.Num(); OrderIdx++)
 		{
 			int32 EdgeIdx = EdgeOrder[OrderIdx];
 			FIndex2i Edge = Edges[EdgeIdx];
-			if (Connectivity.HasDuplicateTracking())
+			Connectivity.FixDuplicatesOnEdge(Edge);
+			int32 DroppedEndpoint = INDEX_NONE;
+			if (!Connectivity.HasDuplicateTracking())
 			{
-				Connectivity.FixDuplicatesOnEdge(Edge);
+				if (Edge.A != Edges[EdgeIdx].A)
+				{
+					DroppedEndpoint = Edges[EdgeIdx].A;
+				}
+				else if (Edge.B != Edges[EdgeIdx].B)
+				{
+					DroppedEndpoint = Edges[EdgeIdx].B;
+				}
 			}
-			bool bDigSucceeded = false;
-			int32 DigTo = DigCavity<RealType>(Connectivity, Vertices, Edge, CavityVerts[0], CavityVerts[1], bDigSucceeded);
-			if (DigTo != Edge.A)
+
+			// Insert the edge piece by piece, splitting it at each vertex exactly on it
+			FDelaunay2::FConstrainEdgeResult EdgeResult;
+			bool bSplit = false;
+			int32 PieceStart = Edge.A;
+			while (true)
 			{
-				FIndex2i DugEdge(Edge.A, DigTo); // fill the cavity we dug out (which may end at a different vertex than target, if there was a colinear vertex first)
-				FIndex2i RevEdge(DugEdge.B, DugEdge.A);
-				Algo::Reverse(CavityVerts[0]);
-				FillCavity<RealType>(Random, Connectivity, Vertices, DugEdge, CavityVerts[0]);
-				FillCavity<RealType>(Random, Connectivity, Vertices, RevEdge, CavityVerts[1]);
+				int32 PieceEnd;
+				EdgeResult = ScanConstraintPath<RealType>(Connectivity, Vertices, FIndex2i(PieceStart, Edge.B), TrianglesToDelete, CavityVerts[0], CavityVerts[1], PieceEnd);
+				if (EdgeResult.Result != FDelaunay2::EConstrainEdgeResult::Inserted && EdgeResult.Result != FDelaunay2::EConstrainEdgeResult::SplitAtVertices)
+				{
+					break;
+				}
+				FIndex2i Piece(PieceStart, PieceEnd);
+				if (!TrianglesToDelete.IsEmpty())
+				{
+					// dig the recorded cavity and re-triangulate its two sides against the piece
+					for (const FIndex3i& Tri : TrianglesToDelete)
+					{
+						Connectivity.DeleteTriangle(Tri);
+					}
+					FIndex2i RevPiece(Piece.B, Piece.A);
+					Algo::Reverse(CavityVerts[0]);
+					FillCavity<RealType>(Random, Connectivity, Vertices, Piece, CavityVerts[0]);
+					FillCavity<RealType>(Random, Connectivity, Vertices, RevPiece, CavityVerts[1]);
+				}
+				Connectivity.AddConstrainedEdge(Piece);
+				if (PieceEnd == Edge.B)
+				{
+					break;
+				}
+				bSplit = true;
+				PieceStart = PieceEnd;
+				// each piece looks up its endpoints' edges
+				Connectivity.EnableVertexAdjacency(Vertices.Num());
+			}
+			if (bSplit && EdgeResult.Result == FDelaunay2::EConstrainEdgeResult::Inserted)
+			{
+				EdgeResult.Result = FDelaunay2::EConstrainEdgeResult::SplitAtVertices;
+			}
+			if (DroppedEndpoint != INDEX_NONE && (EdgeResult.Result == FDelaunay2::EConstrainEdgeResult::Inserted || EdgeResult.Result == FDelaunay2::EConstrainEdgeResult::SplitAtVertices))
+			{
+				EdgeResult.Result = FDelaunay2::EConstrainEdgeResult::InsertedToDuplicate;
+				EdgeResult.BlockingElement.A = DroppedEndpoint;
+			}
+			bAllInserted = bAllInserted && EdgeResult.Result == FDelaunay2::EConstrainEdgeResult::Inserted;
+			if (EdgeResultsOut)
+			{
+				(*EdgeResultsOut)[EdgeIdx] = EdgeResult;
 			}
 		}
 
@@ -1505,7 +1619,7 @@ namespace DelaunayInternal
 			Connectivity.DisableVertexAdjacency();
 		}
 
-		return bSuccess;
+		return bAllInserted;
 	}
 	
 	template<typename RealType>
@@ -1521,10 +1635,7 @@ namespace DelaunayInternal
 			if (DuplicateOf >= 0)
 			{
 				Connectivity.SetHasDuplicates();
-				if (Connectivity.HasDuplicateTracking())
-				{
-					Connectivity.MarkDuplicateVertex(DuplicateOf, Vertex);
-				}
+				Connectivity.MarkDuplicateVertex(DuplicateOf, Vertex);
 				continue;
 			}
 			if (ContainingTri[0] == FDelaunay2Connectivity::InvalidIndex)
@@ -1536,11 +1647,20 @@ namespace DelaunayInternal
 		}
 	}
 
+	// @return whether a triangulation was computed. bAllEdgesInsertedOut reports whether every constraint edge was inserted.
 	template<typename RealType>
 	bool Triangulate(FRandomStream& Random, FDelaunay2Connectivity& Connectivity,
-		TArrayView<const TVector2<RealType>> Vertices, TArrayView<const FIndex2i> Edges, bool bKeepFastEdgeAdjacencyData, FDelaunay2::EResult& OutResult)
+		TArrayView<const TVector2<RealType>> Vertices, TArrayView<const FIndex2i> Edges, bool bKeepFastEdgeAdjacencyData, FDelaunay2::EResult& OutResult,
+		TArray<FDelaunay2::FConstrainEdgeResult>* EdgeResultsOut, bool& bAllEdgesInsertedOut)
 	{
 		OutResult = FDelaunay2::EResult::Unknown;
+		bAllEdgesInsertedOut = Edges.IsEmpty();
+		// The result depends only on the inputs and the stream's seed, not on earlier calls on the same object
+		Random.Reset();
+		if (EdgeResultsOut)
+		{
+			EdgeResultsOut->Reset();
+		}
 
 		Connectivity.Empty(Vertices.Num());
 
@@ -1604,55 +1724,52 @@ namespace DelaunayInternal
 		constexpr bool bAssumeDelaunay = true; // initial construction, before constraint edges, so safe to assume Delaunay
 		Update(Random, Connectivity, Vertices, Order, FirstTri, bAssumeDelaunay);
 
-		bool bSuccess = ConstrainEdges(Random, Connectivity, Vertices, Edges, bKeepFastEdgeAdjacencyData);
-		if (bSuccess)
-		{
-			// Note: The ConstrainEdges implementation does not currently detect failure reasons, 
-			// so we rely on the ValidateEdgesResult method to set the result on edge failures
-			OutResult = FDelaunay2::EResult::Success; 
-		}
-		return bSuccess;
+		bAllEdgesInsertedOut = ConstrainEdges(Random, Connectivity, Vertices, Edges, bKeepFastEdgeAdjacencyData, EdgeResultsOut);
+		OutResult = FDelaunay2::EResult::Success;
+		return true;
 	}
 } // namespace DelaunayInternal
 
-bool FDelaunay2::Triangulate(TArrayView<const FVector2d> Vertices, TArrayView<const FIndex2i> Edges)
+bool FDelaunay2::Triangulate(TArrayView<const FVector2d> Vertices, TArrayView<const FIndex2i> Edges, TArray<FConstrainEdgeResult>* EdgeResultsOut)
 {
 	Connectivity = MakePimpl<FDelaunay2Connectivity>(bAutomaticallyFixEdgesToDuplicateVertices);
 
 	bIsConstrained = Edges.Num() > 0;
 
-	bool bSuccess = DelaunayInternal::Triangulate<double>(RandomStream, *Connectivity, Vertices, Edges, bKeepFastEdgeAdjacencyData, Result);
-	return bSuccess && ValidateEdgesResult(Edges);
+	bool bAllEdgesInserted = true;
+	bool bTriangulated = DelaunayInternal::Triangulate<double>(RandomStream, *Connectivity, Vertices, Edges, bKeepFastEdgeAdjacencyData, Result, EdgeResultsOut, bAllEdgesInserted);
+	return bTriangulated && ValidateEdgesResult(bAllEdgesInserted);
 }
 
-bool FDelaunay2::Triangulate(TArrayView<const FVector2f> Vertices, TArrayView<const FIndex2i> Edges)
+bool FDelaunay2::Triangulate(TArrayView<const FVector2f> Vertices, TArrayView<const FIndex2i> Edges, TArray<FConstrainEdgeResult>* EdgeResultsOut)
 {
 	Connectivity = MakePimpl<FDelaunay2Connectivity>(bAutomaticallyFixEdgesToDuplicateVertices);
 
 	bIsConstrained = Edges.Num() > 0;
 
-	bool bSuccess = DelaunayInternal::Triangulate<float>(RandomStream, *Connectivity, Vertices, Edges, bKeepFastEdgeAdjacencyData, Result);
-	return bSuccess && ValidateEdgesResult(Edges);
+	bool bAllEdgesInserted = true;
+	bool bTriangulated = DelaunayInternal::Triangulate<float>(RandomStream, *Connectivity, Vertices, Edges, bKeepFastEdgeAdjacencyData, Result, EdgeResultsOut, bAllEdgesInserted);
+	return bTriangulated && ValidateEdgesResult(bAllEdgesInserted);
 }
 
-bool FDelaunay2::ConstrainEdges(TArrayView<const FVector2d> Vertices, TArrayView<const FIndex2i> Edges)
+bool FDelaunay2::ConstrainEdges(TArrayView<const FVector2d> Vertices, TArrayView<const FIndex2i> Edges, TArray<FConstrainEdgeResult>* EdgeResultsOut)
 {
 	bIsConstrained = bIsConstrained || Edges.Num() > 0;
 	// Note: automatic edge-to-duplicate fixing will not work if duplicate tracking was not enabled
 	checkSlow(!bAutomaticallyFixEdgesToDuplicateVertices || Connectivity->HasDuplicateTracking());
 
-	bool bSuccess = DelaunayInternal::ConstrainEdges<double>(RandomStream, *Connectivity, Vertices, Edges, bKeepFastEdgeAdjacencyData);
-	return bSuccess && ValidateEdgesResult(Edges);
+	bool bAllEdgesInserted = DelaunayInternal::ConstrainEdges<double>(RandomStream, *Connectivity, Vertices, Edges, bKeepFastEdgeAdjacencyData, EdgeResultsOut);
+	return ValidateEdgesResult(bAllEdgesInserted);
 }
 
-bool FDelaunay2::ConstrainEdges(TArrayView<const FVector2f> Vertices, TArrayView<const FIndex2i> Edges)
+bool FDelaunay2::ConstrainEdges(TArrayView<const FVector2f> Vertices, TArrayView<const FIndex2i> Edges, TArray<FConstrainEdgeResult>* EdgeResultsOut)
 {
 	bIsConstrained = bIsConstrained || Edges.Num() > 0;
 	// Note: automatic edge-to-duplicate fixing will not work if duplicate tracking was not enabled
 	checkSlow(!bAutomaticallyFixEdgesToDuplicateVertices || Connectivity->HasDuplicateTracking());
 
-	bool bSuccess = DelaunayInternal::ConstrainEdges<float>(RandomStream, *Connectivity, Vertices, Edges, bKeepFastEdgeAdjacencyData);
-	return bSuccess && ValidateEdgesResult(Edges);
+	bool bAllEdgesInserted = DelaunayInternal::ConstrainEdges<float>(RandomStream, *Connectivity, Vertices, Edges, bKeepFastEdgeAdjacencyData, EdgeResultsOut);
+	return ValidateEdgesResult(bAllEdgesInserted);
 }
 
 bool FDelaunay2::Update(TArrayView<const TVector2<double>> Vertices, int32 FirstNewIdx)

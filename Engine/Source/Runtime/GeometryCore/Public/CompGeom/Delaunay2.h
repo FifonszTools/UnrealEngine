@@ -65,6 +65,35 @@ public:
 		OddWinding
 	};
 
+	// Result of attempting to insert a single constraint edge
+	enum class EConstrainEdgeResult : uint8
+	{
+		// Edge is in the triangulation and is tracked as constrained
+		Inserted,
+		// Other vertices lie exactly on the edge. The edge is inserted as a chain of constrained edges through them.
+		SplitAtVertices,
+		// An endpoint is a duplicate vertex dropped without duplicate tracking.
+		// The edge is inserted to the vertex the duplicate coincides with, possibly split at vertices on it.
+		InsertedToDuplicate,
+		// Edge endpoints are the same vertex (possibly after duplicate remapping)
+		Degenerate,
+		// An endpoint is not a vertex of the triangulation
+		MissingEndpoint,
+		// A previously constrained edge crosses the edge.
+		// If the edge was split at vertices on it, the pieces before the crossing stay inserted.
+		BlockedByEdge,
+		// Insertion failed for an unexpected internal reason
+		Failed
+	};
+
+	// Diagnostics for one requested constraint edge
+	struct FConstrainEdgeResult
+	{
+		// .A is the vertex for MissingEndpoint and the dropped duplicate for InsertedToDuplicate (B unused); the blocking edge for BlockedByEdge; Invalid() otherwise
+		FIndex2i BlockingElement = FIndex2i::Invalid();
+		EConstrainEdgeResult Result = EConstrainEdgeResult::Failed;
+	};
+
 
 	//
 	// Inputs
@@ -76,9 +105,8 @@ public:
 	// Option to keep extra vertex->edge adjacency data; useful if you will call ConstrainEdges many times on the same triangulation
 	bool bKeepFastEdgeAdjacencyData = false;
 
-	// Option to validate that edges remain in the triangulation after multiple constraint edges passed in
-	// Only validates for the edges in the current call; if separate calls constrain additional edges, set this to 'false' and call HasEdges() on the full edge set
-	// TODO: Consider having the internal mesh remember what edges have been constrained, so we can set an error flag when constrained edges cross previous constrained edges
+	// Option to fail, returning false and setting EResult::MissingEdges, if a requested constraint edge is not in the result (e.g., it crosses another constraint, or was split at a vertex)
+	// If false, insertion is best-effort. The call still reports success, and per-edge outcomes remain available via EdgeResultsOut.
 	bool bValidateEdges = true;
 
 	// Option to automatically track duplicate vertices and treat edges that reference them as if they referenced the instance that was actually used in the triangulation
@@ -93,10 +121,11 @@ public:
 	 * Compute an (optionally constrained) Delaunay triangulation.
 	 * Note this clears any previously-held triangulation data, and triangulates the passed-in vertices (and optional edges) from scratch
 	 *
-	 * @return false if triangulation failed
+	 * @param EdgeResultsOut If non-null, filled with one result per requested edge (left empty if triangulation failed before edge insertion)
+	 * @return false if triangulation failed, or if bValidateEdges and any requested edge is not in the triangulation
 	 */
-	GEOMETRYCORE_API bool Triangulate(TArrayView<const TVector2<double>> Vertices, TArrayView<const FIndex2i> Edges = TArrayView<const FIndex2i>());
-	GEOMETRYCORE_API bool Triangulate(TArrayView<const TVector2<float>> Vertices, TArrayView<const FIndex2i> Edges = TArrayView<const FIndex2i>());
+	GEOMETRYCORE_API bool Triangulate(TArrayView<const TVector2<double>> Vertices, TArrayView<const FIndex2i> Edges = TArrayView<const FIndex2i>(), TArray<FConstrainEdgeResult>* EdgeResultsOut = nullptr);
+	GEOMETRYCORE_API bool Triangulate(TArrayView<const TVector2<float>> Vertices, TArrayView<const FIndex2i> Edges = TArrayView<const FIndex2i>(), TArray<FConstrainEdgeResult>* EdgeResultsOut = nullptr);
 
 	// Triangulate a polygon, and optionally pass back the resulting triangles
 	// Uses the 'solid' fill mode, and fills the polygon regardless of the edge orientation
@@ -175,15 +204,17 @@ public:
 
 	/**
 	 * Update an already-computed triangulation so the given edges are in the triangulation.
-	 * Note: Assumes the edges do not intersect other constrained edges OR existing vertices in the triangulation
-	 * @return true if edges were successfully inserted.
-	 * Note: Will not detect failure due to intersection of constrained edges unless member bValidateEdges == true.
+	 * An edge that passes exactly through other vertices is inserted as a chain of edges through them.
+	 * Edges that cross a previously constrained edge, or reference a vertex that is not in the triangulation, are not inserted.
+	 * Without duplicate tracking, an edge to a dropped duplicate vertex is inserted to the vertex it coincides with.
+	 * @param EdgeResultsOut If non-null, filled with one result per requested edge
+	 * @return false if bValidateEdges and any requested edge is not in the triangulation, including edges split at vertices.
 	 */
-	GEOMETRYCORE_API bool ConstrainEdges(TArrayView<const TVector2<double>> Vertices, TArrayView<const FIndex2i> Edges);
-	GEOMETRYCORE_API bool ConstrainEdges(TArrayView<const TVector2<float>> Vertices, TArrayView<const FIndex2i> Edges);
+	GEOMETRYCORE_API bool ConstrainEdges(TArrayView<const TVector2<double>> Vertices, TArrayView<const FIndex2i> Edges, TArray<FConstrainEdgeResult>* EdgeResultsOut = nullptr);
+	GEOMETRYCORE_API bool ConstrainEdges(TArrayView<const TVector2<float>> Vertices, TArrayView<const FIndex2i> Edges, TArray<FConstrainEdgeResult>* EdgeResultsOut = nullptr);
 
 	// Update the triangulation incrementally, assuming Vertices are unchanged before FirstNewIndex, and nothing after FirstNewIndex has been inserted yet
-	// Note that updating with new vertices *after* constraining edges may remove previously-constrained edges, unless we also add a way to tag constrained edges
+	// Constrained edges are preserved. A vertex inserted exactly on a constrained edge splits it into two constrained edges.
 	GEOMETRYCORE_API bool Update(TArrayView<const TVector2<double>> Vertices, int32 FirstNewIdx);
 
 	// Get the triangulation as an array of triangles
@@ -329,9 +360,9 @@ protected:
 private:
 	EResult Result = EResult::NotComputed;
 
-	bool ValidateEdgesResult(TArrayView<const FIndex2i> Edges)
+	bool ValidateEdgesResult(bool bAllEdgesInserted)
 	{
-		if (bValidateEdges && !HasEdges(Edges))
+		if (bValidateEdges && !bAllEdgesInserted)
 		{
 			Result = EResult::MissingEdges;
 			return false;
