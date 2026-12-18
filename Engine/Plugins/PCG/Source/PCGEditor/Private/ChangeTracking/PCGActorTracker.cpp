@@ -12,6 +12,7 @@
 #include "PCGWorldActor.h"
 #include "Helpers/PCGHelpers.h"
 #include "Helpers/PCGTagHelpers.h"
+#include "Subsystems/PCGSubsystem.h"
 
 #include "Editor.h"
 #include "Editor/EditorEngine.h"
@@ -92,6 +93,15 @@ namespace PCGActorTracker
 	void PropagateToLevelInstanceActors(const AActor* InActor, TFunctionRef<bool(const AActor* LevelActor)> InFunc)
 	{
 		PropagateToLevelInstanceActors(Cast<ILevelInstanceInterface>(InActor), InFunc);
+	}
+
+	// Runtime generated output is transient, so it can follow which actors are loaded without dirtying anything.
+	void RefreshRuntimeGeneration(UWorld* InWorld)
+	{
+		if (UPCGSubsystem* Subsystem = UPCGSubsystem::GetInstance(InWorld))
+		{
+			Subsystem->DirtyRuntimeGenExecutionSources();
+		}
 	}
 }
 
@@ -291,6 +301,8 @@ void FPCGActorTracker::OnActorLoaded(AActor& InActor)
 
 	// Loaded actors should not dirty.
 	OnActorAdded_Internal(&InActor, /*bShouldDirty=*/ false);
+
+	PCGActorTracker::RefreshRuntimeGeneration(Owner->GetWorld());
 }
 
 void FPCGActorTracker::OnActorAdded(AActor* InActor)
@@ -415,8 +427,15 @@ void FPCGActorTracker::OnActorChanged_Impl(const AActor* InActor, const UObject*
 
 void FPCGActorTracker::OnActorUnloaded(AActor& InActor)
 {
+	if (PCGActorTracker::ShouldIgnoreActor(&InActor) || InActor.GetWorld() != Owner->GetWorld())
+	{
+		return;
+	}
+
 	// Don't dirty on unload (to mirror the behavior in load)
 	OnActorDeleted_Internal(&InActor, /*bShouldDirty=*/false);
+
+	PCGActorTracker::RefreshRuntimeGeneration(Owner->GetWorld());
 }
 
 void FPCGActorTracker::OnActorDeleted(AActor* InActor)
