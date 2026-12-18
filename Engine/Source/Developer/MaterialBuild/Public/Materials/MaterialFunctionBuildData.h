@@ -53,6 +53,10 @@ struct FMaterialFunctionBuildData
 
 	UE_API void UpdateDependentFunctionCandidates();
 
+	/**
+	 * Sets the value of the parameter on the expressions of the function and of the functions it calls. Returns whether
+	 * an expression took the value. Cancels the pending caches of the materials that use any of these functions first.
+	 */
 	UE_API bool SetParameterValueEditorOnly(const FName& ParameterName, const FMaterialParameterMetadata& Meta);
 #endif // WITH_EDITOR
 

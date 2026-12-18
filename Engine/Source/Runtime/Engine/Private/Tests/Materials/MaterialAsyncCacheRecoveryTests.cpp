@@ -30,6 +30,7 @@
 #include "Materials/MaterialExpressionTextureSample.h"
 #include "Materials/MaterialFunction.h"
 #include "Materials/MaterialFunctionBuildData.h"
+#include "Materials/MaterialFunctionInstance.h"
 #include "Materials/MaterialInstance.h"
 #include "Materials/MaterialInstanceBuildData.h"
 #include "Materials/MaterialInstanceConstant.h"
@@ -3691,13 +3692,55 @@ namespace MaterialAsyncCacheRecoveryTests
 		Output->ConditionallyGenerateId(true);
 		return Function;
 	}
+
+	/** A MIR material whose emissive color is a call of the function. Not compiled: a shader map in memory would keep its cache from being left pending. */
+	static UMaterial* CreateFunctionUser(UMaterialFunctionInterface& Function)
+	{
+		UMaterial* Material = CreateMirMaterial();
+		UMaterialExpressionMaterialFunctionCall* Call = AddExpression<UMaterialExpressionMaterialFunctionCall>(*Material);
+		Call->SetMaterialFunction(&Function);
+		Material->GetEditorOnlyData()->EmissiveColor.Connect(0, Call);
+		Material->UpdateCachedExpressionData();
+		return Material;
+	}
 }
 
-// Apply in the material function editor overwrites the original function in place by duplicating the edited copy over it, which gives the
-// function a new state id, and only then updates the function: a cancellation by the function's state id, a renewed state id, and a
-// recompile of every material in memory that uses the function. A material using the function whose cache is pending after load was begun
-// under the function's old state id, so it must not be finished as that attempt: no stale attempt is rejected, and the material ends with
-// a shader map of the edited function. The steps here are those of FMaterialEditor::UpdateOriginalMaterial and
+namespace MaterialAsyncCacheRecoveryTests
+{
+	/** What a function editor writes while a material that reads it has a pending cache. */
+	enum class EFunctionEdit : uint8
+	{
+		/** The function editor overwrites the function the material uses. */
+		Overwrite,
+		/** The function editor sets a parameter default on a function that calls the function the material uses. */
+		ParameterDefault,
+		/** The function instance editor writes the instance that the instance the material uses is derived from. */
+		InstanceFinal,
+	};
+
+	static const TCHAR* LexToString(EFunctionEdit Edit)
+	{
+		switch (Edit)
+		{
+		case EFunctionEdit::Overwrite: return TEXT("overwrite");
+		case EFunctionEdit::ParameterDefault: return TEXT("parameter default");
+		case EFunctionEdit::InstanceFinal: return TEXT("instance final");
+		}
+		return TEXT("unknown");
+	}
+}
+
+// Apply in the function editors writes an asset that a material whose cache is pending after load reads. Each cancels before it writes:
+// - The material function editor overwrites the original function in place by duplicating the edited copy over it, which gives it a new
+//   state id. It cancels by the function's state id before the overwrite; the cancellation in the update that follows looks up the new id.
+// - Setting a parameter default writes the parameter expressions of the function and of every function it calls. Each function is
+//   cancelled before its expressions are written, which reaches a material that only uses a called function.
+// - The function instance editor writes the original instance and enforces the final rule on the instances derived from it. One
+//   cancellation on the edited instance reaches a material that uses a derived instance: the caches of a material list the whole parent
+//   chain of a function instance it calls.
+// In each case the material's cache is no longer pending when the asset is written, no stale attempt is rejected, and the material ends
+// with a shader map. The steps here are those of FMaterialEditor::UpdateOriginalMaterial,
+// UMaterialEditorPreviewParameters::ApplySourceFunctionChanges, UMaterialEditorInstanceConstant::ApplySourceFunctionChanges and
 // UMaterialEditingLibrary::UpdateMaterialFunction, without the editor.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialAsyncCacheFunctionApplyTest,
 	"System.Engine.Materials.AsyncCacheRecovery.FunctionApplyWhilePending",
@@ -3712,77 +3755,152 @@ bool FMaterialAsyncCacheFunctionApplyTest::RunTest(const FString& Parameters)
 
 	FMaterialAsyncCacheTracker& Tracker = FMaterialAsyncCacheTracker::Get();
 
-	TStrongObjectPtr<UMaterialFunction> Function(CreateParameterFunction(0.25f));
-	TStrongObjectPtr<UMaterial> Material(CreateMirMaterial());
-	ON_SCOPE_EXIT
+	auto RunVariant = [this, &Tracker](EFunctionEdit Edit) -> bool
 	{
-		CleanUpTrackedMaterial(*Material);
+		const TCHAR* VariantName = LexToString(Edit);
+		const int32 RejectionsBefore = CountStaleAttemptRejections(ExecutionInfo);
+
+		// The function that holds the parameter, and what the material uses: the function itself, or an instance derived from an
+		// instance of it.
+		TStrongObjectPtr<UMaterialFunction> Function(CreateParameterFunction(0.25f));
+		TStrongObjectPtr<UMaterialFunction> Caller;
+		TStrongObjectPtr<UMaterialFunctionInstance> Instance;
+		TStrongObjectPtr<UMaterialFunctionInstance> Derived;
+		UMaterialFunctionInterface* Used = Function.Get();
+		if (Edit == EFunctionEdit::ParameterDefault)
+		{
+			Caller.Reset(NewObject<UMaterialFunction>(GetTransientPackage(), NAME_None, RF_Transient));
+			UMaterialExpressionMaterialFunctionCall* Call = AddFunctionExpression<UMaterialExpressionMaterialFunctionCall>(*Caller);
+			Call->SetMaterialFunction(Function.Get());
+			UMaterialExpressionFunctionOutput* Output = AddFunctionExpression<UMaterialExpressionFunctionOutput>(*Caller);
+			Output->OutputName = TEXT("Result");
+			Output->A.Connect(0, Call);
+			Output->ConditionallyGenerateId(true);
+			UTEST_TRUE(TEXT("The two functions have their own state ids"), Caller->StateId != Function->StateId);
+		}
+		else if (Edit == EFunctionEdit::InstanceFinal)
+		{
+			Instance.Reset(NewObject<UMaterialFunctionInstance>(GetTransientPackage(), NAME_None, RF_Transient));
+			Instance->SetParent(Function.Get());
+			Derived.Reset(NewObject<UMaterialFunctionInstance>(GetTransientPackage(), NAME_None, RF_Transient));
+			Derived->SetParent(Instance.Get());
+			UTEST_TRUE(TEXT("The two instances have their own state ids"), Instance->StateId != Derived->StateId);
+			Used = Derived.Get();
+		}
+
+		TStrongObjectPtr<UMaterial> Material(CreateFunctionUser(*Used));
+		ON_SCOPE_EXIT
+		{
+			CleanUpTrackedMaterial(*Material);
+		};
+
+		FString SkipReason;
+		if (!CanLeaveCachePending(*Material, SkipReason))
+		{
+			AddInfo(FString::Printf(TEXT("Skipped (%s): %s."), VariantName, *SkipReason));
+			return true;
+		}
+
+		const EShaderPlatform ShaderPlatform = GetCachedShaderPlatform();
+		BeginPendingCache(*Material);
+		FMaterialResource* Resource = Material->GetMaterialResource(ShaderPlatform);
+		UTEST_NOT_NULL(TEXT("The material has a resource"), Resource);
+		UTEST_TRUE(TEXT("The material's resource is pending on its translation lookup"), Tracker.IsPending(*Resource));
+
+		// The asset the editor's update is given once it is written.
+		UMaterialFunctionInterface* Updated = nullptr;
+		switch (Edit)
+		{
+		case EFunctionEdit::Overwrite:
+		{
+			const FGuid OldFunctionStateId = Function->StateId;
+
+			// The editor's working copy, with an edit.
+			TStrongObjectPtr<UMaterialFunction> Edited(CastChecked<UMaterialFunction>(StaticDuplicateObject(Function.Get(), GetTransientPackage(), NAME_None, RF_Transient)));
+			for (UMaterialExpression* Expression : Edited->GetExpressions())
+			{
+				if (UMaterialExpressionScalarParameter* Parameter = Cast<UMaterialExpressionScalarParameter>(Expression))
+				{
+					Parameter->DefaultValue = 0.75f;
+				}
+			}
+
+			// Apply: the caches that use the function are cancelled while its state id is still the one they were begun under.
+			CancelPendingMaterialCachesForEdit(*Function);
+			TestFalse(FString::Printf(TEXT("%s: the cancellation before the write ends the material's pending cache"), VariantName), Tracker.IsPending(*Resource));
+
+			// The original is overwritten in place. An object with a strong reference count cannot be constructed over, and nothing
+			// collects garbage before the reference is taken again.
+			UMaterialFunction* Original = Function.Get();
+			Function.Reset();
+			UMaterialFunction* Applied = CastChecked<UMaterialFunction>(StaticDuplicateObject(Edited.Get(), Original->GetOuter(), Original->GetFName(), RF_AllFlags, Original->GetClass()));
+			Function.Reset(Applied);
+			UTEST_TRUE(TEXT("The original function is overwritten in place"), Applied == Original);
+			for (UMaterialExpression* Expression : Applied->GetExpressions())
+			{
+				Expression->Material = nullptr;
+				Expression->Function = Applied;
+			}
+			TestTrue(TEXT("Overwriting the function renews its state id"), Applied->StateId != OldFunctionStateId);
+
+			// The update that follows the overwrite cancels by the function's state id first.
+			CancelPendingMaterialCachesForEdit(*Applied);
+			Updated = Applied;
+			break;
+		}
+		case EFunctionEdit::ParameterDefault:
+		{
+			FMaterialParameterMetadata NewDefault;
+			NewDefault.Value = 0.75f;
+			UTEST_TRUE(TEXT("The default is written"), Caller->GetPartial<FMaterialFunctionBuildData>().SetParameterValueEditorOnly(AppliedFunctionParameterName, NewDefault));
+			TestFalse(FString::Printf(TEXT("%s: the write ends the material's pending cache"), VariantName), Tracker.IsPending(*Resource));
+			Updated = Caller.Get();
+			break;
+		}
+		case EFunctionEdit::InstanceFinal:
+		{
+			CancelPendingMaterialCachesForEdit(*Instance);
+			TestFalse(FString::Printf(TEXT("%s: the cancellation before the write ends the material's pending cache"), VariantName), Tracker.IsPending(*Resource));
+			Instance->bFinal = true;
+			Instance->EnforceFinal();
+			Instance->EnforceFinalOnDescendants();
+			Updated = Instance.Get();
+			break;
+		}
+		}
+
+		{
+			FMaterialUpdateContext UpdateContext;
+			Updated->ForceRecompileForRendering(UpdateContext, nullptr);
+		}
+		if (Edit != EFunctionEdit::Overwrite)
+		{
+			// The update recompiles the materials that use the asset it is given. A cancelled owner it does not reach caches again when
+			// something needs it.
+			Tracker.FinishPendingFor(*Material);
+		}
+
+		TestTrue(FString::Printf(TEXT("%s: the material's cache finishes"), VariantName), TickUntilNotPending(*Material, ShaderPlatform));
+		TestEqual(FString::Printf(TEXT("%s: stale attempts rejected"), VariantName), CountStaleAttemptRejections(ExecutionInfo) - RejectionsBefore, 0);
+
+		FMaterialResource* ResourceAfter = Material->GetMaterialResource(ShaderPlatform);
+		UTEST_NOT_NULL(TEXT("The material still has a resource"), ResourceAfter);
+		TestNotNull(FString::Printf(TEXT("%s: the material has a shader map"), VariantName), FinishShaderMap(*ResourceAfter));
+
+		if (Edit == EFunctionEdit::Overwrite)
+		{
+			float DefaultValue = 0.0f;
+			TestTrue(TEXT("The material reads the function's parameter"), Material->GetScalarParameterDefaultValue(FHashedMaterialParameterInfo(AppliedFunctionParameterName), DefaultValue));
+			TestEqual(TEXT("The material reads the edited default"), DefaultValue, 0.75f);
+		}
+		return true;
 	};
 
-	UMaterialExpressionMaterialFunctionCall* Call = AddExpression<UMaterialExpressionMaterialFunctionCall>(*Material);
-	Call->SetMaterialFunction(Function.Get());
-	Material->GetEditorOnlyData()->EmissiveColor.Connect(0, Call);
-	// Not compiled here: a shader map in memory would keep the cache below from being left pending.
-	Material->UpdateCachedExpressionData();
-
-	FString SkipReason;
-	if (!CanLeaveCachePending(*Material, SkipReason))
-	{
-		AddInfo(FString::Printf(TEXT("Skipped: %s."), *SkipReason));
-		return true;
-	}
-
-	const EShaderPlatform ShaderPlatform = GetCachedShaderPlatform();
-	BeginPendingCache(*Material);
-	FMaterialResource* Resource = Material->GetMaterialResource(ShaderPlatform);
-	UTEST_NOT_NULL(TEXT("The material has a resource"), Resource);
-	UTEST_TRUE(TEXT("The material's resource is pending on its translation lookup"), Tracker.IsPending(*Resource));
-	const FGuid OldFunctionStateId = Function->StateId;
-
-	// The editor's working copy, with an edit.
-	TStrongObjectPtr<UMaterialFunction> Edited(CastChecked<UMaterialFunction>(StaticDuplicateObject(Function.Get(), GetTransientPackage(), NAME_None, RF_Transient)));
-	for (UMaterialExpression* Expression : Edited->GetExpressions())
-	{
-		if (UMaterialExpressionScalarParameter* Parameter = Cast<UMaterialExpressionScalarParameter>(Expression))
-		{
-			Parameter->DefaultValue = 0.75f;
-		}
-	}
-
-	// Apply: the original is overwritten in place. An object with a strong reference count cannot be constructed over, and nothing
-	// collects garbage before the reference is taken again.
-	UMaterialFunction* Original = Function.Get();
-	Function.Reset();
-	UMaterialFunction* Applied = CastChecked<UMaterialFunction>(StaticDuplicateObject(Edited.Get(), Original->GetOuter(), Original->GetFName(), RF_AllFlags, Original->GetClass()));
-	Function.Reset(Applied);
-	UTEST_TRUE(TEXT("The original function is overwritten in place"), Applied == Original);
-	for (UMaterialExpression* Expression : Applied->GetExpressions())
-	{
-		Expression->Material = nullptr;
-		Expression->Function = Applied;
-	}
-	TestTrue(TEXT("Overwriting the function renews its state id"), Applied->StateId != OldFunctionStateId);
-	AddInfo(FString::Printf(TEXT("After the function is overwritten, the material's resource is %s."), Tracker.IsPending(*Resource) ? TEXT("pending") : TEXT("not pending")));
-
-	// The update that follows the overwrite.
-	CancelPendingMaterialCachesForEdit(*Applied);
-	AddInfo(FString::Printf(TEXT("After the cancellation by the function's state id, the material's resource is %s."), Tracker.IsPending(*Resource) ? TEXT("pending") : TEXT("not pending")));
-	{
-		FMaterialUpdateContext UpdateContext;
-		Applied->ForceRecompileForRendering(UpdateContext, nullptr);
-	}
-
-	TestTrue(TEXT("The material's cache finishes"), TickUntilNotPending(*Material, ShaderPlatform));
-	TestEqual(TEXT("Stale attempts rejected"), CountStaleAttemptRejections(ExecutionInfo), 0);
-
-	FMaterialResource* ResourceAfter = Material->GetMaterialResource(ShaderPlatform);
-	UTEST_NOT_NULL(TEXT("The material still has a resource"), ResourceAfter);
-	TestNotNull(TEXT("The material has a shader map"), FinishShaderMap(*ResourceAfter));
-
-	float DefaultValue = 0.0f;
-	TestTrue(TEXT("The material reads the function's parameter"), Material->GetScalarParameterDefaultValue(FHashedMaterialParameterInfo(AppliedFunctionParameterName), DefaultValue));
-	TestEqual(TEXT("The material reads the edited default"), DefaultValue, 0.75f);
-	return true;
+	// The return values only report fatal fixture failures; non-fatal checks are recorded on the test.
+	bool bAllRan = RunVariant(EFunctionEdit::Overwrite);
+	bAllRan &= RunVariant(EFunctionEdit::ParameterDefault);
+	bAllRan &= RunVariant(EFunctionEdit::InstanceFinal);
+	return bAllRan;
 }
 
 #endif // WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR

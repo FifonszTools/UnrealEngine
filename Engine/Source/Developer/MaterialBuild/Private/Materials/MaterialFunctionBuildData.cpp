@@ -3,6 +3,7 @@
 
 #include "Materials/MaterialFunctionBuildData.h"
 
+#include "MaterialAsyncCacheTracker.h"
 #include "Materials/MaterialExpressionMaterialFunctionCall.h"
 #include "Materials/MaterialFunctionEditorOnlyData.h"
 #include "Materials/MaterialParameters.h"
@@ -43,6 +44,11 @@ void FMaterialFunctionBuildData::UpdateDependentFunctionCandidates()
 
 bool FMaterialFunctionBuildData::SetParameterValueEditorOnly(const FName& ParameterName, const FMaterialParameterMetadata& Meta)
 {
+	// The expressions written below are read by the pending caches of the materials that use their function, so the
+	// owner and the functions it calls are cancelled before their expressions are written.
+	FMaterialAsyncCacheTracker& Tracker = FMaterialAsyncCacheTracker::Get();
+	Tracker.CancelForEdit(GetOwner());
+
 	bool bResult = false;
 	for (UMaterialExpression* Expression : GetOwner().GetExpressions())
 	{
@@ -57,6 +63,13 @@ bool FMaterialFunctionBuildData::SetParameterValueEditorOnly(const FName& Parame
 				TArray<UMaterialFunctionInterface*> Functions;
 				Functions.Add(FunctionCall->MaterialFunction);
 				FunctionCall->MaterialFunction->GetDependentFunctions(Functions);
+
+				// All of them before the first write: a function instance holds the expressions of its base function, which
+				// comes after it in the list.
+				for (UMaterialFunctionInterface* Function : Functions)
+				{
+					Tracker.CancelForEdit(*Function);
+				}
 
 				for (UMaterialFunctionInterface* Function : Functions)
 				{

@@ -1067,6 +1067,10 @@ void UMaterialEditorInstanceConstant::ApplySourceFunctionChanges()
 	{
 		CopyToSourceInstance();
 
+		// Before the function instance is written: the pending caches of the materials that use it, or an instance derived
+		// from it, read what is written below.
+		CancelPendingMaterialCachesForEdit(*SourceFunction);
+
 		// Copy updated function parameter values	
 		SourceFunction->ScalarParameterValues = SourceInstance->ScalarParameterValues;
 		SourceFunction->VectorParameterValues = SourceInstance->VectorParameterValues;

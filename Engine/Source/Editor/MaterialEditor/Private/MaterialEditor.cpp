@@ -3099,6 +3099,10 @@ bool FMaterialEditor::UpdateOriginalMaterial(bool bShowDialogs)
 		MaterialFunction->GetPartial<FMaterialFunctionBuildData>().AssignExpressionCollection(Material->GetPartial<FMaterialBuildData>().GetExpressionCollection());
 		TObjectPtr<UMaterialFunction>& ParentFunction = MaterialFunction->GetPartial<FMaterialFunctionBuildData>().ParentFunction;
 
+		// Before the original function is written: the pending caches of the materials that use it are found by its state
+		// id, which the duplicate below replaces.
+		CancelPendingMaterialCachesForEdit(*ParentFunction);
+
 		// Preserve the thumbnail info
 		UThumbnailInfo* OriginalThumbnailInfo = ParentFunction->GetPartial<FMaterialFunctionInterfaceBuildData>().ThumbnailInfo;
 		UThumbnailInfo* ThumbnailInfo = MaterialFunction->GetPartial<FMaterialFunctionInterfaceBuildData>().ThumbnailInfo;
@@ -3174,6 +3178,10 @@ bool FMaterialEditor::UpdateOriginalMaterial(bool bShowDialogs)
 		{
 			GEditor->GetSelectedObjects()->Deselect( OriginalMaterial );
 		}
+
+		// Before the original material is written: the pending caches of the instances derived from it read what the
+		// duplicate below overwrites.
+		CancelPendingMaterialCachesForEdit(*OriginalMaterial);
 
 		// Preserve the thumbnail info
 		UThumbnailInfo* OriginalThumbnailInfo = OriginalMaterial->GetPartial<FMaterialInterfaceBuildData>().ThumbnailInfo;
