@@ -2116,6 +2116,52 @@ void FSceneCaptureToolsetSpec::Define()
 		TestTrue(TEXT("StationaryOverlap_NoImage"), Result.Image.Data.IsEmpty());
 	});
 
+	It(TEXT("DistanceFieldDiagnosticsRejectMissingShaders"), [this]()
+	{
+		const FScopedCVar<int32> DisableDistanceFields(TEXT("r.GenerateMeshDistanceFields"), 0);
+		const TCHAR* const ModeNames[] =
+		{
+			TEXT("VisualizeMeshDistanceFields"),
+			TEXT("VisualizeDistanceFieldAO"),
+			TEXT("VisualizeGlobalDistanceField"),
+		};
+
+		for (const TCHAR* ModeName : ModeNames)
+		{
+			const FString Name(ModeName);
+			const FSceneCaptureModeDetails Details = USceneCaptureToolset::DescribeMode(Name);
+			TestFalse(Name + TEXT("_Unavailable"), Details.Mode.bAvailable);
+			TestTrue(Name + TEXT("_ActionableReason"), Details.Mode.UnavailableReason.Contains(TEXT("r.GenerateMeshDistanceFields")));
+			TestFalse(Name + TEXT("_OmittedFromAvailableModes"), IsModeAvailable(Name));
+		}
+
+		if (!FApp::CanEverRender())
+		{
+			AddInfo(TEXT("Skipped capture rejection: rendering unavailable."));
+			return;
+		}
+
+		FScopedSceneCaptureTestWorld World;
+		if (!TestNotNull(TEXT("DistanceFieldDiagnostics_WorldCreated"), World.GetWorld()))
+		{
+			return;
+		}
+
+		for (const TCHAR* ModeName : ModeNames)
+		{
+			const FString Name(ModeName);
+			const FSceneCaptureModeDetails Details = USceneCaptureToolset::DescribeMode(Name);
+			UE::ToolsetRegistry::FToolCallExceptionHandler Handler;
+			FSceneCaptureResult Result;
+			Handler.CaptureErrorsIn([&Result, &World, &Name]()
+			{
+				Result = USceneCaptureToolset::Capture(World.GetWorld(), MakeDefaultCamera(), Name, FSceneCaptureOptions{});
+			});
+			TestEqual(Name + TEXT("_SameCaptureError"), Handler.GetException(), Details.Mode.UnavailableReason);
+			TestTrue(Name + TEXT("_NoImage"), Result.Image.Data.IsEmpty());
+		}
+	});
+
 	It(TEXT("SSRUnavailableWithoutViewState"), [this]()
 	{
 		TestFalse(TEXT("SSR_NoViewState_Unavailable"), IsModeAvailable(TEXT("VisualizeSSR")));
