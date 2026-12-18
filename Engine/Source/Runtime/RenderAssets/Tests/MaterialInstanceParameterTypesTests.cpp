@@ -8,6 +8,7 @@
 
 #include "Engine/Font.h"
 #include "Engine/Texture2D.h"
+#include "Engine/TextureCollection.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInstance.h"
 #include "Materials/MaterialInstanceConstant.h"
@@ -180,6 +181,39 @@ TEST_CASE("RenderAssets::MaterialInstanceParameterTypes::Other moved types", "[R
 	CHECK_FALSE(F.Child->Equivalent(F.Other.Get()));
 	F.Other->ParameterCollectionParameterValues.Add(CollectionParam);
 	CHECK(F.Child->Equivalent(F.Other.Get()));
+}
+
+TEST_CASE("RenderAssets::MaterialInstanceParameterTypes::Equivalent compares texture collection overrides", "[RenderAssets][MaterialInstance]")
+{
+	FFixture F;
+	REQUIRE(F.Child);
+	REQUIRE(F.Other);
+	CHECK(F.Child->Equivalent(F.Other.Get()));
+
+	// An instance with a texture collection override is not equivalent to one without it
+	FTextureCollectionParameterValue CollectionParam(FMaterialParameterInfo(TEXT("Textures")));
+	CollectionParam.ExpressionGUID = FGuid::NewGuid();
+	F.Child->TextureCollectionParameterValues.Add(CollectionParam);
+	CHECK_FALSE(F.Child->Equivalent(F.Other.Get()));
+
+	F.Other->TextureCollectionParameterValues.Add(CollectionParam);
+	CHECK(F.Child->Equivalent(F.Other.Get()));
+
+	// Nor to one that sets the same parameter to another collection
+	TStrongObjectPtr<UTextureCollection> Collection(NewObject<UTextureCollection>(GetTransientPackage(), NAME_None, RF_Transient));
+	TStrongObjectPtr<UTextureCollection> OtherCollection(NewObject<UTextureCollection>(GetTransientPackage(), NAME_None, RF_Transient));
+	REQUIRE(Collection);
+	REQUIRE(OtherCollection);
+	F.Child->TextureCollectionParameterValues[0].ParameterValue = Collection.Get();
+	F.Other->TextureCollectionParameterValues[0].ParameterValue = Collection.Get();
+	CHECK(F.Child->Equivalent(F.Other.Get()));
+	F.Other->TextureCollectionParameterValues[0].ParameterValue = OtherCollection.Get();
+	CHECK_FALSE(F.Child->Equivalent(F.Other.Get()));
+
+	// Nor to one that overrides another texture collection parameter
+	F.Other->TextureCollectionParameterValues[0] = F.Child->TextureCollectionParameterValues[0];
+	F.Other->TextureCollectionParameterValues[0].ParameterInfo = FMaterialParameterInfo(TEXT("OtherTextures"));
+	CHECK_FALSE(F.Child->Equivalent(F.Other.Get()));
 }
 
 TEST_CASE("RenderAssets::MaterialInstanceParameterTypes::Dynamic instances clear and copy them", "[RenderAssets][MaterialInstance]")

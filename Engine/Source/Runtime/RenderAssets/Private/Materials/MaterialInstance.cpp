@@ -6239,6 +6239,10 @@ bool UMaterialInstance::Equivalent(const UMaterialInstance* CompareTo) const
 	{
 		return false;
 	}
+	if (!CompareValueArraysByExpressionGUID(TextureCollectionParameterValues, CompareTo->TextureCollectionParameterValues))
+	{
+		return false;
+	}
 	if (!CompareValueArraysByExpressionGUID(ParameterCollectionParameterValues, CompareTo->ParameterCollectionParameterValues))
 	{
 		return false;
