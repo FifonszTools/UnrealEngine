@@ -586,11 +586,11 @@ public:
 			HRESULT Result = CurrentFormats->GetVideoDevice()->CheckFeatureSupport(D3D12_FEATURE_VIDEO_DECODE_SUPPORT, &OutSupport, sizeof(OutSupport));
 			if (Result == S_OK && (OutSupport.SupportFlags & D3D12_VIDEO_DECODE_SUPPORT_FLAG_SUPPORTED) == D3D12_VIDEO_DECODE_SUPPORT_FLAG_SUPPORTED)
 			{
-				// For simplicity we require decode tier 2
-				if (OutSupport.DecodeTier != D3D12_VIDEO_DECODE_TIER_2)
+				// Separate 2D reference textures require decode tier 2 or higher.
+				if (OutSupport.DecodeTier < D3D12_VIDEO_DECODE_TIER_2)
 				{
-					UE_LOGF(LogD3D12VideoDecodersElectra, Log, "Decode tier 2 is needed, but tier %d was returned.", (int)OutSupport.DecodeTier);
-					OutNotSupportedReason = FString::Printf(TEXT("tier (decode tier %d, tier 2 required)"), (int)OutSupport.DecodeTier);
+					UE_LOGF(LogD3D12VideoDecodersElectra, Log, "Decode tier 2 or higher is required, but tier %d was returned.", (int)OutSupport.DecodeTier);
+					OutNotSupportedReason = FString::Printf(TEXT("tier (decode tier %d, tier 2 or higher required)"), (int)OutSupport.DecodeTier);
 					Codec = nullptr;
 				}
 
