@@ -24,7 +24,6 @@ FORCEINLINE void DecodeSortKey(uint32 Key, uint8& vLevel, uint32& vAddress)
 FTexturePageMap::FTexturePageMap()
 	: LayerIndex(0u)
 	, vDimensions(0u)
-	, HashTable(4096u)
 	, MappedPageCount(0u)
 	, SortedKeysDirty(false)
 {
@@ -45,24 +44,14 @@ void FTexturePageMap::Initialize(uint32 InSize, uint32 InLayerIndex, uint32 InDi
 
 	LayerIndex = InLayerIndex;
 	vDimensions = InDimensions;
-	HashTable.Resize(InSize);
 	SortedKeys.Reserve(InSize);
+	PageLookup.Reset(512u); // 1024 slots to start with
 }
 
 uint32 FTexturePageMap::FindPageIndex(uint8 vLogSize, uint32 vAddress) const
 {
-	const FTexturePage CheckPage(vLogSize, vAddress);
-	const uint16 Hash = MurmurFinalize32(CheckPage.Packed);
-	for (uint32 PageIndex = HashTable.First(Hash); HashTable.IsValid(PageIndex); PageIndex = HashTable.Next(PageIndex))
-	{
-		const FPageEntry& Entry = Pages[PageIndex];
-		if (Entry.Page == CheckPage)
-		{
-			return PageIndex;
-		}
-	}
-
-	return ~0u;
+	FPageLookupValue const* Found = PageLookup.Find(FTexturePage(vLogSize, vAddress).Packed);
+	return Found != nullptr ? Found->PageIndex : ~0u;
 }
 
 uint32 FTexturePageMap::FindPageAddress(uint8 vLogSize, uint32 vAddress) const
@@ -73,9 +62,7 @@ uint32 FTexturePageMap::FindPageAddress(uint8 vLogSize, uint32 vAddress) const
 
 FPhysicalSpaceIDAndAddress FTexturePageMap::FindPagePhysicalSpaceIDAndAddress(uint8 vLogSize, uint32 vAddress) const
 {
-	const FTexturePage CheckPage(vLogSize, vAddress);
-	const uint16 Hash = MurmurFinalize32(CheckPage.Packed);
-	return FindPagePhysicalSpaceIDAndAddress(CheckPage, Hash);
+	return FindPagePhysicalSpaceIDAndAddress(FTexturePage(vLogSize, vAddress));
 }
 
 uint32 FTexturePageMap::FindNearestPageIndex(uint8 vLogSize, uint32 vAddress, uint8 MaxLevel) const
@@ -121,8 +108,7 @@ void FTexturePageMap::UnmapPage(FVirtualTextureSystem* System, FVirtualTextureSp
 	check(Entry.Page == Page);
 
 	// Unmap old page
-	const uint16 Hash = MurmurFinalize32(Page.Packed);
-	HashTable.Remove(Hash, PageIndex);
+	verify(PageLookup.Remove(Page.Packed));
 
 	if (bMapAncestorPage)
 	{
@@ -218,8 +204,10 @@ void FTexturePageMap::MapPage(FVirtualTextureSpace* Space, FVirtualTexturePhysic
 		SortedAddIndexes.Add(((uint64)NewIndex << 32) | PageIndex);
 
 		// Map new page
-		const uint16 Hash = MurmurFinalize32(Page.Packed);
-		HashTable.Add(Hash, PageIndex);
+		FPageLookupValue LookupValue;
+		LookupValue.Mapping = FPhysicalSpaceIDAndAddress(Entry.PhysicalSpaceID, Entry.pAddress);
+		LookupValue.PageIndex = PageIndex;
+		PageLookup.Add(Page.Packed, LookupValue);
 		Space->QueueUpdate(LayerIndex, vLogSize, vAddress, Local_vLevel, PhysicalSpace->GetPhysicalLocation(pAddress));
 	}
 

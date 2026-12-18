@@ -1575,8 +1575,48 @@ void FVirtualTextureSystem::GatherRequestsTask(const FGatherRequestsParameters& 
 	uint32 NumNonResidentPages = 0u;
 	uint32 NumPrefetchPages = 0u;
 
-	for (uint32 i = PageStartIndex; (i < PageEndIndex) && (TimeSliceEnd == 0 || FPlatformTime::Seconds() < TimeSliceEnd); ++i)
+	// Starts loading the page map slots that the resident lookup below will read for a requested page.
+	auto PrefetchPageLookups = [this, UniquePageList](uint32 InPageIndex)
 	{
+		const uint32 PageEncoded = UniquePageList->GetPage(InPageIndex);
+		const FVirtualTextureSpace* RESTRICT Space = GetSpace(PageEncoded >> 28);
+		if (Space == nullptr)
+		{
+			return;
+		}
+		const uint32 vLevelPlusFixedOffset = ((PageEncoded >> 24) & 0x0f);
+		const uint32 vLevel = FMath::Max<uint32>(vLevelPlusFixedOffset, UE::HLSL::VirtualTextureFeedbackBias) - UE::HLSL::VirtualTextureFeedbackBias;
+		const uint32 vPageX = (PageEncoded & 0xfff) << vLevel;
+		const uint32 vPageY = ((PageEncoded >> 12) & 0xfff) << vLevel;
+		const FTexturePage VirtualPage(vLevel, FMath::MortonCode2(vPageX) | (FMath::MortonCode2(vPageY) << 1));
+		for (uint32 PageTableLayerIndex = 0u; PageTableLayerIndex < Space->GetNumPageTableLayers(); ++PageTableLayerIndex)
+		{
+			Space->GetPageMapForPageTableLayer(PageTableLayerIndex).PrefetchPage(VirtualPage);
+		}
+	};
+
+	// Reading the clock for every page costs more than the pages between two reads.
+	constexpr uint32 PagesPerTimeCheck = 16u;
+
+	// The page map lookups miss the cache and the work between two pages is too long for the processor to overlap them by itself,
+	// so their slots are prefetched a few pages ahead.
+	constexpr uint32 PrefetchDistance = 8u; // Measured as slightly better than 2 or 4.
+	for (uint32 i = PageStartIndex; i < FMath::Min(PageStartIndex + PrefetchDistance, PageEndIndex); ++i)
+	{
+		PrefetchPageLookups(i);
+	}
+
+	for (uint32 i = PageStartIndex; i < PageEndIndex; ++i)
+	{
+		if (i + PrefetchDistance < PageEndIndex)
+		{
+			PrefetchPageLookups(i + PrefetchDistance);
+		}
+		if (((i - PageStartIndex) % PagesPerTimeCheck) == 0u && TimeSliceEnd != 0 && FPlatformTime::Seconds() >= TimeSliceEnd)
+		{
+			break;
+		}
+
 		const uint32 PageEncoded = UniquePageList->GetPage(i);
 		const uint32 PageCount = UniquePageList->GetCount(i);
 
@@ -1621,13 +1661,12 @@ void FVirtualTextureSystem::GatherRequestsTask(const FGatherRequestsParameters& 
 		uint32 NumPageTableLayersToLoad = 0u;
 		{
 			const FTexturePage VirtualPage(vLevel, vAddress);
-			const uint16 VirtualPageHash = MurmurFinalize32(VirtualPage.Packed);
 			for (uint32 PageTableLayerIndex = 0u; PageTableLayerIndex < Space->GetNumPageTableLayers(); ++PageTableLayerIndex)
 			{
 				const FTexturePageMap& RESTRICT PageMap = Space->GetPageMapForPageTableLayer(PageTableLayerIndex);
 
 				++NumRequestsPages;
-				const FPhysicalSpaceIDAndAddress PhysicalSpaceIDAndAddress = PageMap.FindPagePhysicalSpaceIDAndAddress(VirtualPage, VirtualPageHash);
+				const FPhysicalSpaceIDAndAddress PhysicalSpaceIDAndAddress = PageMap.FindPagePhysicalSpaceIDAndAddress(VirtualPage);
 				if (PhysicalSpaceIDAndAddress.Packed != ~0u)
 				{
 #if DO_GUARD_SLOW

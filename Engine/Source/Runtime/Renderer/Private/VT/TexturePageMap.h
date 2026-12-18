@@ -7,7 +7,7 @@
 #include "VirtualTextureAllocator.h"
 #include "VirtualTextureShared.h"
 #include "Containers/BinaryHeap.h"
-#include "Containers/HashTable.h"
+#include "VT/FlatHashMap.h"
 
 class FVirtualTextureSystem;
 class FVirtualTextureSpace;
@@ -80,9 +80,16 @@ public:
 	 */
 	uint32		FindPageAddress(uint8 vLogSize, uint32 vAddress) const;
 
-	FPhysicalSpaceIDAndAddress FindPagePhysicalSpaceIDAndAddress(const FTexturePage& CheckPage, uint16 Hash) const;
-
+	/**
+	 * Find the physical space and physical address for the given virtual address.
+	 * Returns a default FPhysicalSpaceIDAndAddress (Packed is ~0u) if the page is not mapped.
+	 */
 	FPhysicalSpaceIDAndAddress FindPagePhysicalSpaceIDAndAddress(uint8 vLogSize, uint32 vAddress) const;
+
+	/** Same as above, for a page already packed as an FTexturePage. */
+	FPhysicalSpaceIDAndAddress FindPagePhysicalSpaceIDAndAddress(const FTexturePage& CheckPage) const;
+	/** Starts loading what FindPagePhysicalSpaceIDAndAddress for CheckPage reads, so a later call doesn't wait on memory. */
+	void PrefetchPage(const FTexturePage& CheckPage) const { PageLookup.Prefetch(CheckPage.Packed); }
 
 	/**
 	* Find the best matching physical address along the mipmap fall back chain for the given virtual address.
@@ -197,8 +204,16 @@ private:
 	}
 
 	TArray<FPageEntry>	Pages;
-	FHashTable			HashTable;
 	uint32				MappedPageCount;
+
+	/** What the page lookup holds for a mapped page. */
+	struct FPageLookupValue
+	{
+		FPhysicalSpaceIDAndAddress Mapping;
+		uint32 PageIndex = 0u;
+	};
+	/** Mapped page to its physical address and its index in Pages. ~0u is never a mapped page. */
+	TFlatHashMap<uint32, FPageLookupValue, TFlatHashMapIntegerKeyFuncs<uint32, ~0u>> PageLookup;
 
 	TArray< uint32 >						UnsortedKeys;
 	TArray< FPhysicalSpaceIDAndAddress >	UnsortedAddresses;
@@ -210,15 +225,8 @@ private:
 	TArray< uint64 >	SortedAddIndexes;
 };
 
-inline FPhysicalSpaceIDAndAddress FTexturePageMap::FindPagePhysicalSpaceIDAndAddress(const FTexturePage& CheckPage, uint16 Hash) const
+inline FPhysicalSpaceIDAndAddress FTexturePageMap::FindPagePhysicalSpaceIDAndAddress(const FTexturePage& CheckPage) const
 {
-	for (uint32 PageIndex = HashTable.First(Hash); HashTable.IsValid(PageIndex); PageIndex = HashTable.Next(PageIndex))
-	{
-		const FPageEntry& Entry = Pages[PageIndex];
-		if (Entry.Page == CheckPage)
-		{
-			return FPhysicalSpaceIDAndAddress(Entry.PhysicalSpaceID, Entry.pAddress);
-		}
-	}
-	return FPhysicalSpaceIDAndAddress();
+	FPageLookupValue const* Found = PageLookup.Find(CheckPage.Packed);
+	return Found != nullptr ? Found->Mapping : FPhysicalSpaceIDAndAddress();
 }
