@@ -78,7 +78,7 @@ void FormatStackFrame(const TraceServices::FStackFrame& Frame, FStringBuilderBas
 				}
 				if (EnumHasAnyFlags(FormatFlags, EStackFrameFormatFlags::Line))
 				{
-					OutString.Appendf(TEXT("(%d)"), Frame.Symbol->Line);
+					OutString.Appendf(TEXT("(%u)"), Frame.Symbol->Line);
 				}
 			}
 			break;

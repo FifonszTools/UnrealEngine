@@ -1941,7 +1941,7 @@ FText SMemAllocTableTreeView::GetSelectedCallstackFrameFileName() const
 			{
 				FString UsablePath;
 				const bool bPathExists = FInsightsManager::Get()->GetSourceFilePathHelper().GetUsableFilePath(Frame->Symbol->File, UsablePath);
-				FString SourceFileAndLine = FString::Printf(TEXT("%s(%d)"), *UsablePath, Frame->Symbol->Line);
+				FString SourceFileAndLine = FString::Printf(TEXT("%s(%u)"), *UsablePath, Frame->Symbol->Line);
 				return FText::FromString(SourceFileAndLine);
 			}
 			else
