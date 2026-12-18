@@ -36,10 +36,12 @@ class UTexture;
 class UTextureCollection;
 class UMaterialParameterCollection;
 
+struct FAllocatedVTDescription;
 struct FMaterialParameterValue;
 struct FMaterialRenderContext;
 
 struct FMemoryImageMaterialParameterInfo;
+union FVirtualTextureProducerHandle;
 using FHashedMaterialParameterInfo = FMemoryImageMaterialParameterInfo;
 
 namespace UE::Shader
@@ -60,6 +62,8 @@ struct FUniformExpressionCache
 	TArray<IAllocatedVirtualTexture*> AllocatedVTs;
 	/** Allocated virtual textures that will need destroying during a call to ResetAllocatedVTs() */
 	TArray<IAllocatedVirtualTexture*> OwnedAllocatedVTs;
+	/** Packed handles of the virtual texture producers this cache has destroyed callbacks registered for. */
+	TArray<uint32> WatchedVirtualTextureProducers;
 	/** Ids of parameter collections needed for rendering. */
 	TArray<FGuid> ParameterCollections;
 	/** Shader map that was used to cache uniform expressions on this material. This is used for debugging, verifying correct behavior and checking if the cache is up to date. */
@@ -298,8 +302,18 @@ protected:
 	UE_API virtual void EvaluateParameterCollections(FRHICommandListBase& RHICmdList, FUniformExpressionCache& OutUniformExpressionCache, const FMaterialRenderContext& Context, FUniformExpressionCacheAsyncUpdater* Updater) const;
 
 private:
-	UE_API IAllocatedVirtualTexture* GetPreallocatedVTStack(const FMaterialRenderContext& Context, const FMaterialUniformView& Uniforms, const FMaterialVirtualTextureStack& VTStack) const;
-	UE_API IAllocatedVirtualTexture* AllocateVTStack(FRHICommandListBase& RHICmdList, const FMaterialRenderContext& Context, const FMaterialUniformView& Uniforms, const FMaterialVirtualTextureStack& VTStack) const;
+	UE_API IAllocatedVirtualTexture* GetPreallocatedVTStack(const FMaterialRenderContext& Context, const FMaterialUniformView& Uniforms, const FMaterialVirtualTextureStack& VTStack, TArray<uint32>& InOutWatchedProducers) const;
+
+	/** Fills the description a streaming virtual texture stack allocates with. Returns false if the stack has no valid layer. */
+	bool GetVTStackDescription(FMaterialRenderContext const& InContext, FMaterialUniformView const& InUniforms, FMaterialVirtualTextureStack const& InVTStack, FAllocatedVTDescription& OutDescription) const;
+
+	/** Registers destroyed callbacks for the producers watched by every feature level's cache, replacing the ones registered before. */
+	void UpdateVirtualTextureCallbacks() const;
+	void ReleaseVirtualTextureCallbacks() const;
+	static void OnVirtualTextureDestroyedCB(const FVirtualTextureProducerHandle& ProducerHandle, void* Baton);
+
+	/** Releases the allocated virtual textures and callbacks of every feature level's cache, so the next evaluation resolves every stack again. */
+	void ReleaseVirtualTextureStacks();
 
 	virtual void StartCacheUniformExpressions() const {}
 	virtual void FinishCacheUniformExpressions() const {}

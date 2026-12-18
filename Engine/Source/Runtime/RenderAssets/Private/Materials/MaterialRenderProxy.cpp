@@ -39,6 +39,13 @@ FAutoConsoleVariableRef CVarUniformExpressionCacheAsyncUpdates(
 	TEXT("Whether to allow async updates of uniform expression caches."),
 	ECVF_RenderThreadSafe);
 
+int32 GForceRefreshTextureStacksOnMaterialRecache = 0;
+FAutoConsoleVariableRef CVarVTForceRefreshOnMaterialRecache(
+	TEXT("r.VT.ForceRefreshOnMaterialRecache"),
+	GForceRefreshTextureStacksOnMaterialRecache,
+	TEXT("When on, every stack is released on material invalidation and allocated again on the next evaluation."),
+	ECVF_RenderThreadSafe);
+
 FUniformExpressionCache::~FUniformExpressionCache()
 {
 	ResetAllocatedVTs();
@@ -379,9 +386,67 @@ static void InvalidateMaterialRenderProxyExpressionCache(FMaterialRenderProxy* M
 	});
 }
 
-static void OnVirtualTextureDestroyedCB(const FVirtualTextureProducerHandle&, void* Baton)
+void FMaterialRenderProxy::OnVirtualTextureDestroyedCB(const FVirtualTextureProducerHandle& ProducerHandle, void* Baton)
 {
-	InvalidateMaterialRenderProxyExpressionCache(static_cast<FMaterialRenderProxy*>(Baton));
+	FMaterialRenderProxy* MaterialProxy = static_cast<FMaterialRenderProxy*>(Baton);
+	MaterialProxy->InvalidateUniformExpressionCache(false);
+	// A destroyed producer can leave a stack's description unchanged, so nothing is kept across this evaluation.
+	MaterialProxy->ReleaseVirtualTextureStacks();
+
+	UMaterialInterface::IterateOverActiveFeatureLevels([MaterialProxy](ERHIFeatureLevel::Type InFeatureLevel)
+	{
+		MaterialProxy->UpdateUniformExpressionCacheIfNeeded(InFeatureLevel);
+	});
+}
+
+void FMaterialRenderProxy::UpdateVirtualTextureCallbacks() const
+{
+	if (bHasVirtualTextureCallbacks)
+	{
+		UE::Materials::GetMaterialHost().RemoveAllVirtualTextureProducerDestroyedCallbacks(this);
+		bHasVirtualTextureCallbacks = false;
+	}
+
+	// Removal is per proxy, so the producers of every feature level are registered again, once each.
+	TArray<uint32, TInlineAllocator<8>> Producers;
+	for (int32 FeatureLevelIndex = 0; FeatureLevelIndex < ERHIFeatureLevel::Num; ++FeatureLevelIndex)
+	{
+		for (const uint32 PackedProducerHandle : UniformExpressionCache[FeatureLevelIndex].WatchedVirtualTextureProducers)
+		{
+			Producers.AddUnique(PackedProducerHandle);
+		}
+	}
+	for (const uint32 PackedProducerHandle : Producers)
+	{
+		UE::Materials::GetMaterialHost().AddVirtualTextureProducerDestroyedCallback(FVirtualTextureProducerHandle(PackedProducerHandle), &OnVirtualTextureDestroyedCB, const_cast<FMaterialRenderProxy*>(this));
+		bHasVirtualTextureCallbacks = true;
+	}
+}
+
+void FMaterialRenderProxy::ReleaseVirtualTextureCallbacks() const
+{
+	if (bHasVirtualTextureCallbacks)
+	{
+		UE::Materials::GetMaterialHost().RemoveAllVirtualTextureProducerDestroyedCallbacks(this);
+		bHasVirtualTextureCallbacks = false;
+	}
+
+	for (int32 FeatureLevelIndex = 0; FeatureLevelIndex < ERHIFeatureLevel::Num; ++FeatureLevelIndex)
+	{
+		UniformExpressionCache[FeatureLevelIndex].WatchedVirtualTextureProducers.Reset();
+	}
+}
+
+void FMaterialRenderProxy::ReleaseVirtualTextureStacks()
+{
+	UE::TScopeLock Lock(Mutex);
+
+	ReleaseVirtualTextureCallbacks();
+
+	for (int32 FeatureLevelIndex = 0; FeatureLevelIndex < ERHIFeatureLevel::Num; ++FeatureLevelIndex)
+	{
+		UniformExpressionCache[FeatureLevelIndex].ResetAllocatedVTs();
+	}
 }
 
 static void OnTagChangedCB(void* Baton)
@@ -389,7 +454,7 @@ static void OnTagChangedCB(void* Baton)
 	InvalidateMaterialRenderProxyExpressionCache(static_cast<FMaterialRenderProxy*>(Baton));
 }
 
-IAllocatedVirtualTexture* FMaterialRenderProxy::GetPreallocatedVTStack(const FMaterialRenderContext& Context, const FMaterialUniformView& Uniforms, const FMaterialVirtualTextureStack& VTStack) const
+IAllocatedVirtualTexture* FMaterialRenderProxy::GetPreallocatedVTStack(const FMaterialRenderContext& Context, const FMaterialUniformView& Uniforms, const FMaterialVirtualTextureStack& VTStack, TArray<uint32>& InOutWatchedProducers) const
 {
 	check(VTStack.IsPreallocatedStack());
 
@@ -403,28 +468,27 @@ IAllocatedVirtualTexture* FMaterialRenderProxy::GetPreallocatedVTStack(const FMa
 
 	if (!bMarkedTransient)
 	{
-		UE::Materials::GetMaterialHost().AddVirtualTextureProducerDestroyedCallback(Texture->GetProducerHandle(), &OnVirtualTextureDestroyedCB, const_cast<FMaterialRenderProxy*>(this));
-		bHasVirtualTextureCallbacks = true;
+		InOutWatchedProducers.AddUnique(Texture->GetProducerHandle().PackedValue);
 	}
 
 	return Texture->GetAllocatedVirtualTexture();
 }
 
-IAllocatedVirtualTexture* FMaterialRenderProxy::AllocateVTStack(FRHICommandListBase& RHICmdList, const FMaterialRenderContext& Context, const FMaterialUniformView& Uniforms, const FMaterialVirtualTextureStack& VTStack) const
+bool FMaterialRenderProxy::GetVTStackDescription(FMaterialRenderContext const& InContext, FMaterialUniformView const& InUniforms, FMaterialVirtualTextureStack const& InVTStack, FAllocatedVTDescription& OutDescription) const
 {
-	check(!VTStack.IsPreallocatedStack());
-	const uint32 NumLayers = VTStack.GetNumLayers();
+	check(!InVTStack.IsPreallocatedStack());
+	const uint32 NumLayers = InVTStack.GetNumLayers();
 	if (NumLayers == 0u)
 	{
-		return nullptr;
+		return false;
 	}
 
 	const UTexture* LayerTextures[VIRTUALTEXTURE_SPACE_MAXLAYERS] = { nullptr };
-	VTStack.GetTextureValues(Context, Uniforms, LayerTextures);
+	InVTStack.GetTextureValues(InContext, InUniforms, LayerTextures);
 
 	const UMaterialInterface* MaterialInterface = GetMaterialInterface();
 
-	FAllocatedVTDescription VTDesc;
+	FAllocatedVTDescription& VTDesc = OutDescription;
 	if (MaterialInterface)
 	{
 		VTDesc.Name = MaterialInterface->GetFName();
@@ -480,22 +544,12 @@ IAllocatedVirtualTexture* FMaterialRenderProxy::AllocateVTStack(FRHICommandListB
 					VTDesc.ProducerHandle[LayerIndex] = ProducerHandle;
 					VTDesc.ProducerLayerIndex[LayerIndex] = 0u;
 					bFoundValidLayer = true;
-
-					if (!bMarkedTransient)
-					{
-						UE::Materials::GetMaterialHost().AddVirtualTextureProducerDestroyedCallback(ProducerHandle, &OnVirtualTextureDestroyedCB, const_cast<FMaterialRenderProxy*>(this));
-						bHasVirtualTextureCallbacks = true;
-					}
 				}
 			}
 		}
 	}
 
-	if (bFoundValidLayer)
-	{
-		return UE::Materials::GetMaterialHost().AllocateVirtualTexture(RHICmdList, VTDesc);
-	}
-	return nullptr;
+	return bFoundValidLayer;
 }
 
 
@@ -525,32 +579,68 @@ void FMaterialRenderProxy::EvaluateUniformExpressions(FRHICommandListBase& RHICm
 	const FMaterialUniformView Uniforms = ShaderMap->GetUniforms();
 	const TConstArrayView<FMaterialVirtualTextureStack> VTStacks = Uniforms.GetVTStacks();
 
-	OutUniformExpressionCache.ResetAllocatedVTs();
+	if (GForceRefreshTextureStacksOnMaterialRecache != 0)
+	{
+		OutUniformExpressionCache.ResetAllocatedVTs();
+	}
+
+	// A stack whose description is unchanged keeps its allocated virtual texture. What is left in this list after the stacks are resolved is released.
+	TArray<IAllocatedVirtualTexture*, TInlineAllocator<8>> PreviousOwnedAllocatedVTs(OutUniformExpressionCache.OwnedAllocatedVTs);
 	OutUniformExpressionCache.AllocatedVTs.Empty(VTStacks.Num());
 	OutUniformExpressionCache.OwnedAllocatedVTs.Empty(VTStacks.Num());
 
-	if (bHasVirtualTextureCallbacks)
-	{
-		UE::Materials::GetMaterialHost().RemoveAllVirtualTextureProducerDestroyedCallbacks(this);
-		bHasVirtualTextureCallbacks = false;
-	}
+	TArray<uint32> WatchedProducers;
 
 	for (const FMaterialVirtualTextureStack& VTStack : VTStacks)
 	{
 		IAllocatedVirtualTexture* AllocatedVT = nullptr;
 		if (VTStack.IsPreallocatedStack())
 		{
-			AllocatedVT = GetPreallocatedVTStack(Context, Uniforms, VTStack);
+			AllocatedVT = GetPreallocatedVTStack(Context, Uniforms, VTStack, WatchedProducers);
 		}
 		else
 		{
-			AllocatedVT = AllocateVTStack(RHICmdList, Context, Uniforms, VTStack);
-			if (AllocatedVT != nullptr)
+			FAllocatedVTDescription VTDesc;
+			if (GetVTStackDescription(Context, Uniforms, VTStack, VTDesc))
 			{
-				OutUniformExpressionCache.OwnedAllocatedVTs.Add(AllocatedVT);
+				if (!bMarkedTransient)
+				{
+					for (uint32 LayerIndex = 0u; LayerIndex < VTDesc.NumTextureLayers; ++LayerIndex)
+					{
+						if (VTDesc.ProducerHandle[LayerIndex].IsValid())
+						{
+							WatchedProducers.AddUnique(VTDesc.ProducerHandle[LayerIndex].PackedValue);
+						}
+					}
+				}
+
+				const int32 PreviousIndex = PreviousOwnedAllocatedVTs.IndexOfByPredicate([&VTDesc](IAllocatedVirtualTexture const* PreviousAllocatedVT)
+				{
+					return PreviousAllocatedVT->GetDescription() == VTDesc;
+				});
+
+				if (PreviousIndex != INDEX_NONE)
+				{
+					AllocatedVT = PreviousOwnedAllocatedVTs[PreviousIndex];
+					PreviousOwnedAllocatedVTs.RemoveAtSwap(PreviousIndex, EAllowShrinking::No);
+				}
+				else
+				{
+					AllocatedVT = UE::Materials::GetMaterialHost().AllocateVirtualTexture(RHICmdList, VTDesc);
+				}
+
+				if (AllocatedVT != nullptr)
+				{
+					OutUniformExpressionCache.OwnedAllocatedVTs.Add(AllocatedVT);
+				}
 			}
 		}
 		OutUniformExpressionCache.AllocatedVTs.Add(AllocatedVT);
+	}
+
+	for (IAllocatedVirtualTexture* PreviousAllocatedVT : PreviousOwnedAllocatedVTs)
+	{
+		UE::Materials::GetMaterialHost().DestroyVirtualTexture(PreviousAllocatedVT);
 	}
 
 	for (const FMaterialCacheTagStack& Stack : Uniforms.GetMaterialCacheTagStacks())
@@ -586,8 +676,13 @@ void FMaterialRenderProxy::EvaluateUniformExpressions(FRHICommandListBase& RHICm
 		}
 
 		// Subscribe to VT destruction
-		UE::Materials::GetMaterialHost().AddVirtualTextureProducerDestroyedCallback(ProducerHandle, &OnVirtualTextureDestroyedCB, const_cast<FMaterialRenderProxy*>(this));
-		bHasVirtualTextureCallbacks = true;
+		WatchedProducers.AddUnique(ProducerHandle.PackedValue);
+	}
+
+	if (OutUniformExpressionCache.WatchedVirtualTextureProducers != WatchedProducers)
+	{
+		OutUniformExpressionCache.WatchedVirtualTextureProducers = MoveTemp(WatchedProducers);
+		UpdateVirtualTextureCallbacks();
 	}
 
 	const FRHIUniformBufferLayout* UniformBufferLayout = ShaderMap->GetUniformBufferLayout();
@@ -783,10 +878,9 @@ void FMaterialRenderProxy::InvalidateUniformExpressionCache(bool bRecreateUnifor
 
 	UE::TScopeLock Lock(Mutex);
 
-	if (bHasVirtualTextureCallbacks)
+	if (GForceRefreshTextureStacksOnMaterialRecache != 0)
 	{
-		UE::Materials::GetMaterialHost().RemoveAllVirtualTextureProducerDestroyedCallbacks(this);
-		bHasVirtualTextureCallbacks = false;
+		ReleaseVirtualTextureCallbacks();
 	}
 
 	if (bHasMaterialCacheCallbacks)
@@ -809,7 +903,15 @@ void FMaterialRenderProxy::InvalidateUniformExpressionCache(bool bRecreateUnifor
 	for (int32 i = 0; i < ERHIFeatureLevel::Num; ++i)
 	{
 		UniformExpressionCache[i].CachedUniformExpressionShaderMap = nullptr;
-		UniformExpressionCache[i].ResetAllocatedVTs();
+		if (GForceRefreshTextureStacksOnMaterialRecache == 0)
+		{
+			// The owned allocated virtual textures and the producer callbacks are kept for the next evaluation, which releases the ones it no longer needs.
+			UniformExpressionCache[i].AllocatedVTs.Reset();
+		}
+		else
+		{
+			UniformExpressionCache[i].ResetAllocatedVTs();
+		}
 
 		if (bRecreateUniformBuffer)
 		{
@@ -869,11 +971,7 @@ FMaterialRenderProxy::~FMaterialRenderProxy()
 		ReleaseResource();
 	}
 
-	if (bHasVirtualTextureCallbacks)
-	{
-		UE::Materials::GetMaterialHost().RemoveAllVirtualTextureProducerDestroyedCallbacks(this);
-		bHasVirtualTextureCallbacks = false;
-	}
+	ReleaseVirtualTextureCallbacks();
 
 	if (bHasMaterialCacheCallbacks)
 	{
@@ -931,6 +1029,7 @@ void FMaterialRenderProxy::ReleaseRHI()
 	}
 
 	InvalidateUniformExpressionCache(true);
+	ReleaseVirtualTextureStacks();
 
 	FExternalTextureRegistry::Get().RemoveMaterialRenderProxyReference(this);
 }
@@ -939,11 +1038,7 @@ void FMaterialRenderProxy::ReleaseResource()
 {
 	ReleaseResourceFlag = -1;
 	FRenderResource::ReleaseResource();
-	if (bHasVirtualTextureCallbacks)
-	{
-		UE::Materials::GetMaterialHost().RemoveAllVirtualTextureProducerDestroyedCallbacks(this);
-		bHasVirtualTextureCallbacks = false;
-	}
+	ReleaseVirtualTextureCallbacks();
 
 	if (bHasMaterialCacheCallbacks)
 	{
