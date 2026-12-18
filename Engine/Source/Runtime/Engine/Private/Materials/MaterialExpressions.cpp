@@ -25,7 +25,6 @@
 #include "UObject/UObjectIterator.h"
 #include "UObject/Package.h"
 #include "SubstrateDefinitions.h"
-#include "UObject/ConstructorHelpers.h"
 #include "Engine/Engine.h"
 #include "Engine/Font.h"
 #include "DataDrivenShaderPlatformInfo.h"
@@ -61,10 +60,8 @@
 #include "Engine/TextureCube.h"
 #include "Engine/Texture2DArray.h"
 #include "Engine/TextureCubeArray.h"
-#include "Engine/VolumeTexture.h"
 #include "Engine/TextureRenderTarget2DArray.h"
 #include "Engine/TextureRenderTargetCube.h"
-#include "Engine/TextureRenderTargetVolume.h"
 #include "Engine/SubsurfaceProfile.h"
 #include "AssetRegistry/AssetData.h"
 #include "Engine/ToonProfile.h"
@@ -274,13 +271,11 @@
 #include "Materials/MaterialExpressionSobol.h"
 #include "Materials/MaterialExpressionSpeedTree.h"
 #include "Materials/MaterialExpressionTemporalSobol.h"
-#include "Materials/MaterialExpressionParticleSubUV.h"
 #include "Materials/MaterialExpressionTextureCollection.h"
 #include "Materials/MaterialExpressionTextureCollectionParameter.h"
 #include "Materials/MaterialExpressionTextureObjectFromCollection.h"
 #include "Materials/MaterialExpressionTextureSampleParameter2DArray.h"
 #include "Materials/MaterialExpressionTextureSampleParameterCubeArray.h"
-#include "Materials/MaterialExpressionTextureSampleParameterVolume.h"
 #include "Materials/MaterialExpressionVertexColor.h"
 #include "Materials/MaterialExpressionVertexNormalWS.h"
 #include "Materials/MaterialExpressionVertexTangentWS.h"
@@ -1853,63 +1848,15 @@ const TCHAR* UMaterialExpressionTextureSampleParameterCubeArray::GetRequirements
 //
 //  UMaterialExpressionTextureSampleParameterVolume
 //
-UMaterialExpressionTextureSampleParameterVolume::UMaterialExpressionTextureSampleParameterVolume(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
+int32 FMaterialExpressionTextureSampleParameterVolumeTranslation::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	// Structure to hold one-time initialization
-	struct FConstructorStatics
+	UMaterialExpressionTextureSampleParameterVolume& Parameter = GetOwner();
+	if (!Parameter.Coordinates.GetTracedInput().Expression)
 	{
-		ConstructorHelpers::FObjectFinder<UVolumeTexture> DefaultVolumeTexture;
-		FConstructorStatics()
-			: DefaultVolumeTexture(TEXT("/Engine/EngineResources/DefaultVolumeTexture"))
-		{
-		}
-	};
-	static FConstructorStatics ConstructorStatics;
-
-	Texture = ConstructorStatics.DefaultVolumeTexture.Object;
-}
-
-int32 UMaterialExpressionTextureSampleParameterVolume::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
-{
-	if (!Coordinates.GetTracedInput().Expression)
-	{
-		return UE::Materials::CompilerError(*this, Compiler, TEXT("Volume sample needs UVW input"));
+		return UE::Materials::CompilerError(Parameter, Compiler, TEXT("Volume sample needs UVW input"));
 	}
 
-	return GetPartial<FMaterialExpressionTextureSampleParameterTranslation>().FMaterialExpressionTextureSampleParameterTranslation::Compile(Compiler, OutputIndex);
-}
-
-void UMaterialExpressionTextureSampleParameterVolume::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("ParamVolume")); 
-	OutCaptions.Add(FString::Printf(TEXT("'%s'"), *ParameterName.ToString()));
-}
-
-bool UMaterialExpressionTextureSampleParameterVolume::TextureIsValid(UTexture* InTexture, FString& OutMessage)
-{
-	if (!InTexture)
-	{
-		OutMessage = TEXT("Found NULL, requires VolumeTexture");
-		return false;
-	}
-	else if (!(InTexture->GetMaterialType() & MCT_VolumeTexture))
-	{
-		OutMessage = FString::Printf(TEXT("Found %s, requires VolumeTexture"), *InTexture->GetClass()->GetName());
-		return false;
-	}
-
-	return true;
-}
-
-void UMaterialExpressionTextureSampleParameterVolume::SetDefaultTexture()
-{
-	Texture = LoadObject<UVolumeTexture>(nullptr, TEXT("/Engine/EngineResources/DefaultVolumeTexture.DefaultVolumeTexture"), nullptr, LOAD_None, nullptr);
-}
-
-bool UMaterialExpressionTextureSampleParameterVolume::IsAllowedTextureAsset(const FAssetData& AssetData) const
-{
-	return AssetData.IsInstanceOf(UVolumeTexture::StaticClass()) || AssetData.IsInstanceOf(UTextureRenderTargetVolume::StaticClass());
+	return FMaterialExpressionTextureSampleParameterTranslation::Compile(Compiler, OutputIndex);
 }
 
 /** 
@@ -5958,19 +5905,21 @@ bool UMaterialExpressionDynamicParameter::CopyDynamicParameterProperties(const U
 //
 //	MaterialExpressionParticleSubUV
 //
-int32 UMaterialExpressionParticleSubUV::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionParticleSubUVTranslation::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
+	UMaterialExpressionParticleSubUV& Sample = GetOwner();
 	// Overriding texture with texture parameter
-	TObjectPtr<class UTexture> TextureToCompile = Texture;
-	TEnumAsByte<enum EMaterialSamplerType> SamplerTypeToUse = SamplerType; 
-	if (TextureObject.GetTracedInput().Expression != nullptr)
+	TObjectPtr<UTexture> TextureToCompile = Sample.Texture;
+	TEnumAsByte<EMaterialSamplerType> SamplerTypeToUse = Sample.SamplerType;
+	UMaterialExpression* Override = Sample.TextureObject.GetTracedInput().Expression;
+	if (Override)
 	{
-		if (UMaterialExpressionTextureObject* TextureObjectParameter = Cast<UMaterialExpressionTextureObject>(TextureObject.GetTracedInput().Expression))
+		if (UMaterialExpressionTextureObject* TextureObjectParameter = Cast<UMaterialExpressionTextureObject>(Override))
 		{
 			TextureToCompile = TextureObjectParameter->Texture;
 			SamplerTypeToUse = TextureObjectParameter->SamplerType;
 		}
-		else if (UMaterialExpressionTextureObjectParameter* TextureSampleParameter = Cast<UMaterialExpressionTextureObjectParameter>(TextureObject.GetTracedInput().Expression))
+		else if (UMaterialExpressionTextureObjectParameter* TextureSampleParameter = Cast<UMaterialExpressionTextureObjectParameter>(Override))
 		{
 			TextureToCompile = TextureSampleParameter->Texture;
 			SamplerTypeToUse = TextureSampleParameter->SamplerType;
@@ -5985,27 +5934,16 @@ int32 UMaterialExpressionParticleSubUV::Compile(class FMaterialCompiler* Compile
 			return Compiler->Errorf(TEXT("%s"), *SamplerTypeError);
 		}
 		int32 TextureCodeIndex = Compiler->Texture(TextureToCompile, SamplerTypeToUse);
-        if (TextureObject.GetTracedInput().Expression)
+		if (Override)
 		{
-			TextureCodeIndex = TextureObject.Compile(Compiler);
+			TextureCodeIndex = Sample.TextureObject.Compile(Compiler);
 		}
-		FMaterialExpressionTextureSampleTranslation& Translation = GetPartial<FMaterialExpressionTextureSampleTranslation>();
-		return ParticleSubUV(Compiler, TextureCodeIndex, SamplerTypeToUse, Translation.CompileMipValue0(Compiler), Translation.CompileMipValue1(Compiler), MipValueMode, bBlend);
+		return ParticleSubUV(Compiler, TextureCodeIndex, SamplerTypeToUse, CompileMipValue0(Compiler), CompileMipValue1(Compiler), Sample.MipValueMode, Sample.bBlend);
 	}
 	else
 	{
 		return Compiler->Errorf(TEXT("Missing ParticleSubUV input texture"));
 	}
-}
-
-int32 UMaterialExpressionParticleSubUV::GetWidth() const
-{
-	return ME_STD_THUMBNAIL_SZ+(ME_STD_BORDER*2);
-}
-
-void UMaterialExpressionParticleSubUV::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Particle SubUV"));
 }
 
 int32 FMaterialExpressionParticleSubUVPropertiesTranslation::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)

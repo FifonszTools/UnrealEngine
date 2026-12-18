@@ -89,6 +89,7 @@
 #include "Materials/MaterialExpressionOneMinus.h"
 #include "Materials/MaterialExpressionOutlineLerp.h"
 #include "Materials/MaterialExpressionPanner.h"
+#include "Materials/MaterialExpressionParticleSubUV.h"
 #include "Materials/MaterialExpressionParticleSubUVProperties.h"
 #include "Materials/MaterialExpressionPathTracingBufferTexture.h"
 #include "Materials/MaterialExpressionPathTracingQualitySwitch.h"
@@ -144,6 +145,7 @@
 #include "Materials/MaterialExpressionTextureSampleParameter.h"
 #include "Materials/MaterialExpressionTextureSampleParameterCube.h"
 #include "Materials/MaterialExpressionTextureSampleParameterSubUV.h"
+#include "Materials/MaterialExpressionTextureSampleParameterVolume.h"
 #include "Materials/MaterialExpressionTextureSampleTranslation.h"
 #include "Materials/MaterialExpressionThinTranslucentMaterialOutput.h"
 #include "Materials/MaterialExpressionTime.h"
@@ -1157,6 +1159,14 @@ struct FMaterialExpressionSphericalParticleOpacityTranslation : public FMaterial
 	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
 };
 
+UPARTIAL(UMaterialExpressionParticleSubUV)
+struct FMaterialExpressionParticleSubUVTranslation : public FMaterialExpressionTextureSampleTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
 UPARTIAL(UMaterialExpressionParticleSubUVProperties)
 struct FMaterialExpressionParticleSubUVPropertiesTranslation : public FMaterialExpressionExternalCodeBaseTranslation
 {
@@ -1704,6 +1714,14 @@ struct FMaterialExpressionTextureSampleParameterCubeTranslation : public FMateri
 
 UPARTIAL(UMaterialExpressionTextureSampleParameterSubUV)
 struct FMaterialExpressionTextureSampleParameterSubUVTranslation : public FMaterialExpressionTextureSampleParameterTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
+UPARTIAL(UMaterialExpressionTextureSampleParameterVolume)
+struct FMaterialExpressionTextureSampleParameterVolumeTranslation : public FMaterialExpressionTextureSampleParameterTranslation
 {
 	GENERATED_BODY()
 

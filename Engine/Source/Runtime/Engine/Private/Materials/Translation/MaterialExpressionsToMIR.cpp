@@ -112,7 +112,6 @@
 #include "Materials/MaterialExpressionOneMinus.h"
 #include "Materials/MaterialExpressionPanner.h"
 #include "Materials/MaterialExpressionParameter.h"
-#include "Materials/MaterialExpressionParticleSubUV.h"
 #include "Materials/MaterialExpressionPixelDepth.h"
 #include "Materials/MaterialExpressionPixelNormalWS.h"
 #include "Materials/MaterialExpressionPower.h"
@@ -151,7 +150,6 @@
 #include "Materials/MaterialExpressionTextureSampleParameter2DArray.h"
 #include "Materials/MaterialExpressionTextureSampleParameterCube.h"
 #include "Materials/MaterialExpressionTextureSampleParameterSubUV.h"
-#include "Materials/MaterialExpressionTextureSampleParameterVolume.h"
 #include "Materials/MaterialExpressionTime.h"
 #include "Materials/MaterialExpressionTransform.h"
 #include "Materials/MaterialExpressionTransformPosition.h"
@@ -571,26 +569,7 @@ static FValueRef SceneTextureExpressionTexCoords(FMaterialEmitter& Em, FValueRef
 	return MaterialTranslation::EmitSceneTextureUV(Em, SceneTextureInput, UV, DefaultOffset != nullptr, bClamped);
 }
 
-// Inherits from UMaterialExpressionTextureSample, but uses different particle specific UVs, and optionally supports blending two different texture samples.
-void UMaterialExpressionParticleSubUV::Build(FMaterialEmitter& Em)
-{
-	EMaterialSamplerType ReadSamplerType;
-	FValueRef TextureValue = BuildTextureValue(Em, ReadSamplerType);
-	UE_MIR_CHECK(Em, TextureValue);
-	if (!TextureValue)
-	{
-		return;
-	}
-
-	MaterialTranslation::BuildParticleSubUV(Em, this, TextureValue, ReadSamplerType, bBlend, {});
-}
-
 void UMaterialExpressionTextureSampleParameter2DArray::Build(FMaterialEmitter& Em)
-{
-	BuildTextureSampleParameterWithCoordinatesInput(Em);
-}
-
-void UMaterialExpressionTextureSampleParameterVolume::Build(FMaterialEmitter& Em)
 {
 	BuildTextureSampleParameterWithCoordinatesInput(Em);
 }

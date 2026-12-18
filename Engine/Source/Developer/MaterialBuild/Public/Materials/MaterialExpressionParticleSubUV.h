@@ -12,7 +12,7 @@
 #include "MaterialExpressionParticleSubUV.generated.h"
 
 #if WITH_EDITOR
-UCLASS(MinimalAPI)
+UCLASS(MinimalAPI, Partial, ScriptPackage=Engine)
 class UMaterialExpressionParticleSubUV : public UMaterialExpressionTextureSample
 {
 	GENERATED_BODY()
@@ -24,9 +24,7 @@ public:
 
 	//~ Begin UMaterialExpression Interface
 	virtual void Build(FMaterialEmitter& Emitter) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
-	virtual int32 GetWidth() const override;	
 	virtual int32 GetLabelPadding() override { return 8; }
 	//~ End UMaterialExpression Interface
 };

@@ -16,11 +16,13 @@
 #include "Materials/IMaterialBuildEngineHost.h"
 #include "Materials/MaterialExpressionAntialiasedTextureMask.h"
 #include "Materials/MaterialExpressionParameter.h"
+#include "Materials/MaterialExpressionParticleSubUV.h"
 #include "Materials/MaterialExpressionTextureObject.h"
 #include "Materials/MaterialExpressionTextureObjectParameter.h"
 #include "Materials/MaterialExpressionTextureSampleParameter2D.h"
 #include "Materials/MaterialExpressionTextureSampleParameterCube.h"
 #include "Materials/MaterialExpressionTextureSampleParameterSubUV.h"
+#include "Materials/MaterialExpressionTextureSampleParameterVolume.h"
 #include "Materials/MaterialParameters.h"
 #include "Materials/Translation/MaterialEmitter.h"
 #include "Materials/Translation/Utility.h"
@@ -256,6 +258,25 @@ bool UMaterialExpressionTextureSampleParameterSubUV::TextureIsValid(UTexture* In
 	return UMaterialExpressionTextureSampleParameter2D::TextureIsValid(InTexture, OutMessage);
 }
 
+void UMaterialExpressionParticleSubUV::GetCaption(TArray<FString>& OutCaptions) const
+{
+	OutCaptions.Add(TEXT("Particle SubUV"));
+}
+
+// Particle UVs replace the coordinates of a normal texture sample. Blending reads two frames.
+void UMaterialExpressionParticleSubUV::Build(FMaterialEmitter& Em)
+{
+	EMaterialSamplerType ReadSamplerType;
+	MIR::FValueRef TextureValue = BuildTextureValue(Em, ReadSamplerType);
+	UE_MIR_CHECK(Em, TextureValue);
+	if (!TextureValue)
+	{
+		return;
+	}
+
+	MaterialTranslation::BuildParticleSubUV(Em, this, TextureValue, ReadSamplerType, bBlend, {});
+}
+
 // Similar to UMaterialExpressionParticleSubUV, but the texture comes from a parameter, rather than a local or object texture reference.
 void UMaterialExpressionTextureSampleParameterSubUV::Build(FMaterialEmitter& Em)
 {
@@ -397,6 +418,49 @@ void UMaterialExpressionTextureSampleParameterCube::SetDefaultTexture()
 bool UMaterialExpressionTextureSampleParameterCube::IsAllowedTextureAsset(const FAssetData& AssetData) const
 {
 	return AssetData.IsInstanceOf(UTextureCube::StaticClass()) || UE::MaterialBuild::Private::IsEngineTextureAsset(AssetData, UE::MaterialBuild::Private::EEngineTextureClass::TextureRenderTargetCube);
+}
+
+UMaterialExpressionTextureSampleParameterVolume::UMaterialExpressionTextureSampleParameterVolume(const FObjectInitializer& ObjectInitializer)
+	: Super(ObjectInitializer)
+{
+	Texture = UE::MaterialBuild::GetEngineHost().GetMaterialExpressionDefaultTexture(EMaterialExpressionDefaultTexture::VolumeTexture);
+}
+
+void UMaterialExpressionTextureSampleParameterVolume::GetCaption(TArray<FString>& OutCaptions) const
+{
+	OutCaptions.Add(TEXT("ParamVolume"));
+	OutCaptions.Add(FString::Printf(TEXT("'%s'"), *ParameterName.ToString()));
+}
+
+void UMaterialExpressionTextureSampleParameterVolume::Build(FMaterialEmitter& Em)
+{
+	BuildTextureSampleParameterWithCoordinatesInput(Em);
+}
+
+bool UMaterialExpressionTextureSampleParameterVolume::TextureIsValid(UTexture* InTexture, FString& OutMessage)
+{
+	if (!InTexture)
+	{
+		OutMessage = TEXT("Found NULL, requires VolumeTexture");
+		return false;
+	}
+	if (!(InTexture->GetMaterialType() & MCT_VolumeTexture))
+	{
+		OutMessage = FString::Printf(TEXT("Found %s, requires VolumeTexture"), *InTexture->GetClass()->GetName());
+		return false;
+	}
+	return true;
+}
+
+void UMaterialExpressionTextureSampleParameterVolume::SetDefaultTexture()
+{
+	Texture = LoadObject<UVolumeTexture>(nullptr, TEXT("/Engine/EngineResources/DefaultVolumeTexture.DefaultVolumeTexture"), nullptr, LOAD_None, nullptr);
+}
+
+bool UMaterialExpressionTextureSampleParameterVolume::IsAllowedTextureAsset(const FAssetData& AssetData) const
+{
+	using namespace UE::MaterialBuild::Private;
+	return AssetData.IsInstanceOf(UVolumeTexture::StaticClass()) || IsEngineTextureAsset(AssetData, EEngineTextureClass::TextureRenderTargetVolume);
 }
 
 //
