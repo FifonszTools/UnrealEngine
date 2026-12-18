@@ -641,13 +641,13 @@ bool FAudioToolkitAnalyzerRackUnitSettingsTest::RunTest(const FString& InParamet
 
 	TestEqual(TEXT("Settings handed to the unit"), (*BuiltUnit)->GetSettingsText(), FString(TEXT("Saved")));
 
-	NumSettingsChanged = 0;
+	const int32 NumSettingsChangedBeforeEdit = NumSettingsChanged;
 	(*BuiltUnit)->EditSettings(TEXT("Edited"));
 
 	const FString* const RackUnitSettings = Rack->GetSettings().UnitSettings.Find(UnitTypeName);
 
 	TestTrue(TEXT("Edited settings in the rack's settings"), RackUnitSettings != nullptr && *RackUnitSettings == TEXT("Edited"));
-	TestEqual(TEXT("Settings changed events"), NumSettingsChanged, 1);
+	TestEqual(TEXT("Settings changed events"), NumSettingsChanged - NumSettingsChangedBeforeEdit, 1);
 
 	const FName DockTabTypeName("SDockTab");
 	const TSharedPtr<SWidget> UnitTab = FindWidgetOfType(RackWidget, DockTabTypeName);
@@ -657,14 +657,14 @@ bool FAudioToolkitAnalyzerRackUnitSettingsTest::RunTest(const FString& InParamet
 		return false;
 	}
 
-	NumSettingsChanged = 0;
+	const int32 NumSettingsChangedBeforeUnitTabClose = NumSettingsChanged;
 	(*BuiltUnit)->EditSettingsUnreported(TEXT("Pending"));
 	StaticCastSharedPtr<SDockTab>(UnitTab)->RequestCloseTab();
 
 	const FString* const UnitTabClosedSettings = Rack->GetSettings().UnitSettings.Find(UnitTypeName);
 
 	TestTrue(TEXT("Edit in progress saved when the unit's tab closes"), UnitTabClosedSettings != nullptr && *UnitTabClosedSettings == TEXT("Pending"));
-	TestTrue(TEXT("Host told of the edit saved at the unit's tab closing"), NumSettingsChanged > 0);
+	TestTrue(TEXT("Host told of the edit saved at the unit's tab closing"), NumSettingsChanged > NumSettingsChangedBeforeUnitTabClose);
 
 	// A second rack whose default layout opens the unit again, for the host tab's closing.
 	const TSharedRef<FAudioToolkitAnalyzerRack> SecondRack = MakeShared<FAudioToolkitAnalyzerRack>(Params);
@@ -672,14 +672,14 @@ bool FAudioToolkitAnalyzerRackUnitSettingsTest::RunTest(const FString& InParamet
 
 	SecondHostTab->SetContent(SecondRack->CreateWidget(SecondHostTab, FSpawnTabArgs(nullptr, FTabId("AudioWidgetToolkitTests.RackHost"))));
 
-	NumSettingsChanged = 0;
+	const int32 NumSettingsChangedBeforeHostTabClose = NumSettingsChanged;
 	(*BuiltUnit)->EditSettingsUnreported(TEXT("PendingAtHostClose"));
 	SecondHostTab->RequestCloseTab();
 
 	const FString* const HostTabClosedSettings = SecondRack->GetSettings().UnitSettings.Find(UnitTypeName);
 
 	TestTrue(TEXT("Edit in progress saved when the host's tab closes"), HostTabClosedSettings != nullptr && *HostTabClosedSettings == TEXT("PendingAtHostClose"));
-	TestTrue(TEXT("Host told of the edit saved at the host tab's closing"), NumSettingsChanged > 0);
+	TestTrue(TEXT("Host told of the edit saved at the host tab's closing"), NumSettingsChanged > NumSettingsChangedBeforeHostTabClose);
 
 	// A third rack, which its host closes before releasing it.
 	const TSharedRef<FAudioToolkitAnalyzerRack> ThirdRack = MakeShared<FAudioToolkitAnalyzerRack>(Params);
@@ -687,14 +687,14 @@ bool FAudioToolkitAnalyzerRackUnitSettingsTest::RunTest(const FString& InParamet
 
 	ThirdHostTab->SetContent(ThirdRack->CreateWidget(ThirdHostTab, FSpawnTabArgs(nullptr, FTabId("AudioWidgetToolkitTests.RackHost"))));
 
-	NumSettingsChanged = 0;
+	const int32 NumSettingsChangedBeforeRackClose = NumSettingsChanged;
 	(*BuiltUnit)->EditSettingsUnreported(TEXT("PendingAtClose"));
 	ThirdRack->Close();
 
 	const FString* const RackClosedSettings = ThirdRack->GetSettings().UnitSettings.Find(UnitTypeName);
 
 	TestTrue(TEXT("Edit in progress saved when the rack closes"), RackClosedSettings != nullptr && *RackClosedSettings == TEXT("PendingAtClose"));
-	TestTrue(TEXT("Host told of the edit saved at the rack's closing"), NumSettingsChanged > 0);
+	TestTrue(TEXT("Host told of the edit saved at the rack's closing"), NumSettingsChanged > NumSettingsChangedBeforeRackClose);
 	TestFalse(TEXT("Closing the rack removes its unit tab area from its host tab"), HasDockingArea(ThirdHostTab->GetContent()));
 
 	return true;
