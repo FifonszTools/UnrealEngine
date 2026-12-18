@@ -40,6 +40,19 @@ public:
 	TSet<void*> Ptrs;
 };
 
+/** Exposes the thread mode chosen at construction so tests can check the thread mode each constructor stores. */
+class FLinearBlockAllocatorForThreadModeTest : public UE::FLinearBlockAllocator
+{
+public:
+	using UE::FLinearBlockAllocator::FLinearBlockAllocator;
+	using UE::FLinearBlockAllocator::IsThreadSafe;
+
+	[[nodiscard]] UE::ELinearBlockAllocatorThreadMode GetThreadMode() const
+	{
+		return ThreadMode;
+	}
+};
+
 static bool DoPointersOverlap(void* A, SIZE_T ASize, void* B, SIZE_T BSize)
 {
 	// Overlapping: B is before end of A, and A is before end of B.
@@ -282,12 +295,49 @@ TEST_CASE_NAMED(FLinearBlockAllocatorTest, "System::Core::Memory::LinearBlockAll
 	}
 }
 
+TEST_CASE_NAMED(FLinearBlockAllocatorThreadModeTest,
+	"System::Core::Memory::LinearBlockAllocator::ThreadMode", "[ApplicationContextMask][EngineFilter]")
+{
+	SECTION("Default thread mode is ThreadSafe")
+	{
+		FLinearBlockAllocatorForThreadModeTest Allocator;
+		CHECK(Allocator.GetThreadMode() == UE::ELinearBlockAllocatorThreadMode::ThreadSafe);
+
+		FLinearBlockAllocatorForThreadModeTest AllocatorWithBlockSize(nullptr, 256);
+		CHECK(AllocatorWithBlockSize.GetThreadMode() == UE::ELinearBlockAllocatorThreadMode::ThreadSafe);
+	}
+
+	SECTION("Explicit thread mode is stored")
+	{
+		FLinearBlockAllocatorForThreadModeTest ThreadSafeAllocator(nullptr, 0,
+			UE::ELinearBlockAllocatorThreadMode::ThreadSafe);
+		CHECK(ThreadSafeAllocator.GetThreadMode() == UE::ELinearBlockAllocatorThreadMode::ThreadSafe);
+
+		FLinearBlockAllocatorForThreadModeTest NotThreadSafeAllocator(nullptr, 0,
+			UE::ELinearBlockAllocatorThreadMode::NotThreadSafe);
+		CHECK(NotThreadSafeAllocator.GetThreadMode() == UE::ELinearBlockAllocatorThreadMode::NotThreadSafe);
+	}
+
+	SECTION("Deprecated ESPMode constructor maps to the equivalent thread mode")
+	{
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		FLinearBlockAllocatorForThreadModeTest ThreadSafeAllocator(nullptr, 0, ESPMode::ThreadSafe);
+		FLinearBlockAllocatorForThreadModeTest NotThreadSafeAllocator(nullptr, 0, ESPMode::NotThreadSafe);
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+		CHECK(ThreadSafeAllocator.IsThreadSafe());
+		CHECK(ThreadSafeAllocator.GetThreadMode() == UE::ELinearBlockAllocatorThreadMode::ThreadSafe);
+		CHECK_FALSE(NotThreadSafeAllocator.IsThreadSafe());
+		CHECK(NotThreadSafeAllocator.GetThreadMode() == UE::ELinearBlockAllocatorThreadMode::NotThreadSafe);
+	}
+}
+
 TEST_CASE_NAMED(FLinearBlockAllocatorThreadAccessorTest,
 	"System::Core::Memory::LinearBlockAllocator::ThreadAccessor", "[ApplicationContextMask][EngineFilter]")
 {
 	SECTION("ThreadAccessor Malloc returns valid aligned pointer")
 	{
-		UE::FLinearBlockAllocator Allocator(nullptr, 0, ESPMode::NotThreadSafe);
+		UE::FLinearBlockAllocator Allocator(nullptr, 0, UE::ELinearBlockAllocatorThreadMode::NotThreadSafe);
 		UE::FLinearBlockAllocatorThreadAccessor Accessor(Allocator);
 		void* Ptr = Accessor.Malloc(32);
 		CHECK(Ptr != nullptr);
@@ -296,7 +346,7 @@ TEST_CASE_NAMED(FLinearBlockAllocatorThreadAccessorTest,
 
 	SECTION("ThreadAccessor write does not corrupt neighbouring accessor allocation")
 	{
-		UE::FLinearBlockAllocator Allocator(nullptr, 1024, ESPMode::NotThreadSafe);
+		UE::FLinearBlockAllocator Allocator(nullptr, 1024, UE::ELinearBlockAllocatorThreadMode::NotThreadSafe);
 		UE::FLinearBlockAllocatorThreadAccessor AccessorA(Allocator);
 		UE::FLinearBlockAllocatorThreadAccessor AccessorB(Allocator);
 
@@ -321,7 +371,7 @@ TEST_CASE_NAMED(FLinearBlockAllocatorThreadAccessorTest,
 
 	SECTION("Move constructor transfers ownership and clears source")
 	{
-		UE::FLinearBlockAllocator Allocator(nullptr, 0, ESPMode::NotThreadSafe);
+		UE::FLinearBlockAllocator Allocator(nullptr, 0, UE::ELinearBlockAllocatorThreadMode::NotThreadSafe);
 		UE::FLinearBlockAllocatorThreadAccessor Original(Allocator);
 		// Allocate via Original to give it a cached block.
 		void* FirstPtr = Original.Malloc(16);
@@ -335,7 +385,7 @@ TEST_CASE_NAMED(FLinearBlockAllocatorThreadAccessorTest,
 
 	SECTION("Multiple ThreadAccessors in parallel each produce non-overlapping allocations")
 	{
-		UE::FLinearBlockAllocator Allocator(nullptr, 0, ESPMode::NotThreadSafe);
+		UE::FLinearBlockAllocator Allocator(nullptr, 0, UE::ELinearBlockAllocatorThreadMode::NotThreadSafe);
 
 		constexpr int32 NumThreads = 4;
 		constexpr int32 AllocsPerThread = 256;

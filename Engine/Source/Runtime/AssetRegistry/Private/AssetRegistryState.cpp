@@ -2751,7 +2751,7 @@ TArray<FAssetData*> FAssetRegistryState::GetMutableAssetsSortedByObjectPath()
 			SortDatas.Emplace_GetRef().AssetData = &AssetData;
 		});
 
-	UE::FLinearBlockAllocator SharedAllocator(nullptr, 0U, ESPMode::NotThreadSafe);
+	UE::FLinearBlockAllocator SharedAllocator(nullptr, 0U, UE::ELinearBlockAllocatorThreadMode::NotThreadSafe);
 	TArray<UE::FLinearBlockAllocatorThreadAccessor> ThreadAllocators;
 	// Set minbatchsize to avoid wasting memory by having threads allocate a 64K block and then not use most of it
 	constexpr int32 MinSetupBatchSize = 500;

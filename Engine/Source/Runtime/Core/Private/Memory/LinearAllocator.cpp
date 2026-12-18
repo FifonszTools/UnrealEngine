@@ -115,7 +115,7 @@ bool FLinearAllocator::ContainsPointer(const void* Ptr) const
 #else
 
 FLinearAllocator::FLinearAllocator(SIZE_T /* ReserveMemorySize */)
-	: UE::FLinearBlockAllocator(nullptr, 0U, ESPMode::ThreadSafe)
+	: UE::FLinearBlockAllocator(nullptr, 0U, UE::ELinearBlockAllocatorThreadMode::ThreadSafe)
 {
 	// When !UE_ENABLE_LINEAR_VIRTUAL_ALLOCATOR , this allocator is a fallback from a higher level virtual allocator.
 	// We do not need to support the initial reservation in that case. 
@@ -139,7 +139,7 @@ void* FLinearBlockAllocator::FBlock::GetBlockStart()
 }
 
 FLinearBlockAllocator::FLinearBlockAllocator(FMalloc* InInnerMalloc, uint32 InBlockSize,
-	ESPMode InThreadMode)
+	ELinearBlockAllocatorThreadMode InThreadMode)
 	: InnerMalloc(InInnerMalloc)
 	, DefaultBlockSize(InBlockSize != 0 ? InBlockSize : UE::LinearAllocator::DefaultBlockSize)
 	, ThreadMode(InThreadMode)
@@ -223,7 +223,7 @@ SIZE_T FLinearBlockAllocator::GetAllocatedMemorySize() const
 
 bool FLinearBlockAllocator::IsThreadSafe() const
 {
-	return ThreadMode == ESPMode::ThreadSafe;
+	return ThreadMode == ELinearBlockAllocatorThreadMode::ThreadSafe;
 }
 
 void* FLinearBlockAllocator::TryAllocateFromBlock(SIZE_T Size, uint32 Alignment, FBlock* Header)

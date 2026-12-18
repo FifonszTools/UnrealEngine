@@ -6,7 +6,7 @@
 #include "HAL/Platform.h"
 #include "HAL/UnrealMemory.h"
 #include "HAL/CriticalSection.h"
-#include "Templates/SharedPointerFwd.h" // ESPMode
+#include "Templates/SharedPointerFwd.h" // ESPMode, for the deprecated FLinearBlockAllocator constructor
 #include "Templates/UnrealTemplate.h"
 
 #include <atomic>
@@ -19,6 +19,20 @@ namespace UE
 {
 
 class FLinearBlockAllocatorThreadAccessor;
+
+/** Whether an FLinearBlockAllocator can be accessed directly from multiple threads. */
+enum class ELinearBlockAllocatorThreadMode : uint8
+{
+	/**
+	 * The allocator must be used only from a single thread, or must be accessed only through
+	 * FLinearBlockAllocatorThreadAccessor. Each FLinearBlockAllocatorThreadAccessor owns its own block. The
+	 * unallocated memory in each threaded block is wasted and not available to other threads.
+	 */
+	NotThreadSafe,
+
+	/** The allocator locks a critical section around each allocation and can be used from any thread. */
+	ThreadSafe,
+};
 
 /**
  * Provides Malloc operation that reduces per-malloc and per-free overhead by allocating in blocks, and not allowing
@@ -42,14 +56,24 @@ public:
 	 * @param InInnerMalloc The allocator used to allocate blocks and internal memory. If null, uses GMalloc.
 	 * @param InBlockSize The size of each block. Rounded up to MinBlockSize and next power of 2. If 0, uses
 	 *        UE::LinearAllocator::DefaultBlockSize.
-	 * @param InThreadMode If ESPMode::ThreadSafe, the allocator locks a critical section around each allocation
-	 *        and can be used from any thread. If ESPMode::NotThreadSafe, the allocator must either be used only
-	 *        from a single thread, or cannot be accessed directly and must instead be accessed through
-	 *        FLinearBlockAllocatorThreadAccessor. Each FLinearBlockAllocatorThreadAccessor owns its own block.
-	 *        The unallocated memory in each threaded block is wasted and not available to other threads.
+	 * @param InThreadMode Whether the allocator can be used directly from multiple threads; see
+	 *        ELinearBlockAllocatorThreadMode.
 	 */
-	CORE_API FLinearBlockAllocator(FMalloc* InInnerMalloc = nullptr, uint32 InBlockSize = 0,
-		ESPMode InThreadMode = ESPMode::ThreadSafe);
+	CORE_API explicit FLinearBlockAllocator(FMalloc* InInnerMalloc = nullptr, uint32 InBlockSize = 0,
+		ELinearBlockAllocatorThreadMode InThreadMode = ELinearBlockAllocatorThreadMode::ThreadSafe);
+
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	/** Forwards to the ELinearBlockAllocatorThreadMode constructor. */
+	UE_DEPRECATED(6.0, "FLinearBlockAllocator's ESPMode constructor is deprecated - pass UE::ELinearBlockAllocatorThreadMode instead of ESPMode.")
+	explicit FLinearBlockAllocator(FMalloc* InInnerMalloc, uint32 InBlockSize, ESPMode InThreadMode)
+		: FLinearBlockAllocator(InInnerMalloc, InBlockSize,
+			InThreadMode == ESPMode::ThreadSafe
+				? ELinearBlockAllocatorThreadMode::ThreadSafe
+				: ELinearBlockAllocatorThreadMode::NotThreadSafe)
+	{
+	}
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
 	CORE_API ~FLinearBlockAllocator();
 	FLinearBlockAllocator(FLinearBlockAllocator&&) = delete;
 	FLinearBlockAllocator& operator=(FLinearBlockAllocator&&) = delete;
@@ -64,7 +88,7 @@ protected:
 	{
 		FBlock* Next; // Guarded by Lock
 		uint32 BlockSize; // Constant during threading
-		uint32 NextOffset; // Read/Written by owning thread or guarded by Lock in ESPMode::ThreadSafe
+		uint32 NextOffset; // Read/Written by owning thread or guarded by Lock in ELinearBlockAllocatorThreadMode::ThreadSafe
 
 		static FBlock* GetHeaderFromBlockStart(void* Block, uint32 BlockSize);
 		void* GetBlockStart();
@@ -84,7 +108,7 @@ protected:
 	FBlock* LastHeader = nullptr; // Guarded by Lock
 	SIZE_T TotalAllocated = 0; // Guarded by Lock
 	uint32 DefaultBlockSize = 0; // constant during threading
-	ESPMode ThreadMode = ESPMode::ThreadSafe; // constant during threading
+	ELinearBlockAllocatorThreadMode ThreadMode = ELinearBlockAllocatorThreadMode::ThreadSafe; // constant during threading
 	std::atomic<int32> ReferenceCount{ 0 };
 
 	friend FLinearBlockAllocatorThreadAccessor;
