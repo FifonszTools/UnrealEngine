@@ -10,7 +10,7 @@
 #endif // WITH_EDITOR
 #include "MaterialExpressionPathTracingBufferTexture.generated.h"
 
-UENUM()
+UENUM(ScriptPackage=Engine)
 enum EPathTracingBufferTextureId : int
 {
 	/** Radiance (Path Tracing). The raw radiance. */
@@ -30,7 +30,7 @@ enum EPathTracingBufferTextureId : int
 
 #if WITH_EDITOR
 /** Path tracing buffer is only accessable in postprocess material. */
-UCLASS(collapsecategories, hidecategories = Object)
+UCLASS(collapsecategories, hidecategories = Object, MinimalAPI, Partial, ScriptPackage=Engine)
 class UMaterialExpressionPathTracingBufferTexture : public UMaterialExpression
 {
 	GENERATED_UCLASS_BODY()
@@ -45,7 +45,6 @@ class UMaterialExpressionPathTracingBufferTexture : public UMaterialExpression
 
 	//~ Begin UMaterialExpression Interface
 	virtual void Build(FMaterialEmitter& Emitter) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	//~ End UMaterialExpression Interface
 };

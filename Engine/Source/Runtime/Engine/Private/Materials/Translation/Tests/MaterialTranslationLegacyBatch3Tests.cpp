@@ -19,6 +19,7 @@
 #include "Materials/MaterialExpressionConstant.h"
 #include "Materials/MaterialExpressionConstant2Vector.h"
 #include "Materials/MaterialExpressionConstant3Vector.h"
+#include "Materials/MaterialExpressionDBufferTexture.h"
 #include "Materials/MaterialExpressionDepthOfFieldFunction.h"
 #include "Materials/MaterialExpressionDeterminantSign.h"
 #include "Materials/MaterialExpressionDistanceCullFade.h"
@@ -35,6 +36,7 @@
 #include "Materials/MaterialExpressionObjectOrientation.h"
 #include "Materials/MaterialExpressionObjectPositionWS.h"
 #include "Materials/MaterialExpressionObjectRadius.h"
+#include "Materials/MaterialExpressionOutlineLerp.h"
 #include "Materials/MaterialExpressionParticleColor.h"
 #include "Materials/MaterialExpressionParticleDirection.h"
 #include "Materials/MaterialExpressionParticleMotionBlurFade.h"
@@ -45,6 +47,7 @@
 #include "Materials/MaterialExpressionParticleSize.h"
 #include "Materials/MaterialExpressionParticleSpeed.h"
 #include "Materials/MaterialExpressionParticleSpriteRotation.h"
+#include "Materials/MaterialExpressionPathTracingBufferTexture.h"
 #include "Materials/MaterialExpressionPerInstanceCustomData.h"
 #include "Materials/MaterialExpressionPerInstanceFadeAmount.h"
 #include "Materials/MaterialExpressionPerInstanceRandom.h"
@@ -1048,6 +1051,40 @@ bool FMaterialTranslationLegacyBatch3ParticleTest::RunTest(const FString& Parame
 		return Position;
 	}, 0, TEXT("Parameters.Particle.TranslatedWorldPositionAndSize.xyz.r"));
 
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialTranslationLegacySceneTextureExpressionsTest,
+	"System.Engine.Materials.Translation.Legacy.SceneTextureExpressions",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FMaterialTranslationLegacySceneTextureExpressionsTest::RunTest(const FString& Parameters)
+{
+	using namespace MaterialTranslationLegacyBatch3Tests;
+
+	const TStrongObjectPtr<UMaterial> Surface = NewLegacyMaterial();
+	auto* DBuffer = AddExpression<UMaterialExpressionDBufferTexture>(*Surface);
+	DBuffer->DBufferTextureId = DBT_C;
+	Surface->GetEditorOnlyData()->EmissiveColor.Connect(1, DBuffer);
+	const FString SurfaceSource = TranslateLegacy(*this, *Surface);
+	TestTrue(TEXT("Reads the decal buffer"), SurfaceSource.Contains(TEXT("MaterialExpressionDBufferTextureLookup(Parameters,")));
+
+	const TStrongObjectPtr<UMaterial> PostProcess = NewLegacyMaterial();
+	PostProcess->MaterialDomain = MD_PostProcess;
+	auto* Scene = AddExpression<UMaterialExpressionPathTracingBufferTexture>(*PostProcess);
+	Scene->PathTracingBufferTextureId = PTBT_Normal;
+	auto* Mask = AddExpression<UMaterialExpressionConstant>(*PostProcess);
+	Mask->R = 0.25f;
+	auto* Outline = AddExpression<UMaterialExpressionOutlineLerp>(*PostProcess);
+	Outline->SceneColor.Connect(1, Scene);
+	Outline->Outline.Connect(0, Mask);
+	PostProcess->GetEditorOnlyData()->EmissiveColor.Connect(0, Outline);
+	const FString PostProcessSource = TranslateLegacy(*this, *PostProcess);
+	TestTrue(TEXT("Reads the path tracing buffer"), PostProcessSource.Contains(TEXT("MaterialExpressionPathTracingBufferTextureLookup(Parameters,")));
+	for (int32 Index = 0; Index < 4; ++Index)
+	{
+		const FString Function = FString::Printf(TEXT("GetOutlineLerpOutput%d("), Index);
+		TestTrue(*Function, PostProcessSource.Contains(Function));
+	}
 	return true;
 }
 

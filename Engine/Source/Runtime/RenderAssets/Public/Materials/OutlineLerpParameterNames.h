@@ -5,7 +5,7 @@
 
 #include "UObject/NameTypes.h"
 
-#define UE_API ENGINE_API
+#define UE_API RENDERASSETS_API
 
 // The Outline Lerp material expression writes its properties as parameters of the owning material, and the upscaler
 // reads them back at render time in cooked games. The expression class is editor-only, so the names live apart from it.

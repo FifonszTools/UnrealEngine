@@ -12,6 +12,8 @@
 #endif // WITH_EDITOR
 #include "MaterialExpressionOutlineLerp.generated.h"
 
+#define UE_API MATERIALBUILD_API
+
 #if WITH_EDITOR
 /**
  * Blends the scene color with its outline-tinted version:
@@ -20,7 +22,7 @@
  * after upscaling, which removes line flicker. Replaces a Lerp + Max pair in post process materials; must drive Emissive
  * Color directly.
  */
-UCLASS(collapsecategories, hidecategories = Object, meta = (DisplayName = "Outline Lerp"), MinimalAPI)
+UCLASS(collapsecategories, hidecategories = Object, meta = (DisplayName = "Outline Lerp"), MinimalAPI, Partial, ScriptPackage=Engine)
 class UMaterialExpressionOutlineLerp : public UMaterialExpressionCustomOutput
 {
 	GENERATED_UCLASS_BODY()
@@ -59,7 +61,6 @@ class UMaterialExpressionOutlineLerp : public UMaterialExpressionCustomOutput
 public:
 	//~ Begin UMaterialExpression Interface
 	virtual void Build(FMaterialEmitter& Emitter) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual void AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis) override;
 	virtual void GetExpressionToolTip(TArray<FString>& OutToolTip) override;
@@ -68,7 +69,7 @@ public:
 	virtual FText GetKeywords() const override { return FText::FromString(TEXT("outline lerp tsr")); }
 	//~ End UMaterialExpression Interface
 
-	bool ValidatePlacement(FString& OutError) const;
+	UE_API bool ValidatePlacement(FString& OutError) const;
 
 	//~ Begin UMaterialExpressionCustomOutput Interface
 	virtual int32 GetNumOutputs() const override { return 4; }
@@ -83,3 +84,5 @@ public:
 	static FName GetFocusFadeRadiusParameterName() { return UE::Materials::OutlineLerp::GetFocusFadeRadiusParameterName(); }
 };
 #endif // WITH_EDITOR
+
+#undef UE_API

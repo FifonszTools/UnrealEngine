@@ -62,7 +62,6 @@
 #include "Materials/MaterialExpressionCurveAtlasRowParameter.h"
 #include "Materials/MaterialExpressionCustom.h"
 #include "Materials/MaterialExpressionDynamicLayers.h"
-#include "Materials/MaterialExpressionDBufferTexture.h"
 #include "Materials/MaterialExpressionDDX.h"
 #include "Materials/MaterialExpressionDDY.h"
 #include "Materials/MaterialExpressionDecalColor.h"
@@ -120,7 +119,6 @@
 #include "Materials/MaterialExpressionParameter.h"
 #include "Materials/MaterialExpressionParticleSubUV.h"
 #include "Materials/MaterialExpressionParticleSubUVProperties.h"
-#include "Materials/MaterialExpressionPathTracingBufferTexture.h"
 #include "Materials/MaterialExpressionPixelDepth.h"
 #include "Materials/MaterialExpressionPixelNormalWS.h"
 #include "Materials/MaterialExpressionPower.h"
@@ -187,7 +185,6 @@
 #include "Materials/MaterialExpressionOperator.h"
 #include "Materials/MaterialExpressionAggregate.h"
 #include "Materials/MaterialSharedPrivate.h"
-#include "Materials/MaterialExpressionOutlineLerp.h"
 #include "Materials/MaterialExpressionSubstrate.h"
 #include "Materials/Translation/VirtualTextureTranslation.h"
 #include "Materials/Translation/MaterialEmitter.h"
@@ -643,11 +640,6 @@ void UMaterialExpressionSceneDepthWithoutWater::Build(FMaterialEmitter& Em)
 	{
 		Em.Output(0, MaterialTranslation::EmitSceneDepthWithoutWaterSample(Em, UV, InputMode == EMaterialSceneAttributeInputMode::OffsetFraction, Em.ConstantFloat(FallbackDepth)));
 	}
-}
-
-void UMaterialExpressionDBufferTexture::Build(FMaterialEmitter& Em)
-{
-	Em.OutputsWithComponentMask(MaterialTranslation::EmitDBufferTextureSample(Em, DBufferTextureId, Em.TryInput(&Coordinates)));
 }
 
 void UMaterialExpressionSphericalParticleOpacity::Build(FMaterialEmitter& Em)
@@ -2548,56 +2540,6 @@ void UMaterialExpressionHairColor::Build(FMaterialEmitter& Em)
 	Em.Output(0, Em.HairColor(MelaninValue, RednessValue, DyeColorValue));
 }
 
-void UMaterialExpressionOutlineLerp::Build(FMaterialEmitter& Em)
-{
-	FString Error;
-	if (!ValidatePlacement(Error))
-	{
-		Em.Output(0, Em.Error(Error));
-		return;
-	}
-
-	const FValueRef Zero = Em.ConstantFloat(0.0f);
-	const FValueRef One = Em.ConstantFloat(1.0f);
-	const FValueRef Epsilon = Em.ConstantFloat(0.001f);
-
-	const FValueRef S = Em.CastToFloat(Em.Input(&SceneColor), 3);
-	const FValueRef M = Em.Saturate(Em.CastToFloat(Em.Input(&Outline), 1));
-
-	const UE::Math::TVector4<float> LuminanceFactorsDefault(LuminanceFactors.R, LuminanceFactors.G, LuminanceFactors.B, LuminanceFactors.A);
-	const FValueRef LuminanceFactorsUniform = Em.NamedPrimitiveUniform(GetLuminanceFactorsParameterName(), Em.ConstantFloat4(LuminanceFactorsDefault));
-	const FValueRef LuminanceFactorsParameter = Em.Swizzle(LuminanceFactorsUniform, MIR::FSwizzleMask::XYZ());
-	const FValueRef DesaturationFractionParameter = Em.NamedPrimitiveUniform(GetDesaturationFractionParameterName(), Em.ConstantFloat(DesaturationFraction));
-	const FValueRef LineScaleMaxParameter = Em.Max(Em.NamedPrimitiveUniform(GetLineScaleMaxParameterName(), Em.ConstantFloat(LineScaleMax)), Epsilon);
-	const FValueRef FocusFadeRadiusParameter = Em.NamedPrimitiveUniform(GetFocusFadeRadiusParameterName(), Em.ConstantFloat(FocusFadeRadius));
-
-	const FValueRef LineScaleInput = Em.CastToFloat(Em.InputDefaultFloat(&LineScale, ConstLineScale), 1);
-	const FValueRef K = Em.Max(Em.Min(LineScaleInput, LineScaleMaxParameter), Zero);
-
-	const FValueRef Gray = Em.Dot(S, LuminanceFactorsParameter);
-	const FValueRef B = Em.Multiply(K, Em.Lerp(S, Gray, DesaturationFractionParameter));
-	const FValueRef Full = Em.Max(Em.Lerp(B, S, M), Zero);
-
-	const FValueRef Depth = MaterialTranslation::EmitSceneDepthSample(Em, {}, false);
-	const FValueRef CocRadius = Em.Builtin(GetDefault<UMaterialExpressionDepthOfFieldFunction>()->ExternalCodeIdentifiers[0],
-		{ Depth, Em.ConstantInt((MIR::TInteger)TDOF_CircleOfConfusionRadius) });
-	const FValueRef Unfocused = Em.Saturate(Em.Divide(Em.Abs(CocRadius), Em.Max(FocusFadeRadiusParameter, Epsilon)));
-	const FValueRef Sharp = Em.Select(Em.GreaterThan(FocusFadeRadiusParameter, Zero), Em.Subtract(One, Unfocused), One);
-
-	// The line goes through the upscaler's outline path unless Bypass is set; the focus fade only scales the baked color.
-	const FValueRef BypassValue = Em.CastToFloat(Em.InputDefaultFloat(&Bypass, 0.0f), 1);
-	const FValueRef PathShare = Em.Select(Em.GreaterThanOrEquals(BypassValue, Em.ConstantFloat(0.5f)), Zero, One);
-	const FValueRef LineShare = Em.Multiply(PathShare, Em.Subtract(One, M));
-	const FValueRef Baked = Em.Max(Em.Lerp(S, Full, Em.Subtract(One, Em.Multiply(Sharp, PathShare))), Zero);
-	const FValueRef SideM = Em.Subtract(One, LineShare);
-	const FValueRef SideC = Em.Saturate(Em.Multiply(LineShare, Em.Divide(K, LineScaleMaxParameter)));
-	const FValueRef SideResponsive = Em.Saturate(Em.CastToFloat(Em.InputDefaultFloat(&Responsive, 0.0f), 1));
-
-	const FValueRef SideOutputs[4] = { Baked, SideM, SideC, SideResponsive };
-	Em.SetCustomOutputs(TEXTVIEW("OutlineLerpOutput"), SideOutputs, EMaterialOutputFrequency::PerPixel);
-	Em.Output(0, Full);
-}
-
 void UMaterialExpressionDecalDerivative::Build(FMaterialEmitter& Em)
 {
 	UE_MIR_CHECK(Em, Em.CheckMaterialDomainIsAnyOf({ MD_DeferredDecal }));
@@ -2612,11 +2554,6 @@ void UMaterialExpressionDecalMipmapLevel::Build(FMaterialEmitter& Em)
 
 	FValueRef TextureSizeValue = Em.CastToFloat(Em.InputDefaultFloat2(&TextureSize, { ConstWidth, ConstHeight }), 2);
 	BuildExternalCode(Em, { TextureSizeValue });
-}
-
-void UMaterialExpressionPathTracingBufferTexture::Build(FMaterialEmitter& Em)
-{
-	Em.OutputsWithComponentMask(MaterialTranslation::EmitPathTracingBufferTextureSample(Em, PathTracingBufferTextureId, Em.TryInput(&Coordinates)));
 }
 
 // Reads the physics field Target, of the type OutputType (see MaterialTranslation::EmitPhysicsField).

@@ -12,7 +12,7 @@
 #include "MIR/MIRTypes.h"
 #include "MIR/MIRValues.h"
 
-#define UE_API ENGINE_API
+#define UE_API MATERIALBUILD_API
 
 class FMaterialEmitter;
 enum EDBufferTextureId : int;
@@ -48,7 +48,7 @@ UE_API MIR::FValueRef EmitSceneDepthSample(FMaterialEmitter& Em, MIR::FValueRef 
 UE_API MIR::FValueRef EmitSceneDepthWithoutWaterSample(FMaterialEmitter& Em, MIR::FValueRef UV, bool bOffsetFraction, MIR::FValueRef FallbackDepth);
 
 // The scene depth at the pixel's screen-aligned position (float).
-MIR::FValueRef EmitPixelSceneDepth(FMaterialEmitter& Em);
+UE_API MIR::FValueRef EmitPixelSceneDepth(FMaterialEmitter& Em);
 
 // The decal buffer texture Id at UV, a viewport UV, the pixel's if null (float4).
 UE_API MIR::FValueRef EmitDBufferTextureSample(FMaterialEmitter& Em, EDBufferTextureId Id, MIR::FValueRef UV);
@@ -59,10 +59,10 @@ UE_API MIR::FValueRef EmitPathTracingBufferTextureSample(FMaterialEmitter& Em, E
 // The UV a lookup of SceneTexture (a scene texture, or constant 0 for the view rect) reads at. UV is a viewport UV, or
 // an offset fraction from the pixel's screen position if bOffsetFraction; null for the pixel's UV. Viewport UVs and
 // offsets are clamped to the view; bClamped also clamps the pixel's UV, for lower resolution user scene textures.
-MIR::FValueRef EmitSceneTextureUV(FMaterialEmitter& Em, MIR::FValueRef SceneTexture, MIR::FValueRef UV, bool bOffsetFraction, bool bClamped = false);
+UE_API MIR::FValueRef EmitSceneTextureUV(FMaterialEmitter& Em, MIR::FValueRef SceneTexture, MIR::FValueRef UV, bool bOffsetFraction, bool bClamped = false);
 
 // An int that marks the scene texture custom HLSL reads through Ref as used, for an unused argument of its function.
-MIR::FValueRef EmitCustomHLSLSceneTextureUse(FMaterialEmitter& Em, const UE::MaterialTranslatorUtils::FCustomHLSLSceneTextureRef& Ref);
+UE_API MIR::FValueRef EmitCustomHLSLSceneTextureUse(FMaterialEmitter& Em, const UE::MaterialTranslatorUtils::FCustomHLSLSceneTextureRef& Ref);
 
 } // namespace MaterialTranslation
 

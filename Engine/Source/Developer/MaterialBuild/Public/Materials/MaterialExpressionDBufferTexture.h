@@ -10,7 +10,7 @@
 #endif
 #include "MaterialExpressionDBufferTexture.generated.h"
 
-UENUM()
+UENUM(ScriptPackage=Engine)
 enum EDBufferTextureId : int
 {
 	/** DBuffer A (Base Color). RGB is pre-multiplied by alpha. A is one minus alpha. */
@@ -22,7 +22,7 @@ enum EDBufferTextureId : int
 };
 
 #if WITH_EDITOR
-UCLASS(collapsecategories, hidecategories = Object)
+UCLASS(collapsecategories, hidecategories = Object, MinimalAPI, Partial, ScriptPackage=Engine)
 class UMaterialExpressionDBufferTexture : public UMaterialExpression
 {
 	GENERATED_UCLASS_BODY()
@@ -37,7 +37,6 @@ class UMaterialExpressionDBufferTexture : public UMaterialExpression
 
 	//~ Begin UMaterialExpression Interface
 	virtual void Build(FMaterialEmitter& Emitter) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	//~ End UMaterialExpression Interface
 };

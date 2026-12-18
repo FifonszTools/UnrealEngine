@@ -68,8 +68,16 @@ bool FMaterialCachedDataAnalysisClassOverridesTest::RunTest(const FString& Param
 	UTEST_TRUE(TEXT("World Position sets its flag"), Data.bHasWorldPosition);
 	UTEST_FALSE(TEXT("No expression reads the scene color"), Data.bHasSceneColor);
 
-	const FMemoryImageMaterialParameterInfo LineScaleMaxInfo{ FMaterialParameterInfo(UMaterialExpressionOutlineLerp::GetLineScaleMaxParameterName()) };
-	UTEST_TRUE(TEXT("Outline Lerp adds its parameters"), Data.FindParameterIndex(EMaterialParameterType::Scalar, LineScaleMaxInfo) != INDEX_NONE);
+	// The renderer reads these by their cooked names. Use literals so a change to a shared getter cannot mask a rename.
+	const auto HasParameter = [&Data](EMaterialParameterType Type, const TCHAR* Name)
+	{
+		const FMemoryImageMaterialParameterInfo Info{ FMaterialParameterInfo(FName(Name)) };
+		return Data.FindParameterIndex(Type, Info) != INDEX_NONE;
+	};
+	UTEST_TRUE(TEXT("Outline luminance"), HasParameter(EMaterialParameterType::Vector, TEXT("OutlineLerp.LuminanceFactors")));
+	UTEST_TRUE(TEXT("Outline desaturation"), HasParameter(EMaterialParameterType::Scalar, TEXT("OutlineLerp.DesaturationFraction")));
+	UTEST_TRUE(TEXT("Outline maximum line scale"), HasParameter(EMaterialParameterType::Scalar, TEXT("OutlineLerp.LineScaleMax")));
+	UTEST_TRUE(TEXT("Outline focus fade"), HasParameter(EMaterialParameterType::Scalar, TEXT("OutlineLerp.FocusFadeRadius")));
 	return true;
 }
 

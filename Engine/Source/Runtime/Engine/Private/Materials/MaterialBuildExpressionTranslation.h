@@ -38,6 +38,7 @@
 #include "Materials/MaterialExpressionConstantBiasScale.h"
 #include "Materials/MaterialExpressionCosine.h"
 #include "Materials/MaterialExpressionCrossProduct.h"
+#include "Materials/MaterialExpressionDBufferTexture.h"
 #include "Materials/MaterialExpressionDDX.h"
 #include "Materials/MaterialExpressionDDY.h"
 #include "Materials/MaterialExpressionDataDrivenShaderPlatformInfoSwitch.h"
@@ -83,7 +84,9 @@
 #include "Materials/MaterialExpressionNaniteReplace.h"
 #include "Materials/MaterialExpressionNormalize.h"
 #include "Materials/MaterialExpressionOneMinus.h"
+#include "Materials/MaterialExpressionOutlineLerp.h"
 #include "Materials/MaterialExpressionPanner.h"
+#include "Materials/MaterialExpressionPathTracingBufferTexture.h"
 #include "Materials/MaterialExpressionPathTracingQualitySwitch.h"
 #include "Materials/MaterialExpressionPathTracingRayTypeSwitch.h"
 #include "Materials/MaterialExpressionPixelNormalWS.h"
@@ -752,6 +755,14 @@ struct FMaterialExpressionCrossProductTranslation : public FMaterialExpressionTr
 	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
 };
 
+UPARTIAL(UMaterialExpressionDBufferTexture)
+struct FMaterialExpressionDBufferTextureTranslation : public FMaterialExpressionTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
 UPARTIAL(UMaterialExpressionDDX)
 struct FMaterialExpressionDDXTranslation : public FMaterialExpressionTranslation
 {
@@ -1201,6 +1212,14 @@ struct FMaterialExpressionFeatureLevelSwitchTranslation : public FMaterialExpres
 	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
 };
 
+UPARTIAL(UMaterialExpressionPathTracingBufferTexture)
+struct FMaterialExpressionPathTracingBufferTextureTranslation : public FMaterialExpressionTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
 UPARTIAL(UMaterialExpressionPathTracingQualitySwitch)
 struct FMaterialExpressionPathTracingQualitySwitchTranslation : public FMaterialExpressionTranslation
 {
@@ -1611,6 +1630,14 @@ struct FMaterialExpressionVectorParameterTranslation : public FMaterialExpressio
 
 UPARTIAL(UMaterialExpressionAbsorptionMediumMaterialOutput)
 struct FMaterialExpressionAbsorptionMediumMaterialOutputTranslation : public FMaterialExpressionTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
+UPARTIAL(UMaterialExpressionOutlineLerp)
+struct FMaterialExpressionOutlineLerpTranslation : public FMaterialExpressionTranslation
 {
 	GENERATED_BODY()
 
