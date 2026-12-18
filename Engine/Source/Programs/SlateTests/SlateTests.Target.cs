@@ -11,6 +11,9 @@ public class SlateTestsTarget : TestTargetRules
 		bCompileAgainstApplicationCore = true;
 		bCompileAgainstCoreUObject = true;
 
+		// Covers the paint paths that only the editor compiles in by default.
+		GlobalDefinitions.Add("UE_SLATE_WITH_FORCED_GLOBAL_INVALIDATION=1");
+
 		bBuildWithEditorOnlyData = Target.Platform.IsInGroup(UnrealPlatformGroup.Desktop)
 			&& (Target.Configuration == UnrealTargetConfiguration.Debug || Target.Configuration == UnrealTargetConfiguration.DebugGame || Target.Configuration == UnrealTargetConfiguration.Development);
 	}

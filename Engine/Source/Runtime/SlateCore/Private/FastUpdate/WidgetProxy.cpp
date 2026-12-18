@@ -459,7 +459,7 @@ FWidgetProxy::FUpdateResult FWidgetProxy::Repaint(const FPaintArgs& PaintArgs, F
 
 	int32 PrevLayerId = MyState.OutgoingLayerId;
 
-	if (GSlateEnableGlobalInvalidation)
+	if (PaintArgs.IsGlobalInvalidationActive())
 	{
 		if (WidgetPtr->HasAnyUpdateFlags(EWidgetUpdateFlags::NeedsVolatilePaint))
 		{
