@@ -15,9 +15,11 @@
 #include "IAssetTools.h"
 #include "IContentBrowserDataModule.h"
 #include "Internationalization/Regex.h"
+#include "Misc/AssetRegistryInterface.h"
 #include "Misc/NamePermissionList.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
+#include "Misc/StringBuilder.h"
 #include "Subsystems/EditorAssetSubsystem.h"
 #include "UObject/CoreRedirects.h"
 #include "UObject/IsSavingPackageIgnoreScope.h"
@@ -25,6 +27,7 @@
 #include "UObject/Package.h"
 #include "UObject/SoftObjectPath.h"
 #include "UObject/TopLevelAssetPath.h"
+#include "UObject/UObjectGlobals.h"
 #include "UObject/UnrealType.h"
 
 namespace AssetScriptingUtils
@@ -235,12 +238,24 @@ namespace AssetScriptingUtils
 
 	EAssetAccess GetAssetAccess(const FSoftObjectPath& ObjectPath, bool bRequireWritable)
 	{
-		FAssetData AssetData;
+		TStringBuilder<FName::StringBufferSize> ObjectPathString;
+		ObjectPath.ToString(ObjectPathString);
+		const UObject* LoadedAsset;
 		{
-			// The registry finds loaded objects, which asserts during a save. The result is only read, never serialized into the saving package.
+			// The filter can also look up classes on first use. Keep permission checks outside this scope.
 			UE::FIsSavingPackageIgnoreScope IsSavingPackageIgnoreScope;
-			AssetData = IAssetRegistry::GetChecked().GetAssetByObjectPath(ObjectPath);
+			LoadedAsset = FindObject<UObject>(nullptr, *ObjectPathString);
+			if (LoadedAsset && UE::AssetRegistry::FFiltering::ShouldSkipAsset(LoadedAsset))
+			{
+				return EAssetAccess::Allowed;
+			}
 		}
+		if (LoadedAsset)
+		{
+			return GetAssetAccess(*LoadedAsset, bRequireWritable);
+		}
+
+		const FAssetData AssetData = IAssetRegistry::GetChecked().GetAssetByObjectPath(ObjectPath, /*bIncludeOnlyOnDiskAssets=*/true);
 		return AssetData.IsValid() ? Private::GetAssetDataAccess(AssetData, bRequireWritable) : EAssetAccess::Allowed;
 	}
 
