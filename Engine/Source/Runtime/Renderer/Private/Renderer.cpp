@@ -179,6 +179,8 @@ void FRendererModule::StartupModule()
 		GDebugViewExtensionsRenderingAvailable.Bind(ERenderingAvailablePhase::Dependents, &InitDebugViewExtensions);
 	}
 #endif // WITH_EDITOR
+
+	SetRendererModule(this);
 }
 
 void FRendererModule::ShutdownModule()
@@ -216,6 +218,10 @@ void FRendererModule::ShutdownModule()
 
 	void CleanupOcclusionSubmittedFence();
 	CleanupOcclusionSubmittedFence();
+
+	// Once shut down, the renderer is not made again: a later GetRendererModule fails.
+	SetRendererModule(nullptr);
+	SetCreateRendererFunc(nullptr);
 }
 
 void FRendererModule::OnWorldCleanup(UWorld* World, bool bSessionEnded, bool bCleanupResources, bool bWorldChanged)

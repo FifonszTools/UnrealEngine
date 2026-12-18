@@ -8,8 +8,6 @@
 #include "CoreMinimal.h"
 #include "Modules/ModuleManager.h"
 
-class IRendererModule;
-
 /** Implements the engine module. */
 class FEngineModule : public FDefaultModuleImpl
 {
@@ -19,6 +17,3 @@ public:
 	virtual void StartupModule() override;
 	virtual void ShutdownModule() override;
 };
-
-/** Accessor that gets the renderer module and caches the result. */
-extern ENGINE_API IRendererModule& GetRendererModule();

@@ -20,8 +20,6 @@
 #include "TranslationEditorModule.h"
 #endif
 
-class IRendererModule;
-
 /*-----------------------------------------------------------------------------
 	Globals.
 -----------------------------------------------------------------------------*/
@@ -66,17 +64,23 @@ FEditorSupportDelegates::FIsUserModulePackage FEditorSupportDelegates::IsUserMod
 
 #endif // WITH_EDITOR
 
-IRendererModule* CachedRendererModule = NULL;
-
-ENGINE_API IRendererModule& GetRendererModule()
+// Registered during static initialization: console variable sinks call GetRendererModule when ini values are applied,
+// before the engine module starts. Cleared as the engine's code unloads, so RenderCore never keeps a pointer into it.
+static struct FRegisterCreateRendererFunc
 {
-	if (!CachedRendererModule)
+	FRegisterCreateRendererFunc()
 	{
-		CachedRendererModule = &FModuleManager::LoadModuleChecked<IRendererModule>(TEXT("Renderer"));
+		SetCreateRendererFunc([]() -> IRendererModule*
+		{
+			return &FModuleManager::LoadModuleChecked<IRendererModule>(TEXT("Renderer"));
+		});
 	}
 
-	return *CachedRendererModule;
-}
+	~FRegisterCreateRendererFunc()
+	{
+		SetCreateRendererFunc(nullptr);
+	}
+} GRegisterCreateRendererFunc;
 
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 

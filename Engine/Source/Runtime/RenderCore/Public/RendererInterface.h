@@ -21,6 +21,8 @@
 #include "SceneRenderingAllocator.h"
 #include "PooledRenderTarget.h"
 
+#define UE_API RENDERCORE_API
+
 class FCanvas;
 class FCanvasRenderContext;
 class FMaterial;
@@ -328,16 +330,16 @@ public:
 	virtual class IMaterialCacheVirtualTextureAllocator* GetMaterialCacheVirtualTextureAllocator() = 0;
 
 	virtual IAllocatedVirtualTexture* AllocateVirtualTexture(FRHICommandListBase& RHICmdList, const FAllocatedVTDescription& Desc) = 0;
-	RENDERCORE_API IAllocatedVirtualTexture* AllocateVirtualTexture(const FAllocatedVTDescription& Desc);
+	UE_API IAllocatedVirtualTexture* AllocateVirtualTexture(const FAllocatedVTDescription& Desc);
 
 	virtual void DestroyVirtualTexture(IAllocatedVirtualTexture* AllocatedVT) = 0;
 
 	virtual IAdaptiveVirtualTexture* AllocateAdaptiveVirtualTexture(FRHICommandListBase& RHICmdList, const FAdaptiveVTDescription& AdaptiveVTDesc, const FAllocatedVTDescription& AllocatedVTDesc) = 0;
-	RENDERCORE_API IAdaptiveVirtualTexture* AllocateAdaptiveVirtualTexture(const FAdaptiveVTDescription& AdaptiveVTDesc, const FAllocatedVTDescription& AllocatedVTDesc);
+	UE_API IAdaptiveVirtualTexture* AllocateAdaptiveVirtualTexture(const FAdaptiveVTDescription& AdaptiveVTDesc, const FAllocatedVTDescription& AllocatedVTDesc);
 	virtual void DestroyAdaptiveVirtualTexture(IAdaptiveVirtualTexture* AdaptiveVT) = 0;
 
 	virtual FVirtualTextureProducerHandle RegisterVirtualTextureProducer(FRHICommandListBase& RHICmdList, const FVTProducerDescription& Desc, IVirtualTexture* Producer) = 0;
-	RENDERCORE_API FVirtualTextureProducerHandle RegisterVirtualTextureProducer(const FVTProducerDescription& Desc, IVirtualTexture* Producer);
+	UE_API FVirtualTextureProducerHandle RegisterVirtualTextureProducer(const FVTProducerDescription& Desc, IVirtualTexture* Producer);
 
 	virtual void ReleaseVirtualTextureProducer(const FVirtualTextureProducerHandle& Handle) = 0;
 	virtual void AddVirtualTextureProducerDestroyedCallback(const FVirtualTextureProducerHandle& Handle, FVTProducerDestroyedFunction* Function, void* Baton) = 0;
@@ -431,4 +433,18 @@ public:
 
 	virtual TUniquePtr<ISceneRenderBuilder> CreateSceneRenderBuilder(FSceneInterface* Scene) = 0;
 };
+
+/** Function that creates the renderer module; see SetCreateRendererFunc. */
+using FCreateRendererFunc = IRendererModule* (*)();
+
+/** Sets the function GetRendererModule calls when no renderer module is set, or clears it with nullptr. Returns the previous function. */
+UE_API FCreateRendererFunc SetCreateRendererFunc(FCreateRendererFunc CreateRendererFunc);
+
+/** Sets the renderer module, or clears it with nullptr. Returns the previous module. */
+UE_API IRendererModule* SetRendererModule(IRendererModule* RendererModule);
+
+/** Returns the renderer module that is set, or else the one the create function makes. */
+UE_API IRendererModule& GetRendererModule();
+
+#undef UE_API
 

@@ -1297,3 +1297,42 @@ IAdaptiveVirtualTexture* IRendererModule::AllocateAdaptiveVirtualTexture(const F
 {
 	return AllocateAdaptiveVirtualTexture(FRHICommandListImmediate::Get(), AdaptiveVTDesc, AllocatedVTDesc);
 }
+
+// Engine registers its loader during static initialization. Publishing a pointer synchronizes
+// readers with startup. Module unload still requires all users of the module to have stopped.
+static constinit std::atomic<FCreateRendererFunc> GCreateRendererFunc{nullptr};
+static constinit std::atomic<IRendererModule*> GRendererModule{nullptr};
+
+FCreateRendererFunc SetCreateRendererFunc(FCreateRendererFunc CreateRendererFunc)
+{
+	return GCreateRendererFunc.exchange(CreateRendererFunc, std::memory_order_acq_rel);
+}
+
+IRendererModule* SetRendererModule(IRendererModule* RendererModule)
+{
+	return GRendererModule.exchange(RendererModule, std::memory_order_acq_rel);
+}
+
+#define UE_API RENDERCORE_API
+namespace UE::RenderCore::Private
+{
+	// The low-level tests run in a separate executable and compare opaque module pointers.
+	UE_API IRendererModule* GetOrCreateRendererModule()
+	{
+		if (IRendererModule* RegisteredModule = GRendererModule.load(std::memory_order_acquire))
+		{
+			return RegisteredModule;
+		}
+		const FCreateRendererFunc CreateRendererFunc = GCreateRendererFunc.load(std::memory_order_acquire);
+		checkf(CreateRendererFunc, TEXT("No renderer module is set, and no function to create one is set."));
+		IRendererModule* RendererModule = CreateRendererFunc();
+		checkf(RendererModule, TEXT("The function to create the renderer module returned null."));
+		return RendererModule;
+	}
+}
+#undef UE_API
+
+IRendererModule& GetRendererModule()
+{
+	return *UE::RenderCore::Private::GetOrCreateRendererModule();
+}
