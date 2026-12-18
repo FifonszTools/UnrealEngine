@@ -21,6 +21,7 @@
 #include "IStaticMeshEditor.h"
 #include "UnrealEngine.h"
 
+#include "StaticMeshEngineData.h"
 #include "StaticMeshNaniteData.h"
 #include "StaticMeshResources.h"
 #include "StaticMeshBuild/StaticMeshBuildEvents.h"
@@ -423,9 +424,9 @@ void FStaticMeshEditorViewportClient::BeginManipulation(bool bDuplicate)
 		if (!TransText.IsEmpty())
 		{
 			GEditor->BeginTransaction(TransText);
-			if (StaticMesh->GetBodySetup())
+			if (StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup())
 			{
-				StaticMesh->GetBodySetup()->Modify();
+				StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->Modify();
 			}
 		}
 	}
@@ -542,14 +543,14 @@ void FStaticMeshEditorViewportClient::Draw(const FSceneView* View,FPrimitiveDraw
 		return;
 	}
 
-	UBodySetup* MeshBodySetup = StaticMesh->GetBodySetup();
+	UBodySetup* MeshBodySetup = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 	const bool bHasCookedPhysicsState = MeshBodySetup && !MeshBodySetup->bNeverNeedsCookedCollisionData;
 
 	// Draw simple shapes if we are showing simple, or showing complex but using simple as complex
-	if (StaticMesh->GetBodySetup() && bHasCookedPhysicsState && (bShowSimpleCollision || (bShowComplexCollision && StaticMesh->GetBodySetup()->CollisionTraceFlag == ECollisionTraceFlag::CTF_UseSimpleAsComplex)))
+	if (StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup() && bHasCookedPhysicsState && (bShowSimpleCollision || (bShowComplexCollision && StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->CollisionTraceFlag == ECollisionTraceFlag::CTF_UseSimpleAsComplex)))
 	{
 		// Ensure physics mesh is created before we try and draw it
-		StaticMesh->GetBodySetup()->CreatePhysicsMeshes();
+		StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->CreatePhysicsMeshes();
 
 		const FColor SelectedColor(20, 220, 20);
 		const FColor UnselectedColor(0, 125, 0);
@@ -557,7 +558,7 @@ void FStaticMeshEditorViewportClient::Draw(const FSceneView* View,FPrimitiveDraw
 		const FVector VectorScaleOne(1.0f);
 
 		// Draw bodies
-		FKAggregateGeom* AggGeom = &StaticMesh->GetBodySetup()->AggGeom;
+		FKAggregateGeom* AggGeom = &StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom;
 
 		for (int32 i = 0; i < AggGeom->SphereElems.Num(); ++i)
 		{
@@ -625,7 +626,7 @@ void FStaticMeshEditorViewportClient::Draw(const FSceneView* View,FPrimitiveDraw
 		}
 	}
 
-	if (bShowComplexCollision && bHasCookedPhysicsState && StaticMesh->ComplexCollisionMesh && StaticMesh->GetBodySetup()->CollisionTraceFlag != ECollisionTraceFlag::CTF_UseSimpleAsComplex)
+	if (bShowComplexCollision && bHasCookedPhysicsState && StaticMesh->ComplexCollisionMesh && StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->CollisionTraceFlag != ECollisionTraceFlag::CTF_UseSimpleAsComplex)
 	{
 		const FColor UnselectedColor(0, 0, 125);
 
@@ -736,13 +737,13 @@ void FStaticMeshEditorViewportClient::Draw(const FSceneView* View,FPrimitiveDraw
 			}
 		}
 
-		if (StaticMesh->GetNavCollision()
+		if (StaticMesh->GetPartial<FStaticMeshEngineData>().GetNavCollision()
 			&& StaticMesh->bHasNavigationData)
 		{
 			// Draw the static mesh's body setup (simple collision)
 			FTransform GeomTransform(StaticMeshComponent->GetComponentTransform());
 			FColor NavCollisionColor = FColor(118, 84, 255, 255);
-			StaticMesh->GetNavCollision()->DrawSimpleGeom(PDI, GeomTransform, FColorList::LimeGreen);
+			StaticMesh->GetPartial<FStaticMeshEngineData>().GetNavCollision()->DrawSimpleGeom(PDI, GeomTransform, FColorList::LimeGreen);
 		}
 	}
 }
@@ -1005,9 +1006,9 @@ void FStaticMeshEditorViewportClient::DrawCanvas(FViewport& InViewport, FSceneVi
 		AxisDisplayInfo::FormatSpatialExtentText(StaticMesh->GetBounds().BoxExtent * 2.0f)));
 
 	// Show the number of collision primitives
-	if (StaticMesh->GetBodySetup())
+	if (StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup())
 	{
-		UBodySetup* MeshBodySetup = StaticMesh->GetBodySetup();
+		UBodySetup* MeshBodySetup = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 		TextItems.Emplace(FText::Format(NSLOCTEXT("UnrealEd", "NumPrimitives_F", "Num Collision Primitives:  {0}"), FText::AsNumber(MeshBodySetup->AggGeom.GetElementCount())));
 
 		if(MeshBodySetup->bNeverNeedsCookedCollisionData)
@@ -1039,7 +1040,7 @@ void FStaticMeshEditorViewportClient::DrawCanvas(FViewport& InViewport, FSceneVi
  	int32 X = Canvas.GetRenderTarget()->GetSizeXY().X - 300;
  	int32 Y = 30;
 
-	if (StaticMesh->GetBodySetup() && (!(StaticMesh->GetBodySetup()->bHasCookedCollisionData || StaticMesh->GetBodySetup()->bNeverNeedsCookedCollisionData) || StaticMesh->GetBodySetup()->bFailedToCreatePhysicsMeshes))
+	if (StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup() && (!(StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->bHasCookedCollisionData || StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->bNeverNeedsCookedCollisionData) || StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->bFailedToCreatePhysicsMeshes))
 	{
 		static const FText Message = NSLOCTEXT("Renderer", "NoCookedCollisionObject", "NO COOKED COLLISION OBJECT: TOO SMALL?");
 		Canvas.DrawShadowedText(static_cast<float>(X), static_cast<float>(Y), Message, GetStatsFont(), FLinearColor(1.0f, 0.05f, 0.05f, 1.0f));
@@ -1144,11 +1145,11 @@ void FStaticMeshEditorViewportClient::ProcessClick(class FSceneView& InView, cla
 
 			ClearSelectedSockets = false;
 		}
-		else if (HitProxy->IsA(HSMECollisionProxy::StaticGetType()) && StaticMesh->GetBodySetup())
+		else if (HitProxy->IsA(HSMECollisionProxy::StaticGetType()) && StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup())
 		{
 			HSMECollisionProxy* CollisionProxy = (HSMECollisionProxy*)HitProxy;
 
-			if (IsCollisionPrimValid(*StaticMesh->GetBodySetup(), CollisionProxy->PrimData))
+			if (IsCollisionPrimValid(*StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup(), CollisionProxy->PrimData))
 			{
 				if (StaticMeshEditorPtr.Pin()->IsSelectedPrim(CollisionProxy->PrimData))
 				{
@@ -1538,7 +1539,7 @@ void FStaticMeshEditorViewportClient::SetPreviewMesh(UStaticMesh* InStaticMesh, 
 	{
 		// If we have a thumbnail transform, we will favor that over the camera position as the user may have customized this for a nice view
 		// If we have neither a custom thumbnail nor a valid camera position, then we'll just use the default thumbnail transform 
-		const USceneThumbnailInfo* const AssetThumbnailInfo = Cast<USceneThumbnailInfo>(StaticMesh->GetThumbnailInfo());
+		const USceneThumbnailInfo* const AssetThumbnailInfo = Cast<USceneThumbnailInfo>(StaticMesh->GetPartial<FStaticMeshEngineData>().GetThumbnailInfo());
 		const USceneThumbnailInfo* const DefaultThumbnailInfo = USceneThumbnailInfo::StaticClass()->GetDefaultObject<USceneThumbnailInfo>();
 
 		// Prefer the asset thumbnail if available

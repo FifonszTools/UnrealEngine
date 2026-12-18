@@ -74,6 +74,7 @@
 #include "INodeAndChannelMappings.h"
 
 #include "StaticMeshAttributes.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshOperations.h"
 
 #include "Components/BrushComponent.h"
@@ -4257,7 +4258,7 @@ public:
 	
 	void ExportCollisions()
 	{
-		const FKAggregateGeom& AggGeo = StaticMesh->GetBodySetup()->AggGeom;
+		const FKAggregateGeom& AggGeo = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom;
 
 		int32 VerticeNumber = 0;
 		for (const FKConvexElem &ConvexElem : AggGeo.ConvexElems)
@@ -4837,7 +4838,7 @@ private:
 
 FbxNode* FFbxExporter::ExportCollisionMesh(const UStaticMesh* StaticMesh, const TCHAR* MeshName, FbxNode* ParentActor)
 {
-	const FKAggregateGeom& AggGeo = StaticMesh->GetBodySetup()->AggGeom;
+	const FKAggregateGeom& AggGeo = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom;
 	if (AggGeo.GetElementCount() <= 0)
 	{
 		return nullptr;
@@ -5055,7 +5056,7 @@ bool FFbxExporter::ExportStaticMeshFromMeshDescription(FbxMesh* Mesh
 		FString UVChannelNameBuilder = TEXT("UVmap_") + FString::FromInt(TexCoordSourceIndex);
 		const auto UVChannelNameUTF8 = TStringConversion<FTCHARToUTF8_Convert>(*UVChannelNameBuilder); // Do not inline it! The lifetime of this object needs to extend over the usage of the converted buffer.
 		const char* UVChannelName = UVChannelNameUTF8.Get(); // actually UTF8 as required by Fbx, but can't use UE's UTF8CHAR type because that's a uint8 aka *unsigned* char
-		if ((LightmapUVChannel >= 0) || ((LightmapUVChannel == -1) && (TexCoordSourceIndex == StaticMesh->GetLightMapCoordinateIndex())))
+		if ((LightmapUVChannel >= 0) || ((LightmapUVChannel == -1) && (TexCoordSourceIndex == StaticMesh->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex())))
 		{
 			UVChannelName = "LightMapUV";
 		}
@@ -5377,7 +5378,7 @@ bool FFbxExporter::ExportStaticMeshFromRenderData(FbxMesh* Mesh
 		FString UVChannelNameBuilder = TEXT("UVmap_") + FString::FromInt(TexCoordSourceIndex);
 		const auto UVChannelNameUTF8 = TStringConversion<FTCHARToUTF8_Convert>(*UVChannelNameBuilder); // Do not inline it! The lifetime of this object needs to extend over the usage of the converted buffer.
 		const char* UVChannelName = UVChannelNameUTF8.Get(); // actually UTF8 as required by Fbx, but can't use UE's UTF8CHAR type because that's a uint8 aka *unsigned* char
-		if ((LightmapUVChannel >= 0) || ((LightmapUVChannel == -1) && (TexCoordSourceIndex == StaticMesh->GetLightMapCoordinateIndex())))
+		if ((LightmapUVChannel >= 0) || ((LightmapUVChannel == -1) && (TexCoordSourceIndex == StaticMesh->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex())))
 		{
 			UVChannelName = "LightMapUV";
 		}
@@ -5762,7 +5763,7 @@ void FFbxExporter::ExportSplineMeshToFbx(const USplineMeshComponent* SplineMeshC
 		FString UVChannelNameBuilder = TEXT("UVmap_") + FString::FromInt(TexCoordSourceIndex);
 		const auto UVChannelNameUTF8 = TStringConversion<FTCHARToUTF8_Convert>(*UVChannelNameBuilder); // Do not inline it! The lifetime of this object needs to extend over the usage of the converted buffer.
 		const char* UVChannelName = UVChannelNameUTF8.Get(); // actually UTF8 as required by Fbx, but can't use UE's UTF8CHAR type because that's a uint8 aka *unsigned* char
-		if (TexCoordSourceIndex == StaticMesh->GetLightMapCoordinateIndex())
+		if (TexCoordSourceIndex == StaticMesh->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex())
 		{
 			UVChannelName = "LightMapUV";
 		}

@@ -30,6 +30,7 @@
 #include "EditorDirectories.h"
 #include "Materials/Material.h"
 #include "RawMesh.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshResources.h"
 #include "StaticMeshLODGroup.h"
 #include "MaterialSlotNames.h"
@@ -824,7 +825,7 @@ UStaticMesh* FMeshUtilities::ConvertMeshesToStaticMesh(const TArray<UMeshCompone
 			StaticMesh->SetImportVersion(EImportStaticMeshVersion::LastVersion);
 
 			// Set light map coordinate index to match DstLightmapIndex
-			StaticMesh->SetLightMapCoordinateIndex(LightMapIndex);
+			StaticMesh->GetPartial<FStaticMeshEngineData>().SetLightMapCoordinateIndex(LightMapIndex);
 
 			// setup section info map
 			for (int32 RawMeshLODIndex = 0; RawMeshLODIndex < RawMeshes.Num(); RawMeshLODIndex++)

@@ -34,6 +34,7 @@
 #include "Components/DirectionalLightComponent.h"
 #include "Engine/AssetUserData.h"
 #include "FileHelpers.h"
+#include "StaticMeshEngineData.h"
 
 #include "Logging/TokenizedMessage.h"
 #include "FbxImporter.h"
@@ -84,9 +85,9 @@ UFbxSceneImportData *GetFbxSceneImportData(UObject *Obj)
 		{
 			//Reimport from one of the static mesh
 			UStaticMesh* Mesh = Cast<UStaticMesh>(Obj);
-			if (Mesh != nullptr && Mesh->GetAssetImportData() != nullptr)
+			if (Mesh != nullptr && Mesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData() != nullptr)
 			{
-				ImportData = Cast<UFbxAssetImportData>(Mesh->GetAssetImportData());
+				ImportData = Cast<UFbxAssetImportData>(Mesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData());
 			}
 		}
 		else if (Obj->IsA(USkeletalMesh::StaticClass()))
@@ -1525,8 +1526,8 @@ EReimportResult::Type UReimportFbxSceneFactory::ReimportStaticMesh(void* VoidFbx
 	}
 
 	// preserve settings in navcollision subobject
-	UNavCollisionBase* NavCollision = Mesh->GetNavCollision() ?
-		(UNavCollisionBase*)StaticDuplicateObject(Mesh->GetNavCollision(), GetTransientPackage()) :
+	UNavCollisionBase* NavCollision = Mesh->GetPartial<FStaticMeshEngineData>().GetNavCollision() ?
+		(UNavCollisionBase*)StaticDuplicateObject(Mesh->GetPartial<FStaticMeshEngineData>().GetNavCollision(), GetTransientPackage()) :
 		nullptr;
 
 	// preserve extended bound settings
@@ -1543,7 +1544,7 @@ EReimportResult::Type UReimportFbxSceneFactory::ReimportStaticMesh(void* VoidFbx
 	{
 		//Put back the new mesh data since the reimport is putting back the original import data
 		SceneImportOptionsStaticMesh->FillStaticMeshInmportData(StaticMeshImportData, SceneImportOptions);
-		Mesh->SetAssetImportData(StaticMeshImportData);
+		Mesh->GetPartial<FStaticMeshEngineData>().SetAssetImportData(StaticMeshImportData);
 
 		// Copy user data to newly created mesh
 		for (auto Kvp : UserDataCopy)
@@ -1560,7 +1561,7 @@ EReimportResult::Type UReimportFbxSceneFactory::ReimportStaticMesh(void* VoidFbx
 
 		if (NavCollision)
 		{
-			Mesh->SetNavCollision(NavCollision);
+			Mesh->GetPartial<FStaticMeshEngineData>().SetNavCollision(NavCollision);
 			NavCollision->Rename(nullptr, Mesh, REN_DontCreateRedirectors | REN_DoNotDirty);
 		}
 
@@ -1568,7 +1569,7 @@ EReimportResult::Type UReimportFbxSceneFactory::ReimportStaticMesh(void* VoidFbx
 		Mesh->SetPositiveBoundsExtension(PositiveBoundsExtension);
 		Mesh->SetNegativeBoundsExtension(NegativeBoundsExtension);
 
-		Mesh->GetAssetImportData()->Update(FbxImportFileName);
+		Mesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData()->Update(FbxImportFileName);
 
 		// Try to find the outer package so we can dirty it up
 		if (Mesh->GetOutermost())

@@ -27,6 +27,7 @@
 #include "StaticMeshAttributes.h"
 #include "StaticMeshBuild/StaticMeshBuildEvents.h"
 #include "StaticMeshComponentLODInfo.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshOperations.h"
 #include "MeshMergeModule.h"
 #include "PhysicsEngine/BodySetup.h"
@@ -108,7 +109,7 @@ namespace InternalEditorMeshLibrary
 		}
 
 		// Get the BodySetup we are going to put the collision into
-		UBodySetup* BodySetup = StaticMesh->GetBodySetup();
+		UBodySetup* BodySetup = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 		if (BodySetup)
 		{
 			BodySetup->RemoveSimpleCollision();
@@ -116,14 +117,14 @@ namespace InternalEditorMeshLibrary
 		else
 		{
 			// Otherwise, create one here.
-			StaticMesh->CreateBodySetup();
-			BodySetup = StaticMesh->GetBodySetup();
+			StaticMesh->GetPartial<FStaticMeshEngineData>().CreateBodySetup();
+			BodySetup = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 		}
 
 		// Run actual util to do the work (if we have some valid input)
 		DecomposeMeshToHulls(BodySetup, Verts, CollidingIndices, HullCount, MaxHullVerts, HullPrecision);
 
-		StaticMesh->SetCustomizedCollision(true);	//mark the static mesh for collision customization
+		StaticMesh->GetPartial<FStaticMeshEngineData>().SetCustomizedCollision(true);	//mark the static mesh for collision customization
 
 		return true;
 	}
@@ -1380,7 +1381,7 @@ int32 UStaticMeshEditorSubsystem::AddSimpleCollisionsWithNotification(UStaticMes
 		PrimIndex = GenerateBoxAsSimpleCollision(StaticMesh);
 		if(PrimIndex != INDEX_NONE)
 		{
-			StaticMesh->GetBodySetup()->AggGeom.BoxElems[PrimIndex].bIsGenerated = true;
+			StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom.BoxElems[PrimIndex].bIsGenerated = true;
 		}
 		break;
 	}
@@ -1389,7 +1390,7 @@ int32 UStaticMeshEditorSubsystem::AddSimpleCollisionsWithNotification(UStaticMes
 		PrimIndex = GenerateSphereAsSimpleCollision(StaticMesh);
 		if(PrimIndex != INDEX_NONE)
 		{
-			StaticMesh->GetBodySetup()->AggGeom.SphereElems[PrimIndex].bIsGenerated = true;
+			StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom.SphereElems[PrimIndex].bIsGenerated = true;
 		}
 		break;
 	}
@@ -1398,7 +1399,7 @@ int32 UStaticMeshEditorSubsystem::AddSimpleCollisionsWithNotification(UStaticMes
 		PrimIndex = GenerateSphylAsSimpleCollision(StaticMesh);
 		if(PrimIndex != INDEX_NONE)
 		{
-			StaticMesh->GetBodySetup()->AggGeom.SphylElems[PrimIndex].bIsGenerated = true;
+			StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom.SphylElems[PrimIndex].bIsGenerated = true;
 		}
 		break;
 	}
@@ -1408,7 +1409,7 @@ int32 UStaticMeshEditorSubsystem::AddSimpleCollisionsWithNotification(UStaticMes
 		PrimIndex = GenerateKDopAsSimpleCollision(StaticMesh, DirArray);
 		if(PrimIndex != INDEX_NONE)
 		{
-			StaticMesh->GetBodySetup()->AggGeom.ConvexElems[PrimIndex].bIsGenerated = true;
+			StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom.ConvexElems[PrimIndex].bIsGenerated = true;
 		}
 		break;
 	}
@@ -1418,7 +1419,7 @@ int32 UStaticMeshEditorSubsystem::AddSimpleCollisionsWithNotification(UStaticMes
 		PrimIndex = GenerateKDopAsSimpleCollision(StaticMesh, DirArray);
 		if(PrimIndex != INDEX_NONE)
 		{
-			StaticMesh->GetBodySetup()->AggGeom.ConvexElems[PrimIndex].bIsGenerated = true;
+			StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom.ConvexElems[PrimIndex].bIsGenerated = true;
 		}
 		break;
 	}
@@ -1428,7 +1429,7 @@ int32 UStaticMeshEditorSubsystem::AddSimpleCollisionsWithNotification(UStaticMes
 		PrimIndex = GenerateKDopAsSimpleCollision(StaticMesh, DirArray);
 		if(PrimIndex != INDEX_NONE)
 		{
-			StaticMesh->GetBodySetup()->AggGeom.ConvexElems[PrimIndex].bIsGenerated = true;
+			StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom.ConvexElems[PrimIndex].bIsGenerated = true;
 		}
 		break;
 	}
@@ -1438,7 +1439,7 @@ int32 UStaticMeshEditorSubsystem::AddSimpleCollisionsWithNotification(UStaticMes
 		PrimIndex = GenerateKDopAsSimpleCollision(StaticMesh, DirArray);
 		if(PrimIndex != INDEX_NONE)
 		{
-			StaticMesh->GetBodySetup()->AggGeom.ConvexElems[PrimIndex].bIsGenerated = true;
+			StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom.ConvexElems[PrimIndex].bIsGenerated = true;
 		}
 		break;
 	}
@@ -1448,7 +1449,7 @@ int32 UStaticMeshEditorSubsystem::AddSimpleCollisionsWithNotification(UStaticMes
 		PrimIndex = GenerateKDopAsSimpleCollision(StaticMesh, DirArray);
 		if(PrimIndex != INDEX_NONE)
 		{
-			StaticMesh->GetBodySetup()->AggGeom.ConvexElems[PrimIndex].bIsGenerated = true;
+			StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom.ConvexElems[PrimIndex].bIsGenerated = true;
 		}
 		break;
 	}
@@ -1484,7 +1485,7 @@ int32 UStaticMeshEditorSubsystem::GetSimpleCollisionCount(const UStaticMesh* Sta
 		return -1;
 	}
 
-	UBodySetup* BodySetup = StaticMesh->GetBodySetup();
+	UBodySetup* BodySetup = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 	if (BodySetup == nullptr)
 	{
 		return 0;
@@ -1512,9 +1513,9 @@ TEnumAsByte<ECollisionTraceFlag> UStaticMeshEditorSubsystem::GetCollisionComplex
 		return ECollisionTraceFlag::CTF_UseDefault;
 	}
 
-	if (StaticMesh->GetBodySetup())
+	if (StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup())
 	{
-		return StaticMesh->GetBodySetup()->CollisionTraceFlag;
+		return StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->CollisionTraceFlag;
 	}
 
 	return ECollisionTraceFlag::CTF_UseDefault;
@@ -1544,11 +1545,11 @@ bool UStaticMeshEditorSubsystem::SetCollisionComplexity(UStaticMesh* StaticMesh,
 		bStaticMeshIsEdited = true;
 	}
 
-	UBodySetup* BodySetup = StaticMesh->GetBodySetup();
+	UBodySetup* BodySetup = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 	if (BodySetup == nullptr)
 	{
-		StaticMesh->CreateBodySetup();
-		BodySetup = StaticMesh->GetBodySetup();
+		StaticMesh->GetPartial<FStaticMeshEngineData>().CreateBodySetup();
+		BodySetup = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 	}
 
 	BodySetup->Modify();
@@ -1591,7 +1592,7 @@ int32 UStaticMeshEditorSubsystem::GetConvexCollisionCount(const UStaticMesh* Sta
 		return -1;
 	}
 
-	UBodySetup* BodySetup = StaticMesh->GetBodySetup();
+	UBodySetup* BodySetup = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 	if (BodySetup == nullptr)
 	{
 		return 0;
@@ -1649,15 +1650,15 @@ bool UStaticMeshEditorSubsystem::BulkSetConvexDecompositionCollisionsWithNotific
 			EditedStaticMeshes.Add(StaticMesh);
 		}
 
-		if (StaticMesh->GetBodySetup())
+		if (StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup())
 		{
 			if (bApplyChanges)
 			{
-				StaticMesh->GetBodySetup()->Modify();
+				StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->Modify();
 			}
 
 			// Remove simple collisions
-			StaticMesh->GetBodySetup()->RemoveSimpleCollision();
+			StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->RemoveSimpleCollision();
 		}
 	}
 
@@ -1738,7 +1739,7 @@ bool UStaticMeshEditorSubsystem::RemoveCollisionsWithNotification(UStaticMesh* S
 		return false;
 	}
 
-	if (StaticMesh->GetBodySetup() == nullptr)
+	if (StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup() == nullptr)
 	{
 		UE_LOGF(LogStaticMeshEditorSubsystem, Log, "RemoveCollisions: No collision set up. Nothing to do.");
 		return true;
@@ -1755,11 +1756,11 @@ bool UStaticMeshEditorSubsystem::RemoveCollisionsWithNotification(UStaticMesh* S
 
 	if (bApplyChanges)
 	{
-		StaticMesh->GetBodySetup()->Modify();
+		StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->Modify();
 	}
 
 	// Remove simple collisions
-	StaticMesh->GetBodySetup()->RemoveSimpleCollision();
+	StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->RemoveSimpleCollision();
 
 	// refresh collision change back to static mesh components
 	RefreshCollisionChange(*StaticMesh);

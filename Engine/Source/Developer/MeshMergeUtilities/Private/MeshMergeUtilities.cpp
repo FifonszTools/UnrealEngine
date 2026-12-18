@@ -81,6 +81,7 @@
 
 #include "RawMesh.h"
 #include "StaticMeshAttributes.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshOperations.h"
 #include "TriangleTypes.h"
 #include "MaterialUtilities.h"
@@ -1300,7 +1301,7 @@ static TArray<FVector2D> GetCustomTextureCoordinates(const FMeshDescription& InM
 	TVertexInstanceAttributesConstRef<FVector2f> VertexInstanceUVs = FStaticMeshConstAttributes(InMeshDescription).GetVertexInstanceUVs();
 
 	// If we already have lightmap uvs generated and they are valid, we can reuse those instead of having to generate new ones
-	const int32 LightMapCoordinateIndex = InStaticMesh->GetLightMapCoordinateIndex();
+	const int32 LightMapCoordinateIndex = InStaticMesh->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex();
 	if (InMeshProxySettings.bReuseMeshLightmapUVs &&
 		LightMapCoordinateIndex > 0 &&
 		VertexInstanceUVs.GetNumElements() > 0 &&
@@ -1346,7 +1347,7 @@ public:
 			if (MeshMapBuildData)
 			{
 				LightMap = MeshMapBuildData->LightMap;
-				LightMapIndex = StaticMeshComponent->GetStaticMesh()->GetLightMapCoordinateIndex();
+				LightMapIndex = StaticMeshComponent->GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex();
 			}
 		}
 		
@@ -2293,7 +2294,7 @@ bool RetrieveRawMeshData(FMeshMergeDataTracker& DataTracker
 	else if (Component->GetStaticMesh() != nullptr)
 	{
 		// If the mesh is valid at this point, record the lightmap UV so we have a record for use later
-		DataTracker.AddLightmapChannelRecord(ComponentIndex, LODIndex, Component->GetStaticMesh()->GetLightMapCoordinateIndex());
+		DataTracker.AddLightmapChannelRecord(ComponentIndex, LODIndex, Component->GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex());
 	}
 	return bValidMesh;
 }
@@ -2755,8 +2756,8 @@ void FMeshMergeUtilities::MergeComponentsToStaticMesh(const TArray<UPrimitiveCom
 		StaticMesh->SetLightingGuid();
 		if (LightMapUVChannel != INDEX_NONE)
 		{
-			StaticMesh->SetLightMapResolution(InSettings.TargetLightMapResolution);
-			StaticMesh->SetLightMapCoordinateIndex(LightMapUVChannel);
+			StaticMesh->GetPartial<FStaticMeshEngineData>().SetLightMapResolution(InSettings.TargetLightMapResolution);
+			StaticMesh->GetPartial<FStaticMeshEngineData>().SetLightMapCoordinateIndex(LightMapUVChannel);
 		}
 
 		// Ray tracing support
@@ -2869,21 +2870,21 @@ void FMeshMergeUtilities::MergeComponentsToStaticMesh(const TArray<UPrimitiveCom
 
 		if (InSettings.bMergePhysicsData)
 		{
-			StaticMesh->CreateBodySetup();
+			StaticMesh->GetPartial<FStaticMeshEngineData>().CreateBodySetup();
 			if (BodySetupSource)
 			{
-				StaticMesh->GetBodySetup()->CopyBodyPropertiesFrom(BodySetupSource);
+				StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->CopyBodyPropertiesFrom(BodySetupSource);
 			}
 
-			StaticMesh->GetBodySetup()->AggGeom = FKAggregateGeom();
+			StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom = FKAggregateGeom();
 			// Copy collision from the source meshes
 			for (const FKAggregateGeom& Geom : PhysicsGeometry)
 			{
-				StaticMesh->GetBodySetup()->AddCollisionFrom(Geom);
+				StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AddCollisionFrom(Geom);
 			}
 
 			// Bake rotation into verts of convex hulls, so they scale correctly after rotation
-			for (FKConvexElem& ConvexElem : StaticMesh->GetBodySetup()->AggGeom.ConvexElems)
+			for (FKConvexElem& ConvexElem : StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom.ConvexElems)
 			{
 				ConvexElem.BakeTransformToVerts();
 			}
@@ -2904,7 +2905,7 @@ void FMeshMergeUtilities::MergeComponentsToStaticMesh(const TArray<UPrimitiveCom
 
 		//Set the Imported version before calling the build
 		StaticMesh->SetImportVersion(EImportStaticMeshVersion::LastVersion);
-		StaticMesh->SetLightMapResolution(InSettings.bComputedLightMapResolution ? DataTracker.GetLightMapDimension() : InSettings.TargetLightMapResolution);
+		StaticMesh->GetPartial<FStaticMeshEngineData>().SetLightMapResolution(InSettings.bComputedLightMapResolution ? DataTracker.GetLightMapDimension() : InSettings.TargetLightMapResolution);
 
 		// Nanite settings
 		StaticMesh->SetNaniteSettings(InSettings.NaniteSettings);
@@ -3120,7 +3121,7 @@ void FMeshMergeUtilities::CreateMergedMaterial(FMeshMergeDataTracker& InDataTrac
 					if (bRequiresUniqueUVs || MeshData.MeshDescription->VertexInstances().Num() > 0)
 					{
 						// Check if there are lightmap uvs available?
-						const int32 LightMapUVIndex = StaticMesh->GetLightMapCoordinateIndex();
+						const int32 LightMapUVIndex = StaticMesh->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex();
 
 						TVertexInstanceAttributesConstRef<FVector2f> VertexInstanceUVs = FStaticMeshConstAttributes(*MeshData.MeshDescription).GetVertexInstanceUVs();
 						if (InSettings.bReuseMeshLightmapUVs && VertexInstanceUVs.GetNumElements() > 0 && VertexInstanceUVs.GetNumChannels() > LightMapUVIndex)
@@ -4014,7 +4015,7 @@ void FMeshMergeUtilities::RetrievePhysicsData(const TArray<UPrimitiveComponent*>
 
 			if (SrcMesh)
 			{
-				BodySetup = SrcMesh->GetBodySetup();
+				BodySetup = SrcMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 			}
 
 			for (const FInstancedStaticMeshInstanceData& InstanceData : ISMComp->PerInstanceSMData)
@@ -4028,7 +4029,7 @@ void FMeshMergeUtilities::RetrievePhysicsData(const TArray<UPrimitiveComponent*>
 			UStaticMesh* SrcMesh = StaticMeshComp->GetStaticMesh();
 			if (SrcMesh)
 			{
-				BodySetup = SrcMesh->GetBodySetup();
+				BodySetup = SrcMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 			}
 			ComponentToWorld = StaticMeshComp->GetComponentToWorld();
 			ExtractPhysicGeometry(PhysicsGeometryIndex++);

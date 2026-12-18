@@ -34,6 +34,7 @@
 #include "Misc/Paths.h"
 #include "Rendering/SkeletalMeshModel.h"
 #include "SkinWeightsUtilities.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshOperations.h"
 #include "StaticMeshResources.h"
 #include "UObject/GCObjectScopeGuard.h"
@@ -57,11 +58,11 @@ namespace FbxMeshUtils
 		{
 			check(BaseStaticMesh);
 
-			UFbxStaticMeshImportData* ImportData = Cast<UFbxStaticMeshImportData>(BaseStaticMesh->GetAssetImportData());
+			UFbxStaticMeshImportData* ImportData = Cast<UFbxStaticMeshImportData>(BaseStaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData());
 			if (ImportData == nullptr)
 			{
 				//Convert interchange asset import data to legacy fbx static mesh import data.
-				if (UInterchangeAssetImportData* InterchangeAssetImportData = Cast<UInterchangeAssetImportData>(BaseStaticMesh->GetAssetImportData()))
+				if (UInterchangeAssetImportData* InterchangeAssetImportData = Cast<UInterchangeAssetImportData>(BaseStaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData()))
 				{
 					UInterchangeManager::GetInterchangeManager().ConvertImportData(InterchangeAssetImportData, UFbxStaticMeshImportData::StaticClass(), reinterpret_cast<UObject**>(&ImportData));
 				}
@@ -381,7 +382,7 @@ namespace FbxMeshUtils
 			UStaticMesh* TempStaticMesh = NewObject<UStaticMesh>(GetTransientPackage(), NAME_None, RF_Transient | RF_Public | RF_Standalone);
 			TempStaticMesh->AddSourceModel();
 			//Set the asset import data to pass the correct import options
-			TempStaticMesh->SetAssetImportData(BaseStaticMesh->GetAssetImportData());
+			TempStaticMesh->GetPartial<FStaticMeshEngineData>().SetAssetImportData(BaseStaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData());
 			//Call interchange mesh utilities to import custom LOD
 			UInterchangeMeshUtilities::ImportCustomLod(TempStaticMesh, 0, SourceData, bAsync).Then([BaseStaticMesh,TempStaticMesh, Filename, bAsync](TFuture<bool> Result)
 			{
@@ -1087,7 +1088,7 @@ namespace FbxMeshUtils
 		{
 			if (LODLevel >= 0 && LODLevel <= StaticMesh->GetNumSourceModels())
 			{
-				SelectedInterchangeAssetImportData = Cast<UInterchangeAssetImportData>(StaticMesh->GetAssetImportData());
+				SelectedInterchangeAssetImportData = Cast<UInterchangeAssetImportData>(StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData());
 			}
 		}
 

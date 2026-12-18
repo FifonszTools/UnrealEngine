@@ -8,6 +8,7 @@
 #include "MeshMergeHelpers.h"
 #include "MeshUtilities.h"
 #include "Modules/ModuleManager.h"
+#include "StaticMeshEngineData.h"
 #include "UObject/Package.h"
 
 FStaticMeshAdapter::FStaticMeshAdapter(UStaticMesh* InStaticMesh)
@@ -39,7 +40,7 @@ int32 FStaticMeshAdapter::GetMaterialIndex(int32 LODIndex, int32 SectionIndex) c
 
 void FStaticMeshAdapter::ApplySettings(int32 LODIndex, FMeshData& InOutMeshData) const
 {
-	InOutMeshData.LightMapIndex = StaticMesh->GetLightMapCoordinateIndex();
+	InOutMeshData.LightMapIndex = StaticMesh->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex();
 }
 
 UPackage* FStaticMeshAdapter::GetOuter() const
@@ -103,7 +104,7 @@ bool FStaticMeshAdapter::IsAsset() const
 
 int32 FStaticMeshAdapter::LightmapUVIndex() const
 {
-	return StaticMesh->GetLightMapCoordinateIndex();
+	return StaticMesh->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex();
 }
 
 FBoxSphereBounds FStaticMeshAdapter::GetBounds() const

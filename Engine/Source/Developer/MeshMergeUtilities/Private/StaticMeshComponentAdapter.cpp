@@ -10,6 +10,7 @@
 #include "MeshMergeUtilities.h"
 #include "MeshMergeHelpers.h"
 #include "StaticMeshComponentLODInfo.h"
+#include "StaticMeshEngineData.h"
 #include "UObject/Package.h"
 
 FStaticMeshComponentAdapter::FStaticMeshComponentAdapter(UStaticMeshComponent* InStaticMeshComponent)
@@ -49,7 +50,7 @@ void FStaticMeshComponentAdapter::ApplySettings(int32 LODIndex, FMeshData& InOut
 		if (MeshMapBuildData)
 		{
 			InOutMeshData.LightMap = MeshMapBuildData->LightMap;
-			InOutMeshData.LightMapIndex = StaticMeshComponent->GetStaticMesh()->GetLightMapCoordinateIndex();
+			InOutMeshData.LightMapIndex = StaticMeshComponent->GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex();
 			InOutMeshData.LightmapResourceCluster = MeshMapBuildData->ResourceCluster;
 		}
 	}
@@ -118,7 +119,7 @@ bool FStaticMeshComponentAdapter::IsAsset() const
 
 int32 FStaticMeshComponentAdapter::LightmapUVIndex() const
 {
-	return StaticMesh->GetLightMapCoordinateIndex();
+	return StaticMesh->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex();
 }
 
 FBoxSphereBounds FStaticMeshComponentAdapter::GetBounds() const

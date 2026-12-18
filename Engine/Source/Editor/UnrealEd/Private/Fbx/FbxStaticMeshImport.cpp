@@ -40,6 +40,7 @@
 #include "Misc/ScopedSlowTask.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "StaticMeshAttributes.h"
+#include "StaticMeshEngineData.h"
 
 #define LOCTEXT_NAMESPACE "FbxStaticMeshImport"
 
@@ -398,7 +399,7 @@ bool UnFbx::FFbxImporter::BuildStaticMeshFromGeometry(FbxNode* Node, UStaticMesh
 	int32 FBXNamedLightMapCoordinateIndex = FBXUVs.FindLightUVIndex();
 	if (FBXNamedLightMapCoordinateIndex != INDEX_NONE)
 	{
-		StaticMesh->SetLightMapCoordinateIndex(FBXNamedLightMapCoordinateIndex);
+		StaticMesh->GetPartial<FStaticMeshEngineData>().SetLightMapCoordinateIndex(FBXNamedLightMapCoordinateIndex);
 	}
 	
 	//Get the default hard/smooth edges from the project settings
@@ -1783,7 +1784,7 @@ UStaticMesh* UnFbx::FFbxImporter::ImportStaticMeshAsSingle(UObject* InParent, TA
 
 	if (ExistingMesh)
 	{
-		ExistingMesh->GetVertexColorData(ExistingVertexColorData);
+		ExistingMesh->GetPartial<FStaticMeshEngineData>().GetVertexColorData(ExistingVertexColorData);
 
 		// Free any RHI resources for existing mesh before we re-create in place.
 		ExistingMesh->PreEditChange(NULL);
@@ -1867,8 +1868,8 @@ UStaticMesh* UnFbx::FFbxImporter::ImportStaticMeshAsSingle(UObject* InParent, TA
 	StaticMesh->SetLightingGuid();
 
 	// Set it to use textured lightmaps. Note that Build Lighting will do the error-checking (texcoordindex exists for all LODs, etc).
-	StaticMesh->SetLightMapResolution(64);
-	StaticMesh->SetLightMapCoordinateIndex(1);
+	StaticMesh->GetPartial<FStaticMeshEngineData>().SetLightMapResolution(64);
+	StaticMesh->GetPartial<FStaticMeshEngineData>().SetLightMapCoordinateIndex(1);
 
 	float SqrBoundingBoxThreshold = THRESH_POINTS_ARE_NEAR * THRESH_POINTS_ARE_NEAR;
 
@@ -2034,7 +2035,7 @@ UStaticMesh* UnFbx::FFbxImporter::ImportStaticMeshAsSingle(UObject* InParent, TA
 			{
 				StaticMesh->GetSourceModel(ModelLODIndex).ReductionSettings = LODGroup.GetDefaultSettings(ModelLODIndex);
 			}
-			StaticMesh->SetLightMapResolution(LODGroup.GetDefaultLightMapResolution());
+			StaticMesh->GetPartial<FStaticMeshEngineData>().SetLightMapResolution(LODGroup.GetDefaultLightMapResolution());
 
 			//@third party BEGIN SIMPLYGON
 			/* ImportData->Update(UFactory::GetCurrentFilename());
@@ -2070,7 +2071,7 @@ UStaticMesh* UnFbx::FFbxImporter::ImportStaticMeshAsSingle(UObject* InParent, TA
 		{
 			SrcModel.BuildSettings.bGenerateLightmapUVs = true;
 			SrcModel.BuildSettings.DstLightmapIndex = FirstOpenUVChannel;
-			StaticMesh->SetLightMapCoordinateIndex(FirstOpenUVChannel);
+			StaticMesh->GetPartial<FStaticMeshEngineData>().SetLightMapCoordinateIndex(FirstOpenUVChannel);
 		}
 		else
 		{
@@ -2114,7 +2115,7 @@ UStaticMesh* UnFbx::FFbxImporter::ImportStaticMeshAsSingle(UObject* InParent, TA
 			TArray< FString > MissingUVSets;
 			TArray< FString > BadUVSets;
 			TArray< FString > ValidUVSets;
-			UStaticMesh::CheckLightMapUVs(StaticMesh, MissingUVSets, BadUVSets, ValidUVSets);
+			FStaticMeshEngineData::CheckLightMapUVs(StaticMesh, MissingUVSets, BadUVSets, ValidUVSets);
 
 			// NOTE: We don't care about missing UV sets here, just bad ones!
 			if (BadUVSets.Num() > 0)
@@ -2445,9 +2446,9 @@ void UnFbx::FFbxImporter::PostImportStaticMesh(UStaticMesh* StaticMesh, TArray<F
 	}
 
 	//collision generation must be done after the build, this will ensure a valid BodySetup
-	if (StaticMesh->GetCustomizedCollision() == false && ImportOptions->bAutoGenerateCollision && StaticMesh->GetBodySetup() && LODIndex == 0)
+	if (StaticMesh->GetPartial<FStaticMeshEngineData>().GetCustomizedCollision() == false && ImportOptions->bAutoGenerateCollision && StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup() && LODIndex == 0)
 	{
-		FKAggregateGeom & AggGeom = StaticMesh->GetBodySetup()->AggGeom;
+		FKAggregateGeom & AggGeom = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom;
 		AggGeom.ConvexElems.Empty(1);	//if no custom collision is setup we just regenerate collision when reimport
 
 		const int32 NumDirs = 18;
@@ -2480,7 +2481,7 @@ void UnFbx::FFbxImporter::UpdateStaticMeshImportData(UStaticMesh *StaticMesh, UF
 	{
 		return;
 	}
-	UFbxStaticMeshImportData* ImportData = Cast<UFbxStaticMeshImportData>(StaticMesh->GetAssetImportData());
+	UFbxStaticMeshImportData* ImportData = Cast<UFbxStaticMeshImportData>(StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData());
 	if (!ImportData && StaticMeshImportData)
 	{
 		ImportData = UFbxStaticMeshImportData::GetImportDataForStaticMesh(StaticMesh, StaticMeshImportData);
@@ -2814,7 +2815,7 @@ bool UnFbx::FFbxImporter::ImportCollisionModels(UStaticMesh* StaticMesh, const F
 
 	bool bAtLeastOneCollisionMeshImported = false;
 
-	StaticMesh->CreateBodySetup();
+	StaticMesh->GetPartial<FStaticMeshEngineData>().CreateBodySetup();
 
 	TArray<FVector3f>	CollisionVertices;
 	TArray<int32>		CollisionFaceIdx;
@@ -2895,7 +2896,7 @@ bool UnFbx::FFbxImporter::ImportCollisionModels(UStaticMesh* StaticMesh, const F
 		{
 			if( !ImportOptions->bOneConvexHullPerUCX )
 			{
-				if (StaticMeshImportUtils::DecomposeUCXMesh(CollisionVertices, CollisionFaceIdx, StaticMesh->GetBodySetup()))
+				if (StaticMeshImportUtils::DecomposeUCXMesh(CollisionVertices, CollisionFaceIdx, StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()))
 				{
 					bAtLeastOneCollisionMeshImported = true;
 				}
@@ -2907,7 +2908,7 @@ bool UnFbx::FFbxImporter::ImportCollisionModels(UStaticMesh* StaticMesh, const F
 			}
 			else
 			{
-				FKAggregateGeom& AggGeo = StaticMesh->GetBodySetup()->AggGeom;
+				FKAggregateGeom& AggGeo = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom;
 
 				// This function cooks the given data, so we cannot test for duplicates based on the position data
 				// before we call it
@@ -2946,7 +2947,7 @@ bool UnFbx::FFbxImporter::ImportCollisionModels(UStaticMesh* StaticMesh, const F
 		}
 		else if ( ModelName.Find("UBX") != -1 )
 		{
-			FKAggregateGeom& AggGeo = StaticMesh->GetBodySetup()->AggGeom;
+			FKAggregateGeom& AggGeo = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom;
 
 			if(StaticMeshImportUtils::AddBoxGeomFromTris(CollisionTriangles, &AggGeo, ANSI_TO_TCHAR(Node->GetName())))
 			{
@@ -2969,7 +2970,7 @@ bool UnFbx::FFbxImporter::ImportCollisionModels(UStaticMesh* StaticMesh, const F
 		}
 		else if ( ModelName.Find("USP") != -1 )
 		{
-			FKAggregateGeom& AggGeo = StaticMesh->GetBodySetup()->AggGeom;
+			FKAggregateGeom& AggGeo = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom;
 
 			if (StaticMeshImportUtils::AddSphereGeomFromVerts(CollisionVertices, &AggGeo, ANSI_TO_TCHAR(Node->GetName())))
 			{
@@ -2992,7 +2993,7 @@ bool UnFbx::FFbxImporter::ImportCollisionModels(UStaticMesh* StaticMesh, const F
 		}
 		else if (ModelName.Find("UCP") != -1)
 		{
-			FKAggregateGeom& AggGeo = StaticMesh->GetBodySetup()->AggGeom;
+			FKAggregateGeom& AggGeo = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom;
 
 			if (StaticMeshImportUtils::AddCapsuleGeomFromVerts(CollisionVertices, &AggGeo, ANSI_TO_TCHAR(Node->GetName())))
 			{
@@ -3014,7 +3015,7 @@ bool UnFbx::FFbxImporter::ImportCollisionModels(UStaticMesh* StaticMesh, const F
 		}
 
 		// Clear any cached rigid-body collision shapes for this body setup.
-		StaticMesh->GetBodySetup()->ClearPhysicsMeshes();
+		StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->ClearPhysicsMeshes();
 
 		// Remove the empty key because we only use the model once for the first mesh
 		if (bRemoveEmptyKey)
@@ -3028,17 +3029,17 @@ bool UnFbx::FFbxImporter::ImportCollisionModels(UStaticMesh* StaticMesh, const F
 
 	if (bAtLeastOneCollisionMeshImported)
 	{
-		StaticMesh->SetCustomizedCollision(true);
+		StaticMesh->GetPartial<FStaticMeshEngineData>().SetCustomizedCollision(true);
 	}
 
 	// Create new GUID
-	StaticMesh->GetBodySetup()->InvalidatePhysicsData();
+	StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->InvalidatePhysicsData();
 
 	// Update collision on the static mesh
 	// Note: do not refresh collision on components here, this must occur after the static mesh build.
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(CreateStaticMeshNavCollision);
-		StaticMesh->CreateNavCollision(true);
+		StaticMesh->GetPartial<FStaticMeshEngineData>().CreateNavCollision(true);
 	}
 
 	return bAtLeastOneCollisionMeshImported;

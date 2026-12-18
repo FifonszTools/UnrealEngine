@@ -13,6 +13,7 @@
 #include "EngineGlobals.h"
 #include "SceneView.h"
 #include "StaticMeshComponentLODInfo.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshResources.h"
 #include "StaticLightingSystem/StaticLightingPrivate.h"
 #include "LightMap.h"
@@ -207,8 +208,8 @@ void SetDebugLightmapSample(TArray<UActorComponent*>* Components, UModel* Model,
 				SMComponent->GetLightMapResolution(LightmapSizeX, LightmapSizeY);
 
 				if (LightmapSizeX > 0 && LightmapSizeY > 0 
-					&& StaticMesh->GetLightMapCoordinateIndex() >= 0 
-					&& (uint32)StaticMesh->GetLightMapCoordinateIndex() < LODModel.VertexBuffers.StaticMeshVertexBuffer.GetNumTexCoords()
+					&& StaticMesh->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex() >= 0 
+					&& (uint32)StaticMesh->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex() < LODModel.VertexBuffers.StaticMeshVertexBuffer.GetNumTexCoords()
 					)
 				{
 					bUseTextureMap = true;
@@ -257,9 +258,9 @@ void SetDebugLightmapSample(TArray<UActorComponent*>* Components, UModel* Model,
 						uint32 Index2 = Indices[ClosestPlaneTriangleIndex + 2];
 
 						// Fetch lightmap UV's
-						FVector2D LightmapUV0 = FVector2D(LODModel.VertexBuffers.StaticMeshVertexBuffer.GetVertexUV(Index0, StaticMesh->GetLightMapCoordinateIndex()));
-						FVector2D LightmapUV1 = FVector2D(LODModel.VertexBuffers.StaticMeshVertexBuffer.GetVertexUV(Index1, StaticMesh->GetLightMapCoordinateIndex()));
-						FVector2D LightmapUV2 = FVector2D(LODModel.VertexBuffers.StaticMeshVertexBuffer.GetVertexUV(Index2, StaticMesh->GetLightMapCoordinateIndex()));
+						FVector2D LightmapUV0 = FVector2D(LODModel.VertexBuffers.StaticMeshVertexBuffer.GetVertexUV(Index0, StaticMesh->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex()));
+						FVector2D LightmapUV1 = FVector2D(LODModel.VertexBuffers.StaticMeshVertexBuffer.GetVertexUV(Index1, StaticMesh->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex()));
+						FVector2D LightmapUV2 = FVector2D(LODModel.VertexBuffers.StaticMeshVertexBuffer.GetVertexUV(Index2, StaticMesh->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex()));
 						// Interpolate lightmap UV's to the click location
 						FVector2D InterpolatedUV = LightmapUV0 * ClosestPlaneBaryCentricWeights.X + LightmapUV1 * ClosestPlaneBaryCentricWeights.Y + LightmapUV2 * ClosestPlaneBaryCentricWeights.Z;
 
@@ -298,9 +299,9 @@ void SetDebugLightmapSample(TArray<UActorComponent*>* Components, UModel* Model,
 					uint32 Index1 = Indices[SelectedTriangle + 1];
 					uint32 Index2 = Indices[SelectedTriangle + 2];
 
-					FVector2D LightmapUV0 = FVector2D(LODModel.VertexBuffers.StaticMeshVertexBuffer.GetVertexUV(Index0, StaticMesh->GetLightMapCoordinateIndex()));
-					FVector2D LightmapUV1 = FVector2D(LODModel.VertexBuffers.StaticMeshVertexBuffer.GetVertexUV(Index1, StaticMesh->GetLightMapCoordinateIndex()));
-					FVector2D LightmapUV2 = FVector2D(LODModel.VertexBuffers.StaticMeshVertexBuffer.GetVertexUV(Index2, StaticMesh->GetLightMapCoordinateIndex()));
+					FVector2D LightmapUV0 = FVector2D(LODModel.VertexBuffers.StaticMeshVertexBuffer.GetVertexUV(Index0, StaticMesh->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex()));
+					FVector2D LightmapUV1 = FVector2D(LODModel.VertexBuffers.StaticMeshVertexBuffer.GetVertexUV(Index1, StaticMesh->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex()));
+					FVector2D LightmapUV2 = FVector2D(LODModel.VertexBuffers.StaticMeshVertexBuffer.GetVertexUV(Index2, StaticMesh->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex()));
 
 					FVector BaryCentricWeights;
 					BaryCentricWeights.X = FMath::FRandRange(0.f, 1.f);

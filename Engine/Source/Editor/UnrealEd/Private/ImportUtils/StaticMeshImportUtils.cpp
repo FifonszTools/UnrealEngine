@@ -28,6 +28,7 @@
 #include "PhysicsEngine/ConvexElem.h"
 #include "PhysicsEngine/SphereElem.h"
 #include "PhysicsEngine/SphylElem.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshLODGroup.h"
 #include "UObject/MetaData.h"
 
@@ -634,7 +635,7 @@ TSharedPtr<FExistingStaticMeshData> StaticMeshImportUtils::SaveExistingStaticMes
 	}
 
 	ExistingMeshDataPtr->ImportVersion = ExistingMesh->GetImportVersion();
-	ExistingMeshDataPtr->UseMaterialNameSlotWorkflow = InternalImportUtils::IsUsingMaterialSlotNameWorkflow(ExistingMesh->GetAssetImportData());
+	ExistingMeshDataPtr->UseMaterialNameSlotWorkflow = InternalImportUtils::IsUsingMaterialSlotNameWorkflow(ExistingMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData());
 
 	FMeshSectionInfoMap OldSectionInfoMap = ExistingMesh->GetSectionInfoMap();
 
@@ -773,16 +774,16 @@ TSharedPtr<FExistingStaticMeshData> StaticMeshImportUtils::SaveExistingStaticMes
 
 	ExistingMeshDataPtr->ExistingSockets = ExistingMesh->Sockets;
 
-	ExistingMeshDataPtr->ExistingCustomizedCollision = ExistingMesh->GetCustomizedCollision();
+	ExistingMeshDataPtr->ExistingCustomizedCollision = ExistingMesh->GetPartial<FStaticMeshEngineData>().GetCustomizedCollision();
 	ExistingMeshDataPtr->bAutoComputeLODScreenSize = ExistingMesh->GetAutoComputeLODScreenSize();
 
-	ExistingMeshDataPtr->ExistingLightMapResolution = ExistingMesh->GetLightMapResolution();
-	ExistingMeshDataPtr->ExistingLightMapCoordinateIndex = ExistingMesh->GetLightMapCoordinateIndex();
+	ExistingMeshDataPtr->ExistingLightMapResolution = ExistingMesh->GetPartial<FStaticMeshEngineData>().GetLightMapResolution();
+	ExistingMeshDataPtr->ExistingLightMapCoordinateIndex = ExistingMesh->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex();
 
-	ExistingMeshDataPtr->ExistingImportData = ExistingMesh->GetAssetImportData();
-	ExistingMeshDataPtr->ExistingThumbnailInfo = ExistingMesh->GetThumbnailInfo();
+	ExistingMeshDataPtr->ExistingImportData = ExistingMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData();
+	ExistingMeshDataPtr->ExistingThumbnailInfo = ExistingMesh->GetPartial<FStaticMeshEngineData>().GetThumbnailInfo();
 
-	ExistingMeshDataPtr->ExistingBodySetup = ExistingMesh->GetBodySetup();
+	ExistingMeshDataPtr->ExistingBodySetup = ExistingMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 
 	ExistingMeshDataPtr->bHasNavigationData = ExistingMesh->bHasNavigationData;
 	ExistingMeshDataPtr->LODGroup = ExistingMesh->GetLODGroup();
@@ -804,7 +805,7 @@ TSharedPtr<FExistingStaticMeshData> StaticMeshImportUtils::SaveExistingStaticMes
 	ExistingMeshDataPtr->ExistingNeverStream = ExistingMesh->NeverStream;
 	ExistingMeshDataPtr->ExistingNumCinematicMipLevels = ExistingMesh->NumCinematicMipLevels;
 
-	UFbxStaticMeshImportData* ImportData = Cast<UFbxStaticMeshImportData>(ExistingMesh->GetAssetImportData());
+	UFbxStaticMeshImportData* ImportData = Cast<UFbxStaticMeshImportData>(ExistingMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData());
 	if (ImportData && ExistingMeshDataPtr->UseMaterialNameSlotWorkflow)
 	{
 		for (int32 ImportMaterialOriginalNameDataIndex = 0; ImportMaterialOriginalNameDataIndex < ImportData->ImportMaterialOriginalNameData.Num(); ++ImportMaterialOriginalNameDataIndex)
@@ -997,7 +998,7 @@ void StaticMeshImportUtils::UpdateSomeLodsImportMeshData(UStaticMesh* NewMesh, T
 	{
 		return;
 	}
-	UFbxStaticMeshImportData* ImportData = Cast<UFbxStaticMeshImportData>(NewMesh->GetAssetImportData());
+	UFbxStaticMeshImportData* ImportData = Cast<UFbxStaticMeshImportData>(NewMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData());
 	//Update the LOD import data before restoring the data
 	if (ReimportLodList != nullptr && ImportData != nullptr)
 	{
@@ -1275,16 +1276,16 @@ void StaticMeshImportUtils::RestoreExistingMeshData(const TSharedPtr<const FExis
 		}
 	}
 
-	NewMesh->SetCustomizedCollision(ExistingMeshDataPtr->ExistingCustomizedCollision);
+	NewMesh->GetPartial<FStaticMeshEngineData>().SetCustomizedCollision(ExistingMeshDataPtr->ExistingCustomizedCollision);
 	NewMesh->SetAutoComputeLODScreenSize(ExistingMeshDataPtr->bAutoComputeLODScreenSize);
 
-	NewMesh->SetLightMapResolution(ExistingMeshDataPtr->ExistingLightMapResolution);
-	NewMesh->SetLightMapCoordinateIndex(ExistingMeshDataPtr->ExistingLightMapCoordinateIndex);
+	NewMesh->GetPartial<FStaticMeshEngineData>().SetLightMapResolution(ExistingMeshDataPtr->ExistingLightMapResolution);
+	NewMesh->GetPartial<FStaticMeshEngineData>().SetLightMapCoordinateIndex(ExistingMeshDataPtr->ExistingLightMapCoordinateIndex);
 
 	if (ExistingMeshDataPtr->ExistingImportData.IsValid())
 	{
 		//RestoredLods
-		UFbxStaticMeshImportData* ImportData = Cast<UFbxStaticMeshImportData>(NewMesh->GetAssetImportData());
+		UFbxStaticMeshImportData* ImportData = Cast<UFbxStaticMeshImportData>(NewMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData());
 		TArray<FName> ImportMaterialOriginalNameData;
 		TArray<FImportMeshLodSectionsData> ImportMeshLodData;
 		if (ImportData != nullptr && ImportData->ImportMaterialOriginalNameData.Num() > 0 && ImportData->ImportMeshLodData.Num() > 0)
@@ -1293,9 +1294,9 @@ void StaticMeshImportUtils::RestoreExistingMeshData(const TSharedPtr<const FExis
 			ImportMeshLodData = ImportData->ImportMeshLodData;
 		}
 
-		NewMesh->SetAssetImportData(ExistingMeshDataPtr->ExistingImportData.Get());
+		NewMesh->GetPartial<FStaticMeshEngineData>().SetAssetImportData(ExistingMeshDataPtr->ExistingImportData.Get());
 
-		ImportData = Cast<UFbxStaticMeshImportData>(NewMesh->GetAssetImportData());
+		ImportData = Cast<UFbxStaticMeshImportData>(NewMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData());
 		if (ImportData != nullptr && ImportMaterialOriginalNameData.Num() > 0 && ImportMeshLodData.Num() > 0)
 		{
 			ImportData->ImportMaterialOriginalNameData = ImportMaterialOriginalNameData;
@@ -1304,14 +1305,14 @@ void StaticMeshImportUtils::RestoreExistingMeshData(const TSharedPtr<const FExis
 	}
 		
 
-	NewMesh->SetThumbnailInfo(ExistingMeshDataPtr->ExistingThumbnailInfo.Get());
+	NewMesh->GetPartial<FStaticMeshEngineData>().SetThumbnailInfo(ExistingMeshDataPtr->ExistingThumbnailInfo.Get());
 
 	// If we already had some collision info...
 	if(ExistingMeshDataPtr->ExistingBodySetup)
 	{
 		// If we didn't import anything, keep all collisions otherwise only keep generated collisions.
 		bool bKeepAllCollisions;
-		if(!NewMesh->GetBodySetup() || NewMesh->GetBodySetup()->AggGeom.GetElementCount() == 0)
+		if(!NewMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup() || NewMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom.GetElementCount() == 0)
 		{
 			bKeepAllCollisions = true;
 		}
@@ -1322,15 +1323,15 @@ void StaticMeshImportUtils::RestoreExistingMeshData(const TSharedPtr<const FExis
 
 		if(bKeepAllCollisions)
 		{
-			NewMesh->SetBodySetup(ExistingMeshDataPtr->ExistingBodySetup);
+			NewMesh->GetPartial<FStaticMeshEngineData>().SetBodySetup(ExistingMeshDataPtr->ExistingBodySetup);
 		}
-		else if (NewMesh->GetBodySetup() != ExistingMeshDataPtr->ExistingBodySetup)
+		else if (NewMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup() != ExistingMeshDataPtr->ExistingBodySetup)
 		{
 			// New collision geometry, but we still want the original settings and the generated collisions
-			NewMesh->GetBodySetup()->CopyBodySetupProperty(ExistingMeshDataPtr->ExistingBodySetup);
+			NewMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->CopyBodySetupProperty(ExistingMeshDataPtr->ExistingBodySetup);
 
 			const FKAggregateGeom& ExistingAggGeom = ExistingMeshDataPtr->ExistingBodySetup->AggGeom;
-			FKAggregateGeom& NewAggGeom = NewMesh->GetBodySetup()->AggGeom;
+			FKAggregateGeom& NewAggGeom = NewMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom;
 			AddGeneratedGeom(ExistingAggGeom.BoxElems, NewAggGeom.BoxElems);
 			AddGeneratedGeom(ExistingAggGeom.ConvexElems, NewAggGeom.ConvexElems);
 			AddGeneratedGeom(ExistingAggGeom.SphereElems, NewAggGeom.SphereElems);

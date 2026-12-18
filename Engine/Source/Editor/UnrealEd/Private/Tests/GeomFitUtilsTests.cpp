@@ -9,6 +9,7 @@
 #include "GeomFitUtils.h"
 #include "MeshDescription.h"
 #include "PhysicsEngine/BodySetup.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshResources.h"
 #include "Templates/UniquePtr.h"
 #include "UObject/Package.h"
@@ -27,7 +28,7 @@ namespace UE::GeomFitUtils::Tests
 
 	static int32 GetSimpleCollisionCount(const UStaticMesh* StaticMesh)
 	{
-		const UBodySetup* BodySetup = StaticMesh->GetBodySetup();
+		const UBodySetup* BodySetup = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 		return BodySetup ? BodySetup->AggGeom.GetElementCount() : 0;
 	}
 
@@ -132,7 +133,7 @@ bool FGeomFitUtilsMeshWithMeshDescriptionTest::RunTest(const FString& Parameters
 	UTEST_EQUAL(TEXT("Capsule index"), GenerateSphylAsSimpleCollision(StaticMesh, false), 0);
 	UTEST_EQUAL(TEXT("k-DOP index"), GenerateKDopAsSimpleCollision(StaticMesh, KDop10XDirections(), false), 0);
 
-	const FKAggregateGeom& AggGeom = StaticMesh->GetBodySetup()->AggGeom;
+	const FKAggregateGeom& AggGeom = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom;
 	const FKBoxElem& BoxElem = AggGeom.BoxElems[0];
 	TestEqual(TEXT("Box center"), BoxElem.Center, FVector::ZeroVector, 0.01f);
 	TestEqual(TEXT("Box size X"), BoxElem.X, 100.0f, 0.01f);
@@ -165,7 +166,7 @@ bool FGeomFitUtilsMeshWithFailedBuildAndMeshDescriptionTest::RunTest(const FStri
 
 	UTEST_EQUAL(TEXT("k-DOP index"), GenerateKDopAsSimpleCollision(StaticMesh, KDop10XDirections(), false), 0);
 	// The hull comes from the mesh description, the cube within the fit's plane inflation
-	const FBox& HullBox = StaticMesh->GetBodySetup()->AggGeom.ConvexElems[0].ElemBox;
+	const FBox& HullBox = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom.ConvexElems[0].ElemBox;
 	TestTrue(TEXT("k-DOP hull max"), HullBox.Max.Equals(FVector(50.0), 0.5));
 	TestTrue(TEXT("k-DOP hull min"), HullBox.Min.Equals(FVector(-50.0), 0.5));
 	return true;
@@ -195,7 +196,7 @@ bool FGeomFitUtilsMeshWithVertexIdHolesTest::RunTest(const FString& Parameters)
 	UTEST_EQUAL(TEXT("Vertex ID range"), MeshDescription->Vertices().GetArraySize(), 10);
 
 	UTEST_EQUAL(TEXT("k-DOP index"), GenerateKDopAsSimpleCollision(StaticMesh, KDop10XDirections(), false), 0);
-	const FBox& HullBox = StaticMesh->GetBodySetup()->AggGeom.ConvexElems[0].ElemBox;
+	const FBox& HullBox = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom.ConvexElems[0].ElemBox;
 	TestEqual(TEXT("k-DOP hull reaches the top vertex"), HullBox.Max.Z, 150.0, 0.5);
 	TestEqual(TEXT("k-DOP hull excludes the deleted vertex"), HullBox.Min.X, 150.0, 0.5);
 	return true;
@@ -210,12 +211,12 @@ bool FGeomFitUtilsMeshWithBuildScaleTest::RunTest(const FString& Parameters)
 	UStaticMesh* StaticMesh = NewTransientStaticMesh();
 	FMeshDescription* MeshDescription = AddCubeMeshDescription(StaticMesh);
 	UTEST_NOT_NULL(TEXT("LOD 0 mesh description"), MeshDescription);
-	StaticMesh->CreateBodySetup();
-	StaticMesh->GetBodySetup()->BuildScale3D = FVector(2.0);
+	StaticMesh->GetPartial<FStaticMeshEngineData>().CreateBodySetup();
+	StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->BuildScale3D = FVector(2.0);
 
 	UTEST_EQUAL(TEXT("Box index"), GenerateBoxAsSimpleCollision(StaticMesh, false), 0);
 	UTEST_EQUAL(TEXT("k-DOP index"), GenerateKDopAsSimpleCollision(StaticMesh, KDop10XDirections(), false), 0);
-	const FKAggregateGeom& AggGeom = StaticMesh->GetBodySetup()->AggGeom;
+	const FKAggregateGeom& AggGeom = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom;
 	TestEqual(TEXT("Box size"), AggGeom.BoxElems[0].X, 200.0f, 0.01f);
 	// The hull and the box share the build scale
 	TestTrue(TEXT("k-DOP hull max"), AggGeom.ConvexElems[0].ElemBox.Max.Equals(FVector(100.0), 0.5));

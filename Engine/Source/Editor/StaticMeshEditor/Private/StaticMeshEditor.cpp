@@ -37,6 +37,7 @@
 #include "StaticMeshEditorTools.h"
 #include "StaticMeshEditorActions.h"
 
+#include "StaticMeshEngineData.h"
 #include "StaticMeshResources.h"
 #include "BusyCursor.h"
 #include "GeomFitUtils.h"
@@ -288,9 +289,9 @@ void FStaticMeshEditor::InitEditorForStaticMesh(UStaticMesh* ObjectToEdit)
 
 	// Support undo/redo
 	ObjectToEdit->SetFlags( RF_Transactional );
-	if (ObjectToEdit->GetNavCollision())
+	if (ObjectToEdit->GetPartial<FStaticMeshEngineData>().GetNavCollision())
 	{
-		ObjectToEdit->GetNavCollision()->SetFlags(RF_Transactional);
+		ObjectToEdit->GetPartial<FStaticMeshEngineData>().GetNavCollision()->SetFlags(RF_Transactional);
 	}
 
 	GEditor->RegisterForUndo( this );
@@ -1182,9 +1183,9 @@ void FStaticMeshEditor::InitSocketManager()
 
 bool FStaticMeshEditor::IsPrimValid(const FPrimData& InPrimData) const
 {
-	if (StaticMesh->GetBodySetup())
+	if (StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup())
 	{
-		const FKAggregateGeom* AggGeom = &StaticMesh->GetBodySetup()->AggGeom;
+		const FKAggregateGeom* AggGeom = &StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom;
 
 		switch (InPrimData.PrimType)
 		{
@@ -1262,15 +1263,15 @@ void FStaticMeshEditor::DuplicateSelectedPrims(const FVector* InOffset)
 {
 	if (SelectedPrims.Num() > 0)
 	{
-		check(StaticMesh->GetBodySetup());
+		check(StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup());
 
-		FKAggregateGeom* AggGeom = &StaticMesh->GetBodySetup()->AggGeom;
+		FKAggregateGeom* AggGeom = &StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom;
 
 		GEditor->BeginTransaction(LOCTEXT("FStaticMeshEditor_DuplicateSelectedPrims", "Duplicate Collision"));
-		StaticMesh->GetBodySetup()->Modify();
+		StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->Modify();
 
 		//Clear the cache (PIE may have created some data), create new GUID
-		StaticMesh->GetBodySetup()->InvalidatePhysicsData();
+		StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->InvalidatePhysicsData();
 
 		for (int32 PrimIdx = 0; PrimIdx < SelectedPrims.Num(); PrimIdx++)
 		{
@@ -1333,7 +1334,7 @@ void FStaticMeshEditor::DuplicateSelectedPrims(const FVector* InOffset)
 		// Update views/property windows
 		GetStaticMeshViewport()->RefreshViewport();
 
-		StaticMesh->SetCustomizedCollision(true);	//mark the static mesh for collision customization
+		StaticMesh->GetPartial<FStaticMeshEngineData>().SetCustomizedCollision(true);	//mark the static mesh for collision customization
 	}
 }
 
@@ -1350,7 +1351,7 @@ int32 FStaticMeshEditor::CopySelectedPrims() const
 		NewBodySetup->AddToRoot();
 		if (StaticMesh)
 		{
-			if (const UBodySetup* OldBodySetup = StaticMesh->GetBodySetup())
+			if (const UBodySetup* OldBodySetup = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup())
 			{
 				const FKAggregateGeom& AggGeom = OldBodySetup->AggGeom;
 				for (const FPrimData& Prim : SelectedPrims)
@@ -1398,7 +1399,7 @@ int32 FStaticMeshEditor::PasteCopiedPrims()
 			Factory.ProcessBuffer(TempPackage, RF_Transactional, TextToImport);
 			if (Factory.NewBodySetups.Num() > 0)
 			{
-				if (UBodySetup* BodySetup = StaticMesh->GetBodySetup())
+				if (UBodySetup* BodySetup = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup())
 				{
 					GEditor->BeginTransaction(LOCTEXT("FStaticMeshEditor_PasteCopiedPrims", "Paste Collision"));
 					BodySetup->Modify();
@@ -1415,7 +1416,7 @@ int32 FStaticMeshEditor::PasteCopiedPrims()
 					GEditor->EndTransaction();
 					StaticMesh->MarkPackageDirty();
 					GetStaticMeshViewport()->RefreshViewport();
-					StaticMesh->SetCustomizedCollision(true);
+					StaticMesh->GetPartial<FStaticMeshEngineData>().SetCustomizedCollision(true);
 				}
 			}
 		}
@@ -1429,8 +1430,8 @@ int32 FStaticMeshEditor::PasteCopiedPrims()
 
 void FStaticMeshEditor::TranslateSelectedPrims(const FVector& InDrag)
 {
-	check(StaticMesh->GetBodySetup());
-	StaticMesh->GetBodySetup()->InvalidatePhysicsData();
+	check(StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup());
+	StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->InvalidatePhysicsData();
 
 	for (int32 PrimIdx = 0; PrimIdx < SelectedPrims.Num(); PrimIdx++)
 	{
@@ -1451,8 +1452,8 @@ void FStaticMeshEditor::TranslateSelectedPrims(const FVector& InDrag)
 
 void FStaticMeshEditor::RotateSelectedPrims(const FRotator& InRot)
 {
-	check(StaticMesh->GetBodySetup());
-	StaticMesh->GetBodySetup()->InvalidatePhysicsData();
+	check(StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup());
+	StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->InvalidatePhysicsData();
 
 	const FQuat DeltaQ = InRot.Quaternion();
 
@@ -1479,10 +1480,10 @@ void FStaticMeshEditor::RotateSelectedPrims(const FRotator& InRot)
 
 void FStaticMeshEditor::ScaleSelectedPrims(const FVector& InScale)
 {
-	check(StaticMesh->GetBodySetup());
-	StaticMesh->GetBodySetup()->InvalidatePhysicsData();
+	check(StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup());
+	StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->InvalidatePhysicsData();
 
-	FKAggregateGeom* AggGeom = &StaticMesh->GetBodySetup()->AggGeom;
+	FKAggregateGeom* AggGeom = &StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom;
 
 	FVector ModifiedScale = InScale;
 	FSnappingUtils::AdjustPercentageBasedScale(ModifiedScale);
@@ -1519,7 +1520,7 @@ void FStaticMeshEditor::ScaleSelectedPrims(const FVector& InScale)
 			}
 		}
 
-		StaticMesh->SetCustomizedCollision(true);	//mark the static mesh for collision customization
+		StaticMesh->GetPartial<FStaticMeshEngineData>().SetCustomizedCollision(true);	//mark the static mesh for collision customization
 	}
 
 	// refresh collision change back to staticmesh components
@@ -1528,9 +1529,9 @@ void FStaticMeshEditor::ScaleSelectedPrims(const FVector& InScale)
 
 bool FStaticMeshEditor::CalcSelectedPrimsAABB(FBox &OutBox) const
 {
-	check(StaticMesh->GetBodySetup());
+	check(StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup());
 
-	FKAggregateGeom* AggGeom = &StaticMesh->GetBodySetup()->AggGeom;
+	FKAggregateGeom* AggGeom = &StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom;
 
 	for (int32 PrimIdx = 0; PrimIdx < SelectedPrims.Num(); PrimIdx++)
 	{
@@ -1563,9 +1564,9 @@ bool FStaticMeshEditor::GetLastSelectedPrimTransform(FTransform& OutTransform) c
 {
 	if (SelectedPrims.Num() > 0)
 	{
-		check(StaticMesh->GetBodySetup());
+		check(StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup());
 
-		const FKAggregateGeom* AggGeom = &StaticMesh->GetBodySetup()->AggGeom;
+		const FKAggregateGeom* AggGeom = &StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom;
 
 		const FPrimData& PrimData = SelectedPrims.Last();
 
@@ -1602,9 +1603,9 @@ bool FStaticMeshEditor::GetLastSelectedPrimTransform(FTransform& OutTransform) c
 
 FTransform FStaticMeshEditor::GetPrimTransform(const FPrimData& InPrimData) const
 {
-	check(StaticMesh->GetBodySetup());
+	check(StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup());
 
-	const FKAggregateGeom* AggGeom = &StaticMesh->GetBodySetup()->AggGeom;
+	const FKAggregateGeom* AggGeom = &StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom;
 
 	check(IsPrimValid(InPrimData));
 	switch (InPrimData.PrimType)
@@ -1625,9 +1626,9 @@ FTransform FStaticMeshEditor::GetPrimTransform(const FPrimData& InPrimData) cons
 
 void FStaticMeshEditor::SetPrimTransform(const FPrimData& InPrimData, const FTransform& InPrimTransform) const
 {
-	check(StaticMesh->GetBodySetup());
+	check(StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup());
 
-	FKAggregateGeom* AggGeom = &StaticMesh->GetBodySetup()->AggGeom;
+	FKAggregateGeom* AggGeom = &StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom;
 
 	check(IsPrimValid(InPrimData));
 	switch (InPrimData.PrimType)
@@ -1649,14 +1650,14 @@ void FStaticMeshEditor::SetPrimTransform(const FPrimData& InPrimData, const FTra
 		break;
 	}
 
-	StaticMesh->SetCustomizedCollision(true);	//mark the static mesh for collision customization
+	StaticMesh->GetPartial<FStaticMeshEngineData>().SetCustomizedCollision(true);	//mark the static mesh for collision customization
 }
 
 bool FStaticMeshEditor::OverlapsExistingPrim(const FPrimData& InPrimData) const
 {
-	check(StaticMesh->GetBodySetup());
+	check(StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup());
 
-	const FKAggregateGeom* AggGeom = &StaticMesh->GetBodySetup()->AggGeom;
+	const FKAggregateGeom* AggGeom = &StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom;
 
 	// Assume that if the transform of the prim is the same, then it overlaps (FKConvexElem doesn't have an operator==, and no shape takes tolerances into account)
 	check(IsPrimValid(InPrimData));
@@ -2091,7 +2092,7 @@ void FStaticMeshEditor::GenerateKDop(const FVector* Directions, uint32 NumDirect
 	const int32 PrimIndex = GenerateKDopAsSimpleCollision(StaticMesh, DirArray);
 	if (PrimIndex != INDEX_NONE)
 	{
-		StaticMesh->GetBodySetup()->AggGeom.ConvexElems[PrimIndex].bIsGenerated = true;
+		StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom.ConvexElems[PrimIndex].bIsGenerated = true;
 	}
 	GEditor->EndTransaction();
 	if (PrimIndex != INDEX_NONE)
@@ -2115,7 +2116,7 @@ void FStaticMeshEditor::OnCollisionBox()
 	const int32 PrimIndex = GenerateBoxAsSimpleCollision(StaticMesh);
 	if (PrimIndex != INDEX_NONE)
 	{
-		StaticMesh->GetBodySetup()->AggGeom.BoxElems[PrimIndex].bIsGenerated = true;
+		StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom.BoxElems[PrimIndex].bIsGenerated = true;
 	}
 	GEditor->EndTransaction();
 	if (PrimIndex != INDEX_NONE)
@@ -2142,7 +2143,7 @@ void FStaticMeshEditor::OnCollisionSphere()
 	const int32 PrimIndex = GenerateSphereAsSimpleCollision(StaticMesh);
 	if (PrimIndex != INDEX_NONE)
 	{
-		StaticMesh->GetBodySetup()->AggGeom.SphereElems[PrimIndex].bIsGenerated = true;
+		StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom.SphereElems[PrimIndex].bIsGenerated = true;
 	}
 	GEditor->EndTransaction();
 	if (PrimIndex != INDEX_NONE)
@@ -2169,7 +2170,7 @@ void FStaticMeshEditor::OnCollisionSphyl()
 	const int32 PrimIndex = GenerateSphylAsSimpleCollision(StaticMesh);
 	if (PrimIndex != INDEX_NONE)
 	{
-		StaticMesh->GetBodySetup()->AggGeom.SphylElems[PrimIndex].bIsGenerated = true;
+		StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom.SphylElems[PrimIndex].bIsGenerated = true;
 	}
 	GEditor->EndTransaction();
 	if (PrimIndex != INDEX_NONE)
@@ -2192,7 +2193,7 @@ void FStaticMeshEditor::OnCollisionSphyl()
 
 void FStaticMeshEditor::OnRemoveCollision(void)
 {
-	UBodySetup* BS = StaticMesh->GetBodySetup();
+	UBodySetup* BS = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 	check(BS != NULL && BS->AggGeom.GetElementCount() > 0);
 
 	ClearSelectedPrims();
@@ -2201,9 +2202,9 @@ void FStaticMeshEditor::OnRemoveCollision(void)
 	FlushRenderingCommands();
 
 	GEditor->BeginTransaction(LOCTEXT("FStaticMeshEditor_RemoveCollision", "Remove Collision"));
-	StaticMesh->GetBodySetup()->Modify();
+	StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->Modify();
 
-	StaticMesh->GetBodySetup()->RemoveSimpleCollision();
+	StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->RemoveSimpleCollision();
 
 	GEditor->EndTransaction();
 
@@ -2216,12 +2217,12 @@ void FStaticMeshEditor::OnRemoveCollision(void)
 	// Update views/property windows
 	GetStaticMeshViewport()->RefreshViewport();
 
-	StaticMesh->SetCustomizedCollision(true);	//mark the static mesh for collision customization
+	StaticMesh->GetPartial<FStaticMeshEngineData>().SetCustomizedCollision(true);	//mark the static mesh for collision customization
 }
 
 bool FStaticMeshEditor::CanRemoveCollision()
 {
-	UBodySetup* BS = StaticMesh->GetBodySetup();
+	UBodySetup* BS = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 	return (BS != NULL && BS->AggGeom.GetElementCount() > 0);
 }
 
@@ -2249,12 +2250,12 @@ static void AddVertexIfNotPresent(TArray<FVector3f>& Vertices, const FVector3f& 
 void FStaticMeshEditor::OnConvertBoxToConvexCollision()
 {
 	// If we have a collision model for this staticmesh, ask if we want to replace it.
-	if (StaticMesh->GetBodySetup())
+	if (StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup())
 	{
 		int32 ShouldReplace = FMessageDialog::Open( EAppMsgType::YesNo, LOCTEXT("ConvertBoxCollisionPrompt", "Are you sure you want to convert all box collision?") );
 		if (ShouldReplace == EAppReturnType::Yes)
 		{
-			UBodySetup* BodySetup = StaticMesh->GetBodySetup();
+			UBodySetup* BodySetup = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 
 			int32 NumBoxElems = BodySetup->AggGeom.BoxElems.Num();
 			if (NumBoxElems > 0)
@@ -2291,7 +2292,7 @@ void FStaticMeshEditor::OnConvertBoxToConvexCollision()
 				BodySetup->CreatePhysicsMeshes();
 
 				// Select the new prims
-				FKAggregateGeom* AggGeom = &StaticMesh->GetBodySetup()->AggGeom;
+				FKAggregateGeom* AggGeom = &StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom;
 				for (int32 i = 0; i < NumBoxElems; ++i)
 				{
 					AddSelectedPrim(FPrimData(EAggCollisionShape::Convex, (AggGeom->ConvexElems.Num() - (i+1))), false);
@@ -2304,7 +2305,7 @@ void FStaticMeshEditor::OnConvertBoxToConvexCollision()
 				// Update views/property windows
 				GetStaticMeshViewport()->RefreshViewport();
 
-				StaticMesh->SetCustomizedCollision(true);	//mark the static mesh for collision customization
+				StaticMesh->GetPartial<FStaticMeshEngineData>().SetCustomizedCollision(true);	//mark the static mesh for collision customization
 			}
 		}
 	}
@@ -2313,9 +2314,9 @@ void FStaticMeshEditor::OnConvertBoxToConvexCollision()
 void FStaticMeshEditor::OnCopyCollisionFromSelectedStaticMesh()
 {
 	UStaticMesh* SelectedMesh = GetFirstSelectedStaticMeshInContentBrowser();
-	check(SelectedMesh && SelectedMesh != StaticMesh && SelectedMesh->GetBodySetup());
+	check(SelectedMesh && SelectedMesh != StaticMesh && SelectedMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup());
 
-	UBodySetup* BodySetup = StaticMesh->GetBodySetup();
+	UBodySetup* BodySetup = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 
 	ClearSelectedPrims();
 
@@ -2326,7 +2327,7 @@ void FStaticMeshEditor::OnCopyCollisionFromSelectedStaticMesh()
 	BodySetup->Modify();
 
 	// Copy body properties from
-	BodySetup->CopyBodyPropertiesFrom(SelectedMesh->GetBodySetup());
+	BodySetup->CopyBodyPropertiesFrom(SelectedMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup());
 
 	// Enable collision, if not already
 	if( !GetStaticMeshViewport()->GetViewportClient().IsShowSimpleCollisionChecked() )
@@ -2351,7 +2352,7 @@ void FStaticMeshEditor::OnCopyCollisionFromSelectedStaticMesh()
 	// Update views/property windows
 	GetStaticMeshViewport()->RefreshViewport();
 
-	StaticMesh->SetCustomizedCollision(true);	//mark the static mesh for collision customization
+	StaticMesh->GetPartial<FStaticMeshEngineData>().SetCustomizedCollision(true);	//mark the static mesh for collision customization
 }
 
 bool FStaticMeshEditor::CanCopyCollisionFromSelectedStaticMesh() const
@@ -2366,7 +2367,7 @@ bool FStaticMeshEditor::CanCopyCollisionFromSelectedStaticMesh() const
 		if(Asset.GetClass() == UStaticMesh::StaticClass())
 		{
 			UStaticMesh* SelectedMesh = Cast<UStaticMesh>(Asset.GetAsset());
-			if(SelectedMesh && SelectedMesh != StaticMesh && SelectedMesh->GetBodySetup())
+			if(SelectedMesh && SelectedMesh != StaticMesh && SelectedMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup())
 			{
 				CanCopy = true;
 			}
@@ -2491,7 +2492,7 @@ void FStaticMeshEditor::OnSaveGeneratedLODs()
 {
 	if (StaticMesh)
 	{
-		StaticMesh->GenerateLodsInPackage();
+		StaticMesh->GetPartial<FStaticMeshEngineData>().GenerateLodsInPackage();
 
 		// Update editor UI as we modified LOD groups
 		auto Selected = StaticMeshDetailsView->GetSelectedObjects();
@@ -2545,7 +2546,7 @@ void FStaticMeshEditor::DoDecomp(uint32 InHullCount, int32 InMaxHullVerts, uint3
 		FlushRenderingCommands();
 
 		// Get the BodySetup we are going to put the collision into
-		UBodySetup* bs = StaticMesh->GetBodySetup();
+		UBodySetup* bs = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 		if(bs)
 		{
 			bs->RemoveSimpleCollision();
@@ -2553,8 +2554,8 @@ void FStaticMeshEditor::DoDecomp(uint32 InHullCount, int32 InMaxHullVerts, uint3
 		else
 		{
 			// Otherwise, create one here.
-			StaticMesh->CreateBodySetup();
-			bs = StaticMesh->GetBodySetup();
+			StaticMesh->GetPartial<FStaticMeshEngineData>().CreateBodySetup();
+			bs = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 		}
 
 		// Run actual util to do the work (if we have some valid input)
@@ -2589,7 +2590,7 @@ void FStaticMeshEditor::DoDecomp(uint32 InHullCount, int32 InMaxHullVerts, uint3
 		// Update screen.
 		GetStaticMeshViewport()->RefreshViewport();
 
-		StaticMesh->SetCustomizedCollision(true);	//mark the static mesh for collision customization
+		StaticMesh->GetPartial<FStaticMeshEngineData>().SetCustomizedCollision(true);	//mark the static mesh for collision customization
 	}
 }
 
@@ -2652,12 +2653,12 @@ void FStaticMeshEditor::DeleteSelectedPrims()
 		};
 		SelectedPrims.Sort(FCompareFPrimDataPrimIndex());
 
-		check(StaticMesh->GetBodySetup());
+		check(StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup());
 
-		FKAggregateGeom* AggGeom = &StaticMesh->GetBodySetup()->AggGeom;
+		FKAggregateGeom* AggGeom = &StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom;
 
 		GEditor->BeginTransaction(LOCTEXT("FStaticMeshEditor_DeleteSelectedPrims", "Delete Collision"));
-		StaticMesh->GetBodySetup()->Modify();
+		StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->Modify();
 
 		for (int32 PrimIdx = SelectedPrims.Num() - 1; PrimIdx >= 0; PrimIdx--)
 		{
@@ -2692,7 +2693,7 @@ void FStaticMeshEditor::DeleteSelectedPrims()
 		FlushRenderingCommands();
 
 		// Make sure to invalidate cooked data
-		StaticMesh->GetBodySetup()->InvalidatePhysicsData();
+		StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->InvalidatePhysicsData();
 
 		// refresh collision change back to staticmesh components
 		RefreshCollisionChange(*StaticMesh);
@@ -2703,7 +2704,7 @@ void FStaticMeshEditor::DeleteSelectedPrims()
 		// Update views/property windows
 		GetStaticMeshViewport()->RefreshViewport();
 
-		StaticMesh->SetCustomizedCollision(true);	//mark the static mesh for collision customization
+		StaticMesh->GetPartial<FStaticMeshEngineData>().SetCustomizedCollision(true);	//mark the static mesh for collision customization
 	}
 }
 
@@ -2755,9 +2756,9 @@ bool FStaticMeshEditor::CanRenameSelected() const
 
 void FStaticMeshEditor::ExecuteFindInExplorer()
 {
-	if ( ensure(StaticMesh->GetAssetImportData()) )
+	if ( ensure(StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData()) )
 	{
-		const FString SourceFilePath = StaticMesh->GetAssetImportData()->GetFirstFilename();
+		const FString SourceFilePath = StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData()->GetFirstFilename();
 		if ( SourceFilePath.Len() && IFileManager::Get().FileSize( *SourceFilePath ) != INDEX_NONE )
 		{
 			FPlatformProcess::ExploreFolder( *FPaths::GetPath(SourceFilePath) );
@@ -2767,12 +2768,12 @@ void FStaticMeshEditor::ExecuteFindInExplorer()
 
 bool FStaticMeshEditor::CanExecuteSourceCommands() const
 {
-	if ( !StaticMesh->GetAssetImportData() )
+	if ( !StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData() )
 	{
 		return false;
 	}
 
-	const FString& SourceFilePath = StaticMesh->GetAssetImportData()->GetFirstFilename();
+	const FString& SourceFilePath = StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData()->GetFirstFilename();
 
 	return SourceFilePath.Len() && IFileManager::Get().FileSize(*SourceFilePath) != INDEX_NONE;
 }
@@ -2887,9 +2888,9 @@ void FStaticMeshEditor::UnregisterOnPostUndo( SWidget* Widget )
 
 void FStaticMeshEditor::NotifyPostChange( const FPropertyChangedEvent& PropertyChangedEvent, FProperty* PropertyThatChanged )
 {
-	if(StaticMesh && StaticMesh->GetBodySetup())
+	if(StaticMesh && StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup())
 	{
-		StaticMesh->GetBodySetup()->CreatePhysicsMeshes();
+		StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->CreatePhysicsMeshes();
 		RemoveInvalidPrims();
 
 		if (UStaticMesh::GetLODGroupMemberName() == PropertyChangedEvent.GetPropertyName())

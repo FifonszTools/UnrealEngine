@@ -27,6 +27,7 @@
 #include "StaticMeshResources.h"
 #include "StaticMeshEditorSubsystem.h"
 #include "StaticMeshEditor.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshLODGroup.h"
 #include "PropertyCustomizationHelpers.h"
 #include "MaterialList.h"
@@ -178,18 +179,18 @@ void FStaticMeshDetails::CustomizeDetails( class IDetailLayoutBuilder& DetailBui
 	IDetailCategoryBuilder& CollisionCategory = DetailBuilder.EditCategory( "Collision", LOCTEXT("CollisionCategory", "Collision") );
 	IDetailCategoryBuilder& ImportSettingsCategory = DetailBuilder.EditCategory("ImportSettings");
 
-	TSharedRef<IPropertyHandle> LightMapCoordinateIndexProperty = DetailBuilder.GetProperty(UStaticMesh::GetLightMapCoordinateIndexName());
-	TSharedRef<IPropertyHandle> LightMapResolutionProperty = DetailBuilder.GetProperty(UStaticMesh::GetLightMapResolutionName());
+	TSharedRef<IPropertyHandle> LightMapCoordinateIndexProperty = DetailBuilder.GetProperty(FStaticMeshEngineData::GetLightMapCoordinateIndexName());
+	TSharedRef<IPropertyHandle> LightMapResolutionProperty = DetailBuilder.GetProperty(FStaticMeshEngineData::GetLightMapResolutionName());
 	LightMapCoordinateIndexProperty->SetOnPropertyValueChanged(FSimpleDelegate::CreateSP(this, &FStaticMeshDetails::OnLightmapSettingsChanged));
 	LightMapResolutionProperty->SetOnPropertyValueChanged(FSimpleDelegate::CreateSP(this, &FStaticMeshDetails::OnLightmapSettingsChanged));
 
 	TSharedRef<IPropertyHandle> StaticMaterials = DetailBuilder.GetProperty(UStaticMesh::GetStaticMaterialsName());
 	StaticMaterials->MarkHiddenByCustomization();
 
-	TSharedRef<IPropertyHandle> ImportSettings = DetailBuilder.GetProperty(UStaticMesh::GetAssetImportDataMemberName());
+	TSharedRef<IPropertyHandle> ImportSettings = DetailBuilder.GetProperty(FStaticMeshEngineData::GetAssetImportDataMemberName());
 	if (!StaticMeshEditor.GetStaticMesh() || 
-		!StaticMeshEditor.GetStaticMesh()->GetAssetImportData() ||
-		!StaticMeshEditor.GetStaticMesh()->GetAssetImportData()->IsA<UFbxStaticMeshImportData>())
+		!StaticMeshEditor.GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetAssetImportData() ||
+		!StaticMeshEditor.GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetAssetImportData()->IsA<UFbxStaticMeshImportData>())
 	{
 		ImportSettings->MarkResetToDefaultCustomized();
 
@@ -236,7 +237,7 @@ void FStaticMeshDetails::CustomizeDetails( class IDetailLayoutBuilder& DetailBui
 	RayTracingCategory.AddProperty(SupportRayTracingProperty); // need to manually add bSupportRayTracing so it shows up first 
 	RayTracingCategory.AddCustomBuilder(RayTracingProxySettings.ToSharedRef());
 
-	TSharedRef<IPropertyHandle> BodyProp = DetailBuilder.GetProperty(UStaticMesh::GetBodySetupName());
+	TSharedRef<IPropertyHandle> BodyProp = DetailBuilder.GetProperty(FStaticMeshEngineData::GetBodySetupName());
 	BodyProp->MarkHiddenByCustomization();
 
 	static TArray<FName> HiddenBodyInstanceProps;
@@ -2659,9 +2660,9 @@ void FMeshSectionSettingsLayout::CallPostEditChange(FProperty* PropertyChanged/*
 		StaticMesh.Modify();
 		StaticMesh.PostEditChange();
 	}
-	if(StaticMesh.GetBodySetup())
+	if(StaticMesh.GetPartial<FStaticMeshEngineData>().GetBodySetup())
 	{
-		StaticMesh.GetBodySetup()->CreatePhysicsMeshes();
+		StaticMesh.GetPartial<FStaticMeshEngineData>().GetBodySetup()->CreatePhysicsMeshes();
 	}
 	StaticMeshEditor.RefreshViewport();
 }
@@ -3549,9 +3550,9 @@ void FMeshMaterialsLayout::CallPostEditChange(FProperty* PropertyChanged/*=nullp
 		StaticMesh.Modify();
 		StaticMesh.PostEditChange();
 	}
-	if (StaticMesh.GetBodySetup())
+	if (StaticMesh.GetPartial<FStaticMeshEngineData>().GetBodySetup())
 	{
-		StaticMesh.GetBodySetup()->CreatePhysicsMeshes();
+		StaticMesh.GetPartial<FStaticMeshEngineData>().GetBodySetup()->CreatePhysicsMeshes();
 	}
 	StaticMeshEditor.RefreshViewport();
 }
@@ -4534,7 +4535,7 @@ void FLevelOfDetailSettingsLayout::OnImportLOD(TSharedPtr<FString> NewValue, ESe
 				//Clear the LODGroup
 				StaticMesh->SetLODGroup(NAME_None, false);
 				//Make sure the importdata point on LOD Group None
-				UFbxStaticMeshImportData* ImportData = Cast<UFbxStaticMeshImportData>(StaticMesh->GetAssetImportData());
+				UFbxStaticMeshImportData* ImportData = Cast<UFbxStaticMeshImportData>(StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData());
 				if (ImportData != nullptr)
 				{
 					ImportData->StaticMeshLODGroup = NAME_None;

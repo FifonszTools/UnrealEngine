@@ -282,6 +282,7 @@
 #include "TextureReferenceResolver.h"
 #include "UDIMUtilities.h"
 #include "FileHelpers.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshOperations.h"
 #include "UObject/OverridableManager.h"
 #include "RenderCooker/TextureBuildData.h"
@@ -5665,22 +5666,22 @@ bool UReimportFbxStaticMeshFactory::CanReimport( UObject* Obj, TArray<FString>& 
 	UStaticMesh* Mesh = Cast<UStaticMesh>(Obj);
 	if(Mesh)
 	{
-		if ( Mesh->GetAssetImportData() )
+		if ( Mesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData() )
 		{
-			UFbxAssetImportData *FbxAssetImportData = Cast<UFbxAssetImportData>(Mesh->GetAssetImportData());
+			UFbxAssetImportData *FbxAssetImportData = Cast<UFbxAssetImportData>(Mesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData());
 			if (FbxAssetImportData != nullptr && FbxAssetImportData->bImportAsScene)
 			{
 				//This mesh was import with a scene import, we cannot reimport it
 				return false;
 			}
 
-			FString FileExtension = FPaths::GetExtension(Mesh->GetAssetImportData()->GetFirstFilename());
+			FString FileExtension = FPaths::GetExtension(Mesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData()->GetFirstFilename());
 			const bool bIsValidFile = FileExtension.Equals(TEXT("fbx"), ESearchCase::IgnoreCase) || FileExtension.Equals("obj", ESearchCase::IgnoreCase);
 			if (!bIsValidFile)
 			{
 				return false;
 			}
-			OutFilenames.Add(Mesh->GetAssetImportData()->GetFirstFilename());
+			OutFilenames.Add(Mesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData()->GetFirstFilename());
 		}
 		else
 		{
@@ -5726,7 +5727,7 @@ EReimportResult::Type UReimportFbxStaticMeshFactory::Reimport( UObject* Obj )
 	//Clean up the options
 	UnFbx::FBXImportOptions::ResetOptions(ImportOptions);
 
-	UFbxStaticMeshImportData* ImportData = Cast<UFbxStaticMeshImportData>(Mesh->GetAssetImportData());
+	UFbxStaticMeshImportData* ImportData = Cast<UFbxStaticMeshImportData>(Mesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData());
 	
 	UFbxImportUI* ReimportUI;
 	UFbxImportUI* OverrideImportUI = AssetImportTask ? Cast<UFbxImportUI>(AssetImportTask->Options) : nullptr;
@@ -5760,7 +5761,7 @@ EReimportResult::Type UReimportFbxStaticMeshFactory::Reimport( UObject* Obj )
 		ImportData = UFbxStaticMeshImportData::GetImportDataForStaticMesh(Mesh, ImportUI->StaticMeshImportData);
 		check( ImportData != nullptr );
 
-		Mesh->SetAssetImportData(ImportData);
+		Mesh->GetPartial<FStaticMeshEngineData>().SetAssetImportData(ImportData);
 	}
 
 	//Get the re-import filename
@@ -5808,7 +5809,7 @@ EReimportResult::Type UReimportFbxStaticMeshFactory::Reimport( UObject* Obj )
 		
 		//Force the bAutoGenerateCollision to false if the Mesh Customize collision is true
 		bool bOldAutoGenerateCollision = ReimportUI->StaticMeshImportData->bAutoGenerateCollision;
-		if (Mesh->GetCustomizedCollision())
+		if (Mesh->GetPartial<FStaticMeshEngineData>().GetCustomizedCollision())
 		{
 			ReimportUI->StaticMeshImportData->bAutoGenerateCollision = false;
 		}
@@ -5824,7 +5825,7 @@ EReimportResult::Type UReimportFbxStaticMeshFactory::Reimport( UObject* Obj )
 		
 		//Put back the original bAutoGenerateCollision settings since the user cancel the re-import
 		check( ReimportUI->StaticMeshImportData != nullptr );
-		if ( bOperationCanceled && Mesh->GetCustomizedCollision())
+		if ( bOperationCanceled && Mesh->GetPartial<FStaticMeshEngineData>().GetCustomizedCollision())
 		{
 			ReimportUI->StaticMeshImportData->bAutoGenerateCollision = bOldAutoGenerateCollision;
 		}
@@ -5874,8 +5875,8 @@ EReimportResult::Type UReimportFbxStaticMeshFactory::Reimport( UObject* Obj )
 			}
 
 			// preserve settings in navcollision subobject
-			UNavCollisionBase* NavCollision = Mesh->GetNavCollision() ? 
-				(UNavCollisionBase*)StaticDuplicateObject(Mesh->GetNavCollision(), GetTransientPackage()) :
+			UNavCollisionBase* NavCollision = Mesh->GetPartial<FStaticMeshEngineData>().GetNavCollision() ? 
+				(UNavCollisionBase*)StaticDuplicateObject(Mesh->GetPartial<FStaticMeshEngineData>().GetNavCollision(), GetTransientPackage()) :
 				nullptr;
 
 			bool bAddedNavCollisionDupToRoot = false;
@@ -5913,7 +5914,7 @@ EReimportResult::Type UReimportFbxStaticMeshFactory::Reimport( UObject* Obj )
 						//if the duplicated temporary UObject was add to root, we must remove it from the root
 						NavCollision->RemoveFromRoot();
 					}
-					Mesh->SetNavCollision(NavCollision);
+					Mesh->GetPartial<FStaticMeshEngineData>().SetNavCollision(NavCollision);
 					NavCollision->Rename(NULL, Mesh, REN_DontCreateRedirectors | REN_DoNotDirty);
 				}
 
@@ -5921,7 +5922,7 @@ EReimportResult::Type UReimportFbxStaticMeshFactory::Reimport( UObject* Obj )
 				Mesh->SetPositiveBoundsExtension(PositiveBoundsExtension);
 				Mesh->SetNegativeBoundsExtension(NegativeBoundsExtension);
 
-				Mesh->GetAssetImportData()->Update(Filename);
+				Mesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData()->Update(Filename);
 
 				// Try to find the outer package so we can dirty it up
 				if (Mesh->GetOuter())

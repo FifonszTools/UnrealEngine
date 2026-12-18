@@ -21,6 +21,7 @@
 #include "Components/StaticMeshComponent.h"
 #include "StaticMeshAttributes.h"
 #include "StaticMeshComponentLODInfo.h"
+#include "StaticMeshEngineData.h"
 
 #include "Engine/MapBuildDataRegistry.h"
 #include "Engine/TextureRenderTarget2D.h"
@@ -644,7 +645,7 @@ namespace UnFbx
 			MeshMergeUtilities.RetrieveMeshDescription(StaticMesh, LODIndex, Description);
 		}
 
-		LightMapTexCoord = StaticMesh->GetLightMapCoordinateIndex();
+		LightMapTexCoord = StaticMesh->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex();
 		const int32 NumTexCoords = StaticMesh->GetLODForExport(LODIndex).VertexBuffers.StaticMeshVertexBuffer.GetNumTexCoords();
 		BakeUsingTexCoord = FMath::Min(LightMapTexCoord, NumTexCoords - 1);
 	}
@@ -681,7 +682,7 @@ namespace UnFbx
 			MeshMergeUtilities.RetrieveMeshDescription(StaticMesh, LODIndex, Description);
 		}
 
-		LightMapTexCoord = StaticMesh->GetLightMapCoordinateIndex();
+		LightMapTexCoord = StaticMesh->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex();
 		const int32 NumTexCoords = StaticMesh->GetLODForExport(LODIndex).VertexBuffers.StaticMeshVertexBuffer.GetNumTexCoords();
 		BakeUsingTexCoord = FMath::Min(LightMapTexCoord, NumTexCoords - 1);
 	}

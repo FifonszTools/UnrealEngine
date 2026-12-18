@@ -37,6 +37,7 @@
 #include "IContentBrowserSingleton.h"
 #include "ContentBrowserModule.h"
 #include "SnappingUtils.h"
+#include "StaticMeshEngineData.h"
 #include "ActorEditorUtils.h"
 #include "LevelEditor.h"
 #include "LevelEditorViewport.h"
@@ -284,7 +285,7 @@ namespace AssetSelectionUtils
 						{
 							UStaticMesh* StaticMesh = StaticMeshActor->GetStaticMeshComponent()->GetStaticMesh();
 
-							ActorInfo.bAllSelectedStaticMeshesHaveCollisionModels &= ( (StaticMesh && StaticMesh->GetBodySetup()) ? true : false );
+							ActorInfo.bAllSelectedStaticMeshesHaveCollisionModels &= ( (StaticMesh && StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()) ? true : false );
 						}
 					}
 

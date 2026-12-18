@@ -10,6 +10,7 @@
 
 #include "Modules/ModuleManager.h"
 #include "Interfaces/IProjectManager.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshResources.h"
 #include "Logging/TokenizedMessage.h"
 #include "Logging/MessageLog.h"
@@ -55,7 +56,7 @@ bool FHierarchicalLODProxyProcessor::Tick(float DeltaTime)
 		check(MainMesh != nullptr);
 
 		// Force lightmap coordinate to 0 for proxy meshes
-		MainMesh->SetLightMapCoordinateIndex(0);
+		MainMesh->GetPartial<FStaticMeshEngineData>().SetLightMapCoordinateIndex(0);
 		// Trigger post edit change, simulating we made a change in the Static mesh editor (could only call Build, but this is for possible future changes)
 		MainMesh->PostEditChange();
 

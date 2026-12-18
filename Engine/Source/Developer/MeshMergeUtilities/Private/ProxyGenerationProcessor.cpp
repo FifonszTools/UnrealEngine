@@ -11,6 +11,7 @@
 #include "IMeshReductionManagerModule.h"
 #include "Modules/ModuleManager.h"
 #include "StaticMeshAttributes.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshResources.h"
 #include "Stats/Stats.h"
 #include "Algo/ForEach.h"
@@ -212,8 +213,8 @@ void FProxyGenerationProcessor::ProcessJob(const FGuid& JobGuid, FProxyGeneratio
 	StaticMesh->SetLightingGuid();
 
 	// Set it to use textured lightmaps. Note that Build Lighting will do the error-checking (texcoordindex exists for all LODs, etc).
-	StaticMesh->SetLightMapResolution(Data->MergeData->InProxySettings.LightMapResolution);
-	StaticMesh->SetLightMapCoordinateIndex(1);
+	StaticMesh->GetPartial<FStaticMeshEngineData>().SetLightMapResolution(Data->MergeData->InProxySettings.LightMapResolution);
+	StaticMesh->GetPartial<FStaticMeshEngineData>().SetLightMapCoordinateIndex(1);
 
 	// Ray tracing support
 	StaticMesh->bSupportRayTracing = Data->MergeData->InProxySettings.bSupportRayTracing;

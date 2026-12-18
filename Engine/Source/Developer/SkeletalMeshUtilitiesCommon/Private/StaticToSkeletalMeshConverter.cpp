@@ -21,6 +21,7 @@
 #include "Rendering/SkeletalMeshLODImporterData.h"
 #include "Rendering/SkeletalMeshModel.h"
 #include "SkeletalMeshAttributes.h"
+#include "StaticMeshEngineData.h"
 
 
 DEFINE_LOG_CATEGORY_STATIC(LogStaticToSkeletalMeshConverter, Log, All);
@@ -462,7 +463,7 @@ bool FStaticToSkeletalMeshConverter::InitializeSkeletalMeshFromStaticMesh(
 	InSkeletalMesh->SetNegativeBoundsExtension(InStaticMesh->GetNegativeBoundsExtension());
 
 	//Create some import data so we can re-import this new skeletalmesh
-	UAssetImportData* OriginalAssetImportData = InStaticMesh->GetAssetImportData();
+	UAssetImportData* OriginalAssetImportData = InStaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData();
 	if (OriginalAssetImportData)
 	{
 		UAssetImportData* DuplicateAssetImportData = DuplicateObject<UAssetImportData>(OriginalAssetImportData, InSkeletalMesh);

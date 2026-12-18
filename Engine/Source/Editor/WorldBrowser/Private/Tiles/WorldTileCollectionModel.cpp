@@ -29,6 +29,7 @@
 #include "MeshUtilities.h"
 
 #include "StaticMeshAttributes.h"
+#include "StaticMeshEngineData.h"
 #include "Materials/Material.h"
 #include "MaterialUtilities.h"
 #include "LandscapeMaterialExporter.h"
@@ -2172,8 +2173,8 @@ bool FWorldTileCollectionModel::GenerateLODLevels(FLevelModelList InLevelList, i
 				StaticMesh->SetLightingGuid();
 
 				// Set it to use textured lightmaps. Note that Build Lighting will do the error-checking (texcoordindex exists for all LODs, etc).
-				StaticMesh->SetLightMapResolution(64);
-				StaticMesh->SetLightMapCoordinateIndex(1);
+				StaticMesh->GetPartial<FStaticMeshEngineData>().SetLightMapResolution(64);
+				StaticMesh->GetPartial<FStaticMeshEngineData>().SetLightMapCoordinateIndex(1);
 
 				FStaticMeshSourceModel& SrcModel = StaticMesh->AddSourceModel();
 				/*Don't allow the engine to recalculate normals*/

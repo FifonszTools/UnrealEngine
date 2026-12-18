@@ -7,6 +7,7 @@
 #include "GameFramework/Actor.h"
 #include "Components/StaticMeshComponent.h"
 #include "StaticMeshAttributes.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshOperations.h"
 #include "Modules/ModuleManager.h"
 #include "Misc/PackageName.h"
@@ -326,8 +327,8 @@ static UStaticMesh* CreateImposterStaticMesh(UStaticMeshComponent* InComponent, 
 		ImposterStaticMesh->SetLightingGuid();
 
 		// Set it to use textured lightmaps. Note that Build Lighting will do the error-checking (texcoordindex exists for all LODs, etc).
-		ImposterStaticMesh->SetLightMapResolution(InProxySettings.LightMapResolution);
-		ImposterStaticMesh->SetLightMapCoordinateIndex(1);
+		ImposterStaticMesh->GetPartial<FStaticMeshEngineData>().SetLightMapResolution(InProxySettings.LightMapResolution);
+		ImposterStaticMesh->GetPartial<FStaticMeshEngineData>().SetLightMapCoordinateIndex(1);
 
 		// Add one LOD for the base mesh
 		ImposterStaticMesh->SetNumSourceModels(0);
@@ -768,7 +769,7 @@ bool FHierarchicalLODUtilities::BuildStaticMeshForLODActor(ALODActor* LODActor, 
 			UStaticMesh* MainMesh = HLODBuildResults.HLODMesh;
 
 			// make sure the mesh won't affect navmesh generation
-			MainMesh->MarkAsNotHavingNavigationData();
+			MainMesh->GetPartial<FStaticMeshEngineData>().MarkAsNotHavingNavigationData();
 
 			bool bDirtyPackage = false;
 			UStaticMesh* PreviousStaticMesh = LODActor->GetStaticMeshComponent()->GetStaticMesh();

@@ -15,6 +15,7 @@
 #include "EditorFramework/ThumbnailInfo.h"
 #include "Engine/StaticMesh.h"
 #include "StaticMeshAttributes.h"
+#include "StaticMeshEngineData.h"
 #include "Engine/StaticMeshSocket.h"
 #include "Engine/Polys.h"
 #include "Editor.h"
@@ -296,9 +297,9 @@ UStaticMesh* CreateStaticMeshFromBrush(UObject* Outer, FName Name, ABrush* Brush
 		StaticMesh->GetOriginalSectionInfoMap().Set(0, SectionIdx, Info);
 	}
 	// The default settings auto generate lightmaps at channel 1
-	StaticMesh->SetLightMapCoordinateIndex(1);
+	StaticMesh->GetPartial<FStaticMeshEngineData>().SetLightMapCoordinateIndex(1);
 	// 64 is a common default, used in import
-	StaticMesh->SetLightMapResolution(64);
+	StaticMesh->GetPartial<FStaticMeshEngineData>().SetLightMapResolution(64);
 
 	//Set the Imported version before calling the build
 	StaticMesh->SetImportVersion(EImportStaticMeshVersion::LastVersion);

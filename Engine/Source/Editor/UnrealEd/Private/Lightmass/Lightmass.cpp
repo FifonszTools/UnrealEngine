@@ -37,6 +37,7 @@
 #include "EngineUtils.h"
 #include "Editor.h"
 #include "LevelEditorViewport.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshResources.h"
 #include "LightMap.h"
 #include "ShadowMap.h"
@@ -1321,12 +1322,12 @@ void FLightmassExporter::WriteStaticMeshes()
 		FString NewChannelName = Lightmass::CreateChannelNameWithLMExecutableHash(BaseMeshData.Guid, Lightmass::LM_STATICMESH_VERSION, LightmassExecutableHash, Lightmass::LM_STATICMESH_EXTENSION);
 
 		// Warn the user if there is an invalid lightmap UV channel specified.
-		if( StaticMesh->GetLightMapCoordinateIndex() > 0
+		if( StaticMesh->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex() > 0
 			&& StaticMesh->GetRenderData()
 			&& StaticMesh->GetRenderData()->LODResources.Num() > 0 )
 		{
 			const FStaticMeshLODResources& RenderData = StaticMesh->GetRenderData()->LODResources[0];
-			if( StaticMesh->GetLightMapCoordinateIndex() >= (int32)RenderData.VertexBuffers.StaticMeshVertexBuffer.GetNumTexCoords() )
+			if( StaticMesh->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex() >= (int32)RenderData.VertexBuffers.StaticMeshVertexBuffer.GetNumTexCoords() )
 			{
 				FMessageLog("LightingResults").Warning()
 					->AddToken(FUObjectToken::Create(const_cast<UStaticMesh*>(StaticMesh)))
@@ -1346,7 +1347,7 @@ void FLightmassExporter::WriteStaticMeshes()
 				Swarm.WriteChannel(Channel, &BaseMeshData, sizeof(BaseMeshData));
 
 				Lightmass::FStaticMeshData StaticMeshData;
-				StaticMeshData.LightmapCoordinateIndex = StaticMesh->GetLightMapCoordinateIndex();
+				StaticMeshData.LightmapCoordinateIndex = StaticMesh->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex();
 				StaticMeshData.NumLODs = StaticMesh->GetRenderData()->LODResources.Num();
 				Swarm.WriteChannel( Channel, &StaticMeshData, sizeof(StaticMeshData) );
 				for (int32 LODIndex = 0; LODIndex < StaticMesh->GetRenderData()->LODResources.Num(); LODIndex++)

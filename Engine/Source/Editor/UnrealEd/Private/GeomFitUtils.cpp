@@ -23,13 +23,14 @@
 #include "Engine/StaticMesh.h"
 #include "MeshDescription.h"
 #include "StaticMeshAttributes.h"
+#include "StaticMeshEngineData.h"
 #include "Settings/EditorExperimentalSettings.h"
 #include "CompGeom/FitKDOP3.h"
 
 static bool PromptToRemoveExistingCollision(UStaticMesh* StaticMesh)
 {
 	check(StaticMesh);
-	UBodySetup* bs = StaticMesh->GetBodySetup();
+	UBodySetup* bs = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 	if (bs && (bs->AggGeom.GetElementCount() > 0))
 	{
 		// If we already have some simplified collision for this mesh - check before we clobber it.
@@ -46,8 +47,8 @@ static bool PromptToRemoveExistingCollision(UStaticMesh* StaticMesh)
 	else
 	{
 		// Otherwise, create one here.
-		StaticMesh->CreateBodySetup();
-		bs = StaticMesh->GetBodySetup();
+		StaticMesh->GetPartial<FStaticMeshEngineData>().CreateBodySetup();
+		bs = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 	}
 	return true;
 }
@@ -70,7 +71,7 @@ int32 GenerateKDopAsSimpleCollision(UStaticMesh* StaticMesh, const TArray<FVecto
 		return INDEX_NONE;
 	}
 
-	UBodySetup* bs = StaticMesh->GetBodySetup();
+	UBodySetup* bs = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 
 	int32 NumVertices = 0;
 	TFunction<UE::Math::TVector<double>(int32)> GetPointFunc;
@@ -131,7 +132,7 @@ int32 GenerateKDopAsSimpleCollision(UStaticMesh* StaticMesh, const TArray<FVecto
 		StaticMesh->MarkPackageDirty();
 	}
 
-	StaticMesh->SetCustomizedCollision(true);	//mark the static mesh for collision customization
+	StaticMesh->GetPartial<FStaticMeshEngineData>().SetCustomizedCollision(true);	//mark the static mesh for collision customization
 
 	return bs->AggGeom.ConvexElems.Num() - 1;
 }
@@ -165,7 +166,7 @@ int32 GenerateBoxAsSimpleCollision(UStaticMesh* StaticMesh, bool bUpdate)
 		return INDEX_NONE;
 	}
 
-	UBodySetup* bs = StaticMesh->GetBodySetup();
+	UBodySetup* bs = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 
 	// Calculate bounding Box.
 	const FMeshDescription* MeshDescription = GetMeshDescriptionForSimpleCollision(StaticMesh, TEXT("box"));
@@ -202,7 +203,7 @@ int32 GenerateBoxAsSimpleCollision(UStaticMesh* StaticMesh, bool bUpdate)
 		StaticMesh->MarkPackageDirty();
 	}
 
-	StaticMesh->SetCustomizedCollision(true);	//mark the static mesh for collision customization
+	StaticMesh->GetPartial<FStaticMeshEngineData>().SetCustomizedCollision(true);	//mark the static mesh for collision customization
 
 	return bs->AggGeom.BoxElems.Num() - 1;
 }
@@ -360,7 +361,7 @@ int32 GenerateSphereAsSimpleCollision(UStaticMesh* StaticMesh, bool bUpdate)
 		return INDEX_NONE;
 	}
 
-	UBodySetup* bs = StaticMesh->GetBodySetup();
+	UBodySetup* bs = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 	FSphere bSphere, bSphere2, bestSphere;
 	FVector unitVec = (FVector)bs->BuildScale3D;
 
@@ -408,7 +409,7 @@ int32 GenerateSphereAsSimpleCollision(UStaticMesh* StaticMesh, bool bUpdate)
 		StaticMesh->MarkPackageDirty();
 	}
 
-	StaticMesh->SetCustomizedCollision(true);	//mark the static mesh for collision customization
+	StaticMesh->GetPartial<FStaticMeshEngineData>().SetCustomizedCollision(true);	//mark the static mesh for collision customization
 	return bs->AggGeom.SphereElems.Num() - 1;
 }
 
@@ -511,7 +512,7 @@ int32 GenerateSphylAsSimpleCollision(UStaticMesh* StaticMesh, bool bUpdate)
 		return INDEX_NONE;
 	}
 
-	UBodySetup* bs = StaticMesh->GetBodySetup();
+	UBodySetup* bs = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 
 	FSphere sphere;
 	float length;
@@ -564,7 +565,7 @@ int32 GenerateSphylAsSimpleCollision(UStaticMesh* StaticMesh, bool bUpdate)
 		StaticMesh->MarkPackageDirty();
 	}
 
-	StaticMesh->SetCustomizedCollision(true);	//mark the static mesh for collision customization
+	StaticMesh->GetPartial<FStaticMeshEngineData>().SetCustomizedCollision(true);	//mark the static mesh for collision customization
 
 	return bs->AggGeom.SphylElems.Num() - 1;
 }
@@ -573,7 +574,7 @@ void RefreshCollisionChange(UStaticMesh& StaticMesh)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(RefreshCollisionChange)
 
-	StaticMesh.CreateNavCollision(/*bIsUpdate=*/true);
+	StaticMesh.GetPartial<FStaticMeshEngineData>().CreateNavCollision(/*bIsUpdate=*/true);
 
 	for (FThreadSafeObjectIterator Iter(UStaticMeshComponent::StaticClass()); Iter; ++Iter)
 	{
@@ -597,7 +598,7 @@ void RefreshCollisionChanges(const TArray<UStaticMesh*>& StaticMeshes)
 
 	for (UStaticMesh* StaticMesh : StaticMeshes)
 	{
-		StaticMesh->CreateNavCollision(/*bIsUpdate=*/true);
+		StaticMesh->GetPartial<FStaticMeshEngineData>().CreateNavCollision(/*bIsUpdate=*/true);
 	}
 
 	for (FThreadSafeObjectIterator Iter(UStaticMeshComponent::StaticClass()); Iter; ++Iter)

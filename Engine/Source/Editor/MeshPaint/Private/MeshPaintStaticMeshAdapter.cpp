@@ -3,6 +3,7 @@
 
 #include "MeshPaintStaticMeshAdapter.h"
 #include "StaticMeshComponentLODInfo.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshResources.h"
 #include "StaticMeshBuild/StaticMeshBuildEvents.h"
 #include "PhysicsEngine/BodySetup.h"
@@ -152,7 +153,7 @@ void FMeshPaintGeometryAdapterForStaticMeshes::CleanupGlobals()
 	{
 		if (Pair.Key && Pair.Value.RestoreBodySetup)
 		{
-			Pair.Key->SetBodySetup(Pair.Value.RestoreBodySetup);
+			Pair.Key->GetPartial<FStaticMeshEngineData>().SetBodySetup(Pair.Value.RestoreBodySetup);
 		}
 	}
 
@@ -180,11 +181,11 @@ void FMeshPaintGeometryAdapterForStaticMeshes::OnAdded()
 	if (StaticMeshReferencers.Referencers.Num() == 0)
 	{
 		// Remember the old body setup (this will be added as a GC reference so that it doesn't get destroyed)
-		StaticMeshReferencers.RestoreBodySetup = ReferencedStaticMesh->GetBodySetup();
+		StaticMeshReferencers.RestoreBodySetup = ReferencedStaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 
 		// Create a new body setup from the mesh's main body setup. This has to have the static mesh as its outer,
 		// otherwise the body instance will not be created correctly.
-		UBodySetup* TempBodySetupRaw = DuplicateObject<UBodySetup>(ReferencedStaticMesh->GetBodySetup(), ReferencedStaticMesh);
+		UBodySetup* TempBodySetupRaw = DuplicateObject<UBodySetup>(ReferencedStaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup(), ReferencedStaticMesh);
 		TempBodySetupRaw->ClearFlags(RF_Transactional);
 
 		// Set collide all flag so that the body creates physics meshes using ALL elements from the mesh not just the collision mesh.
@@ -198,7 +199,7 @@ void FMeshPaintGeometryAdapterForStaticMeshes::OnAdded()
 		TempBodySetupRaw->AggGeom.ConvexElems.Empty();
 
 		// Set as new body setup
-		ReferencedStaticMesh->SetBodySetup(TempBodySetupRaw);
+		ReferencedStaticMesh->GetPartial<FStaticMeshEngineData>().SetBodySetup(TempBodySetupRaw);
 
 		bBodyChanged = true;
 	}
@@ -260,7 +261,7 @@ void FMeshPaintGeometryAdapterForStaticMeshes::OnRemoved()
 		// If the last reference was removed, restore the body setup for the static mesh
 		if (StaticMeshReferencers->Referencers.Num() == 0)
 		{
-			ReferencedStaticMesh->SetBodySetup(StaticMeshReferencers->RestoreBodySetup);
+			ReferencedStaticMesh->GetPartial<FStaticMeshEngineData>().SetBodySetup(StaticMeshReferencers->RestoreBodySetup);
 			verify(MeshToComponentMap.Remove(ReferencedStaticMesh) == 1);
 		}
 	}

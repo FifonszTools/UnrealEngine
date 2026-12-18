@@ -31,6 +31,7 @@
 #include "PhysicsAssetRenderUtils.h"
 #include "PhysicsAssetEditorSkeletalMeshComponent.h"
 #include "PhysicsAssetEditorToolMenuContext.h"
+#include "StaticMeshEngineData.h"
 #include "Templates/TypeHash.h"
 #include "ToolMenus.h"
 
@@ -3901,7 +3902,7 @@ void FPhysicsAssetEditor::OnAssetSelectedFromStaticMeshAssetPicker( const FAsset
 	{
 		UStaticMesh* SM = Cast<UStaticMesh>(AssetData.GetAsset());
 
-		if (SM && SM->GetBodySetup() && SM->GetBodySetup()->AggGeom.GetElementCount() > 0)
+		if (SM && SM->GetPartial<FStaticMeshEngineData>().GetBodySetup() && SM->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom.GetElementCount() > 0)
 		{
 			SharedData->PhysicsAsset->Modify();
 
@@ -3909,7 +3910,7 @@ void FPhysicsAssetEditor::OnAssetSelectedFromStaticMeshAssetPicker( const FAsset
 			{
 				UBodySetup* BaseSetup = SharedData->PhysicsAsset->SkeletalBodySetups[BodyIndex];
 				BaseSetup->Modify();
-				BaseSetup->AddCollisionFrom(SM->GetBodySetup());
+				BaseSetup->AddCollisionFrom(SM->GetPartial<FStaticMeshEngineData>().GetBodySetup());
 				BaseSetup->InvalidatePhysicsData();
 				BaseSetup->CreatePhysicsMeshes();
 			}
