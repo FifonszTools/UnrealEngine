@@ -223,11 +223,7 @@ void UWorldExecutionSubsystem::AddReferencedObjects(UObject* InThis, FReferenceC
 IExecutionRegistrar& UWorldExecutionSubsystem::GetPrePhysicsTransformUpdatedOrGlobal(const UWorld* World)
 {
 	const UWorldExecutionSubsystem* Subsystem = World ? World->GetSubsystem<UWorldExecutionSubsystem>() : nullptr;
-	if (ICompositeExecutionPhase* Phase = Subsystem ? Subsystem->GetPrePhysicsTransformUpdated() : nullptr)
-	{
-		return Phase->GetMainPhase();
-	}
-	return FExecutionManager::Get();
+	return GetPrePhysicsTransformUpdatedOrGlobal(Subsystem);
 }
 
 IExecutionRegistrar& UWorldExecutionSubsystem::GetPhysicsTransformUpdateOrGlobal(const UWorld* World)
@@ -341,11 +337,7 @@ void UWorldExecutionSubsystem::RunPendingPhysicsTransformPushes()
 IExecutionRegistrar& UWorldExecutionSubsystem::GetTransformComputationOrGlobal(const UWorld* World)
 {
 	const UWorldExecutionSubsystem* Subsystem = World ? World->GetSubsystem<UWorldExecutionSubsystem>() : nullptr;
-	if (IExecutionRegistrar* Phase = Subsystem ? Subsystem->GetTransformComputation() : nullptr)
-	{
-		return *Phase;
-	}
-	return FExecutionManager::Get();
+	return GetTransformComputationOrGlobal(Subsystem);
 }
 
 IExecutionRegistrar& UWorldExecutionSubsystem::GetEndFrameOrGlobal(const UWorld* World)

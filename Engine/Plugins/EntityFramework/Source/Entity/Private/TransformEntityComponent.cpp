@@ -1539,7 +1539,7 @@ void transform_component::ReevaluateOriginAndUpdateTransformInternal(ETransformC
 
 			// Gather the propagation into the world's stand-alone TransformComputation graph so it runs at explicit points
 			// (between the Gameplay and TransformUpdated windows, and at EndFrame); without a world it stays floating and runs with the signaled graphs.
-			UpdateTransformsConnector = UWorldExecutionSubsystem::GetTransformComputationOrGlobal(GetWorld()).RegisterObject(this, &transform_component::UpdateTransforms, GlobalTransformDeps);
+			UpdateTransformsConnector = UWorldExecutionSubsystem::GetTransformComputationOrGlobal(GetExecutionSubsystem()).RegisterObject(this, &transform_component::UpdateTransforms, GlobalTransformDeps);
 		}
 
 		// A fresh connector has consumed nothing yet

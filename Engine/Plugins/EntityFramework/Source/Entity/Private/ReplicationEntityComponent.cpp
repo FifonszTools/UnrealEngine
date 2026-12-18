@@ -986,7 +986,7 @@ void replication_component::RegisterTransformConnector()
 			// Marks the entity net-dirty right after the TransformComputation graph, so its world location replicates
 			FUpdateDependencies Deps;
 			Deps.SignaledBy.Add(CachedTransformComponent->GetTransformChangedConnector());
-			OnTransformChangedConnector = UWorldExecutionSubsystem::GetPrePhysicsTransformUpdatedOrGlobal(GetWorld()).RegisterObject(this, &replication_component::OnTransformChanged, Deps);
+			OnTransformChangedConnector = UWorldExecutionSubsystem::GetPrePhysicsTransformUpdatedOrGlobal(GetExecutionSubsystem()).RegisterObject(this, &replication_component::OnTransformChanged, Deps);
 		}
 		else
 		{

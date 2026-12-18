@@ -39,6 +39,7 @@
 #endif
 
 #if WITH_AUTOMATION_WORKER
+#include "ReplicationEntityComponent.h"
 #include "SimulationEntity.h"
 #endif // WITH_AUTOMATION_WORKER
 
@@ -200,6 +201,12 @@ struct FEntityAutomationAccess
 	static int32 GetNumEntityComponents(TNotNull<const verse::entity*> Entity)
 	{
 		return Entity->Components.Num();
+	}
+
+	/** The connector of the node that marks the entity net-dirty after a transform change. Connected on a server only. */
+	static FUpdateConnector& GetOnTransformChangedConnector(TNotNull<verse::replication_component*> ReplicationComponent)
+	{
+		return ReplicationComponent->OnTransformChangedConnector;
 	}
 
 	/** Appends to the serialized component list as loading does, without the checks of the component API (null and repeats allowed). */

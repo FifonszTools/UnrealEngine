@@ -7,12 +7,19 @@
 
 #include "CoreGlobals.h"
 #include "Engine/World.h"
+#include "Entity.h"
+#include "EntityMassHelper.h"
 #include "EntityTestUtils.h"
+#include "ExecutionManager.h"
 #include "Mass/EntityManager.h"
+#include "Mass/EntityView.h"
 #include "Mass/Processor.h"
+#include "MassCommonFragments.h"
 #include "MassEndOfFrameSubsystem.h"
+#include "MeshEntityComponent.h"
 #include "Misc/CoreDelegates.h"
 #include "Net/ReplicatedMovementHandler.h"
+#include "SceneGraphMassCVarNames.h"
 #include "SceneGraphMassTestTypes.h"
 #include "SceneGraphTestFixtures.h"
 #include "TransformEntityComponent.h"
@@ -438,6 +445,55 @@ bool FSceneGraphMassEndOfFramePendingCommandsTest::RunTest(const FString& Parame
 	UTEST_EQUAL(TEXT("The Apply stage was skipped"), ApplyRecorder->ExecutionCount, ApplyCountAfterDrain);
 	UTEST_FALSE(TEXT("The pass flushed the deferred destroy with no stage work"), EntityManager.IsEntityValid(Entity));
 	return true;
+}
+
+/**
+ * One send publishes the child of a parent moved since the previous send.
+ * The child follows its parent in the transform computation, which the send has to run before the pass reads the transform queue.
+ * A world drawn without a tick in between, a paused game or a thumbnail scene, gets no later publication to repair a late child.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSceneGraphMassEndOfFrameMovedParentTest, TEST_NAME_ROOT ".PublishesChildOfMovedParent", WorldTestFlags)
+bool FSceneGraphMassEndOfFrameMovedParentTest::RunTest(const FString& Parameters)
+{
+	FScopedBoolCVar EnableMassRendering{UE::SceneGraphConfig::MassRenderingEnabledCVarName, true};
+	FScopedBoolCVar DeferTransformPublication{TEXT("SceneGraph.Mass.DeferTransformPublication"), true};
+	SceneGraphMassEndOfFrameTests::FHarness Harness;
+	if (!Harness.Initialize(*this, /*bWithRecordingProcessor*/ false))
+	{
+		return false;
+	}
+	UWorld* World = Harness.GetWorld();
+	FSceneGraphGameWorldFixture& Fixture = Harness.Fixture;
+
+	verse::entity* Parent = Fixture.CreateDetachedChild(*this);
+	verse::entity* Child = nullptr;
+	verse::mesh_component* MeshComponent = Fixture.CreateDetachedMeshChild(*this, Child);
+	if (!Parent || !MeshComponent)
+	{
+		return false;
+	}
+	UTEST_TRUE(TEXT("Parenting the mesh entity succeeds"), Parent->AddEntitiesNative({ Child }));
+	UTEST_TRUE(TEXT("Adding the parent to the scene succeeds"), Fixture.RootEntity->AddEntitiesNative({ Parent }));
+	verse::transform_component* ParentTransform = Parent->GetComponentByType<verse::transform_component>();
+	UTEST_NOT_NULL(TEXT("The parent has a transform component"), ParentTransform);
+
+	// A send and the engine's begin-frame step, so the move below happens in a world whose entities are already presented.
+	World->SendAllEndOfFrameUpdates();
+	FExecutionManager::Get().Execute(0.01f);
+
+	const FTransform MovedTransform(FVector(100.0, 200.0, 300.0));
+	ParentTransform->SetGlobalFTransform(MovedTransform);
+	World->SendAllEndOfFrameUpdates();
+
+	const FMassEntityView ChildView = UE::SceneGraphAPI::Mass::GetEntityView(Child);
+	UTEST_TRUE(TEXT("The child has a Mass entity"), ChildView.IsValid());
+	const FTransformFragment* TransformFragment = ChildView.GetFragmentDataPtr<FTransformFragment>();
+	UTEST_NOT_NULL(TEXT("The child has a transform fragment"), TransformFragment);
+	const bool bPublished = TransformFragment->GetTransform().GetLocation().Equals(MovedTransform.GetLocation());
+	TestTrue(TEXT("The send that follows the parent's move publishes the child's transform"), bPublished);
+
+	UTEST_TRUE(TEXT("Removing the parent from the scene succeeds"), Parent->RemoveFromParentNative());
+	return bPublished;
 }
 
 #undef TEST_NAME_ROOT

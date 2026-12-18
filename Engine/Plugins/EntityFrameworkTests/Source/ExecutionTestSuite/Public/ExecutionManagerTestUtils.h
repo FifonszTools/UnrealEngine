@@ -6,6 +6,7 @@
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "ExecutionManager.h"
+#include "ExecutionTestUtils.h"
 
 #include "ExecutionManagerTestUtils.generated.h"
 
@@ -27,9 +28,4 @@ public:
 		bHasRun = true;			
 	}
 
-};
-
-struct FExecutionTestUtils
-{
-	static FUpdateNodeBase* GetNodeFromConnector(FUpdateConnector& Connector) { return Connector.UpdateNode; }
 };

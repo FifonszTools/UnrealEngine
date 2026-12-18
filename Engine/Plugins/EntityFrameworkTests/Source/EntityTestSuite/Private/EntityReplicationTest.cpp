@@ -11,6 +11,7 @@
 #include "EntityReplicationUtil.h"
 #include "EntityTestUtils.h"
 #include "ExecutionManager.h"
+#include "ExecutionTestUtils.h"
 #include "LevelEntity.h"
 #include "Mass/EntityView.h"
 #include "MassCommonFragments.h"
@@ -4879,6 +4880,39 @@ void FEntityReplication_TransformComponent::Define()
 
 				ENTITY_TEST_TRUE(TEXT("Disabled at init entity does not replicate new transform changes"), ClientEntityInitDisabled.GetLocalLocation().Equals(FVector::Zero()));
 			}
+		});
+
+		It("Child Node Joins World Graph", [this]()
+		{
+			verse::simulation_entity* SimulationEntity = ASimulationEntity::GetRootSimulationEntity(ServerContext.World);
+			ENTITY_TEST_NOT_NULL(TEXT("Server simulation entity exists"), SimulationEntity);
+
+			// The child is parented before the parent joins the simulation, so its components initialize before its entity has a world.
+			verse::entity* ServerParent = NewObject<verse::entity>(ServerContext.World);
+			verse::entity* ServerChild = NewObject<verse::entity>(ServerContext.World);
+			ServerParent->GetOrCreateComponentByType<verse::transform_component>();
+			ServerChild->GetOrCreateComponentByType<verse::transform_component>();
+			ENTITY_TEST_TRUE(TEXT("Parenting the child succeeds"), ServerParent->AddEntitiesNative({ ServerChild }));
+			ENTITY_TEST_TRUE(TEXT("Adding the parent to the simulation succeeds"), SimulationEntity->AddEntitiesNative({ ServerParent }));
+
+			// TickAll runs FExecutionManager::Execute first, which places the registered nodes in their graphs.
+			TestWorld->TickAll();
+
+			verse::replication_component* ParentReplication = ServerParent->GetComponentByType<verse::replication_component>();
+			ENTITY_TEST_NOT_NULL(TEXT("The parent has a replication component"), ParentReplication);
+			verse::replication_component* ChildReplication = ServerChild->GetComponentByType<verse::replication_component>();
+			ENTITY_TEST_NOT_NULL(TEXT("The child has a replication component"), ChildReplication);
+
+			const FUpdateNodeBase* ParentNode = FExecutionTestUtils::GetNodeFromConnector(FEntityAutomationAccess::GetOnTransformChangedConnector(ParentReplication));
+			ENTITY_TEST_NOT_NULL(TEXT("The parent registered its transform changed node"), ParentNode);
+			const FUpdateNodeBase* ChildNode = FExecutionTestUtils::GetNodeFromConnector(FEntityAutomationAccess::GetOnTransformChangedConnector(ChildReplication));
+			ENTITY_TEST_NOT_NULL(TEXT("The child registered its transform changed node"), ChildNode);
+			ENTITY_TEST_NOT_NULL(TEXT("The parent's node is placed in a graph"), ParentNode->SubGraph);
+			TestTrue(TEXT("The child's node is in the graph of its parent's node"), ChildNode->SubGraph == ParentNode->SubGraph);
+
+			// Cleanup
+			ServerParent->RemoveFromParent();
+			TestWorld->TickAll();
 		});
 	});
 }

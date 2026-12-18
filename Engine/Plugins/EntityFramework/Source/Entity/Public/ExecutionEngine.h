@@ -5,6 +5,7 @@
 
 #include "CompositeExecutionPhase.h"
 #include "Entity.h"
+#include "ExecutionManager.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "Templates/Function.h"
 #include "TickEvents.h"
@@ -135,6 +136,28 @@ public:
 	static UE_API IExecutionRegistrar& GetPhysicsTransformUpdateOrGlobal(const UWorld* World);
 	static UE_API IExecutionRegistrar& GetTransformComputationOrGlobal(const UWorld* World);
 	static UE_API IExecutionRegistrar& GetEndFrameOrGlobal(const UWorld* World);
+
+	/**
+	 * The same resolvers for a caller that holds the execution subsystem, which may be null.
+	 * component::GetExecutionSubsystem also looks at the entity's parents and outer,
+	 * so a component finds its world's windows while it initializes, before its entity has a world.
+	 */
+	static IExecutionRegistrar& GetPrePhysicsTransformUpdatedOrGlobal(const UWorldExecutionSubsystem* Subsystem)
+	{
+		if (ICompositeExecutionPhase* Phase = Subsystem ? Subsystem->GetPrePhysicsTransformUpdated() : nullptr)
+		{
+			return Phase->GetMainPhase();
+		}
+		return FExecutionManager::Get();
+	}
+	static IExecutionRegistrar& GetTransformComputationOrGlobal(const UWorldExecutionSubsystem* Subsystem)
+	{
+		if (IExecutionRegistrar* Phase = Subsystem ? Subsystem->GetTransformComputation() : nullptr)
+		{
+			return *Phase;
+		}
+		return FExecutionManager::Get();
+	}
 
 	/**
 	 * Runs any pending transform propagation and physics-body transform pushes immediately,

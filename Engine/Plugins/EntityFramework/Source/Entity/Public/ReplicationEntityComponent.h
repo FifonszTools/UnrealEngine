@@ -24,6 +24,8 @@
 class ASimulationEntity;
 class UNetEntityFactory;
 
+struct FEntityAutomationAccess;
+
 namespace UE::Net
 {
 	class FEntityNetAccess;
@@ -294,6 +296,7 @@ private:
 private:
 
 	friend UE::Net::FRootSimNetAccess;
+	friend FEntityAutomationAccess;
 
 	/** 
 	 * Used to start replication of an entity well after the entity is Simulating.
