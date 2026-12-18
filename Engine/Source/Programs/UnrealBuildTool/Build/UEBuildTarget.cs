@@ -1445,9 +1445,12 @@ namespace UnrealBuildTool
 			// If we're using the shared build environment, make sure all the settings are valid
 			if (rulesObject.BuildEnvironment == TargetBuildEnvironment.Shared)
 			{
+				// Precompiled engine modules keep the settings they were built with, so the baseline is created without the command line
+				CommandLineArguments? baselineArguments = usePrecompiled || Unreal.IsEngineInstalled() ? null : descriptor.AdditionalArguments;
+				
 				try
 				{
-					ValidateSharedEnvironment(rulesAssembly, descriptor.Name, descriptor.AdditionalArguments, rulesObject);
+					ValidateSharedEnvironment(rulesAssembly, descriptor.Name, baselineArguments, rulesObject);
 				}
 				catch (Exception)
 				{
@@ -1526,7 +1529,7 @@ namespace UnrealBuildTool
 		/// <summary>
 		/// Validates that the build environment matches the shared build environment, by comparing the TargetRules instance to the vanilla target rules for the current target type.
 		/// </summary>
-		static void ValidateSharedEnvironment(RulesAssembly rulesAssembly, string thisTargetName, CommandLineArguments arguments, TargetRules thisRules)
+		static void ValidateSharedEnvironment(RulesAssembly rulesAssembly, string thisTargetName, CommandLineArguments? arguments, TargetRules thisRules)
 		{
 			Dictionary<string, UniqueBuildEnvironmentValue> propNamesThatRequiredUnique = [];
 			string? baseTargetName;
