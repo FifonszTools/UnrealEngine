@@ -161,17 +161,6 @@ void UAnimStateTransitionNode::PostLoad()
 			ParentGraph->SubGraphs.AddUnique(BoundGraph);
 		}
 	}
-
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	if (BlendProfile_DEPRECATED)
-	{
-		BlendProfileWrapper.SetSkeletonBlendProfile(BlendProfile_DEPRECATED);
-
-		BlendProfile_DEPRECATED = nullptr;
-
-		Modify();
-	}
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 bool UAnimStateTransitionNode::ValidateBlendProfile()
@@ -726,6 +715,17 @@ void UAnimStateTransitionNode::Serialize(FArchive& Ar)
 	Super::Serialize(Ar);
 	Ar.UsingCustomVersion(FAnimPhysObjectVersion::GUID);
 	Ar.UsingCustomVersion(FUE5MainStreamObjectVersion::GUID);
+
+	// Upgrade here and not in PostLoad: the compile on load duplicates the graph before PostLoad, and a
+	// duplicate never gets a deprecated property, so the baked transition would have no blend profile.
+	// SetSkeletonBlendProfile only stores the pointer, so the profile does not need to be loaded yet.
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	if (Ar.IsLoading() && BlendProfile_DEPRECATED)
+	{
+		BlendProfileWrapper.SetSkeletonBlendProfile(BlendProfile_DEPRECATED);
+		BlendProfile_DEPRECATED = nullptr;
+	}
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 void UAnimStateTransitionNode::DestroyNode()
