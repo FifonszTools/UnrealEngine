@@ -3,6 +3,7 @@
 
 #include "Containers/Array.h"
 #include "Containers/UnrealString.h"
+#include "HAL/Event.h"
 #include "HAL/IPlatformFileManagedStorageWrapper.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/Thread.h"
@@ -34,7 +35,12 @@ namespace UE::PersistentStorageCategoryTest
 		return INDEX_NONE;
 	}
 
-	/** Runs Work for every index in [0, Num) on dedicated threads, so it is concurrent even where ParallelFor would run serially. */
+	/**
+	 * Runs Work for every index in [0, Num) on dedicated threads, so it is concurrent even where ParallelFor would run serially.
+	 * The threads block on an event until all of them exist rather than spinning: FPlatformProcess::Yield() is only a CPU hint,
+	 * and on platforms that don't time-slice equal-priority threads (e.g. Switch) spinners can keep the creating thread off
+	 * every core forever.
+	 */
 	void RunConcurrently(const int32 Num, TFunctionRef<void(int32)> Work)
 	{
 		if (!FPlatformProcess::SupportsMultithreading())
@@ -47,18 +53,15 @@ namespace UE::PersistentStorageCategoryTest
 		}
 
 		constexpr int32 NumThreads = 4;
-		std::atomic<bool> bStart{ false };
+		FEventRef StartEvent(EEventMode::ManualReset);
 		std::atomic<int32> NextIndex{ 0 };
 
 		TArray<FThread> Threads;
 		for (int32 ThreadIndex = 0; ThreadIndex < NumThreads; ++ThreadIndex)
 		{
-			Threads.Emplace(TEXT("PersistentStorageCategoryTest"), [&bStart, &NextIndex, Num, Work]()
+			Threads.Emplace(TEXT("PersistentStorageCategoryTest"), [&StartEvent, &NextIndex, Num, Work]()
 			{
-				while (!bStart.load())
-				{
-					FPlatformProcess::Yield();
-				}
+				StartEvent->Wait();
 
 				for (int32 Index = NextIndex++; Index < Num; Index = NextIndex++)
 				{
@@ -67,7 +70,7 @@ namespace UE::PersistentStorageCategoryTest
 			});
 		}
 
-		bStart = true;
+		StartEvent->Trigger();
 		for (FThread& Thread : Threads)
 		{
 			Thread.Join();
