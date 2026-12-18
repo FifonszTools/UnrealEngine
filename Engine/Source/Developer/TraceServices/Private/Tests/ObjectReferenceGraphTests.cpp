@@ -129,7 +129,7 @@ bool FObjectReferenceGraphTest::RunTest(const FString& Parameters)
 
 	const FObjectReferenceGraph Graph(*Snapshot);
 	const uint32 ExternalNode = Graph.GetNumObjectNodes();
-	TestEqual(TEXT("One external referencer node"), int64(Graph.GetNumNodes()), int64(Graph.GetNumObjectNodes() + 1));
+	TestEqual(TEXT("One external referencer node"), int64(Graph.GetNumNodes()), int64(Graph.GetNumObjectNodes()) + 1);
 	TestTrue(TEXT("The FGCObject is a root"), Graph.IsRoot(ExternalNode));
 	TestTrue(TEXT("The root set object is a root"), Graph.IsRoot(21));
 	TestTrue(TEXT("The refcounted object is a root"), Graph.IsRoot(41));
@@ -222,7 +222,7 @@ bool FObjectReferenceRetainedSizesTest::RunTest(const FString& Parameters)
 	TestObjects.Add({ .Id = PackageId, .bIsPackage = true, .Name = TEXT("/Game/Random") });
 	for (uint32 Index = 0; Index < NumRandomObjects; ++Index)
 	{
-		TestObjects.Add({ .Id = FirstId + Index, .OuterId = PackageId, .SystemMemoryBytes = uint64(Random.RandRange(1, 1000)), .VideoMemoryBytes = uint64(Random.RandRange(0, 1) * Random.RandRange(1, 100)) });
+		TestObjects.Add({ .Id = FirstId + Index, .OuterId = PackageId, .SystemMemoryBytes = uint64(Random.RandRange(1, 1000)), .VideoMemoryBytes = uint64(Random.RandRange(0, 1)) * uint64(Random.RandRange(1, 100)) });
 	}
 
 	FObjectProviderTestSession TestSession;
