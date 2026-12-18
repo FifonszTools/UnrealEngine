@@ -46,7 +46,6 @@
 #include "Misc/ITransaction.h"
 #include "MovieScene.h"
 #include "ObjectEditorUtils.h"
-#include "PlayInEditorDataTypes.h"
 #include "Rendering/DrawElements.h"
 #include "ScopedTransaction.h"
 #include "Slate/SObjectTableRow.h"
@@ -223,17 +222,6 @@ namespace UE::UMGLiveEdit::Tests::Private
 		TArray<FRecord> Records;
 		FDelegateHandle ConstructedHandle;
 		FDelegateHandle DestructedHandle;
-	};
-
-	/** Reaches the editor PIE session state so a synchronous case can take the PIE branch of play-session gates without a PIE world. */
-	struct FPlaySessionAccess : public UEditorEngine
-	{
-		FPlaySessionAccess() = delete;
-
-		static TOptional<FPlayInEditorSessionInfo> UEditorEngine::* SessionInfo()
-		{
-			return &FPlaySessionAccess::PlayInEditorSessionInfo;
-		}
 	};
 
 	/** Creates a widget blueprint; a null root class leaves the tree empty, so a derived blueprint draws its parent's tree. */
@@ -1631,27 +1619,6 @@ void FWidgetBlueprintLiveEditSpec_Toggle::Define()
 		TestTrue(TEXT("derived PIE instance"), LiveInstances.Contains(DerivedInstance));
 		TestFalse(TEXT("no design-time preview"), LiveInstances.Contains(Preview));
 		TestFalse(TEXT("no instance outside a PIE world"), LiveInstances.Contains(Worldless));
-	});
-
-	It("lets CompileWidgetBlueprint compile during PIE while the switch is on", [this]()
-	{
-		UWidgetBlueprint* Blueprint = LiveEditTest::CreateBlueprint(TEXT("CompileInPIE"));
-		LiveEditTest::AddNamed(Blueprint, UTextBlock::StaticClass(), TEXT("Label"), Blueprint->WidgetTree->RootWidget);
-
-		TOptional<FPlayInEditorSessionInfo>& SessionInfo = GEditor->*LiveEditTest::FPlaySessionAccess::SessionInfo();
-		const bool bFakeSession = !SessionInfo.IsSet();
-		if (bFakeSession)
-		{
-			SessionInfo.Emplace();
-		}
-		const bool bCompiled = UWidgetBlueprintEditorSubsystem::Get()->CompileWidgetBlueprint(Blueprint);
-		if (bFakeSession)
-		{
-			SessionInfo.Reset();
-		}
-
-		TestTrue(TEXT("compiled in PIE"), bCompiled);
-		TestTrue(TEXT("up to date"), Blueprint->Status == BS_UpToDate);
 	});
 }
 

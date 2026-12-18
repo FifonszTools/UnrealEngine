@@ -31,6 +31,7 @@
 #include "Components/TreeView.h"
 #include "Components/MouseHoverComponent.h"
 #include "Components/SizeBoxComponent.h"
+#include "BlueprintEditorLibrary.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "PackageTools.h"
 #include "PropertyAccessCheck.h"
@@ -70,7 +71,7 @@ namespace UE::UMGEditor::Tests
 			UE::UMGEditor::Tests::Utils()->CreateAndAddWidget(ParentBP, UNamedSlot::StaticClass(), Name.ToString(), Root.Widget.Get());
 		}
 
-		UE::UMGEditor::Tests::Utils()->CompileWidgetBlueprint(ParentBP);
+		UBlueprintEditorLibrary::CompileBlueprint(ParentBP);
 		return ParentBP;
 	}
 }
@@ -272,19 +273,12 @@ void FWidgetBlueprintEditorAIToolTest_HappyPath::Define()
 		TestEqual(TEXT("New name"), Renamed.WidgetName, FName("NewName"));
 	});
 
-	It("CompileWidgetBlueprint succeeds", [this]()
-	{
-		UE::UMGEditor::Tests::Utils()->CreateAndAddWidget(BP, UTextBlock::StaticClass(), TEXT("CompileTest"), nullptr);
-		bool bCompiled = UE::UMGEditor::Tests::Utils()->CompileWidgetBlueprint(BP);
-		TestTrue(TEXT("Compiled"), bCompiled);
-	});
-
 	It("SetWidgetVariable registers GUID and compiles", [this]()
 	{
 		FUMGWidgetInfo Info = UE::UMGEditor::Tests::Utils()->CreateAndAddWidget(BP, UTextBlock::StaticClass(), TEXT("VarTest"), nullptr);
 		UE::UMGEditor::Tests::Utils()->ToggleWidgetAsVariable(BP, Info.Widget, true);
 		TestTrue(TEXT("Is variable"), Info.Widget && Info.Widget->bIsVariable);
-		bool bCompiled = UE::UMGEditor::Tests::Utils()->CompileWidgetBlueprint(BP);
+		bool bCompiled = UBlueprintEditorLibrary::CompileBlueprint(BP);
 		TestTrue(TEXT("Compiles with variable"), bCompiled);
 	});
 
@@ -433,7 +427,7 @@ void FWidgetBlueprintEditorAIToolTest_HappyPath::Define()
 		{
 			return;
 		}
-		UE::UMGEditor::Tests::Utils()->CompileWidgetBlueprint(UnloadedBP);
+		UBlueprintEditorLibrary::CompileBlueprint(UnloadedBP);
 		const FSoftClassPath ClassPath(UnloadedBP->GeneratedClass);
 		UEditorAssetSubsystem* AssetSubsystem = GEditor->GetEditorSubsystem<UEditorAssetSubsystem>();
 		if (!TestTrue(TEXT("BP saved"), AssetSubsystem->SaveLoadedAsset(UnloadedBP, /*bOnlyIfIsDirty*/ false)))
@@ -474,7 +468,7 @@ void FWidgetBlueprintEditorAIToolTest_HappyPath::Define()
 		{
 			return;
 		}
-		UE::UMGEditor::Tests::Utils()->CompileWidgetBlueprint(BP);
+		UBlueprintEditorLibrary::CompileBlueprint(BP);
 		if (!TestNotNull(TEXT("BP has a skeleton class"), BP->SkeletonGeneratedClass.Get()))
 		{
 			return;
@@ -829,7 +823,7 @@ void FWidgetBlueprintEditorAIToolTest_Errors::Define()
 		TestNull(TEXT("Unexposed slot rejected"), Info.Widget.Get());
 		TestNull(TEXT("No widget named Img_Other"), BP->WidgetTree->FindWidget(FName("Img_Other")));
 		TestEqual(TEXT("No GUID registered"), BP->WidgetVariableNameToGuidMap.Num(), GuidCountBefore);
-		TestTrue(TEXT("Compiles clean"), UE::UMGEditor::Tests::Utils()->CompileWidgetBlueprint(BP));
+		TestTrue(TEXT("Compiles clean"), UBlueprintEditorLibrary::CompileBlueprint(BP));
 
 		FUMGWidgetInfo Exposed = UE::UMGEditor::Tests::Utils()->SetNamedSlotContent(BP, FName("Content"), UImage::StaticClass(), FName("Img_Content"), Host.Widget.Get());
 		TestNotNull(TEXT("Exposed slot accepted"), Exposed.Widget.Get());
@@ -910,11 +904,6 @@ void FWidgetBlueprintEditorAIToolTest_Errors::Define()
 		TestNull(TEXT("Foreign parent rejected"), Info.Widget.Get());
 		TestEqual(TEXT("Foreign parent keeps no children"), Cast<UPanelWidget>(OtherRoot.Widget.Get())->GetChildrenCount(), 0);
 		TestEqual(TEXT("No GUID registered"), BP->WidgetVariableNameToGuidMap.Num(), GuidCountBefore);
-	});
-
-	It("CompileWidgetBlueprint null raises error", [this]()
-	{
-		TestFalse(TEXT("Null BP"), UE::UMGEditor::Tests::Utils()->CompileWidgetBlueprint(nullptr));
 	});
 
 	It("GetWidgetClassInfo null class returns empty entry", [this]()
@@ -1074,7 +1063,7 @@ void FWidgetBlueprintEditorAIToolTest_Resilience::Define()
 			BP, FName("content"), UOverlay::StaticClass(), FName("SlotOverlay"));
 		UE::UMGEditor::Tests::Utils()->CreateAndAddWidget(BP, UTextBlock::StaticClass(), TEXT("SlotText"), SlotInfo.Widget);
 
-		bool bCompiled = UE::UMGEditor::Tests::Utils()->CompileWidgetBlueprint(BP);
+		bool bCompiled = UBlueprintEditorLibrary::CompileBlueprint(BP);
 		TestTrue(TEXT("Complex tree compiles"), bCompiled);
 	});
 }
@@ -1147,7 +1136,7 @@ void FWidgetBlueprintEditorAIToolTest_BugFixes::Define()
 			TestEqual(TEXT("GUID unchanged (no double-register)"), *GuidAfter, GuidBeforeValue);
 		}
 
-		bool bCompiled = UE::UMGEditor::Tests::Utils()->CompileWidgetBlueprint(BP);
+		bool bCompiled = UBlueprintEditorLibrary::CompileBlueprint(BP);
 		TestTrue(TEXT("Compiles clean"), bCompiled);
 	});
 
@@ -1334,7 +1323,7 @@ void FWidgetBlueprintEditorAIToolTest_BugFixes::Define()
 		TestFalse(TEXT("GUID removed after RemoveWidget"), BP->WidgetVariableNameToGuidMap.Contains(NonVariableWidgetName));
 
 		// Compile should succeed without orphaned GUID ensures
-		bool bCompiled = UE::UMGEditor::Tests::Utils()->CompileWidgetBlueprint(BP);
+		bool bCompiled = UBlueprintEditorLibrary::CompileBlueprint(BP);
 		TestTrue(TEXT("Compiles clean after remove"), bCompiled);
 	});
 
@@ -1356,7 +1345,7 @@ void FWidgetBlueprintEditorAIToolTest_BugFixes::Define()
 		TestTrue(TEXT("GUID still present after false"), BP->WidgetVariableNameToGuidMap.Contains(VariableWidgetName));
 
 		// Compile should succeed - no orphaned GUID ensure
-		bool bCompiled = UE::UMGEditor::Tests::Utils()->CompileWidgetBlueprint(BP);
+		bool bCompiled = UBlueprintEditorLibrary::CompileBlueprint(BP);
 		TestTrue(TEXT("Compiles clean after variable toggle"), bCompiled);
 	});
 
@@ -1571,7 +1560,7 @@ void FWidgetBlueprintEditorAIToolTest_UIComponents::Define()
 	{
 		FUMGWidgetInfo Result = UE::UMGEditor::Tests::Utils()->AddUIComponent(BP, WidgetName, UMouseHoverComponent::StaticClass());
 		TestNotNull(TEXT("Add returned valid widget"), Result.Widget.Get());
-		bool bCompiled = UE::UMGEditor::Tests::Utils()->CompileWidgetBlueprint(BP);
+		bool bCompiled = UBlueprintEditorLibrary::CompileBlueprint(BP);
 		TestTrue(TEXT("Compiles with component"), bCompiled);
 	});
 
@@ -1580,7 +1569,7 @@ void FWidgetBlueprintEditorAIToolTest_UIComponents::Define()
 		FUMGWidgetInfo AddResult = UE::UMGEditor::Tests::Utils()->AddUIComponent(BP, WidgetName, UMouseHoverComponent::StaticClass());
 		TestNotNull(TEXT("Add returned valid widget"), AddResult.Widget.Get());
 		UE::UMGEditor::Tests::Utils()->RemoveUIComponent(BP, WidgetName, UMouseHoverComponent::StaticClass());
-		bool bCompiled = UE::UMGEditor::Tests::Utils()->CompileWidgetBlueprint(BP);
+		bool bCompiled = UBlueprintEditorLibrary::CompileBlueprint(BP);
 		TestTrue(TEXT("Compiles after remove"), bCompiled);
 	});
 
@@ -1843,7 +1832,7 @@ BEGIN_DEFINE_SPEC(FWidgetBlueprintEditorAIToolTest_BindToEventProperty,
 		FUMGWidgetInfo Info = UE::UMGEditor::Tests::Utils()->CreateAndAddWidget(BP, UButton::StaticClass(), WidgetName.ToString(), nullptr);
 		if (!Info.Widget) return nullptr;
 		UE::UMGEditor::Tests::Utils()->ToggleWidgetAsVariable(BP, Info.Widget, true);
-		UE::UMGEditor::Tests::Utils()->CompileWidgetBlueprint(BP);
+		UBlueprintEditorLibrary::CompileBlueprint(BP);
 		return Cast<UButton>(Info.Widget);
 	}
 END_DEFINE_SPEC(FWidgetBlueprintEditorAIToolTest_BindToEventProperty)
@@ -1898,7 +1887,7 @@ void FWidgetBlueprintEditorAIToolTest_BindToEventProperty::Define()
 		const bool bBound = UE::UMGEditor::Tests::Utils()->BindToEventProperty(BP, FName("OnClicked"), FName("CompileBtn"), UButton::StaticClass());
 		TestTrue(TEXT("Bind succeeded"), bBound);
 
-		const bool bCompiled = UE::UMGEditor::Tests::Utils()->CompileWidgetBlueprint(BP);
+		const bool bCompiled = UBlueprintEditorLibrary::CompileBlueprint(BP);
 		TestTrue(TEXT("Blueprint compiles after binding"), bCompiled);
 	});
 
@@ -1928,7 +1917,7 @@ void FWidgetBlueprintEditorAIToolTest_BindToEventProperty::Define()
 		TestNotNull(TEXT("CheckBox created"), Info.Widget.Get());
 		if (!Info.Widget) return;
 		UE::UMGEditor::Tests::Utils()->ToggleWidgetAsVariable(BP, Info.Widget, true);
-		UE::UMGEditor::Tests::Utils()->CompileWidgetBlueprint(BP);
+		UBlueprintEditorLibrary::CompileBlueprint(BP);
 
 		const bool bBound = UE::UMGEditor::Tests::Utils()->BindToEventProperty(BP, FName("OnCheckStateChanged"), FName("MyCheck"), UCheckBox::StaticClass());
 		TestTrue(TEXT("OnCheckStateChanged bound"), bBound);
@@ -1978,7 +1967,7 @@ void FWidgetBlueprintEditorAIToolTest_BindToEventProperty::Define()
 		FUMGWidgetInfo Info = UE::UMGEditor::Tests::Utils()->CreateAndAddWidget(BP, UButton::StaticClass(), TEXT("HiddenBtn"), nullptr);
 		if (!Info.Widget) return;
 		UE::UMGEditor::Tests::Utils()->ToggleWidgetAsVariable(BP, Info.Widget, false);
-		UE::UMGEditor::Tests::Utils()->CompileWidgetBlueprint(BP);
+		UBlueprintEditorLibrary::CompileBlueprint(BP);
 
 		const bool bBound = UE::UMGEditor::Tests::Utils()->BindToEventProperty(BP, FName("OnClicked"), FName("HiddenBtn"), UButton::StaticClass());
 		TestFalse(TEXT("Non-variable widget rejected"), bBound);
@@ -2043,7 +2032,7 @@ void FWidgetBlueprintEditorAIToolTest_ReplaceWidget::Define()
 			if (TemplateBP)
 			{
 				UE::UMGEditor::Tests::Utils()->CreateAndAddWidget(TemplateBP, UTextBlock::StaticClass(), TEXT("TplRoot"), nullptr);
-				UE::UMGEditor::Tests::Utils()->CompileWidgetBlueprint(TemplateBP);
+				UBlueprintEditorLibrary::CompileBlueprint(TemplateBP);
 			}
 		});
 
@@ -2068,7 +2057,7 @@ void FWidgetBlueprintEditorAIToolTest_ReplaceWidget::Define()
 				UE::UMGEditor::Tests::TestMountPoint, NewTplName, UUserWidget::StaticClass());
 			if (!TestNotNull(TEXT("NewTemplate"), NewTemplate)) return;
 			UE::UMGEditor::Tests::Utils()->CreateAndAddWidget(NewTemplate, UImage::StaticClass(), TEXT("NewTplRoot"), nullptr);
-			UE::UMGEditor::Tests::Utils()->CompileWidgetBlueprint(NewTemplate);
+			UBlueprintEditorLibrary::CompileBlueprint(NewTemplate);
 			if (!TestNotNull(TEXT("NewTemplate->GeneratedClass"), NewTemplate->GeneratedClass.Get())) return;
 
 			const FName OriginalName = CreatedWidget.Widget->GetFName();
@@ -2256,7 +2245,7 @@ void FWidgetBlueprintEditorAIToolTest_ReplaceWidgetWithChild::Define()
 		bool bResult = UE::UMGEditor::Tests::Utils()->ReplaceWidgetWithChild(BP, InnerInfo.Widget);
 		TestTrue(TEXT("Replace succeeded"), bResult);
 
-		TestTrue(TEXT("BP compiles after replace"), UE::UMGEditor::Tests::Utils()->CompileWidgetBlueprint(BP));
+		TestTrue(TEXT("BP compiles after replace"), UBlueprintEditorLibrary::CompileBlueprint(BP));
 	});
 
 	// ---- Validation / error paths ----
@@ -2457,7 +2446,7 @@ void FWidgetBlueprintEditorAIToolTest_ReplaceWidgetWithNamedSlot::Define()
 		bool bResult = UE::UMGEditor::Tests::Utils()->ReplaceWidgetWithNamedSlot(BP, HostInfo.Widget, FName("Header"));
 		TestTrue(TEXT("Replace succeeded"), bResult);
 
-		TestTrue(TEXT("BP compiles after replace"), UE::UMGEditor::Tests::Utils()->CompileWidgetBlueprint(BP));
+		TestTrue(TEXT("BP compiles after replace"), UBlueprintEditorLibrary::CompileBlueprint(BP));
 	});
 
 	// ---- Validation / error paths ----
@@ -2780,7 +2769,7 @@ void FWidgetBlueprintEditorAIToolTest_WrapWidgets::Define()
 		TArray<UWidget*> Widgets = { TextInfo.Widget.Get() };
 		UE::UMGEditor::Tests::Utils()->WrapWidgets(BP, Widgets, UHorizontalBox::StaticClass());
 
-		bool bCompiled = UE::UMGEditor::Tests::Utils()->CompileWidgetBlueprint(BP);
+		bool bCompiled = UBlueprintEditorLibrary::CompileBlueprint(BP);
 		TestTrue(TEXT("Compiles after wrap"), bCompiled);
 	});
 
@@ -2899,134 +2888,6 @@ void FWidgetBlueprintEditorAIToolTest_WrapWidgets::Define()
 		{
 			TestTrue(TEXT("TextBlock parent is HBox wrapper"), Result.Num() > 0 && TextEntry->Parent == Result[0].Widget);
 		}
-	});
-}
-
-// ============================================================================
-// Compile Error Reporting Tests
-// ============================================================================
-
-BEGIN_DEFINE_SPEC(FWidgetBlueprintEditorAIToolTest_CompileErrors,
-	"Editor.UMG.WidgetBlueprint.AITool.CompileErrors", UE::UMGEditor::Tests::Flags)
-	int32 TestCounter = 0;
-END_DEFINE_SPEC(FWidgetBlueprintEditorAIToolTest_CompileErrors)
-
-void FWidgetBlueprintEditorAIToolTest_CompileErrors::Define()
-{
-	// One sandbox for the whole spec, so each test creates its assets under names no other test uses
-	BeforeAll([this]()
-	{
-		UE::UMGEditor::Tests::RegisterTestMountPoint();
-	});
-
-	AfterAll([this]()
-	{
-		UE::UMGEditor::Tests::UnregisterTestMountPoint();
-	});
-
-	It("CompileWidgetBlueprint returns false when BindWidget requirements are missing", [this]()
-	{
-
-		// Use test parent class with mandatory BindWidget requirements
-		UClass* TestParent = UUMGEditorTestWidgetWithBindings::StaticClass();
-
-		// Expect BindWidget warnings (skeleton compile) and errors (full compile) in the log.
-		// The skeleton compile runs with bIsNewlyCreated=true (warnings), then the full compile
-		// runs with bIsNewlyCreated=false (errors). Both produce LogBlueprint output that the
-		// automation framework would otherwise treat as test failures.
-		AddExpectedErrorPlain(TEXT("A required widget binding"), EAutomationExpectedErrorFlags::Contains, 0);
-
-		// Create BP with parent that has BindWidget, add only a root (not satisfying all requirements)
-		FString BPName = FString::Printf(TEXT("WBP_CompileError_%d"), TestCounter++);
-		UWidgetBlueprint* BP = UE::UMGEditor::Tests::Utils()->CreateWidgetBlueprint(
-			UE::UMGEditor::Tests::TestMountPoint, BPName,
-			TSubclassOf<UUserWidget>(TestParent));
-		TestNotNull(TEXT("BP created"), BP);
-		if (!BP) return;
-		UE::UMGEditor::Tests::Utils()->CreateAndAddWidget(BP, UVerticalBox::StaticClass(), TEXT("VBox"), nullptr);
-
-		// Compile should fail because mandatory BindWidget properties aren't satisfied
-		bool bResult = UE::UMGEditor::Tests::Utils()->CompileWidgetBlueprint(BP);
-		TestFalse(TEXT("Compile fails with missing BindWidgets"), bResult);
-
-		// Verify BS_Error status is set
-		TestTrue(TEXT("Blueprint status is BS_Error"), BP->Status == BS_Error);
-	});
-
-	It("CompileWidgetBlueprint error message contains BindWidget property names", [this]()
-	{
-
-		UClass* TestParent = UUMGEditorTestWidgetWithBindings::StaticClass();
-
-		// Expect BindWidget warnings/errors from skeleton and full compile passes
-		AddExpectedErrorPlain(TEXT("A required widget binding"), EAutomationExpectedErrorFlags::Contains, 0);
-
-		FString BPName = FString::Printf(TEXT("WBP_CompileError_%d"), TestCounter++);
-		UWidgetBlueprint* BP = UE::UMGEditor::Tests::Utils()->CreateWidgetBlueprint(
-			UE::UMGEditor::Tests::TestMountPoint, BPName,
-			TSubclassOf<UUserWidget>(TestParent));
-		if (!BP) return;
-
-		UE::UMGEditor::Tests::Utils()->CreateAndAddWidget(BP, UVerticalBox::StaticClass(), TEXT("VBox"), nullptr);
-
-		bool bResult = UE::UMGEditor::Tests::Utils()->CompileWidgetBlueprint(BP);
-		TestFalse(TEXT("Compile fails"), bResult);
-
-		// The compiler results should contain BindWidget names like "RequiredText",
-		// "RequiredImage", etc. We verify indirectly: if there are mandatory BindWidget
-		// properties on the parent, compile must fail when they're not present.
-		int32 MandatoryBindWidgetCount = 0;
-		for (TFieldIterator<FObjectProperty> It(TestParent, EFieldIteratorFlags::IncludeSuper); It; ++It)
-		{
-			if (It->PropertyClass && It->PropertyClass->IsChildOf(UWidget::StaticClass())
-				&& It->HasMetaData(TEXT("BindWidget"))
-				&& !It->HasMetaData(TEXT("BindWidgetOptional")))
-			{
-				MandatoryBindWidgetCount++;
-			}
-		}
-		UE_LOGF(LogTemp, Log, "[CompileErrors] %d mandatory BindWidget properties on %ls",
-			MandatoryBindWidgetCount, *TestParent->GetName());
-		TestTrue(TEXT("Parent class has mandatory BindWidget properties"), MandatoryBindWidgetCount > 0);
-	});
-
-	It("CompileWidgetBlueprint returns true for simple valid blueprint", [this]()
-	{
-
-		FString BPName = FString::Printf(TEXT("WBP_CompileOk_%d"), TestCounter++);
-		UWidgetBlueprint* BP = UE::UMGEditor::Tests::Utils()->CreateWidgetBlueprint(
-			UE::UMGEditor::Tests::TestMountPoint, BPName,
-			UUserWidget::StaticClass());
-		TestNotNull(TEXT("BP created"), BP);
-		if (!BP) return;
-
-		UE::UMGEditor::Tests::Utils()->CreateAndAddWidget(BP, UTextBlock::StaticClass(), TEXT("TestText"), nullptr);
-
-		bool bResult = UE::UMGEditor::Tests::Utils()->CompileWidgetBlueprint(BP);
-		TestTrue(TEXT("Simple BP compiles successfully"), bResult);
-	});
-
-	It("CompileWidgetBlueprint returns true after second compile on valid BP", [this]()
-	{
-
-		// Verify that clearing bIsNewlyCreated doesn't break normal compilation
-		FString BPName = FString::Printf(TEXT("WBP_ReCompile_%d"), TestCounter++);
-		UWidgetBlueprint* BP = UE::UMGEditor::Tests::Utils()->CreateWidgetBlueprint(
-			UE::UMGEditor::Tests::TestMountPoint, BPName,
-			UUserWidget::StaticClass());
-		if (!BP) return;
-
-		FUMGWidgetInfo RootPanel = UE::UMGEditor::Tests::Utils()->CreateAndAddWidget(BP, UCanvasPanel::StaticClass(), TEXT("RootPanel"), nullptr);
-		UPanelWidget* RootPanelWidget = Cast<UPanelWidget>(RootPanel.Widget);
-
-		// First compile
-		bool bFirst = UE::UMGEditor::Tests::Utils()->CompileWidgetBlueprint(BP);
-		TestTrue(TEXT("First compile succeeds"), bFirst);
-
-		// Add another widget and compile again
-		UE::UMGEditor::Tests::Utils()->CreateAndAddWidget(BP, UImage::StaticClass(), TEXT("I1"), RootPanelWidget);
-		bool bSecond = UE::UMGEditor::Tests::Utils()->CompileWidgetBlueprint(BP);
-		TestTrue(TEXT("Second compile succeeds"), bSecond);
 	});
 }
 

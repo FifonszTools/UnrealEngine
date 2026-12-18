@@ -27,8 +27,10 @@ TREE VS. NAMED SLOTS
   the tree hierarchy - use SetNamedSlotContent for it.
 
 COMPILING
-- Compile with CompileWidgetBlueprint once the tree and properties are set, then
-  save separately via AssetTools.save_asset.
+- Compile with BlueprintToolset.CompileBlueprint once the tree and properties are set, then
+  save separately via AssetTools.save_asset. It returns every compiler error and warning.
+- Until a widget blueprint is first opened in its editor, the compiler reports a missing
+  BindWidget as a warning. Pass bWarningsAsErrors=true to fail the compile on it.
 
 EVENTS
 - Use BindToEventProperty for binding to blueprint events on a widget. Just pass 

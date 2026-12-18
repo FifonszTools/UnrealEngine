@@ -7,6 +7,7 @@
 
 #include "Blueprint/UserWidget.h"
 #include "Blueprint/WidgetBlueprintGeneratedClass.h"
+#include "BlueprintEditorLibrary.h"
 #include "Components/NamedSlot.h"
 #include "Components/VerticalBox.h"
 #include "Misc/ScopeExit.h"
@@ -59,7 +60,7 @@ void FWidgetBlueprintCompilerSpec_CookedParentNamedSlots::Define()
 			return;
 		}
 		InstanceOnlySlot->bExposeOnInstanceOnly = true;
-		Subsystem->CompileWidgetBlueprint(ParentBlueprint);
+		UBlueprintEditorLibrary::CompileBlueprint(ParentBlueprint);
 
 		UWidgetBlueprintGeneratedClass* ParentClass = Cast<UWidgetBlueprintGeneratedClass>(ParentBlueprint->GeneratedClass);
 		if (!TestNotNull(TEXT("parent generated class"), ParentClass))
@@ -84,7 +85,7 @@ void FWidgetBlueprintCompilerSpec_CookedParentNamedSlots::Define()
 				ParentClass->ClassGeneratedBy = ParentBlueprint;
 			};
 
-			Subsystem->CompileWidgetBlueprint(ChildBlueprint);
+			UBlueprintEditorLibrary::CompileBlueprint(ChildBlueprint);
 
 			const UWidgetBlueprintGeneratedClass* ChildClass = Cast<UWidgetBlueprintGeneratedClass>(ChildBlueprint->GeneratedClass);
 			if (TestNotNull(TEXT("child generated class"), ChildClass))
@@ -99,7 +100,7 @@ void FWidgetBlueprintCompilerSpec_CookedParentNamedSlots::Define()
 		}
 
 		// Compiled against the uncooked parent again so the sandbox teardown reinstances a normal parent/child pair.
-		Subsystem->CompileWidgetBlueprint(ChildBlueprint);
+		UBlueprintEditorLibrary::CompileBlueprint(ChildBlueprint);
 	});
 }
 

@@ -1637,13 +1637,13 @@ void UMVVMToolset::SetConversionFunctionArgumentLiteral(UWidgetBlueprint* Widget
 		return;
 	}
 
-	// Only an edit marks the blueprint as modified. A failed compile keeps the edit; the caller reads the errors with CompileWidgetBlueprint.
+	// Only an edit marks the blueprint as modified. A failed compile keeps the edit.
 	if (!WidgetBlueprint->IsUpToDate())
 	{
 		FKismetEditorUtilities::CompileBlueprint(WidgetBlueprint, EBlueprintCompileOptions::SkipSave | EBlueprintCompileOptions::SkipGarbageCollection);
 		if (WidgetBlueprint->Status == BS_Error)
 		{
-			UE_LOGF(LogMVVMToolset, Warning, "Conversion function argument '%ls' was edited, but widget blueprint '%ls' failed to compile. Use CompileWidgetBlueprint to read the errors.", *ArgumentName, *WidgetBlueprint->GetPathName());
+			UE_LOGF(LogMVVMToolset, Warning, "Conversion function argument '%ls' was edited, but widget blueprint '%ls' failed to compile. Use CompileMVVMBlueprint to read the errors.", *ArgumentName, *WidgetBlueprint->GetPathName());
 		}
 	}
 }
@@ -1772,13 +1772,13 @@ void UMVVMToolset::SetConversionFunctionArgumentPath(
 		}
 	}
 
-	// A failed compile keeps the edit; the caller reads the errors with CompileWidgetBlueprint.
+	// A failed compile keeps the edit.
 	if (!WidgetBlueprint->IsUpToDate())
 	{
 		FKismetEditorUtilities::CompileBlueprint(WidgetBlueprint, EBlueprintCompileOptions::SkipSave | EBlueprintCompileOptions::SkipGarbageCollection);
 		if (WidgetBlueprint->Status == BS_Error)
 		{
-			UE_LOGF(LogMVVMToolset, Warning, "Conversion function argument '%ls' was bound to '%ls', but widget blueprint '%ls' failed to compile. Use CompileWidgetBlueprint to read the errors.", *ArgumentName, *PropertyPath, *WidgetBlueprint->GetPathName());
+			UE_LOGF(LogMVVMToolset, Warning, "Conversion function argument '%ls' was bound to '%ls', but widget blueprint '%ls' failed to compile. Use CompileMVVMBlueprint to read the errors.", *ArgumentName, *PropertyPath, *WidgetBlueprint->GetPathName());
 		}
 	}
 }
@@ -1856,11 +1856,11 @@ void UMVVMToolset::ClearConversionFunctionArgumentPath(UWidgetBlueprint* WidgetB
 
 	MVVMEditorSubsystem->SetPathForConversionFunctionArgument(WidgetBlueprint, *Binding, PinId, FMVVMBlueprintPropertyPath(), bSourceToDestination);
 
-	// A failed compile keeps the edit; the caller reads the errors with CompileWidgetBlueprint.
+	// A failed compile keeps the edit.
 	FKismetEditorUtilities::CompileBlueprint(WidgetBlueprint, EBlueprintCompileOptions::SkipSave | EBlueprintCompileOptions::SkipGarbageCollection);
 	if (WidgetBlueprint->Status == BS_Error)
 	{
-		UE_LOGF(LogMVVMToolset, Warning, "Conversion function argument '%ls' was edited, but widget blueprint '%ls' failed to compile. Use CompileWidgetBlueprint to read the errors.", *ArgumentName, *WidgetBlueprint->GetPathName());
+		UE_LOGF(LogMVVMToolset, Warning, "Conversion function argument '%ls' was edited, but widget blueprint '%ls' failed to compile. Use CompileMVVMBlueprint to read the errors.", *ArgumentName, *WidgetBlueprint->GetPathName());
 	}
 }
 
@@ -2854,13 +2854,13 @@ void UMVVMToolset::SetEventBindingArgumentLiteral(UWidgetBlueprint* WidgetBluepr
 		return;
 	}
 
-	// Only an edit marks the blueprint as modified. A failed compile keeps the edit; the caller reads the errors with CompileWidgetBlueprint.
+	// Only an edit marks the blueprint as modified. A failed compile keeps the edit.
 	if (!WidgetBlueprint->IsUpToDate())
 	{
 		FKismetEditorUtilities::CompileBlueprint(WidgetBlueprint, EBlueprintCompileOptions::SkipSave | EBlueprintCompileOptions::SkipGarbageCollection);
 		if (WidgetBlueprint->Status == BS_Error)
 		{
-			UE_LOGF(LogMVVMToolset, Warning, "Event binding argument '%ls' was edited, but widget blueprint '%ls' failed to compile. Use CompileWidgetBlueprint to read the errors.", *ArgumentName, *WidgetBlueprint->GetPathName());
+			UE_LOGF(LogMVVMToolset, Warning, "Event binding argument '%ls' was edited, but widget blueprint '%ls' failed to compile. Use CompileMVVMBlueprint to read the errors.", *ArgumentName, *WidgetBlueprint->GetPathName());
 		}
 	}
 }
@@ -2955,13 +2955,13 @@ void UMVVMToolset::SetEventBindingArgumentPath(UWidgetBlueprint* WidgetBlueprint
 		}
 	}
 
-	// A failed compile keeps the edit; the caller reads the errors with CompileWidgetBlueprint.
+	// A failed compile keeps the edit.
 	if (!WidgetBlueprint->IsUpToDate())
 	{
 		FKismetEditorUtilities::CompileBlueprint(WidgetBlueprint, EBlueprintCompileOptions::SkipSave | EBlueprintCompileOptions::SkipGarbageCollection);
 		if (WidgetBlueprint->Status == BS_Error)
 		{
-			UE_LOGF(LogMVVMToolset, Warning, "Event binding argument '%ls' was bound to '%ls', but widget blueprint '%ls' failed to compile. Use CompileWidgetBlueprint to read the errors.", *ArgumentName, *PropertyPath, *WidgetBlueprint->GetPathName());
+			UE_LOGF(LogMVVMToolset, Warning, "Event binding argument '%ls' was bound to '%ls', but widget blueprint '%ls' failed to compile. Use CompileMVVMBlueprint to read the errors.", *ArgumentName, *PropertyPath, *WidgetBlueprint->GetPathName());
 		}
 	}
 }
@@ -3629,13 +3629,13 @@ void UMVVMToolset::SetViewConditionArgumentLiteral(UWidgetBlueprint* WidgetBluep
 		return;
 	}
 
-	// Only an edit marks the blueprint as modified. A failed compile keeps the edit; the caller reads the errors with CompileWidgetBlueprint.
+	// Only an edit marks the blueprint as modified. A failed compile keeps the edit.
 	if (!WidgetBlueprint->IsUpToDate())
 	{
 		FKismetEditorUtilities::CompileBlueprint(WidgetBlueprint, EBlueprintCompileOptions::SkipSave | EBlueprintCompileOptions::SkipGarbageCollection);
 		if (WidgetBlueprint->Status == BS_Error)
 		{
-			UE_LOGF(LogMVVMToolset, Warning, "View condition argument '%ls' was edited, but widget blueprint '%ls' failed to compile. Use CompileWidgetBlueprint to read the errors.", *ArgumentName, *WidgetBlueprint->GetPathName());
+			UE_LOGF(LogMVVMToolset, Warning, "View condition argument '%ls' was edited, but widget blueprint '%ls' failed to compile. Use CompileMVVMBlueprint to read the errors.", *ArgumentName, *WidgetBlueprint->GetPathName());
 		}
 	}
 }
@@ -3727,13 +3727,13 @@ void UMVVMToolset::SetViewConditionArgumentPath(UWidgetBlueprint* WidgetBlueprin
 		}
 	}
 
-	// A failed compile keeps the edit; the caller reads the errors with CompileWidgetBlueprint.
+	// A failed compile keeps the edit.
 	if (!WidgetBlueprint->IsUpToDate())
 	{
 		FKismetEditorUtilities::CompileBlueprint(WidgetBlueprint, EBlueprintCompileOptions::SkipSave | EBlueprintCompileOptions::SkipGarbageCollection);
 		if (WidgetBlueprint->Status == BS_Error)
 		{
-			UE_LOGF(LogMVVMToolset, Warning, "View condition argument '%ls' was bound to '%ls', but widget blueprint '%ls' failed to compile. Use CompileWidgetBlueprint to read the errors.", *ArgumentName, *PropertyPath, *WidgetBlueprint->GetPathName());
+			UE_LOGF(LogMVVMToolset, Warning, "View condition argument '%ls' was bound to '%ls', but widget blueprint '%ls' failed to compile. Use CompileMVVMBlueprint to read the errors.", *ArgumentName, *PropertyPath, *WidgetBlueprint->GetPathName());
 		}
 	}
 }
@@ -3792,11 +3792,11 @@ void UMVVMToolset::ClearViewConditionArgumentPath(UWidgetBlueprint* WidgetBluepr
 	// The same edit as clearing the path in the View Binding panel.
 	MVVMEditorSubsystem->SetConditionArgumentPath(Condition, PinId, FMVVMBlueprintPropertyPath());
 
-	// A failed compile keeps the edit; the caller reads the errors with CompileWidgetBlueprint.
+	// A failed compile keeps the edit.
 	FKismetEditorUtilities::CompileBlueprint(WidgetBlueprint, EBlueprintCompileOptions::SkipSave | EBlueprintCompileOptions::SkipGarbageCollection);
 	if (WidgetBlueprint->Status == BS_Error)
 	{
-		UE_LOGF(LogMVVMToolset, Warning, "View condition argument '%ls' was edited, but widget blueprint '%ls' failed to compile. Use CompileWidgetBlueprint to read the errors.", *ArgumentName, *WidgetBlueprint->GetPathName());
+		UE_LOGF(LogMVVMToolset, Warning, "View condition argument '%ls' was edited, but widget blueprint '%ls' failed to compile. Use CompileMVVMBlueprint to read the errors.", *ArgumentName, *WidgetBlueprint->GetPathName());
 	}
 }
 
@@ -4179,9 +4179,15 @@ TArray<FString> UMVVMToolset::CompileMVVMBlueprint(UBlueprint* Blueprint)
 		UKismetSystemLibrary::RaiseScriptError(TEXT("CompileMVVMBlueprint: Invalid blueprint."));
 		return Messages;
 	}
-	if (GEditor->IsPlayingSessionInEditor())
+	if (IsRefusedDuringPIE())
 	{
-		UKismetSystemLibrary::RaiseScriptError(TEXT("CompileMVVMBlueprint: Not supported during PIE."));
+		UKismetSystemLibrary::RaiseScriptError(TEXT("CompileMVVMBlueprint: Not supported during PIE unless UMG.Editor.LiveEditInPIE is on."));
+		return Messages;
+	}
+	// A compile would replace the bytecode that the paused script frame still runs.
+	if (FSlateApplication::IsInitialized() && FSlateApplication::Get().InKismetDebuggingMode())
+	{
+		UKismetSystemLibrary::RaiseScriptError(TEXT("CompileMVVMBlueprint: Not supported while Blueprint execution is paused at a breakpoint."));
 		return Messages;
 	}
 	const bool bIsViewModel = Blueprint->ParentClass && Blueprint->ParentClass->IsChildOf(UMVVMViewModelBase::StaticClass());

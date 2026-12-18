@@ -15,7 +15,7 @@ A UMG Widget Animation is a `UWidgetAnimation` asset stored inside a `UWidgetBlu
 4. Bind the widget(s) you want to animate: `WidgetBlueprintEditorSubsystem.AddWidgetToAnimation(widget_blueprint, animation, target_widget)` returns an `FMovieSceneBindingProxy`. Pass that proxy to every SequencerScripting method that takes a `binding` parameter.
 5. Add a track: `MovieSceneBindingExtensions.AddTrack(binding, trackType)` then `MovieSceneTrackExtensions.AddSection(track)` and `MovieSceneSectionExtensions.SetRange(section, startFrame, endFrame)`.
 6. Key the section: `MovieSceneSectionExtensions.GetNumericChannels(section)` returns one descriptor per float/double channel (channel name, precision); pass the descriptor matching the channel name from the cheat sheet below to `AddFloatKey(channel, inTime, newValue)` (or `AddDoubleKey` when the descriptor is double precision). Bool, integer and string channels use `AddBoolKey` / `AddIntegerKey` / `AddStringKey(section, channelName, frame, value)` (string channels back the Text track). Byte channels (the Visibility track) have no MCP key tool: from Python, take the section's byte channel with `unreal.MovieSceneSectionExtensions.get_channels_by_type(section, unreal.MovieSceneScriptingByteChannel)` and call `add_key(unreal.FrameNumber(frame), value)` or `set_default_by_name(enumValueName)`; without Python, drive fades with RenderOpacity instead.
-7. Compile the blueprint: `WidgetBlueprintEditorSubsystem.CompileWidgetBlueprint(widget_blueprint)`. Save via `AssetTools.save_asset`.
+7. Compile the blueprint: `BlueprintToolset.CompileBlueprint(widget_blueprint)`. Save via `AssetTools.save_asset`.
 
 ### Widget property -> track type cheat sheet
 
@@ -81,7 +81,7 @@ Every tool whose signature takes a `UMovieSceneSequence`, `UMovieSceneTrack`, `U
 
 ### GOTCHAS
 
-1. The widget blueprint must have a compiled GeneratedClass before `AddWidgetToAnimation` is called. The tool auto-compiles if needed, but this is slow - prefer explicit `WidgetBlueprintEditorSubsystem.CompileWidgetBlueprint` when authoring many animations in sequence.
+1. The widget blueprint must have a compiled GeneratedClass before `AddWidgetToAnimation` is called. The tool auto-compiles if needed, but this is slow - prefer explicit `BlueprintToolset.CompileBlueprint` when authoring many animations in sequence.
 2. `UPanelSlot` bindings require the slot's `Content` to be non-null. Empty slots cannot be bound.
 3. The generic Python API `unreal.MovieSceneSequenceExtensions.add_possessable(widget_anim, widget)` returns an empty FGuid for widget animations because `UWidgetAnimation` does not override `CreatePossessable`. Use `WidgetBlueprintEditorSubsystem.AddWidgetToAnimation` instead — it is the only supported Python path for UMG binding creation.
 4. Animation names share the Widget Blueprint's variable namespace, so creating an animation that collides with a widget or function name is rejected up front. Always use `RenameWidgetAnimation` rather than raw `UObject::Rename` so the variable-name-to-GUID map stays in sync.

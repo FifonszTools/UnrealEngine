@@ -54,9 +54,9 @@ BlueprintToolset.SetParent(blueprint=bp, parent_class=unreal.EditorUtilityWidget
 to reparent it.
 
 ### Step 4 - Compile
-Call WidgetBlueprintEditorSubsystem.CompileWidgetBlueprint(widgetBlueprint=bp) (an EUW is a
-UWidgetBlueprint, so the UMG compile path applies). BlueprintToolset.CompileBlueprint
-also works. The EUW must compile cleanly before it can be run.
+Call BlueprintToolset.CompileBlueprint on the EUW (an EUW is a UWidgetBlueprint, so the UMG
+compile path applies). It returns every compiler error and warning and raises on errors.
+The EUW must compile cleanly before it can be run.
 
 ### Step 5 - Report to the user
 Report:
@@ -97,7 +97,7 @@ After creation and compilation:
    document (Scope is empty for the whole asset, or a graph name such as "EventGraph"). For a
    targeted change, BlueprintDslToolset.Read the scope, then BlueprintDslToolset.Edit with exact
    replacements against the text you just read.
-4. Compile again (WidgetBlueprintEditorSubsystem.CompileWidgetBlueprint) when all graph edits are complete.
+4. Compile again (BlueprintToolset.CompileBlueprint) when all graph edits are complete.
 
 ---
 

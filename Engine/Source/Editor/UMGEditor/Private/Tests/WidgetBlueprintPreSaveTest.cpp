@@ -8,6 +8,7 @@
 #include "Blueprint/UserWidget.h"
 #include "Blueprint/WidgetBlueprintGeneratedClass.h"
 #include "Blueprint/WidgetTree.h"
+#include "BlueprintEditorLibrary.h"
 #include "Components/TextBlock.h"
 #include "Components/VerticalBox.h"
 #include "Interfaces/ITargetPlatformManagerModule.h"
@@ -28,7 +29,7 @@ namespace UE::UMGEditor::Tests::PreSavePrivate
 			return nullptr;
 		}
 		const FUMGWidgetInfo Root = Subsystem.CreateAndAddWidget(Blueprint, UVerticalBox::StaticClass(), TEXT("Root"));
-		Subsystem.CompileWidgetBlueprint(Blueprint);
+		UBlueprintEditorLibrary::CompileBlueprint(Blueprint);
 		Subsystem.CreateAndAddWidget(Blueprint, UTextBlock::StaticClass(), AddedWidgetName.ToString(), Root.Widget);
 		return Blueprint;
 	}

@@ -15,6 +15,7 @@
 #include "AssetRegistry/AssetData.h"
 #include "Blueprint/UserWidget.h"
 #include "Blueprint/WidgetTree.h"
+#include "BlueprintEditorLibrary.h"
 #include "Components/Border.h"
 #include "Components/Button.h"
 #include "Components/CanvasPanel.h"
@@ -68,7 +69,6 @@
 #include "ObjectTools.h"
 #include "Misc/ITransaction.h"
 #include "Misc/ScopeExit.h"
-#include "PlayInEditorDataTypes.h"
 #include "Preferences/UnrealEdOptions.h"
 #include "ScopedTransaction.h"
 #include "Settings/WidgetDesignerSettings.h"
@@ -465,7 +465,7 @@ void FWidgetBlueprintEditorSubsystemSpec_CreateNativeBaseClass::Define()
 
 		GEditor->UndoTransaction();
 		TestTrue(TEXT("undo restores the parent"), Blueprint->ParentClass == UUserWidget::StaticClass());
-		TestTrue(TEXT("compiles after the undo"), OpTest::Utils()->CompileWidgetBlueprint(Blueprint));
+		TestTrue(TEXT("compiles after the undo"), UBlueprintEditorLibrary::CompileBlueprint(Blueprint));
 	});
 
 	It("explains a class that is not loaded and leaves the blueprint unchanged", [this]()
@@ -3488,7 +3488,7 @@ namespace UE::UMGEditor::Tests::AnimationBindingPrivate
 		Fixture.Blueprint->Animations.Add(Fixture.Animation);
 		Fixture.Blueprint->OnVariableAdded(Fixture.Animation->GetFName());
 
-		UWidgetBlueprintEditorSubsystem::Get()->CompileWidgetBlueprint(Fixture.Blueprint);
+		UBlueprintEditorLibrary::CompileBlueprint(Fixture.Blueprint);
 		return Fixture;
 	}
 
@@ -3650,18 +3650,18 @@ void FWidgetBlueprintEditorSubsystemSpec_AnimationBinding::Define()
 		const FGuid BindingId = Subsystem->AddWidgetToAnimation(Fixture.Blueprint, Fixture.Animation, A).BindingID;
 		Fixture.Animation->GetMovieScene()->AddTrack(UMovieScene2DTransformTrack::StaticClass(), BindingId);
 
-		Subsystem->CompileWidgetBlueprint(Fixture.Blueprint);
+		UBlueprintEditorLibrary::CompileBlueprint(Fixture.Blueprint);
 		TestTrue(TEXT("Compiled"), Fixture.Blueprint->IsUpToDate());
 		TestTrue(TEXT("Add B"), Subsystem->AddWidgetsToAnimationBinding(Fixture.Blueprint, Fixture.Animation, BindingId, { B }));
 		TestEqual(TEXT("WidgetNames after Add"), AnimationBindingTest::GetWidgetNames(Fixture, BindingId), FString(TEXT("A,B")));
 		TestFalse(TEXT("Add needs a compile"), Fixture.Blueprint->IsUpToDate());
 
-		Subsystem->CompileWidgetBlueprint(Fixture.Blueprint);
+		UBlueprintEditorLibrary::CompileBlueprint(Fixture.Blueprint);
 		TestTrue(TEXT("Remove A"), Subsystem->RemoveWidgetsFromAnimationBinding(Fixture.Blueprint, Fixture.Animation, BindingId, { A }));
 		TestEqual(TEXT("WidgetNames after Remove"), AnimationBindingTest::GetWidgetNames(Fixture, BindingId), FString(TEXT("B")));
 		TestFalse(TEXT("Remove needs a compile"), Fixture.Blueprint->IsUpToDate());
 
-		Subsystem->CompileWidgetBlueprint(Fixture.Blueprint);
+		UBlueprintEditorLibrary::CompileBlueprint(Fixture.Blueprint);
 		const FGuid NewBindingId = Subsystem->ReplaceAnimationBindingWidgets(Fixture.Blueprint, Fixture.Animation, BindingId, { C, B });
 		TestTrue(TEXT("New binding id"), NewBindingId.IsValid() && NewBindingId != BindingId);
 		TestFalse(TEXT("Replace needs a compile"), Fixture.Blueprint->IsUpToDate());
@@ -4802,7 +4802,7 @@ namespace UE::UMGEditor::Tests::DesignerSubsystemPrivate
 				return nullptr;
 			}
 		}
-		UWidgetBlueprintEditorSubsystem::Get()->CompileWidgetBlueprint(Blueprint);
+		UBlueprintEditorLibrary::CompileBlueprint(Blueprint);
 		return Blueprint;
 	}
 
@@ -5059,7 +5059,7 @@ void FUMGDesignerEditorSubsystemSpec_DesignSize::Define()
 		Subsystem->SetDesignSizeMode(Blueprint, EDesignPreviewSizeMode::CustomOnScreen);
 		Subsystem->SetDesignTimeSize(Blueprint, FVector2D(640.0, 480.0));
 
-		if (!TestTrue(TEXT("Compiles"), UWidgetBlueprintEditorSubsystem::Get()->CompileWidgetBlueprint(Blueprint)))
+		if (!TestTrue(TEXT("Compiles"), UBlueprintEditorLibrary::CompileBlueprint(Blueprint)))
 		{
 			return;
 		}
@@ -6484,7 +6484,7 @@ void FWidgetBlueprintEditorSubsystemSpec_Palette::Define()
 
 		UWidgetBlueprintEditorSubsystem* Subsystem = OpTest::Utils();
 		Subsystem->SetPaletteCategory(Blueprint, FText::FromString(TEXT("Compiled Palette")));
-		if (!TestTrue(TEXT("Compiles"), Subsystem->CompileWidgetBlueprint(Blueprint)))
+		if (!TestTrue(TEXT("Compiles"), UBlueprintEditorLibrary::CompileBlueprint(Blueprint)))
 		{
 			return;
 		}
@@ -6593,7 +6593,7 @@ namespace UE::UMGEditor::Tests::PropertyBindingPrivate
 		BoolType.PinCategory = UEdGraphSchema_K2::PC_Boolean;
 		FBlueprintEditorUtils::AddMemberVariable(Blueprint, TEXT("Flag"), BoolType);
 
-		OpTest::Utils()->CompileWidgetBlueprint(Blueprint);
+		UBlueprintEditorLibrary::CompileBlueprint(Blueprint);
 		return Blueprint;
 	}
 }
@@ -6639,7 +6639,7 @@ void FWidgetBlueprintEditorSubsystemSpec_PropertyBindings::Define()
 			TestTrue(TEXT("Valid"), Bindings[0].bIsValid);
 		}
 
-		TestTrue(TEXT("Compiles"), OpTest::Utils()->CompileWidgetBlueprint(Blueprint));
+		TestTrue(TEXT("Compiles"), UBlueprintEditorLibrary::CompileBlueprint(Blueprint));
 		TestNotEqual(TEXT("No compile error"), Blueprint->Status.GetValue(), EBlueprintStatus::BS_Error);
 	});
 
@@ -6673,7 +6673,7 @@ void FWidgetBlueprintEditorSubsystemSpec_PropertyBindings::Define()
 			TestTrue(TEXT("Text is now bound to a function"), TextBinding->bIsFunction);
 			TestEqual(TEXT("Text source"), TextBinding->SourceName, TextFunctionName);
 		}
-		TestTrue(TEXT("Compiles"), OpTest::Utils()->CompileWidgetBlueprint(Blueprint));
+		TestTrue(TEXT("Compiles"), UBlueprintEditorLibrary::CompileBlueprint(Blueprint));
 	});
 
 	It("Removes a binding and keeps its function", [this]()
@@ -6718,112 +6718,6 @@ void FWidgetBlueprintEditorSubsystemSpec_PropertyBindings::Define()
 		TestTrue(TEXT("A source of an incompatible type"), CallBind(Text, TEXT("ColorAndOpacity"), TEXT("Flag")).Contains(TEXT("can't provide")));
 		TestTrue(TEXT("A widget of another blueprint"), CallBind(OtherText, TEXT("Text"), TEXT("Label")).Contains(TEXT("does not belong to WidgetBlueprint")));
 		TestEqual(TEXT("Nothing was bound"), Blueprint->Bindings.Num(), 0);
-	});
-}
-
-// CompileWidgetBlueprint
-// ============================================================================
-
-namespace UE::UMGEditor::Tests::EditorSubsystemPrivate
-{
-	/** Reaches the editor PIE session state so a synchronous case can take the PIE branch of play-session gates without a PIE world. */
-	struct FPlaySessionAccess : public UEditorEngine
-	{
-		FPlaySessionAccess() = delete;
-
-		static TOptional<FPlayInEditorSessionInfo> UEditorEngine::* SessionInfo()
-		{
-			return &FPlaySessionAccess::PlayInEditorSessionInfo;
-		}
-	};
-}
-
-BEGIN_DEFINE_SPEC(FWidgetBlueprintEditorSubsystemSpec_CompileWidgetBlueprint,
-	"Editor.UMG.WidgetBlueprint.EditorSubsystem.CompileWidgetBlueprint", UE::UMGEditor::Tests::Flags)
-	IConsoleVariable* LiveEditInPIE = nullptr;
-	bool bSavedLiveEditInPIE = false;
-END_DEFINE_SPEC(FWidgetBlueprintEditorSubsystemSpec_CompileWidgetBlueprint)
-
-void FWidgetBlueprintEditorSubsystemSpec_CompileWidgetBlueprint::Define()
-{
-	BeforeAll([this]()
-	{
-		UE::UMGEditor::Tests::RegisterTestMountPoint();
-	});
-
-	AfterAll([this]()
-	{
-		UE::UMGEditor::Tests::UnregisterTestMountPoint();
-	});
-
-	BeforeEach([this]()
-	{
-		LiveEditInPIE = IConsoleManager::Get().FindConsoleVariable(TEXT("UMG.Editor.LiveEditInPIE"));
-		if (LiveEditInPIE)
-		{
-			bSavedLiveEditInPIE = LiveEditInPIE->GetBool();
-			LiveEditInPIE->Set(false, ECVF_SetByConsole);
-		}
-	});
-
-	AfterEach([this]()
-	{
-		if (LiveEditInPIE)
-		{
-			LiveEditInPIE->Set(bSavedLiveEditInPIE, ECVF_SetByConsole);
-		}
-	});
-
-	It("refuses during PIE while UMG.Editor.LiveEditInPIE is off", [this]()
-	{
-		UWidgetBlueprint* Blueprint = OpTest::CreateBlueprint(TEXT("CompileInPIE"), UCanvasPanel::StaticClass());
-		OpTest::AddNamed(Blueprint, UTextBlock::StaticClass(), TEXT("Label"), Blueprint->WidgetTree->RootWidget);
-		FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
-		TestTrue(TEXT("edited blueprint is dirty"), Blueprint->Status == BS_Dirty);
-
-		TOptional<FPlayInEditorSessionInfo>& SessionInfo = GEditor->*OpTest::FPlaySessionAccess::SessionInfo();
-		SessionInfo.Emplace();
-		const bool bCompiled = OpTest::Utils()->CompileWidgetBlueprint(Blueprint);
-		SessionInfo.Reset();
-
-		TestFalse(TEXT("compile refused"), bCompiled);
-		TestTrue(TEXT("blueprint stays dirty"), Blueprint->Status == BS_Dirty);
-		TestTrue(TEXT("compiles once PIE ends"), OpTest::Utils()->CompileWidgetBlueprint(Blueprint));
-	});
-
-	It("refuses while Blueprint execution is paused at a breakpoint, even with UMG.Editor.LiveEditInPIE on", [this]()
-	{
-		UWidgetBlueprint* Blueprint = OpTest::CreateBlueprint(TEXT("CompileAtBreakpoint"), UCanvasPanel::StaticClass());
-		OpTest::AddNamed(Blueprint, UTextBlock::StaticClass(), TEXT("Label"), Blueprint->WidgetTree->RootWidget);
-		FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
-		TestTrue(TEXT("edited blueprint is dirty"), Blueprint->Status == BS_Dirty);
-		if (LiveEditInPIE)
-		{
-			LiveEditInPIE->Set(true, ECVF_SetByConsole);
-		}
-
-		TOptional<FPlayInEditorSessionInfo>& SessionInfo = GEditor->*OpTest::FPlaySessionAccess::SessionInfo();
-		const bool bFakeSession = !SessionInfo.IsSet();
-		if (bFakeSession)
-		{
-			SessionInfo.Emplace();
-		}
-		bool bCompiled = false;
-		{
-			// The debugger sets this flag while a breakpoint holds the game thread in its nested Slate loop.
-			TGuardValue<bool> PausedAtBreakpoint(GIntraFrameDebuggingGameThread, true);
-			bCompiled = OpTest::Utils()->CompileWidgetBlueprint(Blueprint);
-		}
-		const bool bDirtyAtBreakpoint = Blueprint->Status == BS_Dirty;
-		const bool bCompiledAfterResume = OpTest::Utils()->CompileWidgetBlueprint(Blueprint);
-		if (bFakeSession)
-		{
-			SessionInfo.Reset();
-		}
-
-		TestFalse(TEXT("compile refused at the breakpoint"), bCompiled);
-		TestTrue(TEXT("blueprint stays dirty at the breakpoint"), bDirtyAtBreakpoint);
-		TestTrue(TEXT("compiles in PIE once execution resumes"), !LiveEditInPIE || bCompiledAfterResume);
 	});
 }
 

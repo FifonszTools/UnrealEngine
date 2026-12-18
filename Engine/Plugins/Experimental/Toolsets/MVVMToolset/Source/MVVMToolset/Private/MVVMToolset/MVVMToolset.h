@@ -669,7 +669,7 @@ public:
 	/*
 	Sets a literal value on an input pin of a binding's conversion function, then recompiles the WidgetBlueprint.
 	A pin bound to a property path must be cleared first with ClearConversionFunctionArgumentPath. If the recompile fails
-	the value is kept; use CompileWidgetBlueprint to read the errors. Not supported during PIE.
+	the value is kept; use CompileMVVMBlueprint to read the errors. Not supported during PIE.
 
 	@param WidgetBlueprint - WidgetBlueprint to use
 	@param BindingID - The guid of the binding to change
@@ -698,7 +698,7 @@ public:
 	deleted). A ViewModel the path reads that has uncompiled changes is compiled first; if that breaks the pin's current path (e.g.
 	renames or retypes its property), a refused path can't restore it, so compile changed ViewModels first.
 	ClearConversionFunctionArgumentPath turns the pin back into a literal. If the recompile fails the path is kept; use
-	CompileWidgetBlueprint to read the errors. Not supported during PIE.
+	CompileMVVMBlueprint to read the errors. Not supported during PIE.
 
 	@param WidgetBlueprint - WidgetBlueprint to use
 	@param BindingID - The guid of the binding to change
@@ -729,7 +729,7 @@ public:
 	literal, then recompiles the WidgetBlueprint. It also removes a saved path the graph doesn't link (e.g. a nested conversion
 	function it couldn't rebuild), which SetConversionFunctionArgumentPath refuses to replace; saved inputs of such a function stay.
 	A binding whose conversion function is no longer valid (e.g. deleted) is refused. The compiler does not warn if the cleared pin
-	carried the binding's source value. If the recompile fails the edit is kept; use CompileWidgetBlueprint to read the errors. Not
+	carried the binding's source value. If the recompile fails the edit is kept; use CompileMVVMBlueprint to read the errors. Not
 	supported during PIE.
 
 	@param WidgetBlueprint - WidgetBlueprint to use
@@ -935,7 +935,7 @@ public:
 
 	/*
 	Sets a literal value on an input pin of an event binding, then recompiles the WidgetBlueprint if the edit changed it.
-	A pin bound to a property path is refused. If the recompile fails the value is kept; use CompileWidgetBlueprint to
+	A pin bound to a property path is refused. If the recompile fails the value is kept; use CompileMVVMBlueprint to
 	read the errors. Not supported during PIE.
 
 	@param WidgetBlueprint - WidgetBlueprint to use
@@ -969,7 +969,8 @@ public:
 	/*
 	Compiles a Widget Blueprint or a ViewModel Blueprint and returns its compile errors and warnings, each prefixed with
 	"Error: " or "Warning: ". Use it after AddViewModelProperty, which doesn't compile the ViewModel, and to read the errors
-	of an edit whose recompile failed. Not supported during PIE.
+	of an edit whose recompile failed. Not supported during PIE unless UMG.Editor.LiveEditInPIE is on, nor while Blueprint
+	execution is paused at a breakpoint.
 
 	@param Blueprint - Widget Blueprint, or Blueprint whose class derives from MVVMViewModelBase
 	@return the compile errors and warnings; empty when it compiled cleanly
@@ -986,7 +987,7 @@ public:
 	no longer connects becomes a literal. A pin whose own saved path no longer connects (e.g. after its property changed type) is
 	refused before any change, because a refusal would lose that path; set its literal first. A ViewModel the path reads that has
 	uncompiled changes is compiled first; if that breaks the pin's current path (e.g. renames or retypes its property), a refused
-	path can't restore it, so compile changed ViewModels first. If the recompile fails the path is kept; use CompileWidgetBlueprint
+	path can't restore it, so compile changed ViewModels first. If the recompile fails the path is kept; use CompileMVVMBlueprint
 	to read the errors. Not supported during PIE.
 
 	@param WidgetBlueprint - WidgetBlueprint to use
@@ -1104,7 +1105,7 @@ public:
 	/*
 	Sets a literal value on an input pin of a condition's destination function, then recompiles the WidgetBlueprint if the
 	edit changed it. A pin bound to a property path is refused; remove the path with ClearViewConditionArgumentPath first. If
-	the recompile fails the value is kept; use CompileWidgetBlueprint to read the errors. Only bool, int, float, name and
+	the recompile fails the value is kept; use CompileMVVMBlueprint to read the errors. Only bool, int, float, name and
 	string pins take a literal; bind other pins with SetViewConditionArgumentPath. Not supported during PIE.
 
 	@param WidgetBlueprint - WidgetBlueprint to use
@@ -1122,7 +1123,7 @@ public:
 	path, when the path's type doesn't fit the pin; if the pin held a literal, the refusal also turns the condition's other
 	pins whose saved path no longer connects into literals. Refused before any change when the pin's own saved path no longer
 	connects; remove it with ClearViewConditionArgumentPath first. Compile changed ViewModels first: a refusal can't restore a
-	current path that compiling them breaks. If the recompile fails the path is kept; use CompileWidgetBlueprint to read the
+	current path that compiling them breaks. If the recompile fails the path is kept; use CompileMVVMBlueprint to read the
 	errors. Not supported during PIE.
 
 	@param WidgetBlueprint - WidgetBlueprint to use
@@ -1142,7 +1143,7 @@ public:
 	/*
 	Removes the property path bound to an input pin of a condition's destination function, including a saved path that no
 	longer connects, then recompiles the WidgetBlueprint. Raises if the pin has no path. If the recompile fails the edit is
-	kept; use CompileWidgetBlueprint to read the errors. Not supported during PIE.
+	kept; use CompileMVVMBlueprint to read the errors. Not supported during PIE.
 
 	@param WidgetBlueprint - WidgetBlueprint to use
 	@param Condition - Condition to change, from ListViewConditions

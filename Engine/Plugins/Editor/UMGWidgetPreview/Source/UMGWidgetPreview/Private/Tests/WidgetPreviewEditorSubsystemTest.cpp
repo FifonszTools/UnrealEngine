@@ -10,6 +10,7 @@
 #include "Components/TextBlock.h"
 #include "Editor.h"
 #include "IAssetTools.h"
+#include "Kismet2/KismetEditorUtilities.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/NamePermissionList.h"
 #include "Subsystems/AssetEditorSubsystem.h"
@@ -67,7 +68,7 @@ BEGIN_DEFINE_SPEC(FWidgetPreviewEditorSubsystemSpec, "Editor.UMG.WidgetPreview.E
 		{
 			BlueprintSubsystem->CreateAndAddWidget(WidgetBlueprint, UTextBlock::StaticClass(), TEXT("Label"));
 			WidgetBlueprint->bCanCallInitializedWithoutPlayerContext = bCanCallInitializedWithoutPlayerContext;
-			BlueprintSubsystem->CompileWidgetBlueprint(WidgetBlueprint);
+			FKismetEditorUtilities::CompileBlueprint(WidgetBlueprint);
 		}
 		return WidgetBlueprint;
 	}

@@ -470,7 +470,8 @@ struct FUMGWidgetClassSources
 
 /**
  * Creates and edits UMG Widget Blueprints: builds and rearranges the widget tree,
- * manages named slots, UI components and widget animations, wraps and replaces widgets, and compiles.
+ * manages named slots, UI components and widget animations, and wraps and replaces widgets.
+ * BlueprintToolset.CompileBlueprint compiles them.
  * Load this when working with UMG / Widget Blueprint (UserWidget-based) UI assets.
  */
 UCLASS(MinimalAPI)
@@ -1371,7 +1372,8 @@ public:
 	 * Errors include missing BindWidget bindings, type mismatches, and graph errors.
 	 * @param WidgetBlueprint The widget blueprint to compile.
 	 */
-	UFUNCTION(meta = (PythonCallable, AICallable, AIAccessMode = "Write"), Category = "UMG|Lifecycle")
+	UFUNCTION(meta = (DeprecatedFunction, DeprecationMessage = "Use BlueprintToolset.CompileBlueprint, which returns every compiler error and warning."), Category = "UMG|Lifecycle")
+	UE_DEPRECATED(6.0, "Use UBlueprintEditorLibrary::CompileBlueprintWithResults, or BlueprintToolset.CompileBlueprint from scripts, which return every compiler error and warning.")
 	UE_API bool CompileWidgetBlueprint(UWidgetBlueprint* WidgetBlueprint);
 
 	/** The editor subsystem, or null when there is no editor. */

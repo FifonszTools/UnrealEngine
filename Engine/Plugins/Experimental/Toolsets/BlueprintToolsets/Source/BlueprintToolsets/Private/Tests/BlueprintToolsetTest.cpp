@@ -675,6 +675,66 @@ void FBlueprintToolsetSpec::Define()
 				Messages.Contains(TEXT("Error: ErrorHandler name conflicts with a '") + Parent->GeneratedClass->GetName() + TEXT("' function")));
 			TestTrue(TEXT("and so does the raised error"), Error.Contains(TEXT("Error: ErrorHandler name conflicts")));
 		});
+
+		It(TEXT("ReturnsTheWarningsOfAWidgetBlueprintThatCompiles"), [this]()
+		{
+			UWidgetBlueprint* Blueprint = CreateTestWidgetBlueprint(UUserWidget::StaticClass(), { { UImage::StaticClass(), TEXT("Img"), true } });
+			UWidget* Image = Blueprint->WidgetTree->FindWidget(TEXT("Img"));
+			UWidgetAnimation* Animation = UWidgetBlueprintEditorSubsystem::ConstructWidgetAnimation(Blueprint, FName("FadeIn"), 1.0f);
+			UWidgetBlueprintEditorSubsystem::AddWidgetAnimation(Blueprint, Animation);
+			if (!TestNotNull(TEXT("the image"), Image)
+				|| !TestTrue(TEXT("the image is bound to the animation"),
+					UWidgetBlueprintEditorSubsystem::Get()->AddWidgetToAnimation(Blueprint, Animation, Image).BindingID.IsValid()))
+			{
+				return;
+			}
+			// Removing a widget keeps the animation's binding to it, which the compiler reports as a warning.
+			FText RemoveError;
+			if (!TestTrue(TEXT("the image is removed"), UWidgetBlueprintEditorSubsystem::RemoveWidget(Blueprint, Image, RemoveError)))
+			{
+				return;
+			}
+			AddExpectedMessagePlain(TEXT("non-existent widget"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, -1);
+			TArray<FString> Messages;
+			const FString Error = CaptureError([&Messages, Blueprint]() { Messages = UBlueprintToolset::CompileBlueprint(Blueprint, false); });
+			// A warning-level expectation filters assertions that quote the compiler's text, but not information.
+			AddInfo(FString::Printf(TEXT("raised: %s | compile messages: %s"), *Error, *FString::Join(Messages, TEXT(" | "))));
+			TestTrue(TEXT("warnings alone do not raise"), Error.IsEmpty());
+			TestEqual(TEXT("up to date with warnings"), (int32)Blueprint->Status, (int32)BS_UpToDateWithWarnings);
+			TestTrue(TEXT("the warning names the animation and the binding"),
+				Messages.ContainsByPredicate([](const FString& Message)
+				{
+					return Message.StartsWith(TEXT("Warning: UMG Animation 'FadeIn'"))
+						&& Message.Contains(TEXT("non-existent widget through binding 'Img'"));
+				}));
+		});
+
+		It(TEXT("ReturnsAMissingBindWidgetOfANewWidgetBlueprintAsAWarning"), [this]()
+		{
+			// UMGEditor's test parent declares BindWidget properties named RequiredText and RequiredImage.
+			UClass* BindWidgetParent = FindObject<UClass>(nullptr, TEXT("/Script/UMGEditor.UMGEditorTestWidgetWithBindings"));
+			if (!TestNotNull(TEXT("UMGEditor declares the BindWidget test parent"), BindWidgetParent))
+			{
+				return;
+			}
+			// The compiler lowers a missing BindWidget to a warning until the Widget Blueprint is first opened in its editor.
+			AddExpectedMessagePlain(TEXT("A required widget binding"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, -1);
+			UWidgetBlueprint* Blueprint = CreateTestWidgetBlueprint(BindWidgetParent, { { UTextBlock::StaticClass(), TEXT("RequiredText"), true } });
+			TArray<FString> Messages;
+			const FString Error = CaptureError([&Messages, Blueprint]() { Messages = UBlueprintToolset::CompileBlueprint(Blueprint, false); });
+			const FString AsError = CaptureError([Blueprint]() { UBlueprintToolset::CompileBlueprint(Blueprint, true); });
+			// A warning-level expectation filters assertions that quote the compiler's text, but not information.
+			AddInfo(FString::Printf(TEXT("raised: %s | compile messages: %s | raised as errors: %s"),
+				*Error, *FString::Join(Messages, TEXT(" | ")), *AsError));
+			TestTrue(TEXT("warnings alone do not raise"), Error.IsEmpty());
+			TestTrue(TEXT("the missing binding is a warning"),
+				Messages.ContainsByPredicate([](const FString& Message)
+				{
+					return Message.StartsWith(TEXT("Warning: A required widget binding \"RequiredImage\""));
+				}));
+			TestTrue(TEXT("warnings as errors raises with the missing binding"),
+				AsError.Contains(TEXT("A required widget binding \"RequiredImage\"")));
+		});
 	});
 
 	Describe(TEXT("NodeTypeLookup"), [this]()

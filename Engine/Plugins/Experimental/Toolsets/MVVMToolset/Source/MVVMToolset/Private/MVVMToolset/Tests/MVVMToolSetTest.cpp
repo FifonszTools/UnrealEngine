@@ -19,11 +19,14 @@
 #include "EdGraphSchema_K2.h"
 #include "Engine/Texture2D.h"
 #include "Editor.h"
+#include "Editor/EditorEngine.h"
 #include "Editor/Transactor.h"
 #include "GameFramework/Actor.h"
 #include "HAL/FileManager.h"
+#include "HAL/IConsoleManager.h"
 #include "K2Node_CallFunction.h"
 #include "Kismet/KismetSystemLibrary.h"
+#include "Misc/DefinePrivateMemberPtr.h"
 #include "Misc/PackageName.h"
 #include "Misc/Optional.h"
 #include "MVVMBlueprintPin.h"
@@ -41,6 +44,7 @@
 #include "MVVMToolset/MVVMToolset.h"
 #include "MVVMWidgetBlueprintExtension_View.h"
 #include "PackageTools.h"
+#include "PlayInEditorDataTypes.h"
 #include "ScopedTransaction.h"
 #include "ToolsetRegistry/Tests/TestAssetSandbox.h"
 #include "Serialization/ObjectWriter.h"
@@ -63,6 +67,9 @@
 #include "Serialization/JsonSerializer.h"
 #include "ToolsetRegistry/ToolCallExceptionHandler.h"
 #include "ToolsetRegistry/UToolsetRegistry.h"
+
+// Lets a synchronous case take the PIE branch of a tool's play-session check without a PIE world.
+UE_DEFINE_PRIVATE_MEMBER_PTR(TOptional<FPlayInEditorSessionInfo>, GMVVMToolSetTestPlaySessionInfo, UEditorEngine, PlayInEditorSessionInfo);
 
 namespace MVVMToolSetTest
 {
@@ -3413,7 +3420,6 @@ void FMVVMTest_ConversionFunctionArgument::Define()
 			TestTrue(TEXT("Read-back is a literal"), Source->bIsLiteralValue);
 		}
 
-		// Same check as UMGToolSet.CompileWidgetBlueprint.
 		FKismetEditorUtilities::CompileBlueprint(WidgetBlueprint, EBlueprintCompileOptions::SkipSave);
 		TestTrue(TEXT("Widget blueprint compiles after the set"), WidgetBlueprint->Status != BS_Error);
 
@@ -4830,6 +4836,44 @@ void FMVVMTest_EventArgument::Define()
 		TestEqual(FString::Printf(TEXT("No compile errors or warnings: %s"), *FString::Join(Messages, TEXT(" | "))), Messages.Num(), 0);
 		const FString NullError = CallTool([]() { UMVVMToolset::CompileMVVMBlueprint(nullptr); });
 		TestTrue(TEXT("A null blueprint is refused"), NullError.Contains(TEXT("Invalid blueprint")));
+	});
+
+	It("CompileMVVMBlueprint compiles during PIE only while UMG.Editor.LiveEditInPIE is on, and refuses at a breakpoint", [this]()
+	{
+		IConsoleVariable* LiveEditInPIE = IConsoleManager::Get().FindConsoleVariable(TEXT("UMG.Editor.LiveEditInPIE"));
+		if (!IsValid(WidgetBlueprint) || LiveEditInPIE == nullptr)
+		{
+			AddInfo(TEXT("Skipped: [Invalid test fixtures or no UMG.Editor.LiveEditInPIE]"));
+			return;
+		}
+		TOptional<FPlayInEditorSessionInfo>& SessionInfo = GEditor->*GMVVMToolSetTestPlaySessionInfo;
+		if (!TestFalse(TEXT("No play session runs"), SessionInfo.IsSet()))
+		{
+			return;
+		}
+		const bool bSavedLiveEditInPIE = LiveEditInPIE->GetBool();
+		SessionInfo.Emplace();
+		ON_SCOPE_EXIT
+		{
+			SessionInfo.Reset();
+			LiveEditInPIE->Set(bSavedLiveEditInPIE, ECVF_SetByConsole);
+		};
+
+		LiveEditInPIE->Set(false, ECVF_SetByConsole);
+		const FString SwitchOffError = CallTool([this]() { UMVVMToolset::CompileMVVMBlueprint(WidgetBlueprint); });
+		TestTrue(TEXT("Refused during PIE while the switch is off"), SwitchOffError.Contains(TEXT("unless UMG.Editor.LiveEditInPIE is on")));
+
+		LiveEditInPIE->Set(true, ECVF_SetByConsole);
+		const FString SwitchOnError = CallTool([this]() { UMVVMToolset::CompileMVVMBlueprint(WidgetBlueprint); });
+		TestEqual(TEXT("Compiles during PIE while the switch is on"), SwitchOnError, FString());
+
+		const FString BreakpointError = CallTool([this]()
+		{
+			// The debugger sets this flag while a breakpoint holds the game thread; ProcessEvent skips script calls while it is set.
+			TGuardValue<bool> PausedAtBreakpoint(GIntraFrameDebuggingGameThread, true);
+			UMVVMToolset::CompileMVVMBlueprint(WidgetBlueprint);
+		});
+		TestTrue(TEXT("Refused while execution is paused at a breakpoint"), BreakpointError.Contains(TEXT("paused at a breakpoint")));
 	});
 
 	It("SetEventBindingArgumentLiteral reports the refusal reason as a script error", [this]()
