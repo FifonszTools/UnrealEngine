@@ -6,6 +6,7 @@
 #include "Framework/Commands/UICommandList.h"
 #include "Framework/Docking/TabManager.h"
 #include "Framework/Docking/WorkspaceItem.h"
+#include "Internationalization/Internationalization.h"
 #include "Modules/ModuleManager.h"
 #include "SlateOptMacros.h"
 #include "Widgets/Docking/SDockTab.h"
@@ -14,10 +15,13 @@
 // TraceInsights
 #include "Insights/FrameInsights/FrameInsightsCommands.h"
 #include "Insights/FrameInsights/FrameInsightsManager.h"
+#include "Insights/FrameInsights/Widgets/SFrameInsightsGraph.h"
 #include "Insights/FrameInsights/Widgets/SFrameInsightsToolbar.h"
 #include "Insights/InsightsCommands.h"
 #include "Insights/InsightsManager.h"
 #include "Insights/InsightsStyle.h"
+#include "Insights/TimingProfiler/ViewModels/FrameTypeViewModel.h"
+#include "Insights/Widgets/SPanelHelpButton.h"
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -44,7 +48,7 @@ SFrameInsightsWindow::~SFrameInsightsWindow()
 	CloseAllOpenTabs();
 
 	check(FrameDetailsPanel == nullptr);
-	check(FramesPanel == nullptr);
+	check(FramesTrack == nullptr);
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -56,15 +60,50 @@ const TCHAR* SFrameInsightsWindow::GetAnalyticsEventName() const
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
+void SFrameInsightsWindow::Reset()
+{
+	if (FramesTrack.IsValid())
+	{
+		FramesTrack->ResetForSession();
+	}
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+ETraceFrameType SFrameInsightsWindow::GetFrameType() const
+{
+	return TabState.GetFrameType();
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void SFrameInsightsWindow::SetFrameType(ETraceFrameType InFrameType)
+{
+	if (!TimingProfiler::FFrameTypeCollectionViewModel::Find(InFrameType) || GetFrameType() == InFrameType)
+	{
+		return;
+	}
+
+	TabState.SetFrameType(InFrameType);
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
 BEGIN_SLATE_FUNCTION_BUILD_OPTIMIZATION
 TSharedRef<SDockTab> SFrameInsightsWindow::SpawnTab_FramesTrack(const FSpawnTabArgs& Args)
 {
 	const TSharedRef<SDockTab> DockTab = SNew(SDockTab)
 		.ShouldAutosize(false)
 		.TabRole(ETabRole::PanelTab)
+		.TabWellContentRight()
 		[
-			SAssignNew(FramesPanel, SBox)
+			SPanelHelpButton::MakeTabWellHelpButton(FOnGetPanelHelpContent::CreateStatic(&SFrameInsightsGraph::GetFrameInsightsPanelHelpContent))
+		]
+		[
+			SAssignNew(FramesTrack, SFrameInsightsGraph, SharedThis(this))
 		];
+
+	FramesTrack->SetParentTab(DockTab);
 
 	DockTab->SetOnTabClosed(SDockTab::FOnTabClosedCallback::CreateRaw(this, &SFrameInsightsWindow::OnFramesTrackTabClosed));
 	AddOpenTab(DockTab);
@@ -77,7 +116,7 @@ END_SLATE_FUNCTION_BUILD_OPTIMIZATION
 
 void SFrameInsightsWindow::OnFramesTrackTabClosed(TSharedRef<SDockTab> TabBeingClosed)
 {
-	FramesPanel = nullptr;
+	FramesTrack = nullptr;
 
 	RemoveOpenTab(TabBeingClosed);
 }

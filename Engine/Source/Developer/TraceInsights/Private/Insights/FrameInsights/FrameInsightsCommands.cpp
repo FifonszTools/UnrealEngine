@@ -3,6 +3,8 @@
 
 #include "FrameInsightsCommands.h"
 
+#include "Internationalization/Internationalization.h"
+
 // TraceInsights
 #include "Insights/InsightsStyle.h"
 

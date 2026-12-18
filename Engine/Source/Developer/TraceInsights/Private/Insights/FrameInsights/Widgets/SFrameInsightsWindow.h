@@ -5,10 +5,12 @@
 
 #include "CoreTypes.h"
 #include "Framework/Docking/TabManager.h"
+#include "ProfilingDebugging/MiscTrace.h" // for ETraceFrameType
 #include "Widgets/DeclarativeSyntaxSupport.h"
 
 // TraceInsights
 #include "Insights/Common/CommandUtils.h"
+#include "Insights/FrameInsights/ViewModels/FrameInsightsTabState.h"
 #include "Insights/Widgets/SMajorTabWindow.h"
 
 class FExtender;
@@ -21,6 +23,7 @@ namespace UE::Insights::FrameInsights
 {
 
 class FFrameInsightsCommands;
+class SFrameInsightsGraph;
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -36,7 +39,7 @@ extern TRACEINSIGHTS_API const FName FrameInsightsTabId;
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-/** Implements one Frame Insights window. */
+/** Implements one Frame Insights window. Each window owns its own state. */
 class SFrameInsightsWindow : public ::Insights::SMajorTabWindow
 {
 public:
@@ -49,13 +52,21 @@ public:
 	SLATE_BEGIN_ARGS(SFrameInsightsWindow) {}
 	SLATE_END_ARGS()
 
+	virtual void Reset() override;
+
 	/** Constructs this widget. */
 	void Construct(const FArguments& InArgs, const TSharedRef<SDockTab>& ConstructUnderMajorTab, const TSharedPtr<SWindow>& ConstructUnderWindow);
 
 	/** @return the major tab that hosts this window. */
 	TSharedPtr<SDockTab> GetMajorTab() const { return MajorTabWeak.Pin(); }
 
-	bool IsFramesTrackVisible() const { return FramesPanel.IsValid(); }
+	/** The selected frame type of this tab. */
+	ETraceFrameType GetFrameType() const;
+
+	/** Stores the frame type of this tab. The graph reports each change here. */
+	void SetFrameType(ETraceFrameType InFrameType);
+
+	bool IsFramesTrackVisible() const { return FramesTrack.IsValid(); }
 	void ShowOrHideFramesTrack(bool bVisible) { ShowHideTab(FFrameInsightsTabs::FramesTrackID, bVisible); }
 
 	bool IsFrameDetailsVisible() const { return FrameDetailsPanel.IsValid(); }
@@ -86,8 +97,11 @@ private:
 	/** The major tab that hosts this window. */
 	TWeakPtr<SDockTab> MajorTabWeak;
 
-	/** The Frames panel, valid while its tab is open. */
-	TSharedPtr<SWidget> FramesPanel;
+	/** The state of this tab. */
+	FFrameInsightsTabState TabState;
+
+	/** The Frames graph, valid while its tab is open. */
+	TSharedPtr<SFrameInsightsGraph> FramesTrack;
 
 	/** The Frame Details panel, valid while its tab is open. */
 	TSharedPtr<SWidget> FrameDetailsPanel;

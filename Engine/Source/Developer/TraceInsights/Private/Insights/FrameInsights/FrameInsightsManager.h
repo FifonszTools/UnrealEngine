@@ -33,6 +33,7 @@ DECLARE_LOG_CATEGORY_EXTERN(LogFrameInsights, Log, All);
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 /**
  * Registers the Frame Insights major tab and keeps the list of open Frame Insights windows.
+ * Each window owns its own state.
  */
 class FFrameInsightsManager : public TSharedFromThis<FFrameInsightsManager>, public IInsightsComponent
 {

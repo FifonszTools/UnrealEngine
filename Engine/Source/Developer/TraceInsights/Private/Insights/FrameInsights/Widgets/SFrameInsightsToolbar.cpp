@@ -6,6 +6,7 @@
 #include "Framework/Commands/UICommandInfo.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "Framework/MultiBox/MultiBoxExtender.h"
+#include "Internationalization/Internationalization.h"
 #include "ToolMenuDelegates.h"
 #include "ToolMenus.h"
 #include "Widgets/SBoxPanel.h"
