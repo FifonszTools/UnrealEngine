@@ -11,6 +11,7 @@
 
 #define UE_API ENGINE_API
 
+class FStaticMeshComponentRecreateRenderStateContext;
 class UAssetImportData;
 class UBodySetup;
 class UNavCollisionBase;
@@ -46,11 +47,12 @@ struct FStaticMeshEngineData : public IInterface_CollisionDataProvider, public I
 
 	// The interfaces' generated destructors are protected and not virtual. Partials are destroyed through their own type
 	// (FPartialClass::Destructor), so this only keeps the destructor consistent with the virtual functions (C4265).
-	virtual ~FStaticMeshEngineData() = default;
+	virtual ~FStaticMeshEngineData();
 
 	/**
 	 * Writes nothing. A load drops the collision data kept for a cooked cooker: it describes the render data the mesh had, and cooked
 	 * render data that comes with its own sets it again after this (the partials serialize before the render data).
+	 * Old assets also migrate their source file path to the import data subobject here.
 	 */
 	void Serialize(FArchive& Ar);
 
@@ -74,6 +76,10 @@ struct FStaticMeshEngineData : public IInterface_CollisionDataProvider, public I
 	 * forwards here only when the mesh isn't compiling.
 	 */
 	void GetAssetRegistryTags(FAssetRegistryTagsContext Context) const;
+
+#if WITH_EDITORONLY_DATA
+	virtual void GetCompileIndependentAssetRegistryTags(FAssetRegistryTagsContext Context) const override;
+#endif
 
 	// These four functions do nothing in games because only the editor has source models.
 
@@ -216,6 +222,7 @@ struct FStaticMeshEngineData : public IInterface_CollisionDataProvider, public I
 	 * memory the two objects. CookedPlatformData: the collision data kept for a cooked cooker (CollisionDataForCookedCooker).
 	 */
 	virtual void SerializeExtension(FArchive& Ar, EStaticMeshSerializePoint Point) override;
+	virtual void OnBeginBuildFromMeshDescriptions(bool bHadRenderResources) override;
 	/**
 	 * After a fast build, gives the mesh a fresh body setup, with a box around the render bounds when Params asks for simple collision
 	 * (UStaticMesh::Build does its own). Then recreates the physics state of the components that use the mesh, when it had render
@@ -223,6 +230,8 @@ struct FStaticMeshEngineData : public IInterface_CollisionDataProvider, public I
 	 */
 	virtual void OnBuiltFromMeshDescriptions(const FStaticMeshBuildMeshDescriptionsParams& Params, bool bHadRenderResources) override;
 #if WITH_EDITORONLY_DATA
+	virtual void InitializeAssetImportData() override;
+	virtual void OnUVChannelDataUpdated() override;
 	/** Drops the collision data kept for a cooked cooker, which describes the old render data. */
 	virtual void OnRenderDataReplaced() override;
 #endif
@@ -238,6 +247,9 @@ struct FStaticMeshEngineData : public IInterface_CollisionDataProvider, public I
 
 private:
 	friend class UStaticMesh;
+
+	/** Held across the build until the components' physics states have been recreated. */
+	TUniquePtr<FStaticMeshComponentRecreateRenderStateContext> RecreateRenderStateContext;
 
 	bool GetPhysicsTriMeshDataCheckComplex(struct FTriMeshCollisionData* CollisionData, bool bInUseAllTriData, bool bInCheckComplexCollisionMesh);
 	bool PollAsyncPhysicsTriMeshDataCheckComplex(bool InUseAllTriData, bool bInCheckComplexCollisionMesh) const;

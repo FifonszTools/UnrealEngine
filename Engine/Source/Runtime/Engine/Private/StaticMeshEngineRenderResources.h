@@ -23,6 +23,9 @@ struct FStaticMeshRenderResources : public IStaticMeshRenderResources
 	 */
 	virtual ~FStaticMeshRenderResources();
 
+	/** Precache the mesh's material PSOs once the owner has loaded its render data. */
+	void PostLoad();
+
 	//~ Begin IStaticMeshRenderResources Interface
 	virtual void SerializeRenderData(FStaticMeshRenderData& RenderData, FArchive& Ar, bool bCooked) override;
 	virtual void InitRenderResources(FStaticMeshRenderData& RenderData, ERHIFeatureLevel::Type FeatureLevel) override;

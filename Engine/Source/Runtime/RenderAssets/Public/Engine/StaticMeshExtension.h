@@ -10,6 +10,7 @@
 #include "StaticMeshExtension.generated.h"
 
 class FArchive;
+class FAssetRegistryTagsContext;
 struct FStaticMeshBuildMeshDescriptionsParams;
 
 /** The points of a static mesh's stream where IStaticMeshExtension::SerializeExtension reads or writes its data. */
@@ -50,6 +51,9 @@ public:
 	 */
 	virtual void SerializeExtension(FArchive& Ar, EStaticMeshSerializePoint Point) = 0;
 
+	/** Begin a mesh description build before releasing any existing render resources. Paired with OnBuiltFromMeshDescriptions. */
+	virtual void OnBeginBuildFromMeshDescriptions(bool bHadRenderResources) = 0;
+
 	/**
 	 * UStaticMesh::BuildFromMeshDescriptions built the mesh with Params and updated its section info. The render data was built by the
 	 * fast path when Params.bFastBuild is set, which builds without editor-only data always do; otherwise UStaticMesh::Build built it.
@@ -58,6 +62,15 @@ public:
 	virtual void OnBuiltFromMeshDescriptions(const FStaticMeshBuildMeshDescriptionsParams& Params, bool bHadRenderResources) = 0;
 
 #if WITH_EDITORONLY_DATA
+	/** Called for non-default meshes during UStaticMesh::PostInitProperties, before subclass initialization resumes. */
+	virtual void InitializeAssetImportData() = 0;
+
+	/** UV densities changed or were explicitly rebuilt. May run on a compilation thread. */
+	virtual void OnUVChannelDataUpdated() = 0;
+
+	/** Add tags that are available even during compilation, without waiting for the mesh build. */
+	virtual void GetCompileIndependentAssetRegistryTags(FAssetRegistryTagsContext Context) const = 0;
+
 	/**
 	 * UStaticMesh::SetRenderData replaced the render data. Not called when the mesh loads cooked render data, which comes with the
 	 * extension's data for it (EStaticMeshSerializePoint::CookedPlatformData). Only builds with editor-only data have data that

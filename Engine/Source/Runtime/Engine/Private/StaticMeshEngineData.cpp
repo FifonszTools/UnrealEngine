@@ -25,11 +25,67 @@
 #endif
 
 #if WITH_EDITORONLY_DATA
+#include "Async/Async.h"
 #include "EditorFramework/AssetImportData.h"
 #include "EditorFramework/ThumbnailInfo.h"
+#include "Engine/Engine.h"
 #endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(StaticMeshEngineData)
+
+FStaticMeshEngineData::~FStaticMeshEngineData() = default;
+
+#if WITH_EDITORONLY_DATA
+void FStaticMeshEngineData::OnUVChannelDataUpdated()
+{
+	UStaticMesh& Mesh = GetOwner();
+	const int32 UVIndex = GetLightMapCoordinateIndex();
+	float WeightedUVDensity = 0;
+	float WeightSum = 0;
+	if (UVIndex >= 0 && UVIndex < MAX_STATIC_TEXCOORDS)
+	{
+		for (const FStaticMeshLODResources& LODModel : Mesh.GetRenderData()->LODResources)
+		{
+			if (UVIndex < LODModel.GetNumTexCoords())
+			{
+				for (const FStaticMeshSection& SectionInfo : LODModel.Sections)
+				{
+					WeightedUVDensity += SectionInfo.UVDensities[UVIndex] * SectionInfo.Weights[UVIndex];
+					WeightSum += SectionInfo.Weights[UVIndex];
+				}
+			}
+		}
+	}
+	Mesh.SetLightmapUVDensity((WeightSum > UE_SMALL_NUMBER) ? (WeightedUVDensity / WeightSum) : 0);
+
+	// Async compilation can update UVs off the game thread.
+	if (GEngine)
+	{
+		if (IsInGameThread())
+		{
+			GEngine->TriggerStreamingDataRebuild();
+		}
+		else
+		{
+			Async(EAsyncExecution::TaskGraphMainThread, []()
+			{
+				if (GEngine)
+				{
+					GEngine->TriggerStreamingDataRebuild();
+				}
+			});
+		}
+	}
+}
+
+void FStaticMeshEngineData::GetCompileIndependentAssetRegistryTags(FAssetRegistryTagsContext Context) const
+{
+	if (const UAssetImportData* ImportData = GetAssetImportData())
+	{
+		Context.AddTag(UObject::FAssetRegistryTag(UObject::SourceFileTagName(), ImportData->GetSourceData().ToJson(), UObject::FAssetRegistryTag::TT_Hidden));
+	}
+}
+#endif
 
 void FStaticMeshEngineData::GetAssetRegistryTags(FAssetRegistryTagsContext Context) const
 {
@@ -544,12 +600,36 @@ void FStaticMeshEngineData::SerializeExtension(FArchive& Ar, EStaticMeshSerializ
 	}
 }
 
+#if WITH_EDITORONLY_DATA
+void FStaticMeshEngineData::InitializeAssetImportData()
+{
+	SetAssetImportData(NewObject<UAssetImportData>(&GetOwner(), TEXT("AssetImportData")));
+}
+#endif
+
 void FStaticMeshEngineData::Serialize(FArchive& Ar)
 {
 #if WITH_EDITORONLY_DATA
 	if (Ar.IsLoading() && !Ar.IsTransacting())
 	{
 		CollisionDataForCookedCooker.Reset();
+	}
+
+	if (Ar.IsLoading() && Ar.UEVer() < VER_UE4_ASSET_IMPORT_DATA_AS_JSON && !GetAssetImportData())
+	{
+		InitializeAssetImportData();
+	}
+
+	if (Ar.IsLoading() && Ar.UEVer() < VER_UE4_ADDED_FBX_ASSET_IMPORT_DATA && GetAssetImportData())
+	{
+		UStaticMesh& Mesh = GetOwner();
+		FAssetImportInfo Info;
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		Info.Insert(FAssetImportInfo::FSourceFile(Mesh.SourceFilePath_DEPRECATED));
+		GetAssetImportData()->SourceData = MoveTemp(Info);
+		Mesh.SourceFilePath_DEPRECATED.Reset();
+		Mesh.SourceFileTimestamp_DEPRECATED.Reset();
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 #endif
 }
@@ -599,8 +679,20 @@ void FStaticMeshEngineData::CreateCollisionObjects()
 	}
 }
 
+void FStaticMeshEngineData::OnBeginBuildFromMeshDescriptions(bool bHadRenderResources)
+{
+	check(!RecreateRenderStateContext);
+	if (bHadRenderResources)
+	{
+		// Preserve the temporary's immediate recreation as well as the copy's end-of-build recreation.
+		RecreateRenderStateContext = MakeUnique<FStaticMeshComponentRecreateRenderStateContext>(
+			FStaticMeshComponentRecreateRenderStateContext(&GetOwner(), /*bInUnbuildLighting*/ true, /*bInRefreshBounds*/ true));
+	}
+}
+
 void FStaticMeshEngineData::OnBuiltFromMeshDescriptions(const FStaticMeshBuildMeshDescriptionsParams& Params, bool bHadRenderResources)
 {
+	TUniquePtr<FStaticMeshComponentRecreateRenderStateContext> BuildContext = MoveTemp(RecreateRenderStateContext);
 	UStaticMesh& Mesh = GetOwner();
 
 #if WITH_EDITOR

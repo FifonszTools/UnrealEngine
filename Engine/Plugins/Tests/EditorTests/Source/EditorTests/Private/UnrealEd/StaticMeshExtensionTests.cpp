@@ -7,19 +7,23 @@
 #include "Components/StaticMeshComponent.h"
 #include "CoreMinimal.h"
 #include "DistanceFieldAtlas.h"
+#include "EditorFramework/AssetImportData.h"
 #include "Engine/CollisionProfile.h"
 #include "Engine/IStaticMeshBuildHost.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshExtension.h"
 #include "Engine/StaticMeshRenderResources.h"
 #include "HAL/IConsoleManager.h"
+#include "HAL/PlatformProcess.h"
 #include "Interfaces/ITargetPlatform.h"
 #include "Interfaces/ITargetPlatformManagerModule.h"
 #include "Interfaces/Interface_CollisionDataProvider.h"
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
 #include "MeshCardBuild.h"
+#include "Misc/App.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/ScopedCVar.h"
 #include "Misc/ScopeExit.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "PhysicsEngine/BoxElem.h"
@@ -37,6 +41,7 @@
 #include "StaticMeshEngineRenderData.h"
 #include "StaticMeshResources.h"
 #include "UObject/ArchiveCookContext.h"
+#include "UObject/AssetRegistryTagsContext.h"
 #include "UObject/FrameworkObjectVersion.h"
 #include "UObject/ObjectSaveContext.h"
 #include "UObject/ObjectVersion.h"
@@ -145,6 +150,114 @@ bool GivesTriMesh(UStaticMesh& StaticMesh, const FTriMeshCollisionData& Expected
 }
 
 } // namespace UE::Private::StaticMeshExtensionTest
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FStaticMeshExtensionDuplicateTest, "Editor.Meshes.StaticMesh.Extension.Duplicate", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FStaticMeshExtensionDuplicateTest::RunTest(const FString& Parameters)
+{
+	using namespace UE::Private::StaticMeshExtensionTest;
+
+	UStaticMesh* Mesh = CreateBuiltCube(50.0);
+	UStaticMesh* Copy = DuplicateObject<UStaticMesh>(Mesh, GetTransientPackage());
+	UTEST_NOT_NULL(TEXT("Duplicate mesh"), Copy);
+	FStaticMeshCompilingManager::Get().FinishCompilation({ Copy });
+	UAssetImportData* CopyData = Copy->GetPartial<FStaticMeshEngineData>().GetAssetImportData();
+	UTEST_NOT_NULL(TEXT("Duplicate has import data"), CopyData);
+	TestTrue(TEXT("Duplicate owns a distinct import object"), CopyData != Mesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData() && CopyData->GetOuter() == Copy);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FStaticMeshExtensionRebuildTest, "Editor.Meshes.StaticMesh.Extension.Rebuild", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FStaticMeshExtensionRebuildTest::RunTest(const FString& Parameters)
+{
+	using namespace UE::Private::StaticMeshExtensionTest;
+
+	if (!FApp::CanEverRender())
+	{
+		AddInfo(TEXT("Render-state recreation requires a rendering editor."));
+		return true;
+	}
+
+	UStaticMesh* Mesh = CreateMesh();
+	UTEST_TRUE(TEXT("Initial build"), FastBuildCube(*Mesh, /*bBuildSimpleCollision*/ true));
+	FMeshInPreviewScene Scene(Mesh);
+	UTEST_TRUE(TEXT("The mesh has render resources"), Mesh->AreRenderingResourcesInitialized());
+	UTEST_TRUE(TEXT("The component starts with render state"), Scene.Component->IsRenderStateCreated());
+	for (int32 BuildIndex = 0; BuildIndex < 2; ++BuildIndex)
+	{
+		UTEST_TRUE(TEXT("Rebuild with a component using the mesh"), FastBuildCube(*Mesh, /*bBuildSimpleCollision*/ true));
+		UTEST_TRUE(TEXT("The component has render state after rebuilding"), Scene.Component->IsRenderStateCreated());
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FStaticMeshExtensionUVTest, "Editor.Meshes.StaticMesh.Extension.UVChannelData", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FStaticMeshExtensionUVTest::RunTest(const FString& Parameters)
+{
+	using namespace UE::Private::StaticMeshExtensionTest;
+
+	UStaticMesh* Mesh = CreateBuiltCube(50.0);
+	UTEST_NOT_NULL(TEXT("Render data"), Mesh->GetRenderData());
+	UTEST_TRUE(TEXT("LOD 0"), Mesh->GetRenderData()->LODResources.Num() > 0);
+	FStaticMeshLODResources& LOD = Mesh->GetRenderData()->LODResources[0];
+	UTEST_TRUE(TEXT("UV channel 0"), LOD.GetNumTexCoords() > 0);
+	UTEST_EQUAL(TEXT("One section before splitting the sample"), LOD.Sections.Num(), 1);
+	FinishDistanceFieldAndMeshCardWork(Mesh);
+	Mesh->ReleaseResources();
+	FlushRenderingCommands();
+	const FStaticMeshSection OriginalSection = LOD.Sections[0];
+	LOD.Sections.Add(OriginalSection);
+	LOD.Sections[0].UVDensities[0] = 6.0f;
+	LOD.Sections[0].Weights[0] = 1.0f;
+	LOD.Sections[1].UVDensities[0] = 14.0f;
+	LOD.Sections[1].Weights[0] = 3.0f;
+	FStaticMeshEngineData& EngineData = Mesh->GetPartial<FStaticMeshEngineData>();
+	EngineData.SetLightMapCoordinateIndex(0);
+	Mesh->UpdateUVChannelData(true);
+	TestEqual(TEXT("Light map uses the selected channel's weighted density"), Mesh->GetLightmapUVDensity(), 12.0f);
+	EngineData.SetLightMapCoordinateIndex(LOD.GetNumTexCoords());
+	Mesh->UpdateUVChannelData(true);
+	TestEqual(TEXT("A missing light map channel clears the old density"), Mesh->GetLightmapUVDensity(), 0.0f);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FStaticMeshCompilingTagsTest, "Editor.Meshes.StaticMesh.Extension.CompilingTags", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FStaticMeshCompilingTagsTest::RunTest(const FString& Parameters)
+{
+	using namespace UE::Private::StaticMeshExtensionTest;
+
+	if (!FPlatformProcess::SupportsMultithreading())
+	{
+		AddInfo(TEXT("Async mesh compilation requires multithreading."));
+		return true;
+	}
+
+	UStaticMesh* StaticMesh = CreateMesh();
+	StaticMesh->SetNumSourceModels(1);
+	*StaticMesh->CreateMeshDescription(0) = CreateCubeDescription(50.0)->GetMeshDescription();
+	StaticMesh->CommitMeshDescription(0);
+
+	FScopedCVar<int32> AsyncCompilation(TEXT("Editor.AsyncStaticMeshCompilation"), 1, TEXT("StaticMeshCompilingTagsTest"));
+	ON_SCOPE_EXIT
+	{
+		FStaticMeshCompilingManager::Get().FinishCompilation({ StaticMesh });
+	};
+
+	UStaticMesh::FBuildParameters BuildParameters;
+	BuildParameters.bInSilent = true;
+	StaticMesh->Build(BuildParameters);
+	UTEST_TRUE(TEXT("Build started asynchronously"), StaticMesh->IsCompiling());
+
+	FAssetRegistryTagsContextData TagsData(StaticMesh);
+	FAssetRegistryTagsContext Tags(TagsData);
+	StaticMesh->GetAssetRegistryTags(Tags);
+	TestTrue(TEXT("SourceFile is present during compilation"), Tags.ContainsTag(UObject::SourceFileTagName()));
+	TestTrue(TEXT("Requesting tags did not finish compilation"), StaticMesh->IsCompiling());
+	return true;
+}
 
 /**
  * Every static mesh has an IStaticMeshExtension, which Engine implements in a partial of UStaticMesh. Its Asset data is the body setup and

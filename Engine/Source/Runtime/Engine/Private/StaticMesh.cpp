@@ -43,7 +43,6 @@
 #include "StaticMeshOperations.h"
 #include "Rendering/NaniteResources.h"
 #include "RayTracingGeometryManagerInterface.h"
-#include "NaniteVertexFactory.h"
 #include "SpeedTreeWind.h"
 #include "DistanceFieldAtlas.h"
 #include "MeshCardBuild.h"
@@ -53,7 +52,6 @@
 #include "Model.h"
 #include "Async/Async.h"
 #include "SplineMeshSceneProxy.h"
-#include "PSOPrecache.h"
 #include "UObject/UObjectIterator.h"
 #include "IO/IoStatus.h"
 
@@ -103,7 +101,6 @@
 #include "StaticMeshPrivateConstants.h"
 #include "Engine/StaticMeshSocket.h"
 #include "MaterialDomain.h"
-#include "EditorFramework/AssetImportData.h"
 #include "ProfilingDebugging/CookStats.h"
 #include "Logging/MessageLog.h"
 #include "Logging/StructuredLog.h"
@@ -516,7 +513,11 @@ void UStaticMesh::PostInitProperties()
 #if WITH_EDITORONLY_DATA
 	if (!HasAnyFlags(RF_ClassDefaultObject))
 	{
-		GetPartial<FStaticMeshEngineData>().SetAssetImportData(NewObject<UAssetImportData>(this, TEXT("AssetImportData")));
+		// Derived meshes can use or replace their import data as soon as Super returns.
+		if (IStaticMeshExtension* Extension = Cast<IStaticMeshExtension>(this))
+		{
+			Extension->InitializeAssetImportData();
+		}
 	}
 #endif
 
@@ -759,32 +760,6 @@ int32 UStaticMesh::GetNumSections(int32 InLOD) const
 	return NumSections;
 }
 
-#if WITH_EDITORONLY_DATA
-static float GetUVDensity(const FStaticMeshLODResourcesArray& LODResources, int32 UVIndex)
-{
-	float WeightedUVDensity = 0;
-	float WeightSum = 0;
-
-	if (UVIndex < MAX_STATIC_TEXCOORDS)
-	{
-		// Parse all LOD-SECTION using this material index.
-		for (const FStaticMeshLODResources& LODModel : LODResources)
-		{
-			if (UVIndex < LODModel.GetNumTexCoords())
-			{
-				for (const FStaticMeshSection& SectionInfo : LODModel.Sections)
-				{
-					WeightedUVDensity += SectionInfo.UVDensities[UVIndex] * SectionInfo.Weights[UVIndex];
-					WeightSum += SectionInfo.Weights[UVIndex];
-				}
-			}
-		}
-	}
-
-	return (WeightSum > UE_SMALL_NUMBER) ? (WeightedUVDensity / WeightSum) : 0;
-}
-#endif
-
 void UStaticMesh::UpdateUVChannelData(bool bRebuildAll)
 {
 #if WITH_EDITORONLY_DATA
@@ -838,20 +813,9 @@ void UStaticMesh::UpdateUVChannelData(bool bRebuildAll)
 
 		if (bDensityChanged || bRebuildAll)
 		{
-			SetLightmapUVDensity(GetUVDensity(GetRenderData()->LODResources, GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex()));
-
-			// This can potentially be run from any thread during async static mesh compilation
-			if (GEngine)
+			if (IStaticMeshExtension* Extension = Cast<IStaticMeshExtension>(this))
 			{
-				if (IsInGameThread())
-				{
-					GEngine->TriggerStreamingDataRebuild();
-				}
-				else
-				{
-					// GEngine could be null by the time the task gets executed on the task graph.
-					Async(EAsyncExecution::TaskGraphMainThread, []() { if (GEngine) { GEngine->TriggerStreamingDataRebuild(); } });
-				}
+				Extension->OnUVChannelDataUpdated();
 			}
 		}
 
@@ -1164,9 +1128,9 @@ void UStaticMesh::GetAssetRegistryTags(FAssetRegistryTagsContext Context) const
 	Context.AddTag(FAssetRegistryTag("NaniteEnabled", IsNaniteEnabled() ? TEXT("True") : TEXT("False"), FAssetRegistryTag::TT_Alphabetical));
 	Context.AddTag(FAssetRegistryTag("NaniteFallbackPercent", FString::Printf(TEXT("%.1f"), GetNaniteSettings().FallbackPercentTriangles * 100.0f), FAssetRegistryTag::TT_Numerical));
 
-	if (GetPartial<FStaticMeshEngineData>().GetAssetImportData())
+	if (const IStaticMeshExtension* Extension = Cast<IStaticMeshExtension>(this))
 	{
-		Context.AddTag(FAssetRegistryTag(SourceFileTagName(), GetPartial<FStaticMeshEngineData>().GetAssetImportData()->GetSourceData().ToJson(), FAssetRegistryTag::TT_Hidden));
+		Extension->GetCompileIndependentAssetRegistryTags(Context);
 	}
 #endif
 
@@ -1817,26 +1781,6 @@ void UStaticMesh::Serialize(FArchive& Ar)
 	}
 
 #if WITH_EDITORONLY_DATA
-	if ( Ar.IsLoading() && Ar.UEVer() < VER_UE4_ASSET_IMPORT_DATA_AS_JSON && !GetPartial<FStaticMeshEngineData>().GetAssetImportData())
-	{
-		// AssetImportData should always be valid
-		GetPartial<FStaticMeshEngineData>().SetAssetImportData(NewObject<UAssetImportData>(this, TEXT("AssetImportData")));
-	}
-	
-	// SourceFilePath and SourceFileTimestamp were moved into a subobject
-	if ( Ar.IsLoading() && Ar.UEVer() < VER_UE4_ADDED_FBX_ASSET_IMPORT_DATA && GetPartial<FStaticMeshEngineData>().GetAssetImportData() )
-	{
-		// AssetImportData should always have been set up in the constructor where this is relevant
-		FAssetImportInfo Info;
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		Info.Insert(FAssetImportInfo::FSourceFile(SourceFilePath_DEPRECATED));
-		GetPartial<FStaticMeshEngineData>().GetAssetImportData()->SourceData = MoveTemp(Info);
-		
-		SourceFilePath_DEPRECATED = TEXT("");
-		SourceFileTimestamp_DEPRECATED = TEXT("");
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	}
-
 	if (Ar.IsLoading() && Ar.CustomVer(FRenderingObjectVersion::GUID) < FRenderingObjectVersion::NaniteFallbackTarget)
 	{
 		if( GetNaniteSettings().FallbackRelativeError != 1.0f )
@@ -1998,55 +1942,6 @@ void UStaticMesh::PostLoad()
 		{
 			ExecutePostLoadInternal(*Context);
 			FinishPostLoadInternal(*Context);
-		}
-	}
-
-	if (IsResourcePSOPrecachingEnabled() &&
-		GetRenderData() != nullptr)
-	{
-		ERHIFeatureLevel::Type FeatureLevel = GetWorld() ? GetWorld()->GetFeatureLevel() : GMaxRHIFeatureLevel;
-		EShaderPlatform ShaderPlatform = GetFeatureLevelShaderPlatform(FeatureLevel);
-		bool bUseNanite = UseNanite(ShaderPlatform) && HasValidNaniteData();
-
-		bool bAnySectionCastsShadows = false;
-		TArray<int16, TInlineAllocator<2>> UsedMaterialIndices;
-		for (FStaticMeshLODResources& LODRenderData : GetRenderData()->LODResources)
-		{
-			for (FStaticMeshSection& RenderSection : LODRenderData.Sections)
-			{
-				UsedMaterialIndices.AddUnique(RenderSection.MaterialIndex);
-				bAnySectionCastsShadows |= RenderSection.bCastShadow;
-			}
-		}
-
-		// Use default precache PSO params but take shadow casting into account and mark movable to have better coverage
-		FPSOPrecacheParams PrecachePSOParams;
-		PrecachePSOParams.bCastShadow = bAnySectionCastsShadows;
-		PrecachePSOParams.SetMovable(IsMovableForPSOPrecache(EComponentMobility::Movable));
-
-		TArray<const FVertexFactoryType*, TInlineAllocator<2>> CachingFactories;
-		if (bUseNanite)
-		{
-			CachingFactories.Add(&FNaniteVertexFactory::StaticType);
-		}
-		else
-		{
-			CachingFactories.Add(&FLocalVertexFactory::StaticType);
-		}
-
-		for (uint16 MaterialIndex : UsedMaterialIndices)
-		{
-			UMaterialInterface* MaterialInterface = GetMaterial(MaterialIndex);
-			if (MaterialInterface)
-			{
-				for (const FVertexFactoryType* VFType : CachingFactories)
-				{
-					if (IsComponentPSOPrecachingEnabled())
-					{
-						MaterialInterface->PrecachePSOs(VFType, PrecachePSOParams);
-					}
-				}
-			}
 		}
 	}
 }
@@ -2878,8 +2773,6 @@ bool UStaticMesh::BuildFromMeshDescriptions(const TArray<const FMeshDescription*
 
 	check(Params.bCommitMeshDescription || Params.bFastBuild);
 
-	TOptional<FStaticMeshComponentRecreateRenderStateContext> RecreateRenderStateContext;
-
 #if WITH_EDITOR
 	// RenderData is released and replaced below, but async distance field and card representation tasks reference
 	// it from worker threads, so they must be canceled first.  Finish any in-flight compile before canceling, as
@@ -2895,13 +2788,14 @@ bool UStaticMesh::BuildFromMeshDescriptions(const TArray<const FMeshDescription*
 	}
 #endif
 
-	bool bNewMesh = true;
-	if (AreRenderingResourcesInitialized())
+	const bool bHadRenderResources = AreRenderingResourcesInitialized();
+	IStaticMeshExtension* Extension = Cast<IStaticMeshExtension>(this);
+	if (Extension)
 	{
-		bNewMesh = false;
-		const bool bInvalidateLighting = true;
-		const bool bRefreshBounds = true;
-		RecreateRenderStateContext = FStaticMeshComponentRecreateRenderStateContext(this, bInvalidateLighting, bRefreshBounds);
+		Extension->OnBeginBuildFromMeshDescriptions(bHadRenderResources);
+	}
+	if (bHadRenderResources)
+	{
 		ReleaseResources();
 		ReleaseResourcesFence.Wait();
 	}
@@ -3014,9 +2908,9 @@ bool UStaticMesh::BuildFromMeshDescriptions(const TArray<const FMeshDescription*
 	}
 #endif
 
-	if (IStaticMeshExtension* Extension = Cast<IStaticMeshExtension>(this))
+	if (Extension)
 	{
-		Extension->OnBuiltFromMeshDescriptions(Params, /*bHadRenderResources*/ !bNewMesh);
+		Extension->OnBuiltFromMeshDescriptions(Params, bHadRenderResources);
 	}
 
 	return true;
