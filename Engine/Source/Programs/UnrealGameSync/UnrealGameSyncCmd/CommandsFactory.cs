@@ -57,7 +57,12 @@ namespace UnrealGameSyncCmd
 			),
 				new CommandInfo("filter", typeof(FilterCommand), typeof(FilterCommandOptions),
 				"ugs filter",
-				"Displays or updates the workspace or global sync filter"
+				"View or edit workspace and global sync filters. Running without arguments still writes settings.json and p4sync.txt. Use ugs sync-plan for read-only JSON or ugs lore-view to generate a Lore view."
+			),
+				new CommandInfo("sync-plan", typeof(SyncPlanCommand), null,
+				"ugs sync-plan -Json [-Binaries]",
+				"Read-only. Run at the Perforce workspace root to print sync paths and ordered filters as JSON. Skips dynamic config scripts. -Binaries applies enabled archive filters. Use ugs filter to edit filters or ugs lore-view to generate a Lore view.",
+				extraOptions: ["-Json", "-Binaries"]
 			),
 				new CommandInfo("sync", typeof(SyncCommand), typeof(SyncCommandOptions),
 				"ugs sync [change|'latest']",
@@ -86,8 +91,8 @@ namespace UnrealGameSyncCmd
 				"Checks access to a Lore repository, running the browser sign-in if there is no valid login."
 			),
 				new CommandInfo("lore-view", typeof(LoreViewCommand), typeof(LoreViewCommandOptions),
-				"ugs lore-view [-Output=<file>] [-Check=<paths file>] [-Verbose]",
-				"Prints the Lore view equivalent to the workspace's sync paths and sync filter, optionally checking it against UGS's filtering for a list of paths."
+				"ugs lore-view",
+				"Generate a Lore view from the workspace sync paths and filters. Use -Check to compare it with UGS for a list of paths. Use ugs filter to edit filters or ugs sync-plan for read-only JSON."
 			),
 				new CommandInfo("clients", typeof(ClientsCommand), typeof(ClientsCommandOptions),
 				"ugs clients",

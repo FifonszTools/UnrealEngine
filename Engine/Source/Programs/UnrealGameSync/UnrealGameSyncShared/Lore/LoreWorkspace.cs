@@ -350,7 +350,7 @@ namespace UnrealGameSync.Lore
 	}
 
 	/// <summary>
-	/// What loading a workspace's settings did about Lore settings another UGS dropped (see <see cref="LoreWorkspaceBackup.RecoverResetSettings"/>)
+	/// What loading a workspace's settings did about Lore settings another UGS dropped (see <see cref="LoreWorkspaceBackup.RecoverResetSettings(UserWorkspaceSettings)"/>)
 	/// </summary>
 	public enum LoreSettingsRecovery
 	{
@@ -375,7 +375,7 @@ namespace UnrealGameSync.Lore
 	/// what makes UGS sync the workspace through Lore (backend, Lore settings, takeover state, sync filter); if the .ugs folder is deleted
 	/// or reset, 'ugs init' (and the GUI, opening the workspace) restores them from here instead of starting the workspace over in Perforce
 	/// mode. A UGS that doesn't know Lore mode drops the Lore settings whenever it saves the file (eg. opening the workspace): loading the
-	/// settings puts them back from here (<see cref="RecoverResetSettings"/>).
+	/// settings puts them back from here (<see cref="RecoverResetSettings(UserWorkspaceSettings)"/>).
 	/// </summary>
 	public static class LoreWorkspaceBackup
 	{
@@ -430,6 +430,9 @@ namespace UnrealGameSync.Lore
 		/// every file, putting back the ones Perforce changed (edits are left alone), as after P4V's Get Latest.
 		/// </summary>
 		public static LoreSettingsRecovery RecoverResetSettings(UserWorkspaceSettings settings)
+			=> RecoverResetSettings(settings, persistRecovery: true);
+
+		internal static LoreSettingsRecovery RecoverResetSettings(UserWorkspaceSettings settings, bool persistRecovery)
 		{
 			if (settings.Backend != WorkspaceBackend.Perforce || settings.Lore != null)
 			{
@@ -450,6 +453,12 @@ namespace UnrealGameSync.Lore
 
 				settings.Backend = WorkspaceBackend.Lore;
 				settings.Lore = copy.Lore;
+				if (!persistRecovery)
+				{
+					// The planner only needs to detect the backend. Leave the sync state
+					// and lore-check.json for the next normal workspace load.
+					return LoreSettingsRecovery.Restored;
+				}
 
 				// Only syncs change the workspace's changelist, and every Lore mode update refreshes the copy as it ends
 				FileReference stateFile = FileReference.Combine(root, ".ugs", "state.json");

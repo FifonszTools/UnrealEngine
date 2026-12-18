@@ -149,47 +149,7 @@ namespace UnrealGameSyncCmd
 				context.UserProjectSettings.Save(logger);
 			}
 			
-			bool forceDefaultPreset = false;
-
-			if (ConfigUtils.GetForceDefaultPreset(context.ProjectConfig, context.ProjectInfo!.ProjectIdentifier, out bool configForceDefaultPreset))
-			{
-				forceDefaultPreset = configForceDefaultPreset;
-			}
-
-			string defaultPreset = String.Empty;
-			if (ConfigUtils.GetDefaultPreset(context.ProjectConfig, context.ProjectInfo!.ProjectIdentifier, out string configDefaultPreset))
-			{
-				defaultPreset = configDefaultPreset;
-			}
-
-			// set the initial value to null as string.Empty has a different meaning in that context
-			string? currentPreset = null;
-
-			// if the default preset is set, and it must be use ensure that it is used if it is available
-			if (forceDefaultPreset && !String.IsNullOrWhiteSpace(defaultPreset))
-			{
-				if (ConfigUtils.IsPresetAvailable(context.ProjectConfig, context.ProjectInfo!.ProjectIdentifier, defaultPreset))
-				{
-					currentPreset = defaultPreset;
-				}
-			}
-			else
-			{
-				// if there is no current preset, and we have a default preset, and it is available: set the preset to tbe the default preset
-				if (   !context.UserProjectSettings.PresetSetByUser
-					&& !String.IsNullOrWhiteSpace(defaultPreset)
-				    && ConfigUtils.IsPresetAvailable(context.ProjectConfig, context.ProjectInfo!.ProjectIdentifier, defaultPreset))
-				{
-					currentPreset = defaultPreset;
-				}
-
-				// if there is a current preset still verify that it is available
-				else if (!ConfigUtils.IsPresetAvailable(context.ProjectConfig, context.ProjectInfo!.ProjectIdentifier, context.UserProjectSettings.Preset))
-				{
-					currentPreset = String.Empty;
-				}
-			}
-
+			string? currentPreset = GetProjectPreset(context.ProjectConfig, context.ProjectInfo.ProjectIdentifier, context.UserProjectSettings);
 			if (currentPreset != null)
 			{
 				context.UserWorkspaceSettings.Preset = currentPreset;
@@ -198,6 +158,18 @@ namespace UnrealGameSyncCmd
 			}
 
 			return context;
+		}
+
+		// A null result leaves the saved preset alone. The planner applies the same choice in memory.
+		internal static string? GetProjectPreset(ConfigFile config, string projectIdentifier, UserProjectSettings settings)
+		{
+			// GetDefaultPreset only returns presets present in the project config.
+			ConfigUtils.GetForceDefaultPreset(config, projectIdentifier, out bool locked);
+			if ((locked || !settings.PresetSetByUser) && ConfigUtils.GetDefaultPreset(config, projectIdentifier, out string preset))
+			{
+				return preset;
+			}
+			return ConfigUtils.IsPresetAvailable(config, projectIdentifier, settings.Preset) ? null : String.Empty;
 		}
 	}
 }

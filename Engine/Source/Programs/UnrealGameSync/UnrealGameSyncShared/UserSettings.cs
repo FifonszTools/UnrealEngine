@@ -501,6 +501,10 @@ namespace UnrealGameSync
 		}
 
 		public static bool TryLoad(DirectoryReference rootDir, [NotNullWhen(true)] out UserWorkspaceSettings? settings)
+			=> TryLoad(rootDir, out settings, persistRecovery: true);
+
+		/// <summary>Loads the workspace, optionally saving any recovered Lore settings back to disk.</summary>
+		public static bool TryLoad(DirectoryReference rootDir, [NotNullWhen(true)] out UserWorkspaceSettings? settings, bool persistRecovery)
 		{
 			FileReference configFile = GetConfigFile(rootDir);
 			if (Utility.TryLoadJson(configFile, out settings))
@@ -509,8 +513,8 @@ namespace UnrealGameSync
 				SettingsFileMerge.Record(settings.Baseline, configFile, settings);
 
 				// A UGS that doesn't know Lore mode drops the Lore settings when it saves the file
-				settings.LoreRecovery = global::UnrealGameSync.Lore.LoreWorkspaceBackup.RecoverResetSettings(settings);
-				if (settings.LoreRecovery != global::UnrealGameSync.Lore.LoreSettingsRecovery.None)
+				settings.LoreRecovery = global::UnrealGameSync.Lore.LoreWorkspaceBackup.RecoverResetSettings(settings, persistRecovery);
+				if (persistRecovery && settings.LoreRecovery != global::UnrealGameSync.Lore.LoreSettingsRecovery.None)
 				{
 					try
 					{
@@ -689,18 +693,24 @@ namespace UnrealGameSync
 		}
 
 		public static bool TryLoad(FileReference configFile, [NotNullWhen(true)] out UserProjectSettings? settings)
+			=> TryLoad(configFile, out settings, strict: false);
+
+		internal static bool TryLoad(FileReference configFile, [NotNullWhen(true)] out UserProjectSettings? settings, bool strict)
 		{
-			if (Utility.TryLoadJson(configFile, out settings))
+			if (strict)
 			{
-				settings.ConfigFile = configFile;
-				SettingsFileMerge.Record(settings.Baseline, configFile, settings);
-				return true;
+				settings = GlobalSettingsFile.ReadOptionalSettings<UserProjectSettings>(configFile);
 			}
 			else
 			{
-				settings = null;
-				return false;
+				Utility.TryLoadJson(configFile, out settings);
 			}
+			if (settings != null)
+			{
+				settings.ConfigFile = configFile;
+				SettingsFileMerge.Record(settings.Baseline, configFile, settings);
+			}
+			return settings != null;
 		}
 
 		public bool Save(ILogger logger)
@@ -909,6 +919,9 @@ namespace UnrealGameSync
 			return projects;
 		}
 
+		/// <summary>Whether loading Global.json failed and legacy settings were used instead.</summary>
+		public bool GlobalSettingsReadFailed { get; private set; }
+
 		public static UserSettings Create(DirectoryReference settingsDir, ILogger logger)
 		{
 			return Create(FileReference.Combine(settingsDir, "UnrealGameSyncV2.ini"), FileReference.Combine(settingsDir, "UnrealGameSync.ini"), FileReference.Combine(settingsDir, "Global.json"), logger);
@@ -929,16 +942,15 @@ namespace UnrealGameSync
 			ApplicationTheme.AddDefaultThemesToConfig(configFile);
 
 			GlobalSettings? coreSettingsData = null;
-			if (FileReference.Exists(coreFileName))
+			bool globalSettingsReadFailed = false;
+			try
 			{
-				try
-				{
-					coreSettingsData = Utility.LoadJson<GlobalSettings>(coreFileName);
-				}
-				catch (Exception ex)
-				{
-					logger.LogError(ex, "Error while reading {File}.", coreFileName);
-				}
+				coreSettingsData = ReadOptionalSettings<GlobalSettings>(coreFileName);
+			}
+			catch (Exception ex)
+			{
+				globalSettingsReadFailed = true;
+				logger.LogError(ex, "Error while reading {File}.", coreFileName);
 			}
 
 			if (coreSettingsData == null)
@@ -952,7 +964,7 @@ namespace UnrealGameSync
 				coreSettingsData.Filter.UprojectSpecificSln = configFile.GetValue("General.UprojectSpecificSolution", false);
 			}
 
-			return new UserSettings(fileName, configFile, coreFileName, coreSettingsData);
+			return new UserSettings(fileName, configFile, coreFileName, coreSettingsData) { GlobalSettingsReadFailed = globalSettingsReadFailed };
 		}
 
 		public UserSettings(FileReference inFileName, ConfigFile inConfigFile, FileReference inCoreFileName, GlobalSettings inCoreSettingsData)

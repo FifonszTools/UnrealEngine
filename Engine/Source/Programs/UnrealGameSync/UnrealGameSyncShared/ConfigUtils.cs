@@ -85,7 +85,20 @@ namespace UnrealGameSync
 			return await ReadProjectConfigFileAsync(perforce, projectInfo.ClientRootPath, projectInfo.ClientFileName, projectInfo.ProjectIdentifier, projectInfo.CacheFolder, localConfigFiles, logger, cancellationToken);
 		}
 
-		public static async Task<ConfigFile> ReadProjectConfigFileAsync(IPerforceConnection perforce, string branchClientPath, string selectedClientFileName, string projectIdentifier, DirectoryReference cacheFolder, List<KeyValuePair<FileReference, DateTime>> localConfigFiles, ILogger logger, CancellationToken cancellationToken)
+		/// <summary>Loads project config, including dynamic injection scripts, and records local config dependencies.</summary>
+		public static Task<ConfigFile> ReadProjectConfigFileAsync(IPerforceConnection perforce, string branchClientPath, string selectedClientFileName, string projectIdentifier, DirectoryReference cacheFolder, List<KeyValuePair<FileReference, DateTime>> localConfigFiles, ILogger logger, CancellationToken cancellationToken)
+		{
+			return ReadProjectConfigFileAsync(perforce, branchClientPath, selectedClientFileName, projectIdentifier, cacheFolder, localConfigFiles, logger, readOnly: false, cancellationToken);
+		}
+
+		/// <summary>Reads static config strictly, without running injection scripts or updating the workspace cache.</summary>
+		public static Task<ConfigFile> ReadStaticProjectConfigAsync(IPerforceConnection perforce, ProjectInfo project, ILogger logger, CancellationToken cancellationToken)
+		{
+			return ReadProjectConfigFileAsync(perforce, project.ClientRootPath, project.ClientFileName, project.ProjectIdentifier, project.CacheFolder,
+				new List<KeyValuePair<FileReference, DateTime>>(), logger, readOnly: true, cancellationToken);
+		}
+
+		static async Task<ConfigFile> ReadProjectConfigFileAsync(IPerforceConnection perforce, string branchClientPath, string selectedClientFileName, string projectIdentifier, DirectoryReference cacheFolder, List<KeyValuePair<FileReference, DateTime>> localConfigFiles, ILogger logger, bool readOnly, CancellationToken cancellationToken)
 		{
 			List<string> configFilePaths = Utility.GetDepotConfigPaths(branchClientPath + "/Engine", selectedClientFileName, branchClientPath);
 
@@ -115,16 +128,28 @@ namespace UnrealGameSync
 							localConfigFiles.Add(new KeyValuePair<FileReference, DateTime>(new FileReference(localFileName), lastModifiedTime));
 							lines = await File.ReadAllLinesAsync(localFileName, cancellationToken);
 						}
-						catch (Exception ex)
+						catch (Exception ex) when (!readOnly)
 						{
 							logger.LogInformation(ex, "Failed to read local config file for {Path}", localFileName);
 						}
 					}
 
+					// A deleted optional file has no printable revision. Keep any writable local override.
+					if (readOnly && lines == null && fileRecord.HeadAction is FileAction.Delete or FileAction.MoveDelete)
+					{
+						continue;
+					}
+
 					// Otherwise try to get it from perforce
 					if (lines == null && fileRecord.DepotFile != null)
 					{
-						lines = await Utility.TryPrintFileUsingCacheAsync(perforce, fileRecord.DepotFile, cacheFolder, fileRecord.Digest, logger, cancellationToken);
+						// A null digest reads directly from Perforce without populating or touching .ugs/cache.
+						lines = await Utility.TryPrintFileUsingCacheAsync(perforce, fileRecord.DepotFile, cacheFolder, readOnly ? null : fileRecord.Digest, logger, cancellationToken);
+					}
+
+					if (readOnly && lines == null)
+					{
+						throw new UserErrorException($"Unable to read project config {fileRecord.DepotFile}");
 					}
 
 					// Merge the text with the config file
@@ -135,16 +160,24 @@ namespace UnrealGameSync
 							projectConfig.Parse(lines.ToArray(), projectIdentifier);
 							logger.LogDebug("Read config file from {DepotFile}", fileRecord.DepotFile);
 						}
-						catch (Exception ex)
+						catch (Exception ex) when (!readOnly)
 						{
 							logger.LogInformation(ex, "Failed to read config file from {DepotFile}", fileRecord.DepotFile);
 						}
 					}
 				}
+				else if (readOnly)
+				{
+					// Missing optional paths were already filtered by TryFStatAsync.
+					response.EnsureSuccess();
+				}
 			}
 
-			// Execute dynamic config injection scripts
-			await ExecuteConfigInjectionScriptsAsync(perforce, branchClientPath, selectedClientFileName, projectIdentifier, cacheFolder, projectConfig, localConfigFiles, logger, cancellationToken);
+			// A read-only query must not execute project-provided scripts.
+			if (!readOnly)
+			{
+				await ExecuteConfigInjectionScriptsAsync(perforce, branchClientPath, selectedClientFileName, projectIdentifier, cacheFolder, projectConfig, localConfigFiles, logger, cancellationToken);
+			}
 
 			return projectConfig;
 		}

@@ -21,6 +21,7 @@
 	</ItemGroup>
 
 	<ItemGroup>
+		<ProjectReference Include="..\UnrealGameSyncCmd\UnrealGameSyncCmd.csproj" />
 		<ProjectReference Include="..\UnrealGameSyncShared\UnrealGameSyncShared.csproj" />
 	</ItemGroup>
 

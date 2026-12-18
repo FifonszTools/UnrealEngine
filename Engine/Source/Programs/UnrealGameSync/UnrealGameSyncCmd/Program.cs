@@ -92,27 +92,6 @@ namespace UnrealGameSyncCmd
 			ILogger logger = loggerFactory.CreateLogger("Main");
 			try
 			{
-				LauncherSettings launcherSettings = new LauncherSettings();
-				launcherSettings.Read();
-
-				ServiceCollection services = new ServiceCollection();
-
-				if (launcherSettings.HordeServer != null)
-				{
-					services.AddHorde(options =>
-					{
-						options.ServerUrl = new Uri(launcherSettings.HordeServer);
-						// A script reading stdout can't complete a browser login; let the request fail instead.
-						options.AllowAuthPrompt = !machineOutput;
-					});
-				}
-
-				services.AddCloudStorage();
-
-				ServiceProvider serviceProvider = services.BuildServiceProvider();
-				IHordeClient? hordeClient = serviceProvider.GetService<IHordeClient>();
-				ICloudStorage? cloudStorage = serviceProvider.GetService<ICloudStorage>();
-
 				// UserSettings is the store the WinForms client uses: an ini layered over the same Global.json
 				// that GlobalSettingsFile reads on its own, so taking this path everywhere adds the ini's
 				// settings without moving the shared ones. It used to be built on Windows only, which meant
@@ -181,6 +160,35 @@ namespace UnrealGameSyncCmd
 						return errorExitCode;
 					}
 				}
+
+				// LauncherSettings.Read can repair registry values. A sync plan needs neither the launcher nor its services.
+				if (command.Type == typeof(SyncPlanCommand))
+				{
+					await SyncPlanCommand.ExecuteAsync(args, DirectoryReference.GetCurrentDirectory(), globalSettings, logger, Console.Out,
+						workspace => SyncPlanCommand.ReadProjectAsync(workspace, loggerFactory, logger, commandCancellationSource.Token));
+					return 0;
+				}
+
+				LauncherSettings launcherSettings = new LauncherSettings();
+				launcherSettings.Read();
+
+				ServiceCollection services = new ServiceCollection();
+
+				if (launcherSettings.HordeServer != null)
+				{
+					services.AddHorde(options =>
+					{
+						options.ServerUrl = new Uri(launcherSettings.HordeServer);
+						// A script reading stdout can't complete a browser login; let the request fail instead.
+						options.AllowAuthPrompt = !machineOutput;
+					});
+				}
+
+				services.AddCloudStorage();
+
+				ServiceProvider serviceProvider = services.BuildServiceProvider();
+				IHordeClient? hordeClient = serviceProvider.GetService<IHordeClient>();
+				ICloudStorage? cloudStorage = serviceProvider.GetService<ICloudStorage>();
 
 				// On Windows this is distributed with the GUI client, so we don't need to check for upgrades
 				if (command.Type != typeof(InstallCommand) && command.Type != typeof(UpgradeCommand) && !RuntimeInformation.IsOSPlatform(OSPlatform.Windows))

@@ -3,8 +3,10 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.Json;
 using EpicGames.Core;
 using Microsoft.Extensions.Logging;
 
@@ -120,7 +122,31 @@ namespace UnrealGameSync
 		readonly SettingsFileBaseline _baseline = new SettingsFileBaseline();
 		readonly object _lockObject = new object();
 
+		// File.Exists also returns false on access errors. Only a missing file permits importing defaults.
+		internal static T? ReadOptionalSettings<T>(FileReference file) where T : class
+		{
+			try
+			{
+				return Utility.LoadJson<T>(file) ?? throw new InvalidDataException("Expected a settings object.");
+			}
+			catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+			{
+				return null;
+			}
+			catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or InvalidOperationException)
+			{
+				throw new UserErrorException($"Unable to read settings from {file}: {ex.Message}");
+			}
+		}
+
 		public UserProjectSettings FindOrAddProjectSettings(ProjectInfo projectInfo, UserWorkspaceSettings settings, ILogger logger)
+			=> LoadProjectSettings(projectInfo, settings, logger);
+
+		/// <summary>Reads existing settings or imports legacy defaults without creating any files.</summary>
+		public UserProjectSettings ReadProjectSettings(ProjectInfo projectInfo, UserWorkspaceSettings settings)
+			=> LoadProjectSettings(projectInfo, settings, null);
+
+		UserProjectSettings LoadProjectSettings(ProjectInfo projectInfo, UserWorkspaceSettings settings, ILogger? saveLogger)
 		{
 			FileReference configFile;
 			if (projectInfo.LocalFileName.HasExtension(".uprojectdirs"))
@@ -132,14 +158,25 @@ namespace UnrealGameSync
 				configFile = FileReference.Combine(UserSettings.GetConfigDir(settings.RootDir), $"project_{projectInfo.LocalFileName.GetFileNameWithoutExtension()}.json");
 			}
 
-			UserSettings.CreateConfigDir(configFile.Directory);
+			if (saveLogger != null)
+			{
+				UserSettings.CreateConfigDir(configFile.Directory);
+			}
 
 			UserProjectSettings? projectSettings;
-			if (!UserProjectSettings.TryLoad(configFile, out projectSettings))
+			if (!UserProjectSettings.TryLoad(configFile, out projectSettings, strict: saveLogger == null))
 			{
 				projectSettings = new UserProjectSettings(configFile);
 				ImportProjectSettings(projectInfo, projectSettings);
-				projectSettings.Save(logger);
+				if (saveLogger != null)
+				{
+					projectSettings.Save(saveLogger);
+				}
+				else
+				{
+					// Save normally stamps imported settings before preset migration.
+					projectSettings.Version = UserProjectSettings.CurrentVersion();
+				}
 			}
 			return projectSettings;
 		}
