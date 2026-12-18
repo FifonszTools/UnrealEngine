@@ -369,6 +369,10 @@ public:
 	void SetAutoScroll(bool bOnOff) { bAutoScroll = bOnOff; }
 	void SetAndSaveAutoScroll(bool bOnOff) { SET_AND_SAVE(bAutoScroll, bOnOff); }
 
+	/** Whether the object table shows the runtime reference columns (retained size, liveness) for snapshots with references. */
+	bool IsObjectTableRuntimeReferenceColumnsEnabled() const { return bShowObjectTableRuntimeReferenceColumns; }
+	void SetAndSaveObjectTableRuntimeReferenceColumnsEnabled(bool bOnOff) { SET_AND_SAVE(bShowObjectTableRuntimeReferenceColumns, bOnOff); }
+
 	int32 GetAutoScrollFrameAlignment() const { return AutoScrollFrameAlignment; }
 	void SetAutoScrollFrameAlignment(int32 FrameType) { AutoScrollFrameAlignment = FrameType; }
 	void SetAndSaveAutoScrollFrameAlignment(int32 FrameType) { SET_AND_SAVE(AutoScrollFrameAlignment, FrameType); }
@@ -651,6 +655,7 @@ private:
 
 	/** If enabled, the Timing View will start with auto-scroll enabled. */
 	bool bAutoScroll = false;
+	bool bShowObjectTableRuntimeReferenceColumns = false;
 
 	/** -1 to disable frame alignment or the type of frame to align with (0 = Game or 1 = Rendering). */
 	int32 AutoScrollFrameAlignment = 0; // -1 = none, 0 = game, 1 = rendering

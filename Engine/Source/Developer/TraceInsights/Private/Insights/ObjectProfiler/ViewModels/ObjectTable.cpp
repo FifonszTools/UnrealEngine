@@ -11,6 +11,7 @@
 
 // TraceInsights
 #include "Insights/ObjectProfiler/ViewModels/ObjectNode.h"
+#include "Insights/ObjectProfiler/ViewModels/ObjectReferencesModel.h"
 
 #define LOCTEXT_NAMESPACE "UE::Insights::ObjectProfiler::FObjectTable"
 
@@ -54,6 +55,8 @@ const FName FObjectTableColumns::TotalEstimatedSizeColumnId("TotalEstimatedSize"
 const FName FObjectTableColumns::TotalImpactColumnId("TotalImpact");
 
 const FName FObjectTableColumns::ReferencesColumnId("References");
+const FName FObjectTableColumns::RetainedSizeColumnId("RetainedSize");
+const FName FObjectTableColumns::LivenessColumnId("Liveness");
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 // FObjectTable
@@ -1759,6 +1762,119 @@ void FObjectTable::AddDefaultColumns()
 		AddColumn(ColumnRef);
 	}
 	//////////////////////////////////////////////////
+	// Runtime reference columns: hidden by every view preset, shown by SObjectTableTreeView for snapshots with references.
+
+	{
+		TSharedRef<FTableColumn> ColumnRef = MakeShared<FTableColumn>(FObjectTableColumns::RetainedSizeColumnId);
+		FTableColumn& Column = *ColumnRef;
+
+		Column.SetIndex(ColumnIndex++);
+
+		Column.SetShortName(LOCTEXT("RetainedSizeColumnName", "Freed If Removed Alone"));
+		Column.SetTitleName(LOCTEXT("RetainedSizeColumnTitle", "Freed If Removed Alone"));
+		Column.SetDescription(LOCTEXT("RetainedSizeColumnDesc", "The memory freed if only this object went away: the object and everything only it keeps alive, from the snapshot's runtime references. A cluster's total is on its root. Objects that share an asset each free little on their own; select them all and use What would removing these free? for a set."));
+
+		Column.SetFlags(ETableColumnFlags::CanBeHidden | ETableColumnFlags::CanBeFiltered);
+		Column.SetHorizontalAlignment(HAlign_Right);
+		Column.SetInitialWidth(100.0f);
+		Column.SetDataType(ETableCellDataType::Int64);
+
+		class FValueGetter : public FTableCellValueGetter
+		{
+		public:
+			virtual const TOptional<FTableCellValue> GetValue(const FTableColumn& Column, const FBaseTreeNode& Node) const override
+			{
+				// Blank on packages: removing a package alone frees nothing its objects don't hold.
+				if (Node.Is<FObjectNode>())
+				{
+					const FObjectNode& ObjectNode = Node.As<FObjectNode>();
+					if (ObjectNode.HasReferenceData() && !ObjectNode.IsPackage())
+					{
+						return FTableCellValue(static_cast<int64>(ObjectNode.GetRetainedBytes()));
+					}
+				}
+				return TOptional<FTableCellValue>();
+			}
+		};
+		Column.SetValueGetter(MakeShared<FValueGetter>());
+		Column.SetValueFormatter(MakeShared<FInt64ValueFormatterAsMemory>());
+
+		TSharedRef<FSorterByInt64Value> Sorter = MakeShared<FSorterByInt64Value>(ColumnRef);
+		Sorter->SetShouldSortGroupsFirst(false);
+		Column.SetValueSorter(Sorter);
+		Column.SetInitialSortMode(EColumnSortMode::Descending);
+
+		Column.SetAggregation(ETableColumnAggregation::None);
+
+		AddColumn(ColumnRef);
+	}
+
+	{
+		TSharedRef<FTableColumn> ColumnRef = MakeShared<FTableColumn>(FObjectTableColumns::LivenessColumnId);
+		FTableColumn& Column = *ColumnRef;
+
+		Column.SetIndex(ColumnIndex++);
+
+		Column.SetShortName(LOCTEXT("LivenessColumnName", "Liveness"));
+		Column.SetTitleName(LOCTEXT("LivenessColumnTitle", "Liveness"));
+		Column.SetDescription(LOCTEXT("LivenessColumnDesc", "What keeps the object alive, from the snapshot's runtime references: never freed, pending garbage collection, or reachable; with the project's content known, content, freed with the content, or still loaded without it."));
+
+		Column.SetFlags(ETableColumnFlags::CanBeHidden | ETableColumnFlags::CanBeFiltered);
+		Column.SetHorizontalAlignment(HAlign_Left);
+		Column.SetInitialWidth(160.0f);
+		Column.SetDataType(ETableCellDataType::Int64);
+
+		class FValueGetter : public FTableCellValueGetter
+		{
+		public:
+			virtual const TOptional<FTableCellValue> GetValue(const FTableColumn& Column, const FBaseTreeNode& Node) const override
+			{
+				if (Node.Is<FObjectNode>())
+				{
+					const FObjectNode& ObjectNode = Node.As<FObjectNode>();
+					if (ObjectNode.HasReferenceData())
+					{
+						return FTableCellValue(static_cast<int64>(ObjectNode.GetLiveness()));
+					}
+				}
+				return TOptional<FTableCellValue>();
+			}
+		};
+		Column.SetValueGetter(MakeShared<FValueGetter>());
+
+		class FValueFormatter : public FTableCellValueFormatter
+		{
+		public:
+			explicit FValueFormatter(const FObjectTable& InTable)
+				: Table(InTable)
+			{
+			}
+
+			virtual FText FormatValue(const TOptional<FTableCellValue>& InValue) const override
+			{
+				return InValue.IsSet() ? Table.GetLivenessDisplayName(TraceServices::EObjectLiveness(InValue.GetValue().Int64)) : FText::GetEmpty();
+			}
+
+		private:
+			const FObjectTable& Table; // owns the column
+		};
+		Column.SetValueFormatter(MakeShared<FValueFormatter>(*this));
+
+		TSharedRef<FSorterByInt64Value> Sorter = MakeShared<FSorterByInt64Value>(ColumnRef);
+		Sorter->SetShouldSortGroupsFirst(false);
+		Column.SetValueSorter(Sorter);
+		Column.SetInitialSortMode(EColumnSortMode::Ascending);
+
+		Column.SetAggregation(ETableColumnAggregation::None);
+
+		AddColumn(ColumnRef);
+	}
+}
+
+FText FObjectTable::GetLivenessDisplayName(TraceServices::EObjectLiveness Liveness) const
+{
+	const int32 Index = int32(Liveness);
+	return LivenessDisplayNames.IsValidIndex(Index) ? LivenessDisplayNames[Index] : GetDefaultLivenessDisplayName(Liveness);
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////

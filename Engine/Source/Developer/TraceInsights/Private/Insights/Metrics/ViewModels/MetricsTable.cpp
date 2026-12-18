@@ -125,6 +125,9 @@ struct FResolvedMetric
 	bool bIsInteger = false;
 	FString TextValue;
 	EMetricFormat Format = EMetricFormat::Count;
+	FText Label;
+	FText ToolTip;
+	FText GroupLabel;
 };
 
 /** 2^63, exactly representable as a double; converting a double at or beyond it to int64 is undefined behavior. */
@@ -229,12 +232,23 @@ static TSharedPtr<FMetricRow> MakeMetricRow(const FString& Name, const FResolved
 
 	TSharedPtr<FMetricRow> Row = MakeShared<FMetricRow>();
 	Row->Name = Name;
-	Row->Label = Descriptor && !Descriptor->Label.IsEmpty() ? Descriptor->Label : FText::FromString(GetMetricShortName(Name));
+	if (!Value.Label.IsEmpty())
+	{
+		Row->Label = Value.Label;
+	}
+	else
+	{
+		Row->Label = Descriptor && !Descriptor->Label.IsEmpty() ? Descriptor->Label : FText::FromString(GetMetricShortName(Name));
+	}
 	Row->ValueText = FormatValue(Value, Descriptor);
 	Row->RawValue = FormatRawValue(Value);
 
 	TArray<FText> ToolTipLines;
-	if (Descriptor && !Descriptor->Description.IsEmpty())
+	if (!Value.ToolTip.IsEmpty())
+	{
+		ToolTipLines.Add(Value.ToolTip);
+	}
+	else if (Descriptor && !Descriptor->Description.IsEmpty())
 	{
 		ToolTipLines.Add(Descriptor->Description);
 	}
@@ -360,6 +374,10 @@ void BuildMetricRows(const TraceServices::IMetricsCollection* Collection, TConst
 		FResolvedMetric Value;
 		Value.Value = ExtraMetric.Value;
 		Value.Format = ExtraMetric.Format;
+		Value.TextValue = ExtraMetric.TextValue;
+		Value.Label = ExtraMetric.Label;
+		Value.ToolTip = ExtraMetric.ToolTip;
+		Value.GroupLabel = ExtraMetric.GroupLabel;
 		Values.Add(ExtraMetric.Name, MoveTemp(Value));
 	}
 
@@ -393,12 +411,13 @@ void BuildMetricRows(const TraceServices::IMetricsCollection* Collection, TConst
 	for (const FString& Name : RowNames)
 	{
 		FString Group = GetMetricPrefix(Name);
+		const FResolvedMetric& Value = Values.FindChecked(Name);
 		if (OutRows.IsEmpty() || !Group.Equals(CurrentGroup))
 		{
-			OutRows.Add(MakeGroupRow(FText::FromString(Group)));
+			OutRows.Add(MakeGroupRow(Value.GroupLabel.IsEmpty() ? FText::FromString(Group) : Value.GroupLabel));
 			CurrentGroup = MoveTemp(Group);
 		}
-		OutRows.Add(MakeMetricRow(Name, Values.FindChecked(Name), bSimplifiedMode));
+		OutRows.Add(MakeMetricRow(Name, Value, bSimplifiedMode));
 	}
 }
 

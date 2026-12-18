@@ -7,6 +7,7 @@
 #include "CoreTypes.h"
 
 // TraceServices
+#include "TraceServices/Model/ObjectContentRule.h"
 #include "TraceServices/Model/ObjectProvider.h"
 
 // TraceInsightsCore
@@ -163,6 +164,18 @@ public:
 
 	virtual const TCHAR* GetSourcePackageName() const { return nullptr; }
 
+	/** Whether the snapshot's runtime references gave this object a retained size and a liveness. */
+	bool HasReferenceData() const { return bHasReferenceData; }
+	/** What would be freed if only this object went away (its retained size); valid with HasReferenceData. */
+	uint64 GetRetainedBytes() const { return RetainedBytes; }
+	TraceServices::EObjectLiveness GetLiveness() const { return Liveness; }
+	void SetReferenceData(uint64 InRetainedBytes, TraceServices::EObjectLiveness InLiveness)
+	{
+		RetainedBytes = InRetainedBytes;
+		Liveness = InLiveness;
+		bHasReferenceData = true;
+	}
+
 	static TSharedRef<FObjectNode> Clone(FObjectNode& InNode);
 
 protected:
@@ -234,6 +247,9 @@ private:
 	bool bIsPersistentLevelObject = false;
 	bool bIsSceneGraph = false;
 	bool bIsStreamingCellWorld = false;
+	bool bHasReferenceData = false;
+	TraceServices::EObjectLiveness Liveness = TraceServices::EObjectLiveness::None;
+	uint64 RetainedBytes = 0;
 };
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////

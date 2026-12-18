@@ -423,7 +423,7 @@ void FObjectGroupingByClass::GroupNodes(
 		UpdateSegmentedBarGraph(ParentGroup, Impl.TotalSystemMemorySize + Impl.TotalVideoMemorySize, CategoryFilterCopy, SnapshotId, InAsyncOperationProgress);
 	}
 	// After the bar is built, so it still shows the categories the filter folds away.
-	if (!ParentGroup.Is<FUsedContentGroupNode>())
+	if (!ParentGroup.Is<FUsedContentGroupNode>() && !ParentGroup.Is<FUsedContentSubGroupNode>())
 	{
 		FilterCategoryGroups(ParentGroup, InParentTable, CategoryFilterCopy);
 	}
@@ -481,14 +481,28 @@ TArray<FObjectGroupingByClass::FCategoryBreakdownEntry> FObjectGroupingByClass::
 		{
 			continue;
 		}
-		for (const FBaseTreeNodePtr& GroupChild : Child->GetChildren())
+		const auto AddUsedContentCategory = [&FindOrAddEntry](const FBaseTreeNodePtr& Node)
 		{
-			if (GroupChild->Is<FClassObjectGroupNode>())
+			if (Node->Is<FClassObjectGroupNode>())
 			{
-				const FClassObjectGroupNode& CategoryNode = GroupChild->As<FClassObjectGroupNode>();
+				const FClassObjectGroupNode& CategoryNode = Node->As<FClassObjectGroupNode>();
 				FCategoryBreakdownEntry& Entry = FindOrAddEntry(CategoryNode);
 				Entry.MemorySize += CategoryNode.GetEstimatedMemorySize();
 				Entry.UsedContentMemorySize += CategoryNode.GetEstimatedMemorySize();
+			}
+		};
+		for (const FBaseTreeNodePtr& GroupChild : Child->GetChildren())
+		{
+			if (GroupChild->Is<FUsedContentSubGroupNode>())
+			{
+				for (const FBaseTreeNodePtr& SubGroupChild : GroupChild->GetChildren())
+				{
+					AddUsedContentCategory(SubGroupChild);
+				}
+			}
+			else
+			{
+				AddUsedContentCategory(GroupChild);
 			}
 		}
 	}
@@ -711,9 +725,9 @@ void FObjectGroupingByClass::FilterCategoryGroups(FTableTreeNode& ParentGroup, T
 		}
 
 		// The group's own call leaves its categories unfiltered, for the bar.
-		if (Child->Is<FUsedContentGroupNode>())
+		if (Child->Is<FUsedContentGroupNode>() || Child->Is<FUsedContentSubGroupNode>())
 		{
-			FilterCategoryGroups(Child->As<FUsedContentGroupNode>(), InParentTable, InCategoryFilter);
+			FilterCategoryGroups(Child->As<FTableTreeNode>(), InParentTable, InCategoryFilter);
 			Children.Add(Child);
 			continue;
 		}

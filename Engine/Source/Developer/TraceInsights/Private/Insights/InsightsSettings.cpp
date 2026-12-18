@@ -160,6 +160,7 @@ void FInsightsSettings::LoadFromConfig()
 
 	// Auto-scroll options
 	GConfig->GetBool(TEXT("Insights.TimingProfiler"), TEXT("bAutoScroll"), bAutoScroll, SettingsIni);
+	GConfig->GetBool(TEXT("Insights.ObjectProfiler"), TEXT("bShowRuntimeReferenceColumns"), bShowObjectTableRuntimeReferenceColumns, SettingsIni);
 	FString FrameAlignment;
 	if (GConfig->GetString(TEXT("Insights.TimingProfiler"), TEXT("AutoScrollFrameAlignment"), FrameAlignment, SettingsIni))
 	{
@@ -370,6 +371,7 @@ void FInsightsSettings::SaveToConfig()
 
 	// Auto-scroll options
 	GConfig->SetBool(TEXT("Insights.TimingProfiler"), TEXT("bAutoScroll"), bAutoScroll, SettingsIni);
+	GConfig->SetBool(TEXT("Insights.ObjectProfiler"), TEXT("bShowRuntimeReferenceColumns"), bShowObjectTableRuntimeReferenceColumns, SettingsIni);
 	const TCHAR* FrameAlignment = (AutoScrollFrameAlignment == 0) ? TEXT("game") : (AutoScrollFrameAlignment == 1) ? TEXT("rendering") : TEXT("none");
 	GConfig->SetString(TEXT("Insights.TimingProfiler"), TEXT("AutoScrollFrameAlignment"), FrameAlignment, SettingsIni);
 	GConfig->SetDouble(TEXT("Insights.TimingProfiler"), TEXT("AutoScrollViewportOffsetPercent"), AutoScrollViewportOffsetPercent, SettingsIni);

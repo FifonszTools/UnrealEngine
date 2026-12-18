@@ -71,6 +71,9 @@ FObjectNode::FObjectNode(const FObjectNode& Clone)
 	, bIsPersistentLevelObject(Clone.bIsPersistentLevelObject)
 	, bIsSceneGraph(Clone.bIsSceneGraph)
 	, bIsStreamingCellWorld(Clone.bIsStreamingCellWorld)
+	, bHasReferenceData(Clone.bHasReferenceData)
+	, Liveness(Clone.Liveness)
+	, RetainedBytes(Clone.RetainedBytes)
 {
 }
 

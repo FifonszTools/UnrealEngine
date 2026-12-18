@@ -13,7 +13,9 @@
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Layout/SScrollBar.h"
+#include "Widgets/Input/SSegmentedControl.h"
 #include "Widgets/Layout/SSeparator.h"
+#include "Widgets/Layout/SWidgetSwitcher.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/Text/STextBlock.h"
 #include "Widgets/Views/SListView.h"
@@ -35,6 +37,8 @@
 #include "Insights/ObjectProfiler/ObjectProfilerManager.h"
 #include "Insights/ObjectProfiler/ViewModels/AssetInfoNode.h"
 #include "Insights/ObjectProfiler/ViewModels/ObjectNode.h"
+#include "Insights/ObjectProfiler/ViewModels/ObjectReferencesModel.h"
+#include "Insights/ObjectProfiler/Widgets/SObjectRuntimeReferencesView.h"
 #include "Insights/ObjectProfiler/Widgets/SObjectTableTreeView.h"
 
 #define LOCTEXT_NAMESPACE "UE::Insights::ObjectProfiler::SObjectDetailsView"
@@ -335,44 +339,199 @@ void SObjectDetailsView::Construct(const FArguments& InArgs)
 
 		+ SVerticalBox::Slot()
 		.AutoHeight()
-		.HAlign(HAlign_Left)
-		.Padding(FMargin(8.0f, 12.0f, 8.0f, 8.0f))
+		.HAlign(HAlign_Fill)
+		.Padding(FMargin(8.0f, 8.0f, 8.0f, 0.0f))
 		[
-			SNew(STextBlock)
-			.Visibility(this, &SObjectDetailsView::GetActorsVisibility)
-			.Font(FAppStyle::Get().GetFontStyle("NormalFontBold"))
-			.Text(LOCTEXT("RefBy", "Referenced by"))
+			SNew(SSegmentedControl<EDetailsTab>)
+			.Value_Lambda([this]() { return ActiveTab; })
+			.OnValueChanged_Lambda([this](EDetailsTab InTab) { SetActiveTab(InTab); })
+			+ SSegmentedControl<EDetailsTab>::Slot(EDetailsTab::EditorReferences)
+			.Text(LOCTEXT("EditorReferencesTab", "Editor References"))
+			.ToolTip(LOCTEXT("EditorReferencesTab_TT", "The actors that reference the selected assets in the editor."))
+			+ SSegmentedControl<EDetailsTab>::Slot(EDetailsTab::RuntimeReferences)
+			.Text(LOCTEXT("RuntimeReferencesTab", "Runtime References"))
+			.ToolTip(LOCTEXT("RuntimeReferencesTab_TT", "Why the selected object is loaded."))
+			+ SSegmentedControl<EDetailsTab>::Slot(EDetailsTab::WhatIf)
+			.Text(LOCTEXT("WhatIfTab", "Potential Savings"))
+			.ToolTip(LOCTEXT("WhatIfTab_TT", "The memory removing the selection would free, and what it uses that would stay loaded."))
 		]
 
 		+ SVerticalBox::Slot()
 		.FillHeight(1.0f)
 		[
-			SNew(SHorizontalBox)
-			.Visibility(this, &SObjectDetailsView::GetActorsVisibility)
+			SNew(SWidgetSwitcher)
+			.WidgetIndex_Lambda([this]() { return int32(ActiveTab); })
 
-			+ SHorizontalBox::Slot()
-			.FillWidth(1.0f)
-			.Padding(FMargin(5.0f, 0.0f, 0.0f, 0.0f))
-			.VAlign(VAlign_Fill)
+			+ SWidgetSwitcher::Slot()
 			[
-				SAssignNew(ListView, SListView<TSharedPtr<FAssetInfoNode>>)
-				.ListViewStyle(&FInsightsStyle::Get().GetWidgetStyle<FTableViewStyle>("ObjectDetailsView.ListView"))
-				.ExternalScrollbar(ExternalScrollbar)
-				.SelectionMode(ESelectionMode::Single)
-				.ListItemsSource(&AssetEntries)
-				.OnGenerateRow(this, &SObjectDetailsView::OnGenerateRow)
+				SNew(SVerticalBox)
+
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.HAlign(HAlign_Left)
+				.Padding(FMargin(8.0f, 12.0f, 8.0f, 8.0f))
+				[
+					SNew(STextBlock)
+					.Visibility(this, &SObjectDetailsView::GetActorsVisibility)
+					.Font(FAppStyle::Get().GetFontStyle("NormalFontBold"))
+					.Text(LOCTEXT("RefBy", "Referenced by"))
+				]
+
+				+ SVerticalBox::Slot()
+				.FillHeight(1.0f)
+				[
+					SNew(SHorizontalBox)
+					.Visibility(this, &SObjectDetailsView::GetActorsVisibility)
+
+					+ SHorizontalBox::Slot()
+					.FillWidth(1.0f)
+					.Padding(FMargin(5.0f, 0.0f, 0.0f, 0.0f))
+					.VAlign(VAlign_Fill)
+					[
+						SAssignNew(ListView, SListView<TSharedPtr<FAssetInfoNode>>)
+						.ListViewStyle(&FInsightsStyle::Get().GetWidgetStyle<FTableViewStyle>("ObjectDetailsView.ListView"))
+						.ExternalScrollbar(ExternalScrollbar)
+						.SelectionMode(ESelectionMode::Single)
+						.ListItemsSource(&AssetEntries)
+						.OnGenerateRow(this, &SObjectDetailsView::OnGenerateRow)
+					]
+
+					+ SHorizontalBox::Slot()
+					.AutoWidth()
+					.Padding(0.0f)
+					[
+						ExternalScrollbar.ToSharedRef()
+					]
+				]
 			]
 
-			+ SHorizontalBox::Slot()
-			.AutoWidth()
-			.Padding(0.0f)
+			+ SWidgetSwitcher::Slot()
 			[
-				ExternalScrollbar.ToSharedRef()
+				SAssignNew(RuntimeReferencesView, SObjectRuntimeReferencesView)
+				.Mode(ERuntimeReferencesViewMode::References)
+			]
+
+			+ SWidgetSwitcher::Slot()
+			[
+				SAssignNew(WhatIfView, SObjectRuntimeReferencesView)
+				.Mode(ERuntimeReferencesViewMode::WhatIf)
+				.IsForPreviousSelection_Lambda([this]() { return bIsWhatIfForPreviousSelection; })
 			]
 		]
 	];
 }
 END_SLATE_FUNCTION_BUILD_OPTIMIZATION
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void SObjectDetailsView::Reset()
+{
+	SelectedNodes.Reset();
+	SelectedObjectNodes.Reset();
+	SelectedObjectNode = nullptr;
+	AssetEntries.Reset();
+	UniqueActorSets.Reset();
+	if (ListView.IsValid())
+	{
+		ListView->RequestListRefresh();
+	}
+	if (RuntimeReferencesView.IsValid())
+	{
+		RuntimeReferencesView->Reset();
+	}
+	if (WhatIfView.IsValid())
+	{
+		WhatIfView->Reset();
+	}
+	bIsWhatIfStale = true;
+	bIsWhatIfForPreviousSelection = false;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void SObjectDetailsView::SetTableTreeView(TSharedPtr<SObjectTableTreeView> InTableTreeView)
+{
+	WeakObjectTableTreeView = InTableTreeView.ToWeakPtr();
+	RuntimeReferencesView->SetTableTreeView(WeakObjectTableTreeView);
+	WhatIfView->SetTableTreeView(WeakObjectTableTreeView);
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void SObjectDetailsView::ShowWhatIf()
+{
+	// The tab may already show another selection's result, after a reveal from it.
+	bIsWhatIfStale = true;
+	SetActiveTab(EDetailsTab::WhatIf);
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void SObjectDetailsView::SetActiveTab(EDetailsTab InTab)
+{
+	ActiveTab = InTab;
+	RuntimeReferencesView->SetActive(ActiveTab == EDetailsTab::RuntimeReferences);
+	WhatIfView->SetActive(ActiveTab == EDetailsTab::WhatIf);
+	if (ActiveTab == EDetailsTab::WhatIf && bIsWhatIfStale)
+	{
+		RequestWhatIfForSelection();
+	}
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void SObjectDetailsView::RequestWhatIfForSelection()
+{
+	bIsWhatIfStale = false;
+	bIsWhatIfForPreviousSelection = false;
+	if (TSharedPtr<SObjectTableTreeView> TableTreeView = WeakObjectTableTreeView.Pin())
+	{
+		TableTreeView->RequestWhatIf(GetSelectedObjectIds());
+	}
+	WhatIfView->Refresh();
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+TArray<uint32> SObjectDetailsView::GetSelectedObjectIds() const
+{
+	TArray<uint32> ObjectIds;
+	ObjectIds.Reserve(SelectedObjectNodes.Num());
+	for (const TSharedPtr<FObjectNode>& Node : SelectedObjectNodes)
+	{
+		ObjectIds.Add(Node->GetObjectId());
+	}
+	return ObjectIds;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void SObjectDetailsView::OnTableUpdateStarted()
+{
+	RuntimeReferencesView->OnTableUpdateStarted();
+	WhatIfView->OnTableUpdateStarted();
+	const TSharedPtr<SObjectTableTreeView> TableTreeView = WeakObjectTableTreeView.Pin();
+	if (TableTreeView.IsValid() && (TableTreeView->GetWhatIf() || TableTreeView->IsWhatIfComputing()))
+	{
+		bIsWhatIfForPreviousSelection = true;
+	}
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void SObjectDetailsView::OnReferencesModelChanged()
+{
+	bIsWhatIfForPreviousSelection = false;
+	RuntimeReferencesView->Refresh();
+	WhatIfView->Refresh();
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void SObjectDetailsView::OnWhatIfChanged()
+{
+	WhatIfView->Refresh();
+}
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -777,6 +936,34 @@ void SObjectDetailsView::SetSelectedNodes(const TArray<TSharedPtr<FTableTreeNode
 #endif
 
 	ListView->RequestListRefresh();
+
+	// From the row itself: in the Outer view an object's row also holds its inners, which the gathering above collects.
+	const bool bSingleObject = InSelectedNodes.Num() == 1 && InSelectedNodes[0]->Is<FObjectNode>();
+	RuntimeReferencesView->SetSelection(bSingleObject ? TOptional<uint32>(InSelectedNodes[0]->As<FObjectNode>().GetObjectId()) : TOptional<uint32>(), InSelectedNodes.Num());
+
+	// A table update drops the selection, and a reveal from the What-if tab selects one of the result's objects: both keep the result.
+	const TSharedPtr<SObjectTableTreeView> TableTreeView = WeakObjectTableTreeView.Pin();
+	check(TableTreeView.IsValid());
+	if (TableTreeView->IsRevealingForWhatIf())
+	{
+		// While another what-if computes, its result is the one that lands next.
+		const FObjectWhatIf* WhatIf = TableTreeView->GetWhatIf();
+		if (WhatIf && !TableTreeView->IsWhatIfComputing() && WhatIf->SelectedObjectIds.Num() == SelectedObjectNodes.Num() && WhatIf->SelectedObjectIds == GetSelectedObjectIds())
+		{
+			bIsWhatIfForPreviousSelection = false;
+		}
+	}
+	else if (!TableTreeView->IsTreeUpdating())
+	{
+		if (ActiveTab == EDetailsTab::WhatIf)
+		{
+			RequestWhatIfForSelection();
+		}
+		else
+		{
+			bIsWhatIfStale = true;
+		}
+	}
 
 	Stopwatch.Stop();
 	const double Duration = Stopwatch.GetAccumulatedTime();

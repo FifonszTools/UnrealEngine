@@ -12,6 +12,7 @@
 #include "Insights/ObjectProfiler/Common/ObjectOwnership.h"
 #include "Insights/ObjectProfiler/IAssetInfoProvider.h"
 #include "Insights/ObjectProfiler/ViewModels/ObjectNode.h"
+#include "Insights/ObjectProfiler/ViewModels/ObjectReferencesModel.h"
 
 #define LOCTEXT_NAMESPACE "UE::Insights::ObjectProfiler::FObjectGroupingFlat"
 
@@ -19,6 +20,7 @@ namespace UE::Insights::ObjectProfiler
 {
 
 INSIGHTS_IMPLEMENT_RTTI(FUsedContentGroupNode)
+INSIGHTS_IMPLEMENT_RTTI(FUsedContentSubGroupNode)
 INSIGHTS_IMPLEMENT_RTTI(FObjectAllGroupNode)
 INSIGHTS_IMPLEMENT_RTTI(FObjectGroupingFlat)
 
@@ -38,9 +40,21 @@ FUsedContentGroupText FUsedContentGroupText::Get(const IAssetInfoProvider* Asset
 	}
 	if (Text.Description.IsEmpty())
 	{
-		Text.Description = FText::FormatNamed(LOCTEXT("UsedContentGroupDesc", "{GroupName}: assets in other packages that your project's actors reference. With Hide External on, they show in their own group."),
+		Text.Description = FText::FormatNamed(LOCTEXT("UsedContentGroupDesc", "{GroupName}: assets in other packages that your project's actors reference, or, in a snapshot with references, that only your project's content keeps loaded. With Hide External on, they show in their own group."),
 			TEXT("GroupName"), Text.Name);
 	}
+
+	using ObjectOwnership::EUsedContentSubGroup;
+	const int32 Freed = int32(EUsedContentSubGroup::Freed);
+	const int32 StillLoaded = int32(EUsedContentSubGroup::StillLoaded);
+	const int32 FreedNotInEditor = int32(EUsedContentSubGroup::FreedNotInEditor);
+	const FText FreedName = GetLivenessDisplayName(AssetInfoProvider, TraceServices::EObjectLiveness::HeldOnlyByContent);
+	Text.SubGroupNames[Freed] = FreedName;
+	Text.SubGroupNames[StillLoaded] = GetLivenessDisplayName(AssetInfoProvider, TraceServices::EObjectLiveness::HeldAnyway);
+	Text.SubGroupNames[FreedNotInEditor] = FText::Format(LOCTEXT("FreedNotInEditorSubGroup", "{0}, not referenced in the editor"), FreedName);
+	Text.SubGroupDescriptions[Freed] = GetLivenessDescription(AssetInfoProvider, TraceServices::EObjectLiveness::HeldOnlyByContent);
+	Text.SubGroupDescriptions[StillLoaded] = GetLivenessDescription(AssetInfoProvider, TraceServices::EObjectLiveness::HeldAnyway);
+	Text.SubGroupDescriptions[FreedNotInEditor] = LOCTEXT("FreedNotInEditorSubGroupDesc", "Objects in other packages that only the project's content keeps loaded at runtime, although no actor references them in the editor: what its devices and code load or spawn.");
 	return Text;
 }
 
@@ -55,6 +69,19 @@ FUsedContentGroupNode::FUsedContentGroupNode(TWeakPtr<FTable> InParentTable, con
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
 const FText FUsedContentGroupNode::GetTooltipText() const
+{
+	return Description;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+FUsedContentSubGroupNode::FUsedContentSubGroupNode(TWeakPtr<FTable> InParentTable, const FText& InDisplayName, const FText& InDescription)
+	: FCustomTableTreeNode(InParentTable, InDisplayName)
+	, Description(InDescription)
+{
+}
+
+const FText FUsedContentSubGroupNode::GetTooltipText() const
 {
 	return Description;
 }
@@ -105,7 +132,7 @@ void FObjectGroupingFlat::GroupNodes(const TArray<FTableTreeNodePtr>& Nodes, FTa
 		if (ChildNode->Is<FObjectNode>())
 		{
 			const FObjectNode& ObjectNode = ChildNode->As<FObjectNode>();
-			bIsUsedContent = ObjectOwnership::IsUsedExternalContent(ObjectNode.IsInOtherPackage(), ObjectNode.GetNumReferences());
+			bIsUsedContent = ObjectOwnership::IsUsedExternalContent(ObjectNode.IsInOtherPackage(), ObjectNode.GetNumReferences(), IsHeldOnlyByContent(ObjectNode));
 		}
 		if (bIsUsedContent)
 		{
@@ -123,13 +150,10 @@ void FObjectGroupingFlat::GroupNodes(const TArray<FTableTreeNodePtr>& Nodes, FTa
 		return;
 	}
 
-	const TSharedRef<FUsedContentGroupNode> UsedContentGroup = MakeShared<FUsedContentGroupNode>(InParentTable, GetGroupText ? GetGroupText() : FUsedContentGroupText::Get(nullptr));
+	const FUsedContentGroupText GroupText = GetGroupText ? GetGroupText() : FUsedContentGroupText::Get(nullptr);
+	const TSharedRef<FUsedContentGroupNode> UsedContentGroup = MakeShared<FUsedContentGroupNode>(InParentTable, GroupText);
 	UsedContentGroup->SetExpansion(IsGroupExpanded && IsGroupExpanded());
-	UsedContentGroup->ClearChildren(UsedContentNodes.Num());
-	for (const FBaseTreeNodePtr& Node : UsedContentNodes)
-	{
-		UsedContentGroup->AddChildAndSetParent(Node);
-	}
+	AddUsedContentNodes(*UsedContentGroup, UsedContentNodes, InParentTable, GroupText);
 
 	// Looks like the base "All" node, and records the group. Both use the default icon, which isn't read here: GetIcon() would
 	// need the Insights style while grouping.
@@ -147,6 +171,52 @@ void FObjectGroupingFlat::GroupNodes(const TArray<FTableTreeNodePtr>& Nodes, FTa
 
 	ParentGroup.ClearChildren(1);
 	ParentGroup.AddChildAndSetParent(AllGroup);
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+bool FObjectGroupingFlat::IsHeldOnlyByContent(const FObjectNode& ObjectNode)
+{
+	return ObjectNode.HasReferenceData() && ObjectNode.GetLiveness() == TraceServices::EObjectLiveness::HeldOnlyByContent;
+}
+
+void FObjectGroupingFlat::AddUsedContentNodes(FTableTreeNode& UsedContentGroup, const TArray<FBaseTreeNodePtr>& UsedContentNodes, TWeakPtr<FTable> InParentTable, const FUsedContentGroupText& Text)
+{
+	using ObjectOwnership::EUsedContentSubGroup;
+	using ObjectOwnership::NumUsedContentSubGroups;
+	TArray<FBaseTreeNodePtr> SubGroupNodes[NumUsedContentSubGroups];
+	TArray<FBaseTreeNodePtr> UngroupedNodes;
+	for (const FBaseTreeNodePtr& Node : UsedContentNodes)
+	{
+		EUsedContentSubGroup SubGroup = EUsedContentSubGroup::None;
+		if (Node->Is<FObjectNode>())
+		{
+			const FObjectNode& ObjectNode = Node->As<FObjectNode>();
+			SubGroup = ObjectOwnership::GetUsedContentSubGroup(ObjectNode.GetLiveness(), ObjectNode.GetNumReferences());
+		}
+		(SubGroup == EUsedContentSubGroup::None ? UngroupedNodes : SubGroupNodes[int32(SubGroup)]).Add(Node);
+	}
+
+	UsedContentGroup.ClearChildren(UngroupedNodes.Num() + NumUsedContentSubGroups);
+	for (int32 Index = 0; Index < NumUsedContentSubGroups; ++Index)
+	{
+		if (SubGroupNodes[Index].IsEmpty())
+		{
+			continue;
+		}
+		const TSharedRef<FUsedContentSubGroupNode> SubGroup = MakeShared<FUsedContentSubGroupNode>(InParentTable, Text.SubGroupNames[Index], Text.SubGroupDescriptions[Index]);
+		SubGroup->SetExpansion(Text.ExpandedSubGroups.Contains(Text.SubGroupNames[Index].ToString()));
+		SubGroup->ClearChildren(SubGroupNodes[Index].Num());
+		for (const FBaseTreeNodePtr& Node : SubGroupNodes[Index])
+		{
+			SubGroup->AddChildAndSetParent(Node);
+		}
+		UsedContentGroup.AddChildAndSetParent(SubGroup);
+	}
+	for (const FBaseTreeNodePtr& Node : UngroupedNodes)
+	{
+		UsedContentGroup.AddChildAndSetParent(Node);
+	}
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////

@@ -13,9 +13,12 @@
 #include "Misc/Optional.h"
 #include "Templates/Function.h"
 
+// TraceServices
+#include "TraceServices/Model/ObjectContentRule.h"
+
 /**
  * Pure helpers behind the UEFN "Hide External" filter: which snapshot objects belong to the open project, how they
- * split into the footer's memory buckets, the Show-only filter side effects and the banner choice. Kept free of
+ * split into the Metrics panel's Project rows, the Show-only filter side effects and the banner choice. Kept free of
  * widget and asset registry state so the unit tests can run them outside simplified mode.
  */
 namespace UE::Insights::ObjectProfiler::ObjectOwnership
@@ -78,7 +81,7 @@ enum class EOuterMissingRole : uint8
 /** @param Outer Ignored when Object.bHasOuter is false. */
 EOuterRole GetOuterRole(FOuterLink Object, FOuterLink Outer, EOuterMissingRole OuterMissingRole);
 
-/** Which of its sizes an object adds to the footer, so the buckets add up to what the Assets view preset's All row adds. */
+/** Which of its sizes an object adds to the Project rows, so they add up to what the Assets view preset's All row adds. */
 enum class ESummarySize : uint8
 {
 	/** Snapshots without total sizes: the preset shows every object, by its exclusive size. */
@@ -88,7 +91,7 @@ enum class ESummarySize : uint8
 };
 
 /**
- * The bytes one object adds to its footer bucket.
+ * The bytes one object adds to its Project row.
  * @param bIsTopLevel Whether the object's outer role is EOuterRole::TopLevel.
  */
 uint64 GetSummaryBytes(ESummarySize SummarySize, bool bIsTopLevel, uint64 ExclusiveBytes, uint64 TotalBytes);
@@ -141,9 +144,49 @@ bool IsExemptFromReferencingActorsFilter(bool bUsePackageOwnership, bool bIsOwne
 
 /**
  * Whether an object goes in the used-content group (FUsedContentGroupNode), when the view has it: it is in another package
- * (FObjectOwnershipResult::IsInOtherPackage) and at least one of the project's actors references it.
+ * (FObjectOwnershipResult::IsInOtherPackage), and at least one of the project's actors references it or, by the snapshot's
+ * runtime references, only the project's content keeps it loaded (bHeldOnlyByContent). FObjectOwnershipResult::UsedBytes
+ * counts the first case only; ComputeUsedContentSummary counts both.
  */
-bool IsUsedExternalContent(bool bIsInOtherPackage, uint32 NumReferencingActors);
+bool IsUsedExternalContent(bool bIsInOtherPackage, uint32 NumReferencingActors, bool bHeldOnlyByContent = false);
+
+/** Whether a row passes the "Show only" liveness filter, which overrides the other filters. */
+bool IsShownByLivenessFilter(bool bHasReferenceData, TraceServices::EObjectLiveness Liveness, TraceServices::EObjectLiveness Filter);
+
+/** Whether Hide External shapes the table: a liveness filter overrides it. */
+bool IsHideExternalApplied(bool bHideExternal, TraceServices::EObjectLiveness LivenessFilter);
+
+/** The livenesses the Filters menu offers a "Show only" entry for: the content buckets need the content rule. */
+TArray<TraceServices::EObjectLiveness> GetShowOnlyLivenesses(bool bHasContentRule);
+
+/** The sub-group of the used-content group a row goes in, by its runtime references; the values index FUsedContentGroupText's sub-groups. */
+enum class EUsedContentSubGroup : uint8
+{
+	/** Only the project's content keeps it loaded, and a project actor references it. */
+	Freed,
+	/** It stays loaded without the project's content, or was loaded at engine startup. */
+	StillLoaded,
+	/** Only the project's content keeps it loaded, though no project actor references it in the editor. */
+	FreedNotInEditor,
+	/** In no sub-group: the row sits in the group itself. */
+	None,
+};
+constexpr int32 NumUsedContentSubGroups = int32(EUsedContentSubGroup::None);
+
+EUsedContentSubGroup GetUsedContentSubGroup(TraceServices::EObjectLiveness Liveness, uint32 NumReferencingActors);
+
+/** The used-content group's summary bytes, and each of its sub-groups'. */
+struct FUsedContentSummary
+{
+	uint64 GroupBytes = 0;
+	uint64 SubGroupBytes[NumUsedContentSubGroups] = {};
+};
+
+/**
+ * Sums the summary bytes of the objects IsUsedExternalContent picks, per sub-group, as FObjectGroupingFlat builds the group.
+ * @param Liveness The runtime references' liveness per object; empty without them.
+ */
+FUsedContentSummary ComputeUsedContentSummary(TConstArrayView<FObjectOwnershipInput> Objects, TConstArrayView<bool> IsInOtherPackage, TConstArrayView<TraceServices::EObjectLiveness> Liveness);
 
 /**
  * Whether an object is in a package of native types: /Script/, or a Verse native (VNI) package such as
@@ -206,10 +249,13 @@ enum class EObjectTableBanner : uint8
 	NoSceneGraphObjects,
 	NoPersistentLevelObjects,
 	ReferencingActorsFilteredOut,
+	/** The snapshot has no objects of the "Show only" liveness filter's kind. */
+	LivenessRowsFilteredOut,
 };
 
 struct FBannerInputs
 {
+	/** The custom filters and the filter configurator removed every row; the search filters later. */
 	bool bAllRowsFilteredOut = false;
 	bool bUsePackageOwnership = false;
 	bool bHideObjectsExternalToProject = false;
@@ -217,6 +263,9 @@ struct FBannerInputs
 	bool bShowOnlySceneGraphObjects = false;
 	bool bShowOnlyPersistentLevelObjects = false;
 	int32 NumOwnedObjects = 0;
+	TraceServices::EObjectLiveness LivenessFilter = TraceServices::EObjectLiveness::None;
+	/** The filter configurator, which the liveness filter doesn't override, has conditions. */
+	bool bHasFilterConfiguratorConditions = false;
 };
 
 /** Which banner explains an empty object table. */

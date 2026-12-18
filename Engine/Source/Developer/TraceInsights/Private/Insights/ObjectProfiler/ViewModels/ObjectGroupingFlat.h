@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "Containers/Array.h"
+#include "Containers/UnrealString.h"
 #include "CoreTypes.h"
 #include "Internationalization/Text.h"
 #include "Templates/Function.h"
@@ -12,22 +14,33 @@
 #include "InsightsCore/Table/ViewModels/TableTreeNode.h"
 #include "InsightsCore/Table/ViewModels/TreeNodeGrouping.h"
 
+// TraceInsights
+#include "Insights/ObjectProfiler/Common/ObjectOwnership.h"
+
 namespace UE::Insights::ObjectProfiler
 {
 
 class IAssetInfoProvider;
 
-/** The used-content group's name, which the footer and the bar repeat next to the group's size, and what it holds, for its tooltip and the footer's. */
+/**
+ * The used-content group's name, which the bar and the Metrics panel repeat, and what it holds, for its tooltip; its
+ * sub-groups' names and descriptions; and which sub-groups were expanded before a regroup.
+ */
 struct FUsedContentGroupText
 {
 	FText Name;
 	FText Description;
+	/** By ObjectOwnership::EUsedContentSubGroup. */
+	FText SubGroupNames[ObjectOwnership::NumUsedContentSubGroups];
+	FText SubGroupDescriptions[ObjectOwnership::NumUsedContentSubGroups];
+	/** The sub-groups left expanded, by name, so a regroup keeps them open. */
+	TArray<FString> ExpandedSubGroups;
 
-	/** The asset info provider's (IAssetInfoProvider::GetUsedContentGroupName and GetUsedContentGroupDescription), with the engine's text for what it leaves empty. */
+	/** The asset info provider's (IAssetInfoProvider::GetUsedContentGroupName, GetLivenessDisplayName and the descriptions), with the engine's text for what it leaves empty. */
 	static FUsedContentGroupText Get(const IAssetInfoProvider* AssetInfoProvider);
 };
 
-/** The used-content group: objects in other packages that the project's actors reference. */
+/** The used-content group: objects in other packages that the project's actors reference, or that only its content keeps loaded. */
 class FUsedContentGroupNode : public FCustomTableTreeNode
 {
 	INSIGHTS_DECLARE_RTTI(FUsedContentGroupNode, FCustomTableTreeNode)
@@ -35,6 +48,24 @@ class FUsedContentGroupNode : public FCustomTableTreeNode
 public:
 	FUsedContentGroupNode(TWeakPtr<FTable> InParentTable, const FUsedContentGroupText& InText);
 	virtual ~FUsedContentGroupNode() override = default;
+
+	virtual const FText GetTooltipText() const override;
+
+private:
+	FText Description;
+};
+
+/**
+ * A part of the used-content group, by what the snapshot's runtime references say would happen to its objects without the
+ * project's content: freed with it, still loaded, or freed with it although no editor actor references them.
+ */
+class FUsedContentSubGroupNode : public FCustomTableTreeNode
+{
+	INSIGHTS_DECLARE_RTTI(FUsedContentSubGroupNode, FCustomTableTreeNode)
+
+public:
+	FUsedContentSubGroupNode(TWeakPtr<FTable> InParentTable, const FText& InDisplayName, const FText& InDescription);
+	virtual ~FUsedContentSubGroupNode() override = default;
 
 	virtual const FText GetTooltipText() const override;
 
@@ -83,6 +114,13 @@ public:
 
 	/** The group node in a tree whose Root is given, or null when this grouping built no group. */
 	static FBaseTreeNodePtr FindUsedContentGroup(const FBaseTreeNode& Root);
+
+	/** Whether the snapshot's runtime references say only the project's content keeps the object loaded. */
+	static bool IsHeldOnlyByContent(const class FObjectNode& ObjectNode);
+
+private:
+	/** Adds the nodes to the group, in sub-groups by liveness when the project's content was told apart. */
+	static void AddUsedContentNodes(FTableTreeNode& UsedContentGroup, const TArray<FBaseTreeNodePtr>& UsedContentNodes, TWeakPtr<FTable> InParentTable, const FUsedContentGroupText& Text);
 
 private:
 	TFunction<bool()> IsGroupEnabled;

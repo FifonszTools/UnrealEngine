@@ -19,6 +19,11 @@
 struct FAssetData;
 struct FSlateBrush;
 
+namespace TraceServices
+{
+	enum class EObjectLiveness : uint8;
+}
+
 namespace UE::Insights
 {
 	class FTableTreeNode;
@@ -141,6 +146,13 @@ public:
 	 */
 	virtual FText GetUsedContentGroupName() const { return FText::GetEmpty(); }
 	virtual FText GetUsedContentGroupDescription() const { return FText::GetEmpty(); }
+
+	/** The Liveness column's text for a liveness, and its tooltip. An empty text keeps the engine's neutral wording. */
+	virtual FText GetLivenessDisplayName(TraceServices::EObjectLiveness Liveness) const { return FText::GetEmpty(); }
+	virtual FText GetLivenessDescription(TraceServices::EObjectLiveness Liveness) const { return FText::GetEmpty(); }
+
+	/** How to take a snapshot with runtime references, shown when a snapshot has none. An empty text keeps the engine's. */
+	virtual FText GetHowToCaptureReferencesText() const { return FText::GetEmpty(); }
 };
 
 } // namespace UE::Insights::ObjectProfiler

@@ -32,7 +32,14 @@ struct FObjectProfilerExtenderTickParams
 struct FOnSnapshotTreeRebuiltParams
 {
 	uint32 SnapshotId = 0;
+	/** Includes ReferencesWaitSeconds. */
 	double RebuildDurationSeconds = 0.0;
+	/** Whether the snapshot was traced with runtime references. */
+	bool bHasReferences = false;
+	/** Whether the project's content was told apart (UEFN package ownership), splitting the liveness buckets. */
+	bool bContentRuleResolved = false;
+	/** The time the rebuild spent on the runtime references beyond the rest of the rebuild. */
+	double ReferencesWaitSeconds = 0.0;
 };
 
 class IObjectProfilerExtender : public IModularFeature

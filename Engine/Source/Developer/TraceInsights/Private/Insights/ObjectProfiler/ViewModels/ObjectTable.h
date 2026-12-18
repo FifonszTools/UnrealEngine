@@ -4,6 +4,8 @@
 #pragma once
 
 #include "CoreTypes.h"
+#include "Internationalization/Text.h"
+#include "TraceServices/Model/ObjectContentRule.h"
 #include "UObject/NameTypes.h"
 
 // TraceInsightsCore
@@ -51,6 +53,9 @@ struct FObjectTableColumns
 	static const FName TotalImpactColumnId;
 
 	static const FName ReferencesColumnId;
+
+	static const FName RetainedSizeColumnId;
+	static const FName LivenessColumnId;
 };
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -63,8 +68,14 @@ public:
 
 	virtual void Reset() override;
 
+	/** The Liveness column's text per TraceServices::EObjectLiveness, from the asset info provider. Set on the game thread before a tree update. */
+	void SetLivenessDisplayNames(TArray<FText>&& InLivenessDisplayNames) { LivenessDisplayNames = MoveTemp(InLivenessDisplayNames); }
+	FText GetLivenessDisplayName(TraceServices::EObjectLiveness Liveness) const;
+
 private:
 	void AddDefaultColumns();
+
+	TArray<FText> LivenessDisplayNames;
 
 private:
 	bool bIsSimplifiedMode = false;

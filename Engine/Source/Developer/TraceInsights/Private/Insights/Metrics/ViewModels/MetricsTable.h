@@ -77,6 +77,13 @@ struct FExtraMetric
 	FString Name;
 	double Value = 0.0;
 	EMetricFormat Format = EMetricFormat::Count;
+	/** The value of an EMetricFormat::Text metric. */
+	FString TextValue;
+	/** When set, replace the config's label and description. */
+	FText Label;
+	FText ToolTip;
+	/** When set, the header of the metric's group instead of its name prefix, taken from the group's first metric. */
+	FText GroupLabel;
 };
 
 struct FMetricRow

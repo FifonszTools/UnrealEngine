@@ -258,9 +258,67 @@ bool IsExemptFromReferencingActorsFilter(bool bUsePackageOwnership, bool bIsOwne
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-bool IsUsedExternalContent(bool bIsInOtherPackage, uint32 NumReferencingActors)
+bool IsUsedExternalContent(bool bIsInOtherPackage, uint32 NumReferencingActors, bool bHeldOnlyByContent)
 {
-	return bIsInOtherPackage && NumReferencingActors > 0;
+	return bIsInOtherPackage && (NumReferencingActors > 0 || bHeldOnlyByContent);
+}
+
+bool IsShownByLivenessFilter(bool bHasReferenceData, TraceServices::EObjectLiveness Liveness, TraceServices::EObjectLiveness Filter)
+{
+	return Filter == TraceServices::EObjectLiveness::None || (bHasReferenceData && Liveness == Filter);
+}
+
+bool IsHideExternalApplied(bool bHideExternal, TraceServices::EObjectLiveness LivenessFilter)
+{
+	return bHideExternal && LivenessFilter == TraceServices::EObjectLiveness::None;
+}
+
+TArray<TraceServices::EObjectLiveness> GetShowOnlyLivenesses(bool bHasContentRule)
+{
+	using TraceServices::EObjectLiveness;
+	TArray<EObjectLiveness> Livenesses;
+	if (bHasContentRule)
+	{
+		Livenesses.Append({ EObjectLiveness::HeldOnlyByContent, EObjectLiveness::HeldAnyway, EObjectLiveness::Content });
+	}
+	Livenesses.Append({ EObjectLiveness::PendingGC, EObjectLiveness::Permanent });
+	return Livenesses;
+}
+
+EUsedContentSubGroup GetUsedContentSubGroup(TraceServices::EObjectLiveness Liveness, uint32 NumReferencingActors)
+{
+	switch (Liveness)
+	{
+	case TraceServices::EObjectLiveness::HeldOnlyByContent:
+		return NumReferencingActors > 0 ? EUsedContentSubGroup::Freed : EUsedContentSubGroup::FreedNotInEditor;
+	case TraceServices::EObjectLiveness::HeldAnyway:
+	case TraceServices::EObjectLiveness::Permanent:
+		return EUsedContentSubGroup::StillLoaded;
+	default:
+		return EUsedContentSubGroup::None;
+	}
+}
+
+FUsedContentSummary ComputeUsedContentSummary(TConstArrayView<FObjectOwnershipInput> Objects, TConstArrayView<bool> IsInOtherPackage, TConstArrayView<TraceServices::EObjectLiveness> Liveness)
+{
+	FUsedContentSummary Summary;
+	for (int32 ObjectId = 0; ObjectId < Objects.Num(); ++ObjectId)
+	{
+		const FObjectOwnershipInput& Object = Objects[ObjectId];
+		const TraceServices::EObjectLiveness ObjectLiveness = Liveness.IsValidIndex(ObjectId) ? Liveness[ObjectId] : TraceServices::EObjectLiveness::None;
+		const bool bHeldOnlyByContent = ObjectLiveness == TraceServices::EObjectLiveness::HeldOnlyByContent;
+		if (!Object.bIsValid || !IsInOtherPackage.IsValidIndex(ObjectId) || !IsUsedExternalContent(IsInOtherPackage[ObjectId], Object.NumReferencingActors, bHeldOnlyByContent))
+		{
+			continue;
+		}
+		Summary.GroupBytes += Object.SummaryBytes;
+		const EUsedContentSubGroup SubGroup = GetUsedContentSubGroup(ObjectLiveness, Object.NumReferencingActors);
+		if (SubGroup != EUsedContentSubGroup::None)
+		{
+			Summary.SubGroupBytes[int32(SubGroup)] += Object.SummaryBytes;
+		}
+	}
+	return Summary;
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -333,6 +391,11 @@ EObjectTableBanner ChooseBanner(const FBannerInputs& Inputs)
 	if (!Inputs.bAllRowsFilteredOut)
 	{
 		return EObjectTableBanner::Default;
+	}
+
+	if (Inputs.LivenessFilter != TraceServices::EObjectLiveness::None)
+	{
+		return Inputs.bHasFilterConfiguratorConditions ? EObjectTableBanner::Default : EObjectTableBanner::LivenessRowsFilteredOut;
 	}
 
 	if (Inputs.bHideObjectsExternalToProject)

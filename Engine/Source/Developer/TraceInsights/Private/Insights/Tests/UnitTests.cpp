@@ -17,6 +17,9 @@
 #include "Insights/ObjectProfiler/ViewModels/ObjectGroupingByObjectName.h"
 #include "Insights/ObjectProfiler/ViewModels/ObjectGroupingFlat.h"
 #include "Insights/ObjectProfiler/ViewModels/ObjectNode.h"
+#include "Insights/ObjectProfiler/ViewModels/ObjectReferencesModel.h"
+#include "Insights/ObjectProfiler/ViewModels/SnapshotMetrics.h"
+#include "Insights/Metrics/ViewModels/MetricsTable.h"
 #include "Insights/TaskGraphProfiler/TaskGraphProfilerManager.h"
 #include "Insights/Tests/InsightsTestUtils.h"
 #include "Insights/TimingProfiler/ViewModels/VerseCallSites.h"
@@ -505,6 +508,16 @@ bool FObjectOwnershipFiltersTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Owned objects are exempt, so another filter emptied the view"), Banner(true, true, false, true, false, false, 9), int32(EObjectTableBanner::ProjectObjectsFilteredOut));
 	TestEqual(TEXT("Package ownership off, referencing actors filter on"), Banner(true, false, false, true, false, false, 0), int32(EObjectTableBanner::Default));
 
+	FBannerInputs LivenessInputs;
+	LivenessInputs.bAllRowsFilteredOut = true;
+	LivenessInputs.bUsePackageOwnership = true;
+	LivenessInputs.bHideObjectsExternalToProject = true;
+	LivenessInputs.bHideObjectsWithZeroReferencingActors = true;
+	LivenessInputs.LivenessFilter = TraceServices::EObjectLiveness::PendingGC;
+	TestEqual(TEXT("A liveness filter overrides the other filters, so it names itself"), int32(ChooseBanner(LivenessInputs)), int32(EObjectTableBanner::LivenessRowsFilteredOut));
+	LivenessInputs.bHasFilterConfiguratorConditions = true;
+	TestEqual(TEXT("The filter configurator, which the liveness filter doesn't override, may have emptied the table"), int32(ChooseBanner(LivenessInputs)), int32(EObjectTableBanner::Default));
+
 	return true;
 }
 
@@ -797,6 +810,39 @@ bool FObjectGroupingCategoryFilterUsedContentTest::RunTest(const FString& Parame
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FObjectGroupingCategoryFilterSubGroupsTest, GetTraceInsightsUnitTestBaseName() + TEXT("ObjectGroupingCategoryFilterSubGroups"), EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+
+bool FObjectGroupingCategoryFilterSubGroupsTest::RunTest(const FString& Parameters)
+{
+	using namespace ObjectGroupingTests;
+
+	FObjectGroupingByClassCategory Grouping{ TWeakPtr<SObjectTableTreeView>() };
+	Grouping.SetShouldTryUpdateSegmentedBarGraph(false);
+	Grouping.SetCategoryFilter(TArray<FString>{ FString(TEXT("Static Mesh")) });
+	FAsyncOperationProgress Progress;
+
+	// Root > { Owned, Group > { SubGroup > { Freed } } }, regrouped deepest first, as GroupNodesRec does.
+	const TSharedRef<FUsedContentGroupNode> UsedContentGroup = MakeShared<FUsedContentGroupNode>(TWeakPtr<FTable>(), FUsedContentGroupText::Get(nullptr));
+	const TSharedRef<FUsedContentSubGroupNode> SubGroup = MakeShared<FUsedContentSubGroupNode>(TWeakPtr<FTable>(), FText::FromString(TEXT("Freed")), FText::GetEmpty());
+	const TSharedRef<FObjectNode> FreedRow = MakeObjectNode(1, TEXT("Freed"), false, 1);
+	Grouping.GroupNodes(TArray<FTableTreeNodePtr>{ FreedRow }, *SubGroup, TWeakPtr<FTable>(), Progress);
+	const FBaseTreeNode* SubGroupCategory = SubGroup->GetChildrenCount() == 1 ? SubGroup->GetChildren()[0].Get() : nullptr;
+	Grouping.GroupNodes(TArray<FTableTreeNodePtr>{ SubGroup }, *UsedContentGroup, TWeakPtr<FTable>(), Progress);
+
+	const TSharedRef<FCustomTableTreeNode> Root = MakeRoot();
+	Grouping.GroupNodes(TArray<FTableTreeNodePtr>{ MakeObjectNode(2, TEXT("Owned"), true, 0), UsedContentGroup }, *Root, TWeakPtr<FTable>(), Progress);
+
+	TestTrue(TEXT("The sub-group stays under the group"), UsedContentGroup->GetChildrenCount() == 1 && UsedContentGroup->GetChildren()[0].Get() == &SubGroup.Get());
+	if (TestEqual(TEXT("The parent's call filters the sub-group's categories"), SubGroup->GetChildrenCount(), 1))
+	{
+		const FBaseTreeNodePtr& OtherCategories = SubGroup->GetChildren()[0];
+		TestTrue(TEXT("The filtered-out category folds into the sub-group's own \"Other Categories\""), OtherCategories.Get() != SubGroupCategory && OtherCategories->Is<FClassObjectGroupNode>());
+		TestTrue(TEXT("The sub-group keeps its row"), FreedRow->GetParent() == OtherCategories);
+	}
+
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FObjectGroupingCategoryBreakdownTest, GetTraceInsightsUnitTestBaseName() + TEXT("ObjectGroupingCategoryBreakdown"), EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
 
 bool FObjectGroupingCategoryBreakdownTest::RunTest(const FString& Parameters)
@@ -831,6 +877,534 @@ bool FObjectGroupingCategoryBreakdownTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("A group-only category: size"), Breakdown[2].MemorySize, int64(50));
 	TestEqual(TEXT("A group-only category: all from the group"), Breakdown[2].UsedContentMemorySize, int64(50));
 
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FObjectReferencesUsedContentSplitTest, GetTraceInsightsUnitTestBaseName() + TEXT("ObjectReferencesUsedContentSplit"), EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+
+bool FObjectReferencesUsedContentSplitTest::RunTest(const FString& Parameters)
+{
+	using namespace ObjectGroupingTests;
+	using TraceServices::EObjectLiveness;
+
+	const auto MakeNode = [](uint32 ObjectId, const TCHAR* Name, bool bIsOwned, int32 NumReferencingActors, EObjectLiveness Liveness)
+	{
+		TSharedRef<FObjectNode> Node = MakeObjectNode(ObjectId, Name, bIsOwned, NumReferencingActors);
+		Node->SetReferenceData(0, Liveness);
+		return Node;
+	};
+	TArray<FTableTreeNodePtr> Nodes;
+	Nodes.Add(MakeNode(1, TEXT("Owned"), true, 0, EObjectLiveness::Content));
+	Nodes.Add(MakeNode(2, TEXT("FreedWithContent"), false, 1, EObjectLiveness::HeldOnlyByContent));
+	Nodes.Add(MakeNode(3, TEXT("StillLoaded"), false, 2, EObjectLiveness::HeldAnyway));
+	Nodes.Add(MakeNode(4, TEXT("FreedNotInEditor"), false, 0, EObjectLiveness::HeldOnlyByContent));
+	Nodes.Add(MakeNode(5, TEXT("Unrelated"), false, 0, EObjectLiveness::HeldAnyway));
+	Nodes.Add(MakeNode(6, TEXT("PendingGC"), false, 1, EObjectLiveness::PendingGC));
+
+	const FObjectGroupingFlat Grouping([]() { return true; }, []() { return false; }, []()
+		{
+			FUsedContentGroupText Text = FUsedContentGroupText::Get(nullptr);
+			Text.ExpandedSubGroups.Add(Text.SubGroupNames[int32(ObjectOwnership::EUsedContentSubGroup::StillLoaded)].ToString());
+			return Text;
+		});
+	FAsyncOperationProgress Progress;
+	const TSharedRef<FCustomTableTreeNode> Root = MakeRoot();
+	Grouping.GroupNodes(Nodes, *Root, TWeakPtr<FTable>(), Progress);
+	const FBaseTreeNodePtr UsedContentGroup = FObjectGroupingFlat::FindUsedContentGroup(*Root);
+	if (!TestTrue(TEXT("The used-content group is built"), UsedContentGroup.IsValid()))
+	{
+		return false;
+	}
+	const TArray<FBaseTreeNodePtr>& GroupChildren = UsedContentGroup->GetChildren();
+	if (!TestEqual(TEXT("Three sub-groups, then the row the runtime references don't split"), GroupChildren.Num(), 4))
+	{
+		return false;
+	}
+	TArray<uint32> SubGroupObjects;
+	for (int32 Index = 0; Index < 3; ++Index)
+	{
+		const FBaseTreeNodePtr& SubGroup = GroupChildren[Index];
+		TestTrue(TEXT("Each of the first three children is a sub-group"), SubGroup->Is<FUsedContentSubGroupNode>());
+		TestEqual(TEXT("Each sub-group holds one object"), SubGroup->GetChildrenCount(), 1);
+		if (SubGroup->GetChildrenCount() == 1 && SubGroup->GetChildren()[0]->Is<FObjectNode>())
+		{
+			SubGroupObjects.Add(SubGroup->GetChildren()[0]->As<FObjectNode>().GetObjectId());
+		}
+	}
+	TestTrue(TEXT("Sub-groups in order: freed with the content, still loaded, not referenced in the editor"), SubGroupObjects == TArray<uint32>({ 2, 3, 4 }));
+	TestTrue(TEXT("A row pending GC stays directly in the group, not in \"still loaded\""), GroupChildren[3]->Is<FObjectNode>() && GroupChildren[3]->As<FObjectNode>().GetObjectId() == 6);
+	TestTrue(TEXT("Only the sub-group that was expanded before the regroup is expanded"), !GroupChildren[0]->IsExpanded() && GroupChildren[1]->IsExpanded() && !GroupChildren[2]->IsExpanded());
+	TestEqual(TEXT("All holds the owned row, the unrelated row and the group"), Root->GetChildren()[0]->GetChildrenCount(), 3);
+
+	// The bar counts the categories inside the sub-groups as the group's.
+	const TSharedRef<FCustomTableTreeNode> All = MakeShared<FCustomTableTreeNode>(TWeakPtr<FTable>(), FText::FromString(TEXT("All")));
+	const TSharedRef<FUsedContentGroupNode> Group = MakeShared<FUsedContentGroupNode>(TWeakPtr<FTable>(), FUsedContentGroupText::Get(nullptr));
+	const TSharedRef<FUsedContentSubGroupNode> SubGroup = MakeShared<FUsedContentSubGroupNode>(TWeakPtr<FTable>(), FText::FromString(TEXT("Freed")), FText::GetEmpty());
+	All->AddChildAndSetParent(MakeCategory(TEXT("Texture"), 10, 100));
+	All->AddChildAndSetParent(Group);
+	Group->AddChildAndSetParent(SubGroup);
+	SubGroup->AddChildAndSetParent(MakeCategory(TEXT("Texture"), 11, 300));
+	const TArray<FObjectGroupingByClass::FCategoryBreakdownEntry> Breakdown = FObjectGroupingByClass::GetCategoryBreakdown(*All);
+	if (TestEqual(TEXT("One Texture entry"), Breakdown.Num(), 1))
+	{
+		TestEqual(TEXT("The sub-group's part is in the total"), Breakdown[0].MemorySize, int64(400));
+		TestEqual(TEXT("The sub-group's part is the group's"), Breakdown[0].UsedContentMemorySize, int64(300));
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FObjectReferencesLivenessFilterTest, GetTraceInsightsUnitTestBaseName() + TEXT("ObjectReferencesLivenessFilter"), EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+
+bool FObjectReferencesLivenessFilterTest::RunTest(const FString& Parameters)
+{
+	using namespace UE::Insights::ObjectProfiler;
+	using TraceServices::EObjectLiveness;
+
+	TestTrue(TEXT("No filter shows every row"), ObjectOwnership::IsShownByLivenessFilter(false, EObjectLiveness::None, EObjectLiveness::None));
+	TestTrue(TEXT("A row of the bucket shows"), ObjectOwnership::IsShownByLivenessFilter(true, EObjectLiveness::PendingGC, EObjectLiveness::PendingGC));
+	TestFalse(TEXT("A row of another bucket doesn't"), ObjectOwnership::IsShownByLivenessFilter(true, EObjectLiveness::HeldAnyway, EObjectLiveness::PendingGC));
+	TestFalse(TEXT("A row without reference data doesn't"), ObjectOwnership::IsShownByLivenessFilter(false, EObjectLiveness::PendingGC, EObjectLiveness::PendingGC));
+
+	// The used-content group counts what only the content keeps loaded, also without editor references.
+	TArray<ObjectOwnership::FObjectOwnershipInput> Inputs;
+	Inputs.SetNum(4);
+	const bool IsInOtherPackage[] = { false, true, true, true };
+	const uint32 NumReferencingActors[] = { 0, 1, 0, 0 };
+	for (int32 Index = 0; Index < Inputs.Num(); ++Index)
+	{
+		Inputs[Index].bIsValid = true;
+		Inputs[Index].SummaryBytes = uint64(10) << Index;
+		Inputs[Index].NumReferencingActors = NumReferencingActors[Index];
+	}
+	const EObjectLiveness Liveness[] = { EObjectLiveness::Content, EObjectLiveness::HeldAnyway, EObjectLiveness::HeldOnlyByContent, EObjectLiveness::PendingGC };
+	TestEqual(TEXT("Used bytes: referenced in the editor, or held only by content"), int64(ObjectOwnership::ComputeUsedContentSummary(Inputs, IsInOtherPackage, Liveness).GroupBytes), int64(20 + 40));
+	TestTrue(TEXT("The asset manager's streaming keeps a neutral name when masked"), GetMaskedExternalReferencerName(TEXT("/Script/Engine.Default__AssetManager.StreamableManager")).ToString() == TEXT("Asset streaming"));
+	TestTrue(TEXT("Other FGCObjects read as an engine system when masked"), GetMaskedExternalReferencerName(TEXT("FSecretThing")).ToString() == TEXT("Engine system"));
+	TestEqual(TEXT("Used bytes without runtime references"), int64(ObjectOwnership::ComputeUsedContentSummary(Inputs, IsInOtherPackage, TConstArrayView<EObjectLiveness>()).GroupBytes), int64(20));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FObjectOwnershipUsedContentSummaryTest, GetTraceInsightsUnitTestBaseName() + TEXT("ObjectOwnershipUsedContentSummary"), EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+
+bool FObjectOwnershipUsedContentSummaryTest::RunTest(const FString& Parameters)
+{
+	using namespace ObjectGroupingTests;
+	using TraceServices::EObjectLiveness;
+
+	// The same rows as summary inputs and as tree nodes, each sized 10 << ObjectId so every sum is unique.
+	struct FFixtureObject
+	{
+		const TCHAR* Name;
+		bool bIsOwned;
+		bool bIsInTemporaryPackage;
+		int32 NumReferencingActors;
+		EObjectLiveness Liveness;
+	};
+	const FFixtureObject Objects[] =
+	{
+		// A map's World is not content but holds the placed actors, so its total counts as the project's, not as used content.
+		{ TEXT("OwnedWorld"), true, false, 0, EObjectLiveness::HeldAnyway },
+		{ TEXT("FreedWithContent"), false, false, 1, EObjectLiveness::HeldOnlyByContent },
+		{ TEXT("StillLoaded"), false, false, 2, EObjectLiveness::HeldAnyway },
+		{ TEXT("FreedNotInEditor"), false, false, 0, EObjectLiveness::HeldOnlyByContent },
+		{ TEXT("Unrelated"), false, false, 0, EObjectLiveness::HeldAnyway },
+		{ TEXT("UsedPendingGC"), false, false, 1, EObjectLiveness::PendingGC },
+		{ TEXT("UsedPermanent"), false, false, 1, EObjectLiveness::Permanent },
+		{ TEXT("UsedContent"), false, false, 1, EObjectLiveness::Content },
+		{ TEXT("Temporary"), false, true, 1, EObjectLiveness::HeldAnyway },
+	};
+	const int32 NumObjects = UE_ARRAY_COUNT(Objects);
+
+	TArray<ObjectOwnership::FObjectOwnershipInput> Inputs;
+	Inputs.SetNum(NumObjects);
+	TArray<bool> IsInOtherPackage;
+	TArray<EObjectLiveness> Liveness;
+	TArray<FTableTreeNodePtr> Nodes;
+	for (int32 ObjectId = 0; ObjectId < NumObjects; ++ObjectId)
+	{
+		const FFixtureObject& Object = Objects[ObjectId];
+		Inputs[ObjectId].bIsValid = true;
+		Inputs[ObjectId].SummaryBytes = uint64(10) << ObjectId;
+		Inputs[ObjectId].NumReferencingActors = uint32(Object.NumReferencingActors);
+		IsInOtherPackage.Add(!Object.bIsOwned && !Object.bIsInTemporaryPackage);
+		Liveness.Add(Object.Liveness);
+		TSharedRef<FObjectNode> Node = MakeObjectNode(uint32(ObjectId), Object.Name, Object.bIsOwned, Object.NumReferencingActors, Object.bIsInTemporaryPackage);
+		Node->SetReferenceData(0, Object.Liveness);
+		Nodes.Add(Node);
+	}
+
+	const ObjectOwnership::FUsedContentSummary Summary = ObjectOwnership::ComputeUsedContentSummary(Inputs, IsInOtherPackage, Liveness);
+
+	const FObjectGroupingFlat Grouping([]() { return true; }, []() { return false; }, []() { return FUsedContentGroupText::Get(nullptr); });
+	FAsyncOperationProgress Progress;
+	const TSharedRef<FCustomTableTreeNode> Root = MakeRoot();
+	Grouping.GroupNodes(Nodes, *Root, TWeakPtr<FTable>(), Progress);
+	const FBaseTreeNodePtr UsedContentGroup = FObjectGroupingFlat::FindUsedContentGroup(*Root);
+	if (!TestTrue(TEXT("The used-content group is built"), UsedContentGroup.IsValid()))
+	{
+		return false;
+	}
+
+	const auto SumChildren = [&Inputs](const FBaseTreeNode& Parent)
+	{
+		uint64 Bytes = 0;
+		for (const FBaseTreeNodePtr& Child : Parent.GetChildren())
+		{
+			if (Child->Is<FObjectNode>())
+			{
+				Bytes += Inputs[int32(Child->As<FObjectNode>().GetObjectId())].SummaryBytes;
+			}
+		}
+		return Bytes;
+	};
+	const FUsedContentGroupText Text = FUsedContentGroupText::Get(nullptr);
+	uint64 TreeGroupBytes = SumChildren(*UsedContentGroup);
+	const uint64 UngroupedBytes = TreeGroupBytes;
+	int32 NumSubGroupsCompared = 0;
+	for (const FBaseTreeNodePtr& Child : UsedContentGroup->GetChildren())
+	{
+		if (!Child->Is<FUsedContentSubGroupNode>())
+		{
+			continue;
+		}
+		const uint64 SubGroupBytes = SumChildren(*Child);
+		TreeGroupBytes += SubGroupBytes;
+		for (int32 Index = 0; Index < ObjectOwnership::NumUsedContentSubGroups; ++Index)
+		{
+			if (Child->GetDisplayName().ToString() == Text.SubGroupNames[Index].ToString())
+			{
+				TestEqual(*FString::Printf(TEXT("Sub-group %d equals its tree group"), Index), int64(Summary.SubGroupBytes[Index]), int64(SubGroupBytes));
+				++NumSubGroupsCompared;
+			}
+		}
+	}
+	TestEqual(TEXT("Every sub-group was compared"), NumSubGroupsCompared, ObjectOwnership::NumUsedContentSubGroups);
+	TestEqual(TEXT("The group equals its tree group"), int64(Summary.GroupBytes), int64(TreeGroupBytes));
+	TestEqual(TEXT("Freed with the content"), int64(Summary.SubGroupBytes[int32(ObjectOwnership::EUsedContentSubGroup::Freed)]), int64(10 << 1));
+	TestEqual(TEXT("Still loaded: held anyway, and loaded at engine startup"), int64(Summary.SubGroupBytes[int32(ObjectOwnership::EUsedContentSubGroup::StillLoaded)]), int64((10 << 2) + (10 << 6)));
+	TestEqual(TEXT("Freed, not referenced in the editor"), int64(Summary.SubGroupBytes[int32(ObjectOwnership::EUsedContentSubGroup::FreedNotInEditor)]), int64(10 << 3));
+	TestEqual(TEXT("The group is its sub-groups and the rows it doesn't split"), int64(Summary.GroupBytes), int64((10 << 1) + (10 << 2) + (10 << 6) + (10 << 3) + UngroupedBytes));
+	TestEqual(TEXT("Rows it doesn't split: pending GC and content"), int64(UngroupedBytes), int64((10 << 5) + (10 << 7)));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FObjectSnapshotMetricsRowsTest, GetTraceInsightsUnitTestBaseName() + TEXT("ObjectSnapshotMetricsRows"), EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+
+bool FObjectSnapshotMetricsRowsTest::RunTest(const FString& Parameters)
+{
+	using namespace UE::Insights::ObjectProfiler;
+	using TraceServices::EObjectLiveness;
+	namespace Names = SnapshotViewMetricNames;
+
+	FSnapshotViewSummary Summary;
+	Summary.bHasPackageOwnership = true;
+	Summary.OwnedBytes = 1000;
+	Summary.OtherBytes = 5000;
+	Summary.RuntimeBytes = 300;
+	Summary.UsedContent.GroupBytes = 700;
+	Summary.UsedContent.SubGroupBytes[int32(ObjectOwnership::EUsedContentSubGroup::Freed)] = 400;
+	Summary.UsedContent.SubGroupBytes[int32(ObjectOwnership::EUsedContentSubGroup::StillLoaded)] = 200;
+	Summary.PermanentBytes = 9000;
+	Summary.bHasReferences = true;
+	Summary.bHasContentRule = true;
+	Summary.LivenessBytes[int32(EObjectLiveness::Content)] = 11;
+	Summary.LivenessBytes[int32(EObjectLiveness::HeldOnlyByContent)] = 22;
+	Summary.LivenessBytes[int32(EObjectLiveness::HeldAnyway)] = 33;
+	Summary.LivenessBytes[int32(EObjectLiveness::PendingGC)] = 44;
+
+	const auto Find = [](const TArray<Metrics::FExtraMetric>& Metrics, const TCHAR* Name) -> const Metrics::FExtraMetric*
+	{
+		return Metrics.FindByPredicate([Name](const Metrics::FExtraMetric& Metric) { return Metric.Name == Name; });
+	};
+	const auto ValueOf = [&Find](const TArray<Metrics::FExtraMetric>& Metrics, const TCHAR* Name) -> int64
+	{
+		const Metrics::FExtraMetric* Metric = Find(Metrics, Name);
+		return Metric ? int64(Metric->Value) : -1;
+	};
+
+	// Hide External on: the table's groups, and only the whole-snapshot rows the table can't show.
+	TArray<Metrics::FExtraMetric> HiddenMetrics;
+	AddSnapshotViewMetrics(Summary, true, nullptr, FText::FromString(TEXT("How")), HiddenMetrics);
+	TestEqual(TEXT("Your project is the owned rows and the used-content group"), ValueOf(HiddenMetrics, Names::ProjectTotal), int64(1000 + 700));
+	TestEqual(TEXT("The used-content group"), ValueOf(HiddenMetrics, Names::ProjectUsedContent), int64(700));
+	TestEqual(TEXT("A non-empty sub-group"), ValueOf(HiddenMetrics, Names::ProjectUsedFreed), int64(400));
+	TestNull(TEXT("An empty sub-group isn't listed, as the table doesn't list it"), Find(HiddenMetrics, Names::ProjectUsedFreedNotInEditor));
+	TestEqual(TEXT("Hidden other packages leave out the group"), ValueOf(HiddenMetrics, Names::ProjectOther), int64(5000 - 700));
+	TestEqual(TEXT("Engine startup is always listed"), ValueOf(HiddenMetrics, Names::LivenessEngineStartup), int64(9000));
+	TestEqual(TEXT("Pending GC is listed with references"), ValueOf(HiddenMetrics, Names::LivenessPendingGC), int64(44));
+	TestNull(TEXT("The whole snapshot's content buckets follow Hide External"), Find(HiddenMetrics, Names::LivenessHeldAnyway));
+
+	// Hide External off: the package split, and the whole snapshot by liveness.
+	TArray<Metrics::FExtraMetric> ShownMetrics;
+	AddSnapshotViewMetrics(Summary, false, nullptr, FText::FromString(TEXT("How")), ShownMetrics);
+	TestEqual(TEXT("Your project is the owned rows"), ValueOf(ShownMetrics, Names::ProjectTotal), int64(1000));
+	TestEqual(TEXT("Other packages, all of them"), ValueOf(ShownMetrics, Names::ProjectOther), int64(5000));
+	TestNull(TEXT("No used-content group"), Find(ShownMetrics, Names::ProjectUsedContent));
+	TestEqual(TEXT("The whole snapshot's held-anyway bytes"), ValueOf(ShownMetrics, Names::LivenessHeldAnyway), int64(33));
+
+	TestFalse(TEXT("A liveness filter overrides Hide External"), ObjectOwnership::IsHideExternalApplied(true, EObjectLiveness::HeldAnyway));
+	TestTrue(TEXT("Hide External applies without a liveness filter"), ObjectOwnership::IsHideExternalApplied(true, EObjectLiveness::None));
+	TestTrue(TEXT("Without the content rule, Show Only offers Pending GC and Engine startup"), ObjectOwnership::GetShowOnlyLivenesses(false) == TArray<EObjectLiveness>({ EObjectLiveness::PendingGC, EObjectLiveness::Permanent }));
+	TestEqual(TEXT("With it, also the three content buckets"), ObjectOwnership::GetShowOnlyLivenesses(true).Num(), 5);
+
+	// Without references: the hint, and the permanent pool.
+	FSnapshotViewSummary NoReferences = Summary;
+	NoReferences.bHasReferences = false;
+	TArray<Metrics::FExtraMetric> NoReferencesMetrics;
+	AddSnapshotViewMetrics(NoReferences, false, nullptr, FText::FromString(TEXT("How")), NoReferencesMetrics);
+	const Metrics::FExtraMetric* Hint = Find(NoReferencesMetrics, Names::LivenessReferences);
+	TestTrue(TEXT("The not-traced row says how to get references"), Hint && Hint->Format == Metrics::EMetricFormat::Text && Hint->ToolTip.ToString() == TEXT("How"));
+	TestNull(TEXT("No pending GC without references"), Find(NoReferencesMetrics, Names::LivenessPendingGC));
+	TestEqual(TEXT("Engine startup needs no references"), ValueOf(NoReferencesMetrics, Names::LivenessEngineStartup), int64(9000));
+
+	// The rows carry the runtime wording, and the group's header comes from its first metric.
+	TArray<TSharedPtr<Metrics::FMetricRow>> Rows;
+	Metrics::BuildMetricRows(nullptr, HiddenMetrics, /*bSimplifiedMode=*/ false, Rows);
+	const TSharedPtr<Metrics::FMetricRow>* FreedRow = Rows.FindByPredicate([](const TSharedPtr<Metrics::FMetricRow>& Row) { return Row->Name == Names::ProjectUsedFreed; });
+	TestTrue(TEXT("A sub-group row is labelled with the tree's sub-group name"), FreedRow && (*FreedRow)->Label.ToString() == FUsedContentGroupText::Get(nullptr).SubGroupNames[int32(ObjectOwnership::EUsedContentSubGroup::Freed)].ToString());
+	TestTrue(TEXT("The Project group's header states its scope"), Rows.ContainsByPredicate([](const TSharedPtr<Metrics::FMetricRow>& Row) { return Row->bIsGroupHeader && Row->Label.ToString() == TEXT("Shown in the Table"); }));
+	TestTrue(TEXT("The Liveness group's header states its scope"), Rows.ContainsByPredicate([](const TSharedPtr<Metrics::FMetricRow>& Row) { return Row->bIsGroupHeader && Row->Label.ToString() == TEXT("Whole Snapshot"); }));
+	TArray<TSharedPtr<Metrics::FMetricRow>> TextRows;
+	Metrics::BuildMetricRows(nullptr, NoReferencesMetrics, /*bSimplifiedMode=*/ false, TextRows);
+	TestTrue(TEXT("A text metric shows its text"), TextRows.ContainsByPredicate([](const TSharedPtr<Metrics::FMetricRow>& Row) { return Row->Name == Names::LivenessReferences && Row->ValueText.ToString() == TEXT("Not traced"); }));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FObjectSnapshotMetricsAllowlistTest, GetTraceInsightsUnitTestBaseName() + TEXT("ObjectSnapshotMetricsAllowlist"), EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+
+bool FObjectSnapshotMetricsAllowlistTest::RunTest(const FString& Parameters)
+{
+	using namespace UE::Insights::ObjectProfiler;
+
+	using TraceServices::EObjectLiveness;
+
+	// Simplified mode drops every metric the allowlist doesn't name, without a warning: check every row the view can add.
+	FSnapshotViewSummary Summary;
+	Summary.bHasPackageOwnership = true;
+	Summary.UsedContent.GroupBytes = 3;
+	for (uint64& Bytes : Summary.UsedContent.SubGroupBytes)
+	{
+		Bytes = 1;
+	}
+	Summary.bHasReferences = true;
+	TArray<Metrics::FExtraMetric> ViewMetrics;
+	for (const bool bHasContentRule : { true, false })
+	{
+		Summary.bHasContentRule = bHasContentRule;
+		AddSnapshotViewMetrics(Summary, true, nullptr, FText::GetEmpty(), ViewMetrics);
+		AddSnapshotViewMetrics(Summary, false, nullptr, FText::GetEmpty(), ViewMetrics);
+	}
+	FSnapshotViewSummary NoReferences = Summary;
+	NoReferences.bHasReferences = false;
+	AddSnapshotViewMetrics(NoReferences, false, nullptr, FText::GetEmpty(), ViewMetrics);
+
+	TSet<FString> Names;
+	for (const Metrics::FExtraMetric& Metric : ViewMetrics)
+	{
+		Names.Add(Metric.Name);
+	}
+	TestEqual(TEXT("Every view metric was produced"), Names.Num(), 14);
+	for (const FString& Name : Names)
+	{
+		TestNotNull(*FString::Printf(TEXT("%s is in [Insights.Metrics.Simplified]"), *Name), Metrics::FMetricsDisplayConfig::Get().FindSimplifiedModeOrder(Name));
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FObjectReferencesWhatIfRunnerTest, GetTraceInsightsUnitTestBaseName() + TEXT("ObjectReferencesWhatIfRunner"), EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+
+bool FObjectReferencesWhatIfRunnerTest::RunTest(const FString& Parameters)
+{
+	using namespace UE::Insights::ObjectProfiler;
+
+	struct FLaunched
+	{
+		TArray<uint32> ObjectIds;
+		TFunction<void(TSharedRef<const FObjectWhatIf>)> OnComplete;
+	};
+	TArray<FLaunched> Launched;
+	int32 NumResultChanges = 0;
+	const auto MakeRunner = [&Launched, &NumResultChanges]()
+	{
+		Launched.Reset();
+		NumResultChanges = 0;
+		return MakeShared<FObjectWhatIfRunner>([&NumResultChanges]() { ++NumResultChanges; },
+			[&Launched](TSharedRef<const FObjectReferencesModel> Model, TArray<uint32> ObjectIds, TFunction<void(TSharedRef<const FObjectWhatIf>)> OnComplete)
+			{
+				Launched.Add({ MoveTemp(ObjectIds), MoveTemp(OnComplete) });
+			});
+	};
+	const auto Complete = [&Launched](int32 Index)
+	{
+		TSharedRef<FObjectWhatIf> WhatIf = MakeShared<FObjectWhatIf>();
+		WhatIf->SelectedObjectIds = Launched[Index].ObjectIds;
+		Launched[Index].OnComplete(WhatIf);
+	};
+	const TSharedPtr<const FObjectReferencesModel> Model = MakeShared<FObjectReferencesModel>();
+	const TArray<uint32> X = { 1 };
+	const TArray<uint32> Y = { 2 };
+
+	{
+		// X runs, Y waits, X again: X is the latest again and lands; Y never runs.
+		const TSharedRef<FObjectWhatIfRunner> Runner = MakeRunner();
+		Runner->Request(Model, X);
+		Runner->Request(Model, Y);
+		Runner->Request(Model, X);
+		TestTrue(TEXT("Only X was launched"), Launched.Num() == 1 && Launched[0].ObjectIds == X);
+		Complete(0);
+		TestTrue(TEXT("X's result lands"), Runner->GetResult() && Runner->GetResult()->SelectedObjectIds == X);
+		TestEqual(TEXT("Y was dropped"), Launched.Num(), 1);
+		TestFalse(TEXT("Nothing is computing"), Runner->IsComputing());
+
+		Runner->Request(Model, X);
+		TestEqual(TEXT("A request equal to the result is skipped"), Launched.Num(), 1);
+	}
+	{
+		// X runs, then Y: X's result is dropped and Y runs next.
+		const TSharedRef<FObjectWhatIfRunner> Runner = MakeRunner();
+		Runner->Request(Model, X);
+		Runner->Request(Model, Y);
+		Complete(0);
+		TestNull(TEXT("X's result doesn't land"), Runner->GetResult());
+		TestTrue(TEXT("Y runs after X"), Launched.Num() == 2 && Launched[1].ObjectIds == Y && Runner->IsComputing());
+		Complete(1);
+		TestTrue(TEXT("Y's result lands"), Runner->GetResult() && Runner->GetResult()->SelectedObjectIds == Y);
+		TestEqual(TEXT("One result change"), NumResultChanges, 1);
+	}
+	{
+		// A reset while X runs, as when the selection is emptied and X picked again, with the same model: the running X serves it.
+		const TSharedRef<FObjectWhatIfRunner> Runner = MakeRunner();
+		Runner->Request(Model, X);
+		Runner->Reset();
+		TestFalse(TEXT("Nothing is wanted after a reset"), Runner->IsComputing());
+		Runner->Request(Model, X);
+		TestTrue(TEXT("X waits for the running X"), Runner->IsComputing() && Launched.Num() == 1);
+		Complete(0);
+		TestTrue(TEXT("The running X's result lands"), Runner->GetResult() && Runner->GetResult()->SelectedObjectIds == X);
+		TestEqual(TEXT("X isn't computed twice"), Launched.Num(), 1);
+	}
+	{
+		// Back to the result shown while another request runs: nothing is computing for it, and the other result is dropped.
+		const TSharedRef<FObjectWhatIfRunner> Runner = MakeRunner();
+		Runner->Request(Model, X);
+		Complete(0);
+		Runner->Request(Model, Y);
+		Runner->Request(Model, X);
+		TestFalse(TEXT("X is shown and wanted"), Runner->IsComputing());
+		Complete(1);
+		TestTrue(TEXT("X stays"), Runner->GetResult() && Runner->GetResult()->SelectedObjectIds == X);
+		TestEqual(TEXT("Nothing more runs"), Launched.Num(), 2);
+		TestEqual(TEXT("Only X's result changed the view"), NumResultChanges, 1);
+	}
+	{
+		// A new model while X runs: the old model's result is dropped and X runs on the new one.
+		const TSharedRef<FObjectWhatIfRunner> Runner = MakeRunner();
+		const TSharedPtr<const FObjectReferencesModel> NewModel = MakeShared<FObjectReferencesModel>();
+		Runner->Request(Model, X);
+		Runner->Reset();
+		Runner->Request(NewModel, X);
+		Complete(0);
+		TestNull(TEXT("The old model's result doesn't land"), Runner->GetResult());
+		TestEqual(TEXT("X runs on the new model"), Launched.Num(), 2);
+		Complete(1);
+		TestTrue(TEXT("The new model's result lands"), Runner->GetResult() && Runner->GetResult()->SelectedObjectIds == X);
+	}
+	{
+		// An empty selection while X runs: nothing lands.
+		const TSharedRef<FObjectWhatIfRunner> Runner = MakeRunner();
+		Runner->Request(Model, X);
+		Runner->Request(Model, TArray<uint32>());
+		Complete(0);
+		TestNull(TEXT("No result after an empty selection"), Runner->GetResult());
+		TestEqual(TEXT("No result change"), NumResultChanges, 0);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FObjectReferencesWhatIfAggregationTest, GetTraceInsightsUnitTestBaseName() + TEXT("ObjectReferencesWhatIfAggregation"), EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+
+bool FObjectReferencesWhatIfAggregationTest::RunTest(const FString& Parameters)
+{
+	using namespace UE::Insights::ObjectProfiler;
+	constexpr uint32 Invalid = TraceServices::FObjectReferenceGraph::InvalidNode;
+
+	TBitArray<> Freed(false, 7);
+	for (const int32 ObjectId : { 0, 1, 2, 3, 4, 5 })
+	{
+		Freed[ObjectId] = true;
+	}
+	const uint32 ClassIds[] = { 100, 100, 101, 101, 102, Invalid, 100 };
+	const uint32 PackageIds[] = { 200, 201, 201, 201, Invalid, 200, 200 };
+	const uint64 Bytes[] = { 10, 20, 30, 40, 50, 60, 1000 };
+	const FObjectWhatIfAggregation Aggregation = AggregateWhatIf(Freed, ClassIds, PackageIds, [&Bytes](uint32 ObjectId) { return Bytes[ObjectId]; }, 2);
+
+	if (TestEqual(TEXT("The two largest classes"), Aggregation.TopClasses.Num(), 2))
+	{
+		TestTrue(TEXT("Class 101 first: 70 bytes in 2 objects"), Aggregation.TopClasses[0].ObjectId == 101 && Aggregation.TopClasses[0].Bytes == 70 && Aggregation.TopClasses[0].NumObjects == 2);
+		TestTrue(TEXT("Then class 102: 50 bytes"), Aggregation.TopClasses[1].ObjectId == 102 && Aggregation.TopClasses[1].Bytes == 50);
+	}
+	TestEqual(TEXT("Class 100 is left out of the top rows, and the object with no class isn't counted"), Aggregation.NumOtherClasses, 1);
+	if (TestEqual(TEXT("Both packages"), Aggregation.TopPackages.Num(), 2))
+	{
+		TestTrue(TEXT("Package 201 first: 90 bytes in 3 objects"), Aggregation.TopPackages[0].ObjectId == 201 && Aggregation.TopPackages[0].Bytes == 90 && Aggregation.TopPackages[0].NumObjects == 3);
+		TestTrue(TEXT("Package 200 counts only freed objects"), Aggregation.TopPackages[1].ObjectId == 200 && Aggregation.TopPackages[1].Bytes == 70);
+	}
+	TestEqual(TEXT("No package left out"), Aggregation.NumOtherPackages, 0);
+	return true;
+}
+
+namespace ObjectGroupingTests
+{
+
+// The object table links a node to its class; the masking test links them itself.
+struct FTestObjectNode : public FObjectNode
+{
+	using FObjectNode::FObjectNode;
+	using FObjectNode::SetClass;
+};
+
+} // namespace ObjectGroupingTests
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FObjectReferencesMaskingTest, GetTraceInsightsUnitTestBaseName() + TEXT("ObjectReferencesMasking"), EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+
+bool FObjectReferencesMaskingTest::RunTest(const FString& Parameters)
+{
+	using namespace ObjectGroupingTests;
+	using TraceServices::FObjectReferenceGraph;
+
+	const auto MakeNode = [](uint32 ObjectId, const TCHAR* Name, bool bIsOwned, bool bIsMasked, const TSharedPtr<FTestObjectNode>& Class = nullptr)
+	{
+		TraceServices::FObjectInfo ObjectInfo;
+		ObjectInfo.Id = ObjectId;
+		ObjectInfo.Name = Name;
+		TSharedRef<FTestObjectNode> Node = MakeShared<FTestObjectNode>(TWeakPtr<FObjectTable>(), ObjectInfo);
+		Node->SetOwnedByCurrentProject(bIsOwned);
+		Node->SetIdentityMasked(bIsMasked);
+		if (Class.IsValid())
+		{
+			Node->SetClass(Class);
+		}
+		return Node;
+	};
+
+	const TSharedRef<FTestObjectNode> ProjectClass = MakeNode(1, TEXT("MyDevice_C"), true, false);
+	const TSharedRef<FTestObjectNode> InternalClass = MakeNode(2, TEXT("SecretThing_C"), false, true);
+	const TSharedRef<FTestObjectNode> ProjectObject = MakeNode(10, TEXT("MyDevice"), true, false, ProjectClass);
+	const TSharedRef<FTestObjectNode> MaskedObject = MakeNode(11, TEXT("Secret"), false, true, ProjectClass);
+	const TSharedRef<FTestObjectNode> ObjectOfMaskedClass = MakeNode(12, TEXT("Thing"), false, false, InternalClass);
+
+	TestFalse(TEXT("An unmasked object of an unmasked class shows its class"), GetUnmaskedClassName(*ProjectObject).IsEmpty());
+	TestTrue(TEXT("A masked object shows no class"), GetUnmaskedClassName(*MaskedObject).IsEmpty());
+	TestTrue(TEXT("An object of a masked class shows no class"), GetUnmaskedClassName(*ObjectOfMaskedClass).IsEmpty());
+	TestTrue(TEXT("An unmasked object's path can be copied"), CanCopyObjectPath(*ProjectObject));
+	TestFalse(TEXT("A masked object's path can't be copied"), CanCopyObjectPath(*MaskedObject));
+
+	TestTrue(TEXT("A member of a project-class referencer is named"), ShouldShowReferenceLabel(1, TEXT("MyMesh"), &*ProjectObject));
+	TestFalse(TEXT("A member of a masked referencer isn't, whatever it references"), ShouldShowReferenceLabel(1, TEXT("SecretMember"), &*MaskedObject));
+	TestFalse(TEXT("A member of a referencer of another project's class isn't"), ShouldShowReferenceLabel(1, TEXT("InternalMember"), &*ObjectOfMaskedClass));
+	TestFalse(TEXT("An FGCObject's member isn't"), ShouldShowReferenceLabel(1, TEXT("InternalMember"), nullptr));
+	TestTrue(TEXT("Owner is always named"), ShouldShowReferenceLabel(1, TEXT("Owner"), &*MaskedObject));
+	TestTrue(TEXT("The graph's own edges are always named"), ShouldShowReferenceLabel(FObjectReferenceGraph::ClusterLabel, TEXT("Cluster"), nullptr));
 	return true;
 }
 

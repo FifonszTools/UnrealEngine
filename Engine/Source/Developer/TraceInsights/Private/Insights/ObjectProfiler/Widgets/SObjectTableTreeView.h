@@ -4,6 +4,7 @@
 #pragma once
 
 #include "CoreTypes.h"
+#include "Misc/Optional.h"
 
 #include <atomic>
 
@@ -11,6 +12,8 @@
 #include "Insights/ObjectProfiler/Common/ObjectOwnership.h"
 #include "Insights/ObjectProfiler/IObjectProfilerSession.h"
 #include "Insights/ObjectProfiler/ViewModels/ObjectGroupingFlat.h"
+#include "Insights/ObjectProfiler/ViewModels/ObjectReferencesModel.h"
+#include "Insights/ObjectProfiler/ViewModels/SnapshotMetrics.h"
 #include "Insights/Table/Widgets/SSessionTableTreeView.h"
 
 namespace UE::Insights
@@ -103,10 +106,7 @@ public:
 		return WeakObjectDetailsView;
 	}
 
-	void SetObjectDetailsView(TWeakPtr<SObjectDetailsView> InObjectDetailsView)
-	{
-		WeakObjectDetailsView = InObjectDetailsView;
-	}
+	void SetObjectDetailsView(TWeakPtr<SObjectDetailsView> InObjectDetailsView);
 
 	void SetSnapshotMetricsView(TWeakPtr<Metrics::SMetricsCollectionView> InSnapshotMetricsView);
 
@@ -137,6 +137,33 @@ public:
 
 	TSharedPtr<FObjectNode> GetObjectNode(uint32 ObjectId);
 	void SelectObjectNode(uint32 ObjectId);
+
+	/** The current snapshot's runtime references, or null when it has none. Game thread only. */
+	TSharedPtr<const FObjectReferencesModel> GetReferencesModel() const { return ReferencesModel; }
+	/** Whether names of objects outside the project are masked (UEFN); the runtime references views mask what the table masks. */
+	bool IsIdentityMaskingEnabled() const;
+	/** The liveness's name for the table, the Metrics panel and the runtime references tab, from the asset info provider. */
+	FText GetLivenessDisplayName(TraceServices::EObjectLiveness Liveness) const;
+	FText GetLivenessDescription(TraceServices::EObjectLiveness Liveness) const;
+	/** How to take a snapshot with runtime references, from the asset info provider. */
+	FText GetHowToCaptureReferencesText() const;
+
+	/** The node shown in the tree for the object, which differs from GetObjectNode in the Outer view; null when the filters hide it. */
+	TSharedPtr<FTableTreeNode> FindVisibleObjectNode(uint32 ObjectId) const;
+	/** Expands the object's ancestors, selects it and scrolls to it. False when the filters hide it or the tree is updating. */
+	bool RevealObjectNode(uint32 ObjectId);
+	/** RevealObjectNode for the What-if tab, whose result stays though the selection changes. */
+	bool RevealObjectNodeForWhatIf(uint32 ObjectId);
+	bool IsRevealingForWhatIf() const { return bIsRevealingForWhatIf; }
+	bool IsTreeUpdating() const { return bIsUpdateRunning; }
+
+	/** Computes, off the game thread, what removing the objects would free; an empty selection clears the result. */
+	void RequestWhatIf(TArray<uint32> ObjectIds);
+	/** The last what-if applied, possibly for an earlier request or selection; null after a reset. */
+	const FObjectWhatIf* GetWhatIf() const { return WhatIfRunner->GetResult(); }
+	bool IsWhatIfComputing() const { return WhatIfRunner->IsComputing(); }
+	/** Asks for the selection's what-if and switches the details panel to the What-if tab. */
+	void ShowWhatIfForSelection();
 
 	// IObjectProfilerSession
 	virtual bool IsHideObjectsExternalToProject() const override { return bHideObjectsExternalToProject; }
@@ -180,6 +207,8 @@ public:
 	bool CanFilterByCategory() const;
 
 	void PostApplyAssetsViewPreset();
+	/** Shows the runtime reference columns when the snapshot has references and the user wants them, else hides them. */
+	void ApplyRuntimeReferenceColumnsVisibility();
 
 protected:
 	virtual void InternalCreateGroupings() override;
@@ -204,6 +233,8 @@ private:
 
 	void UpdateAvailableSnapshots();
 	void UpdateSnapshotMetricsView();
+	/** UpdateSnapshotMetricsView after a filter change, where the view's metrics depend on it. */
+	void UpdateFilterDependentMetrics();
 	void ConstructSnapshotSelector(TSharedPtr<SHorizontalBox> Box);
 	void Snapshot_OnSelectionChanged(TSharedPtr<FObjectSnapshotInfo> InSnapshot, ESelectInfo::Type SelectInfo);
 	TSharedRef<SWidget> Snapshot_OnGenerateWidget(TSharedRef<FObjectSnapshotInfo> InSnapshot);
@@ -215,8 +246,6 @@ private:
 	void ApplyShowOnlyFilterTransition(bool bFilterTurnedOn, bool bWasAnyShowOnlyOn);
 	bool IsAssetsViewPresetSelected() const;
 	bool IsHideSubObjectsWantedByViewPreset() const;
-	FText GetOwnershipSummaryText() const;
-	FText GetOwnershipSummaryToolTipText() const { return OwnershipSummaryToolTipText; }
 
 	/**
 	 * Whether Hide External keeps the assets the project's actors use, in their own group: package ownership is on, the snapshot
@@ -224,7 +253,7 @@ private:
 	 */
 	bool DoesHideExternalKeepUsedContent() const;
 
-	/** DoesHideExternalKeepUsedContent() and Hide External is on: the used-content group exists. Read on task threads, like the filter flags. */
+	/** DoesHideExternalKeepUsedContent() and IsHideExternalApplied(): the used-content group exists. Read on task threads, like the filter flags. */
 	bool IsUsedContentGroupEnabled() const;
 
 	/** Whether the used-content group was left expanded in the current snapshot. Read on task threads. */
@@ -247,6 +276,14 @@ private:
 
 	TSharedPtr<IAsyncOperationStatusProvider> GetRunningExternalStatusProvider() const;
 
+	/** Shows only the objects of one liveness, whatever the other filters say, over the whole snapshot. None shows all. */
+	void SetLivenessFilter(TraceServices::EObjectLiveness InLivenessFilter);
+	void BuildRuntimeReferencesFilterMenu(FMenuBuilder& MenuBuilder);
+	/** The view summary's parts that don't need package ownership: the permanent pool and the liveness totals. */
+	void UpdateViewSummaryLiveness(const TraceServices::IObjectSnapshot& Snapshot);
+	bool IsFooterVisible() const;
+	bool IsHideExternalApplied() const;
+
 private:
 	TSharedPtr<SComboBox<TSharedRef<FObjectSnapshotInfo>>> SnapshotComboBox;
 	TArray<TSharedRef<FObjectSnapshotInfo>> AvailableSnapshots;
@@ -259,6 +296,12 @@ private:
 	TArray<TSharedPtr<FObjectNode>> ObjectNodes;
 	TArray<TSharedPtr<FObjectNode>> Classes;
 	TArray<TSharedPtr<FObjectNode>> Packages;
+
+	TSharedPtr<FObjectReferencesModel> ReferencesModel;
+	TSharedPtr<FObjectWhatIfRunner> WhatIfRunner;
+	bool bIsRevealingForWhatIf = false;
+	double ReferencesWaitSeconds = 0.0;
+	FSnapshotViewSummary ViewSummary;
 
 	//////////////////////////////////////////////////
 	// Filters
@@ -276,19 +319,16 @@ private:
 	bool bHidePackages = false; // hide packages
 	bool bHideSubObjects = false; // hide sub-objects
 
-	bool bHideObjectsExternalToProject = false; // UEFN: hide objects that don't belong to the user's currently-opened projects (see bUsePackageOwnership), except the ones IsUsedContentGroupEnabled groups
+	bool bHideObjectsExternalToProject = false; // UEFN: hide objects that don't belong to the user's currently-opened projects (see bUsePackageOwnership), except the ones IsUsedContentGroupEnabled groups; a liveness filter overrides it (IsHideExternalApplied)
 
 	bool bShowOnlyPersistentLevelObjects = false; // shows only the objects whose outer chain reaches the Persistent Level
 	bool bShowOnlySceneGraphObjects = false; // shows only the Scene Graph objects
+	TraceServices::EObjectLiveness LivenessFilter = TraceServices::EObjectLiveness::None; // shows only the objects of this liveness; read on task threads. SetLivenessFilter waits for no update to run; RebuildTree and Reset reset it while one may still run, whose result is then discarded, as for bUsePackageOwnership
 	ObjectOwnership::FSavedShowOnlyFilterFlags SavedShowOnlyFilterFlags; // filters the Show-only toggles turned off, restored when the last one is turned off
 
 	// Set once per resync from Insights.MemorySnapshot.UsePackageOwnership, so the async filtering sees what the tree was built with.
 	bool bUsePackageOwnership = false; // ownership came from each object's package mount point (simplified mode, set once that pass has run); otherwise from its matched asset
 	int32 NumOwnedObjects = 0;
-	FText OwnershipSummaryHiddenText; // footer text while Hide External is on
-	FText OwnershipSummaryHiddenFilteredOutText; // footer text while Hide External is on and every project row is filtered out
-	FText OwnershipSummaryShownText; // footer text while Hide External is off
-	FText OwnershipSummaryToolTipText; // footer tooltip
 	FText HideExternalKeepsUsedContentToolTipText; // Hide External's tooltip while DoesHideExternalKeepUsedContent()
 
 	TWeakPtr<IAsyncOperationStatusProvider> ExternalStatusProvider;
@@ -314,7 +354,7 @@ private:
 	bool bUseTracedTotals = false; // Insights.MemorySnapshot.UseTracedTotals, read once per resync; the Total columns and the snapshot labels both follow it
 	std::atomic<bool> bHasRowsToShow{ false }; // set at the end of each update on the task thread, read by the window on the game thread
 	std::atomic<bool> bIsUsedContentGroupExpanded{ false }; // copied from the group node on the game thread before each update, read by the grouping on the task thread
-	FUsedContentGroupText UsedContentGroupText; // copied from the asset info provider on the game thread before each update, read by the grouping on the task thread
+	FUsedContentGroupText UsedContentGroupText; // the asset info provider's texts and the expanded sub-groups, copied on the game thread before each update, read by the grouping on the task thread
 	bool bResetUsedContentGroupState = false; // game thread: set on a snapshot change; before the next update, the group starts collapsed and the owned-row flag clears
 	std::atomic<bool> bIsEveryOwnedRowFilteredOut{ false }; // set on the task thread: only the used-content group is left; read by the footer on the game thread
 

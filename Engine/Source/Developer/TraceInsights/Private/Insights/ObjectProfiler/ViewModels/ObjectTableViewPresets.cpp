@@ -163,7 +163,8 @@ TSharedRef<ITableTreeViewPreset> FObjectTableViewPresets::CreateObjectViewPreset
 		}
 		virtual void OnAppliedToView(STableTreeView& TableTreeView) const override
 		{
-			//SObjectTableTreeView& ObjectTreeView = (SObjectTableTreeView&)TableTreeView;
+			SObjectTableTreeView& ObjectTreeView = (SObjectTableTreeView&)TableTreeView;
+			ObjectTreeView.ApplyRuntimeReferenceColumnsVisibility();
 		}
 	};
 	return MakeShared<FObjectViewPreset>();
@@ -249,7 +250,8 @@ TSharedRef<ITableTreeViewPreset> FObjectTableViewPresets::CreateClassViewPreset(
 		}
 		virtual void OnAppliedToView(STableTreeView& TableTreeView) const override
 		{
-			//SObjectTableTreeView& ObjectTreeView = (SObjectTableTreeView&)TableTreeView;
+			SObjectTableTreeView& ObjectTreeView = (SObjectTableTreeView&)TableTreeView;
+			ObjectTreeView.ApplyRuntimeReferenceColumnsVisibility();
 		}
 	};
 	return MakeShared<FClassViewPreset>();
@@ -325,7 +327,8 @@ TSharedRef<ITableTreeViewPreset> FObjectTableViewPresets::CreateOuterViewPreset(
 		}
 		virtual void OnAppliedToView(STableTreeView& TableTreeView) const override
 		{
-			//SObjectTableTreeView& ObjectTreeView = (SObjectTableTreeView&)TableTreeView;
+			SObjectTableTreeView& ObjectTreeView = (SObjectTableTreeView&)TableTreeView;
+			ObjectTreeView.ApplyRuntimeReferenceColumnsVisibility();
 		}
 	};
 	return MakeShared<FOuterViewPreset>();

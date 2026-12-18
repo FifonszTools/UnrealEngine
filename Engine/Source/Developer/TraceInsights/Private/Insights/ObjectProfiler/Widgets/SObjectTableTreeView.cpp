@@ -6,10 +6,12 @@
 #include "DesktopPlatformModule.h"
 #include "Features/IModularFeatures.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
+#include "HAL/PlatformTime.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/PackageName.h"
 #include "Misc/StringBuilder.h"
 #include "SlateOptMacros.h"
+#include "Tasks/Task.h"
 #include "Styling/StarshipCoreStyle.h"
 #include "Styling/StyleColors.h"
 #include "Widgets/Colors/SColorPicker.h"
@@ -18,20 +20,24 @@
 #include "Widgets/Input/SComboBox.h"
 #include "Widgets/Input/SSegmentedControl.h"
 #include "Widgets/Layout/SBox.h"
+#include "Widgets/SBoxPanel.h"
 #include "Widgets/Text/STextBlock.h"
 
 // TraceServices
 #include "Common/ProviderLock.h"
+#include "TraceServices/Model/ObjectContentRule.h"
 #include "TraceServices/Model/ObjectProvider.h"
 
 // TraceInsightsCore
 #include "InsightsCore/Common/Stopwatch.h"
 #include "InsightsCore/Common/TimeUtils.h"
+#include "InsightsCore/Filter/ViewModels/FilterConfigurator.h"
 #include "InsightsCore/Table/ViewModels/Table.h"
 #include "InsightsCore/Widgets/SSegmentedBarGraph.h"
 
 // TraceInsights
 #include "Insights/InsightsManager.h"
+#include "Insights/InsightsSettings.h"
 #include "Insights/InsightsStyle.h"
 #include "Insights/Metrics/Widgets/SMetricsCollectionView.h"
 #include "Insights/ObjectProfiler/Common/ObjectOwnership.h"
@@ -132,29 +138,6 @@ static FText GetProjectObjectsFilteredOutText()
 	return LOCTEXT("ProjectObjectsFilteredOut", "All objects from the open project are filtered out. Check the other filters.");
 }
 
-/** @param UsedContentGroupName, UsedContentGroupDescription Empty when Hide External keeps no used-content group. */
-static FText MakeOwnershipSummaryToolTipText(const FText& UsedContentGroupName, const FText& UsedContentGroupDescription)
-{
-	TArray<FText> Lines;
-	Lines.Add(LOCTEXT("OwnershipSummaryToolTipIntro", "Memory is split by the package each object belongs to."));
-	if (UsedContentGroupName.IsEmpty())
-	{
-		Lines.Add(LOCTEXT("OwnershipSummaryToolTipOwned", "Your project: packages in your project."));
-	}
-	else
-	{
-		Lines.Add(FText::Format(LOCTEXT("OwnershipSummaryToolTipOwnedWithUsed", "Your project: packages in your project. With Hide External on, it includes \"{0}\" too."), UsedContentGroupName));
-	}
-	Lines.Add(LOCTEXT("OwnershipSummaryToolTipOther", "Other packages: everything else, such as Fortnite, engine and code packages."));
-	if (!UsedContentGroupDescription.IsEmpty())
-	{
-		Lines.Add(UsedContentGroupDescription);
-	}
-	Lines.Add(LOCTEXT("OwnershipSummaryToolTipTemporary", "Temporary packages: the engine's temporary packages (/Engine/Transient, /Transient, /Temp, /Memory). They hold objects the game creates for itself, such as the engine and game instance objects. Your island's gameplay can create some of them too."));
-	Lines.Add(LOCTEXT("OwnershipSummaryToolTipLevel", "Objects created at runtime inside a level, such as spawned actors, count toward that level's package."));
-	return FText::Join(FText::FromString(TEXT("\n")), Lines);
-}
-
 namespace UE::Insights::ObjectProfiler
 {
 
@@ -208,6 +191,15 @@ SObjectTableTreeView::~SObjectTableTreeView()
 
 void SObjectTableTreeView::Construct(const FArguments& InArgs)
 {
+	// The runner is owned here, so its callback can't outlive this view.
+	WhatIfRunner = MakeShared<FObjectWhatIfRunner>([this]()
+		{
+			if (TSharedPtr<SObjectDetailsView> DetailsView = WeakObjectDetailsView.Pin())
+			{
+				DetailsView->OnWhatIfChanged();
+			}
+		});
+
 	TSharedRef<FObjectTable> TablePtr = MakeShared<FObjectTable>(bIsSimplifiedMode, bCanShowReferencingActors);
 	TablePtr->Reset();
 	TablePtr->SetDisplayName(LOCTEXT("ObjectsTableName", "Objects"));
@@ -362,16 +354,16 @@ TSharedPtr<SWidget> SObjectTableTreeView::ConstructFooter()
 	// Built once, before the first resync, so visibility follows the state of the current tree.
 	if (bIsSimplifiedMode)
 	{
+		// Says when Hide External's project rows are all filtered out: a banner would cover the used-content group's rows.
 		return SNew(SBox)
 			.Padding(FMargin(4.0f, 0.0f, 4.0f, 2.0f))
 			.Visibility_Lambda([this]()
 				{
-					return bUsePackageOwnership && !OwnershipSummaryHiddenText.IsEmpty() ? EVisibility::Visible : EVisibility::Collapsed;
+					return IsFooterVisible() ? EVisibility::Visible : EVisibility::Collapsed;
 				})
 			[
 				SNew(STextBlock)
-				.Text(this, &SObjectTableTreeView::GetOwnershipSummaryText)
-				.ToolTipText(this, &SObjectTableTreeView::GetOwnershipSummaryToolTipText)
+				.Text(GetProjectObjectsFilteredOutText())
 				.AutoWrapText(true)
 			];
 	}
@@ -540,6 +532,7 @@ void SObjectTableTreeView::OnPreAsyncUpdate()
 	// expansion arrow, Expand/Collapse Subtree and the search, so it is read here rather than tracked through callbacks.
 	// This runs on the game thread with no update in progress, so the tree is safe to read.
 	const FBaseTreeNodePtr UsedContentGroup = Root.IsValid() ? FObjectGroupingFlat::FindUsedContentGroup(*Root) : FBaseTreeNodePtr();
+	TArray<FString> ExpandedSubGroups;
 	if (bResetUsedContentGroupState)
 	{
 		bResetUsedContentGroupState = false;
@@ -550,15 +543,45 @@ void SObjectTableTreeView::OnPreAsyncUpdate()
 		if (UsedContentGroup.IsValid())
 		{
 			UsedContentGroup->SetExpansion(false);
+			for (const FBaseTreeNodePtr& Child : UsedContentGroup->GetChildren())
+			{
+				Child->SetExpansion(false);
+			}
 		}
 	}
 	else if (UsedContentGroup.IsValid())
 	{
 		bIsUsedContentGroupExpanded.store(UsedContentGroup->IsExpanded(), std::memory_order_relaxed);
+		for (const FBaseTreeNodePtr& Child : UsedContentGroup->GetChildren())
+		{
+			if (Child->Is<FUsedContentSubGroupNode>() && Child->IsExpanded())
+			{
+				ExpandedSubGroups.Add(Child->GetDisplayName().ToString());
+			}
+		}
 	}
-
+	else
+	{
+		// A liveness filter removes the group for a while; its sub-groups reopen as they were when it comes back.
+		ExpandedSubGroups = MoveTemp(UsedContentGroupText.ExpandedSubGroups);
+	}
 	// Copied here too, with no update running: the provider can be replaced on the game thread while one runs.
 	UsedContentGroupText = FUsedContentGroupText::Get(WeakAssetInfoProvider.Pin().Get());
+	UsedContentGroupText.ExpandedSubGroups = MoveTemp(ExpandedSubGroups);
+	if (TSharedPtr<FObjectTable> ObjectTable = StaticCastSharedPtr<FObjectTable>(GetTable()))
+	{
+		TArray<FText> LivenessNames;
+		for (uint8 Liveness = 0; Liveness < uint8(TraceServices::EObjectLiveness::Count); ++Liveness)
+		{
+			LivenessNames.Add(GetLivenessDisplayName(TraceServices::EObjectLiveness(Liveness)));
+		}
+		ObjectTable->SetLivenessDisplayNames(MoveTemp(LivenessNames));
+	}
+
+	if (TSharedPtr<SObjectDetailsView> DetailsView = WeakObjectDetailsView.Pin())
+	{
+		DetailsView->OnTableUpdateStarted();
+	}
 
 	SSessionTableTreeView::OnPreAsyncUpdate();
 }
@@ -767,6 +790,7 @@ void SObjectTableTreeView::SetHideObjectsExternalToProject(bool bHide)
 	{
 		bHideObjectsExternalToProject = bHide;
 		OnNodeFilteringChanged();
+		UpdateFilterDependentMetrics();
 	}
 }
 
@@ -877,6 +901,8 @@ void SObjectTableTreeView::ApplyShowOnlyFilterTransition(bool bFilterTurnedOn, b
 	bHideObjectsExternalToProject = Flags.bHideObjectsExternalToProject;
 	bHideObjectsWithZeroReferencingActors = Flags.bHideObjectsWithZeroReferencingActors;
 	bHideSubObjects = Flags.bHideSubObjects;
+	// The metrics' scope follows Hide External, which a Show-only filter turns off and back on.
+	UpdateFilterDependentMetrics();
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -899,15 +925,9 @@ bool SObjectTableTreeView::IsHideSubObjectsWantedByViewPreset() const
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-FText SObjectTableTreeView::GetOwnershipSummaryText() const
+bool SObjectTableTreeView::IsFooterVisible() const
 {
-	if (!bHideObjectsExternalToProject)
-	{
-		return OwnershipSummaryShownText;
-	}
-
-	// Said here rather than in the tree's banner, which would cover the group's rows.
-	return bIsEveryOwnedRowFilteredOut.load(std::memory_order_relaxed) ? OwnershipSummaryHiddenFilteredOutText : OwnershipSummaryHiddenText;
+	return bUsePackageOwnership && IsHideExternalApplied() && bIsEveryOwnedRowFilteredOut.load(std::memory_order_relaxed);
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -949,7 +969,14 @@ bool SObjectTableTreeView::CanFilterByCategory() const
 
 bool SObjectTableTreeView::IsUsedContentGroupEnabled() const
 {
-	return bHideObjectsExternalToProject && DoesHideExternalKeepUsedContent();
+	return IsHideExternalApplied() && DoesHideExternalKeepUsedContent();
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+bool SObjectTableTreeView::IsHideExternalApplied() const
+{
+	return ObjectOwnership::IsHideExternalApplied(bHideObjectsExternalToProject, LivenessFilter);
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -1406,6 +1433,8 @@ TSharedRef<SWidget> SObjectTableTreeView::MakeFiltersMenu()
 
 	MenuBuilder.EndSection();
 
+	BuildRuntimeReferencesFilterMenu(MenuBuilder);
+
 	return MenuBuilder.MakeWidget();
 }
 
@@ -1535,6 +1564,8 @@ void SObjectTableTreeView::PostApplyAssetsViewPreset()
 	}
 
 	UpdateTree();
+
+	ApplyRuntimeReferenceColumnsVisibility();
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -1546,6 +1577,10 @@ void SObjectTableTreeView::Reset()
 	bIsEveryOwnedRowFilteredOut = false;
 	NextTimestamp = 0;
 	AvailableSnapshots.Empty();
+	ReferencesModel.Reset();
+	WhatIfRunner->Reset();
+	LivenessFilter = TraceServices::EObjectLiveness::None;
+	ViewSummary = FSnapshotViewSummary();
 	STableTreeView::Reset();
 	UpdateSnapshotMetricsView();
 }
@@ -1613,10 +1648,7 @@ void SObjectTableTreeView::RebuildTree(bool bResync)
 		const bool bIsPackageOwnershipEnabled = ObjectOwnership::IsPackageOwnershipEnabled();
 		bUsePackageOwnership = false;
 		NumOwnedObjects = 0;
-		OwnershipSummaryHiddenText = FText::GetEmpty();
-		OwnershipSummaryHiddenFilteredOutText = FText::GetEmpty();
-		OwnershipSummaryShownText = FText::GetEmpty();
-		OwnershipSummaryToolTipText = FText::GetEmpty();
+		ViewSummary = FSnapshotViewSummary();
 		HideExternalKeepsUsedContentToolTipText = FText::GetEmpty();
 
 		if (Session.IsValid())
@@ -1629,6 +1661,29 @@ void SObjectTableTreeView::RebuildTree(bool bResync)
 				const TraceServices::IObjectSnapshot* Snapshot = ObjectProvider->GetSnapshot(PendingSnapshotId);
 				if (Snapshot)
 				{
+					// The runtime references build on a worker while the nodes are made, and are waited for before the first
+					// update. The worker reads the published snapshot without the provider lock, which this thread holds while
+					// it waits: taking the lock there could deadlock behind the analysis thread's write lock.
+					ReferencesModel.Reset();
+					// Before the selection is restored below: its object ids index the new snapshot.
+					WhatIfRunner->Reset();
+					ReferencesWaitSeconds = 0.0;
+					UE::Tasks::TTask<TSharedPtr<FObjectReferencesModel>> ReferencesTask;
+					if (Snapshot->HasReferences())
+					{
+						const bool bLivenessSupported = TraceServices::IsLivenessSupported(*Session);
+						ReferencesTask = UE::Tasks::Launch(UE_SOURCE_LOCATION, [Snapshot, bLivenessSupported]() { return FObjectReferencesModel::Build(*Snapshot, bLivenessSupported); });
+					}
+					const auto WaitForReferencesModel = [this, &ReferencesTask]()
+					{
+						if (ReferencesTask.IsValid())
+						{
+							const double WaitStartTime = FPlatformTime::Seconds();
+							ReferencesModel = ReferencesTask.GetResult();
+							ReferencesTask = UE::Tasks::TTask<TSharedPtr<FObjectReferencesModel>>();
+							ReferencesWaitSeconds += FPlatformTime::Seconds() - WaitStartTime;
+						}
+					};
 					bHasTotalEstimatedMemory = Snapshot->HasTotalMemorySizes();
 
 					const uint32 ObjectCount = Snapshot->GetObjectArrayNum();
@@ -1892,8 +1947,8 @@ void SObjectTableTreeView::RebuildTree(bool bResync)
 						{
 							TRACE_CPUPROFILER_EVENT_SCOPE(ResyncTree_ClassifyOwnership);
 
-							// The footer adds what the Assets view preset's All row adds, so the two agree. With Hide External on, All
-							// holds the project's objects and the used-content group, which the footer's "Your project" adds up.
+							// The Project metrics add what the Assets view preset's All row adds, so the two agree. With Hide External
+							// on, All holds the project's objects and the used-content group, which "Your Project" adds up.
 							const ObjectOwnership::ESummarySize SummarySize = bHasTotalEstimatedMemory ? ObjectOwnership::ESummarySize::TopLevelTotal : ObjectOwnership::ESummarySize::Exclusive;
 
 							TArray<ObjectOwnership::FObjectOwnershipInput> OwnershipInputs;
@@ -1934,33 +1989,42 @@ void SObjectTableTreeView::RebuildTree(bool bResync)
 								}
 							}
 
+							// The project's objects are known now, so the runtime references can tell its content apart.
+							WaitForReferencesModel();
+							TConstArrayView<TraceServices::EObjectLiveness> ContentLiveness;
+							if (ReferencesModel)
+							{
+								const double ContentRuleStartTime = FPlatformTime::Seconds();
+								TBitArray<> OwnedObjects(false, Ownership.IsOwned.Num());
+								for (int32 ObjectId = 0; ObjectId < Ownership.IsOwned.Num(); ++ObjectId)
+								{
+									OwnedObjects[ObjectId] = Ownership.IsOwned[ObjectId];
+								}
+								ReferencesModel->ApplyContentRule(*Snapshot, OwnedObjects);
+								if (ReferencesModel->HasContentRule())
+								{
+									ContentLiveness = ReferencesModel->GetLiveness().Liveness;
+								}
+								ReferencesWaitSeconds += FPlatformTime::Seconds() - ContentRuleStartTime;
+							}
+
 							bUsePackageOwnership = true;
 							NumOwnedObjects = Ownership.NumOwnedObjects;
 
-							// Counted only where Hide External can show the group, so the footer and the table agree.
-							const uint64 UsedBytes = DoesHideExternalKeepUsedContent() ? Ownership.UsedBytes : 0;
 							const FUsedContentGroupText GroupText = FUsedContentGroupText::Get(AssetInfoProvider.Get());
+							ViewSummary.bHasPackageOwnership = true;
+							ViewSummary.OwnedBytes = Ownership.OwnedBytes;
+							ViewSummary.OtherBytes = Ownership.OtherBytes;
+							ViewSummary.RuntimeBytes = Ownership.RuntimeBytes;
+							// Counted only where Hide External can show the group, so the metrics and the table agree.
+							// With runtime references, the group also holds what only the project's content keeps loaded.
+							if (DoesHideExternalKeepUsedContent())
+							{
+								ViewSummary.UsedContent = ObjectOwnership::ComputeUsedContentSummary(OwnershipInputs, Ownership.IsInOtherPackage, ContentLiveness);
+							}
+							const uint64 UsedBytes = ViewSummary.UsedContent.GroupBytes;
 
-							FNumberFormattingOptions FormattingOptionsMem;
-							FormattingOptionsMem.MaximumFractionalDigits = 2;
-							const FText OwnedText = FText::AsMemory(Ownership.OwnedBytes, &FormattingOptionsMem);
-							const FText OtherText = FText::AsMemory(Ownership.OtherBytes, &FormattingOptionsMem);
-							const FText RuntimeText = FText::AsMemory(Ownership.RuntimeBytes, &FormattingOptionsMem);
-							// With Hide External on, "Your project" includes the used-content group, like "All". "Filtered out" names no
-							// filter: Hide objects with No Referencing Actors, on by default in the editor, hides most of these too, so
-							// turning Hide External off alone shows much less than this.
-							OwnershipSummaryHiddenText = FText::Format(LOCTEXT("OwnershipSummaryHidden", "Your project: {0}. Filtered out: {1} in other packages, {2} in temporary packages."),
-								FText::AsMemory(Ownership.OwnedBytes + UsedBytes, &FormattingOptionsMem),
-								FText::AsMemory(Ownership.OtherBytes - UsedBytes, &FormattingOptionsMem),
-								RuntimeText);
-							OwnershipSummaryShownText = FText::Format(LOCTEXT("OwnershipSummaryShown", "Your project: {0}. Other packages: {1}. Temporary packages: {2}."), OwnedText, OtherText, RuntimeText);
-
-							// Built once per snapshot: Slate reads the footer's text and tooltip every frame.
-							OwnershipSummaryHiddenFilteredOutText = FText::Format(LOCTEXT("OwnershipSummaryOwnedFilteredOut", "{0} {1}"), GetProjectObjectsFilteredOutText(), OwnershipSummaryHiddenText);
-							OwnershipSummaryToolTipText = DoesHideExternalKeepUsedContent()
-								? MakeOwnershipSummaryToolTipText(GroupText.Name, GroupText.Description)
-								: MakeOwnershipSummaryToolTipText(FText::GetEmpty(), FText::GetEmpty());
-							HideExternalKeepsUsedContentToolTipText = FText::Format(LOCTEXT("HideObjectsExternalToProjectKeepUsed_TT", "Hides objects that are not part of the current project. The assets its actors use stay in view, in \"{0}\"."), GroupText.Name);
+							HideExternalKeepsUsedContentToolTipText = FText::Format(LOCTEXT("HideObjectsExternalToProjectKeepUsed_TT", "Hides objects that are not part of the current project. The assets its actors use, and in a snapshot with references what only its content keeps loaded, stay in view, in \"{0}\"."), GroupText.Name);
 
 							constexpr double BytesPerMiB = 1024.0 * 1024.0;
 							UE_LOGF(LogObjectProfiler, Log,
@@ -2023,6 +2087,27 @@ void SObjectTableTreeView::RebuildTree(bool bResync)
 							}
 						}
 					}
+
+					WaitForReferencesModel();
+					if (ReferencesModel)
+					{
+						for (int32 ObjectId = 0; ObjectId < ObjectNodes.Num(); ++ObjectId)
+						{
+							if (const TSharedPtr<FObjectNode>& NodePtr = ObjectNodes[ObjectId])
+							{
+								NodePtr->SetReferenceData(ReferencesModel->GetRetainedBytes(uint32(ObjectId)), ReferencesModel->GetLiveness(uint32(ObjectId)));
+							}
+						}
+						UE_LOGF(LogObjectProfiler, Log, "[Obj] Runtime references: model built in %.3fs (waited %.3fs), %u nodes, content rule %ls",
+							ReferencesModel->GetBuildSeconds(), ReferencesWaitSeconds, ReferencesModel->GetGraph().GetNumNodes(), ReferencesModel->HasContentRule() ? TEXT("resolved") : TEXT("not resolved"));
+					}
+					const bool bCanKeepLivenessFilter = ReferencesModel.IsValid() && ReferencesModel->IsLivenessSupported()
+						&& ObjectOwnership::GetShowOnlyLivenesses(ReferencesModel->HasContentRule()).Contains(LivenessFilter);
+					if (LivenessFilter != TraceServices::EObjectLiveness::None && !bCanKeepLivenessFilter)
+					{
+						LivenessFilter = TraceServices::EObjectLiveness::None;
+					}
+					UpdateViewSummaryLiveness(*Snapshot);
 				}
 			}
 		}
@@ -2044,6 +2129,7 @@ void SObjectTableTreeView::RebuildTree(bool bResync)
 		{
 			UpdateTree();
 		}
+		ApplyRuntimeReferenceColumnsVisibility();
 
 		TreeView->RebuildList();
 
@@ -2081,6 +2167,10 @@ void SObjectTableTreeView::RebuildTree(bool bResync)
 	if (bListHasChanged)
 	{
 		UpdateSnapshotMetricsView();
+		if (TSharedPtr<SObjectDetailsView> DetailsView = WeakObjectDetailsView.Pin())
+		{
+			DetailsView->OnReferencesModelChanged();
+		}
 	}
 
 	TArray<IObjectProfilerExtender*> Extenders = IModularFeatures::Get().GetModularFeatureImplementations<IObjectProfilerExtender>(ObjectProfilerExtenderFeatureName);
@@ -2091,6 +2181,9 @@ void SObjectTableTreeView::RebuildTree(bool bResync)
 			FOnSnapshotTreeRebuiltParams Params;
 			Params.SnapshotId = CurrentSnapshotId;
 			Params.RebuildDurationSeconds = TotalTime;
+			Params.bHasReferences = ReferencesModel.IsValid();
+			Params.bContentRuleResolved = ReferencesModel.IsValid() && ReferencesModel->HasContentRule();
+			Params.ReferencesWaitSeconds = ReferencesWaitSeconds;
 			Extender->OnSnapshotTreeRebuilt(Params);
 		}
 	}
@@ -2117,11 +2210,26 @@ void SObjectTableTreeView::UpdateSnapshotMetricsView()
 	Metrics::FMetricsViewInput Input;
 	if (Session.IsValid() && GetSnapshotMetricsInput(*Session, CurrentSnapshotId, Input))
 	{
+		// UnrealInsightsMCP mirrors the full view's metrics, which this leaves as they are.
+		if (bIsSimplifiedMode)
+		{
+			AddSnapshotViewMetrics(ViewSummary, IsHideExternalApplied(), GetAssetInfoProvider().Get(), GetHowToCaptureReferencesText(), Input.ExtraMetrics);
+		}
 		SnapshotMetricsView->SetInput(MoveTemp(Input));
 	}
 	else
 	{
 		SnapshotMetricsView->Reset();
+	}
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void SObjectTableTreeView::UpdateFilterDependentMetrics()
+{
+	if (bIsSimplifiedMode)
+	{
+		UpdateSnapshotMetricsView();
 	}
 }
 
@@ -2252,6 +2360,21 @@ void SObjectTableTreeView::ExtendMenuBeforeMisc(FMenuBuilder& MenuBuilder)
 {
 	MenuBuilder.BeginSection("UObject1", LOCTEXT("ContextMenu_Section_UObject1", "UObject 1"));
 	{
+		MenuBuilder.AddMenuEntry(
+			LOCTEXT("ContextMenu_WhatIf", "What Would Removing These Free?"),
+			LOCTEXT("ContextMenu_WhatIf_Desc", "Predicts the memory freed if the selected objects went away, with the objects outered to them and the actors they spawned or own, from the snapshot's runtime references. It shows in the details panel's Potential Savings tab, which follows the selection. Predictions are for this snapshot: streaming can move sizes between sessions."),
+			FSlateIcon(),
+			FUIAction(
+				FExecuteAction::CreateLambda([this]()
+					{
+						ShowWhatIfForSelection();
+					}),
+				FCanExecuteAction::CreateLambda([this]()
+					{
+						return ReferencesModel.IsValid() && ReferencesModel->IsLivenessSupported() && TreeView->GetNumItemsSelected() > 0;
+					})),
+			NAME_None,
+			EUserInterfaceActionType::Button);
 	}
 	MenuBuilder.EndSection();
 }
@@ -2281,6 +2404,7 @@ bool SObjectTableTreeView::HasCustomNodeFilter() const
 		|| bHidePackages
 		|| bHideSubObjects
 		|| bHideObjectsExternalToProject
+		|| LivenessFilter != TraceServices::EObjectLiveness::None
 		|| bShowOnlyPersistentLevelObjects
 		|| bShowOnlySceneGraphObjects;
 }
@@ -2293,6 +2417,12 @@ bool SObjectTableTreeView::FilterNodeCustom(const FTableTreeNode& InNode) const
 	{
 		const FObjectNode& ObjectNode = InNode.As<FObjectNode>();
 
+		// A liveness filter overrides the others, so its rows' exclusive sizes add up to its Whole Snapshot metric.
+		if (LivenessFilter != TraceServices::EObjectLiveness::None)
+		{
+			return ObjectOwnership::IsShownByLivenessFilter(ObjectNode.HasReferenceData(), ObjectNode.GetLiveness(), LivenessFilter);
+		}
+
 		if (bShowOnlyPersistentLevelObjects && !ObjectNode.IsPersistentLevelObject())
 		{
 			return false;
@@ -2304,7 +2434,7 @@ bool SObjectTableTreeView::FilterNodeCustom(const FTableTreeNode& InNode) const
 		}
 
 		if (bHideObjectsExternalToProject && !ObjectNode.IsOwnedByCurrentProject() &&
-			!(IsUsedContentGroupEnabled() && ObjectOwnership::IsUsedExternalContent(ObjectNode.IsInOtherPackage(), ObjectNode.GetNumReferences())))
+			!(IsUsedContentGroupEnabled() && ObjectOwnership::IsUsedExternalContent(ObjectNode.IsInOtherPackage(), ObjectNode.GetNumReferences(), FObjectGroupingFlat::IsHeldOnlyByContent(ObjectNode))))
 		{
 			return false;
 		}
@@ -2348,7 +2478,8 @@ bool SObjectTableTreeView::FilterNodeCustom(const FTableTreeNode& InNode) const
 			}
 		}
 
-		if (bHideObjectsWithZeroReferencingActors && !ObjectOwnership::IsExemptFromReferencingActorsFilter(bUsePackageOwnership, ObjectNode.IsOwnedByCurrentProject()))
+		if (bHideObjectsWithZeroReferencingActors && !ObjectOwnership::IsExemptFromReferencingActorsFilter(bUsePackageOwnership, ObjectNode.IsOwnedByCurrentProject())
+			&& !(ObjectNode.IsInOtherPackage() && FObjectGroupingFlat::IsHeldOnlyByContent(ObjectNode)))
 		{
 			const uint32 NumReferences = ObjectNode.GetNumReferences();
 			if (NumReferences == 0)
@@ -2447,9 +2578,16 @@ void SObjectTableTreeView::UpdateBannerText()
 	BannerInputs.bShowOnlySceneGraphObjects = bShowOnlySceneGraphObjects;
 	BannerInputs.bShowOnlyPersistentLevelObjects = bShowOnlyPersistentLevelObjects;
 	BannerInputs.NumOwnedObjects = NumOwnedObjects;
+	BannerInputs.LivenessFilter = LivenessFilter;
+	// The configurator this update filtered with: the live one can change on the game thread meanwhile.
+	const FFilterConfigurator* UsedFilterConfigurator = bRunInAsyncMode ? CurrentAsyncOpFilterConfigurator : FilterConfigurator.Get();
+	BannerInputs.bHasFilterConfiguratorConditions = UsedFilterConfigurator && !UsedFilterConfigurator->IsEmpty();
 
 	switch (ObjectOwnership::ChooseBanner(BannerInputs))
 	{
+	case ObjectOwnership::EObjectTableBanner::LivenessRowsFilteredOut:
+		TreeViewBannerText = LOCTEXT("NoLivenessObjectsFound", "This snapshot has no objects of this kind. Choose Show All Objects in the Filters menu.");
+		return;
 	case ObjectOwnership::EObjectTableBanner::NoProjectObjects:
 		TreeViewBannerText = LOCTEXT("NoProjectObjectsFound", "No objects from the open project were found in this snapshot. It may come from another project. To see everything, turn off 'Hide External' in the toolbar and 'Hide objects with No Referencing Actors' in the Filters menu.");
 		return;
@@ -2477,6 +2615,17 @@ void SObjectTableTreeView::UpdateBannerText()
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
+void SObjectTableTreeView::SetObjectDetailsView(TWeakPtr<SObjectDetailsView> InObjectDetailsView)
+{
+	WeakObjectDetailsView = InObjectDetailsView;
+	if (TSharedPtr<SObjectDetailsView> DetailsView = WeakObjectDetailsView.Pin())
+	{
+		DetailsView->SetTableTreeView(StaticCastSharedRef<SObjectTableTreeView>(AsShared()));
+	}
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
 TSharedPtr<FObjectNode> SObjectTableTreeView::GetObjectNode(uint32 ObjectId)
 {
 	return (ObjectId < uint32(ObjectNodes.Num())) ? ObjectNodes[ObjectId] :  nullptr;
@@ -2496,6 +2645,252 @@ void SObjectTableTreeView::SelectObjectNode(uint32 ObjectId)
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 ////////////////////////////////////////////////////////////////////////////////////////////////////
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+// Runtime references
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+bool SObjectTableTreeView::IsIdentityMaskingEnabled() const
+{
+	return bIsSimplifiedMode && GMaskAssetNames;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+FText SObjectTableTreeView::GetLivenessDisplayName(TraceServices::EObjectLiveness Liveness) const
+{
+	return ObjectProfiler::GetLivenessDisplayName(WeakAssetInfoProvider.Pin().Get(), Liveness);
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+FText SObjectTableTreeView::GetLivenessDescription(TraceServices::EObjectLiveness Liveness) const
+{
+	return ObjectProfiler::GetLivenessDescription(WeakAssetInfoProvider.Pin().Get(), Liveness);
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+FText SObjectTableTreeView::GetHowToCaptureReferencesText() const
+{
+	if (TSharedPtr<IAssetInfoProvider> Provider = WeakAssetInfoProvider.Pin())
+	{
+		FText Text = Provider->GetHowToCaptureReferencesText();
+		if (!Text.IsEmpty())
+		{
+			return Text;
+		}
+	}
+	return LOCTEXT("HowToCaptureReferences", "Take a snapshot with references: obj.TraceSnapshot refs (add gc to collect garbage first).");
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+TSharedPtr<FTableTreeNode> SObjectTableTreeView::FindVisibleObjectNode(uint32 ObjectId) const
+{
+	if (bIsUpdateRunning || !Root.IsValid())
+	{
+		return nullptr;
+	}
+
+	// The Outer view shows clones of the object nodes, so the tree is searched rather than ObjectNodes.
+	TArray<FBaseTreeNodePtr> Stack;
+	Stack.Append(Root->GetFilteredChildren());
+	while (!Stack.IsEmpty())
+	{
+		const FBaseTreeNodePtr Node = Stack.Pop(EAllowShrinking::No);
+		if (Node->Is<FObjectNode>() && Node->As<FObjectNode>().GetObjectId() == ObjectId)
+		{
+			return StaticCastSharedPtr<FTableTreeNode>(Node);
+		}
+		Stack.Append(Node->GetFilteredChildren());
+	}
+	return nullptr;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+bool SObjectTableTreeView::RevealObjectNode(uint32 ObjectId)
+{
+	const TSharedPtr<FTableTreeNode> NodePtr = FindVisibleObjectNode(ObjectId);
+	if (!NodePtr.IsValid())
+	{
+		return false;
+	}
+	for (FBaseTreeNodePtr ParentNode = NodePtr->GetParent(); ParentNode.IsValid(); ParentNode = ParentNode->GetParent())
+	{
+		TreeView->SetItemExpansion(StaticCastSharedPtr<FTableTreeNode>(ParentNode), true);
+	}
+	TreeView->SetSelection(NodePtr);
+	TreeView->RequestScrollIntoView(NodePtr);
+	return true;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+bool SObjectTableTreeView::RevealObjectNodeForWhatIf(uint32 ObjectId)
+{
+	TGuardValue<bool> RevealingGuard(bIsRevealingForWhatIf, true);
+	return RevealObjectNode(ObjectId);
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void SObjectTableTreeView::RequestWhatIf(TArray<uint32> ObjectIds)
+{
+	WhatIfRunner->Request(ReferencesModel.IsValid() && ReferencesModel->IsLivenessSupported() ? ReferencesModel : nullptr, MoveTemp(ObjectIds));
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void SObjectTableTreeView::ShowWhatIfForSelection()
+{
+	if (TSharedPtr<SObjectDetailsView> DetailsView = WeakObjectDetailsView.Pin())
+	{
+		DetailsView->ShowWhatIf();
+	}
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void SObjectTableTreeView::SetLivenessFilter(TraceServices::EObjectLiveness InLivenessFilter)
+{
+	if (LivenessFilter == InLivenessFilter || bIsUpdateRunning)
+	{
+		return;
+	}
+	LivenessFilter = InLivenessFilter;
+	UpdateFilterDependentMetrics();
+	// The rows of a bucket add up to its whole-snapshot metric in the exclusive size column, which the Assets preset hides when it shows totals.
+	if (LivenessFilter != TraceServices::EObjectLiveness::None)
+	{
+		ShowColumn(FObjectTableColumns::EstimatedSizeColumnId);
+	}
+	else if (IsAssetsViewPresetSelected() && bHasTotalEstimatedMemory)
+	{
+		HideColumn(FObjectTableColumns::EstimatedSizeColumnId);
+	}
+	UpdateTree();
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void SObjectTableTreeView::ApplyRuntimeReferenceColumnsVisibility()
+{
+	const bool bShow = ReferencesModel.IsValid() && FInsightsManager::Get()->GetSettings().IsObjectTableRuntimeReferenceColumnsEnabled();
+	for (const FName ColumnId : { FObjectTableColumns::RetainedSizeColumnId, FObjectTableColumns::LivenessColumnId })
+	{
+		if (bShow)
+		{
+			ShowColumn(ColumnId);
+		}
+		else
+		{
+			HideColumn(ColumnId);
+			if (ColumnBeingSorted == ColumnId)
+			{
+				ColumnBeingSorted = IsColumnVisible(FObjectTableColumns::TotalEstimatedSizeColumnId) ? FObjectTableColumns::TotalEstimatedSizeColumnId : FObjectTableColumns::EstimatedSizeColumnId;
+				ColumnSortMode = EColumnSortMode::Descending;
+				UpdateCurrentSortingByColumn();
+			}
+		}
+	}
+	if (LivenessFilter != TraceServices::EObjectLiveness::None)
+	{
+		ShowColumn(FObjectTableColumns::EstimatedSizeColumnId);
+	}
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void SObjectTableTreeView::BuildRuntimeReferencesFilterMenu(FMenuBuilder& MenuBuilder)
+{
+	MenuBuilder.BeginSection("RuntimeReferences", LOCTEXT("ContextMenu_Section_RuntimeReferences", "Runtime References"));
+
+	MenuBuilder.AddMenuEntry(
+		LOCTEXT("ShowRuntimeReferenceColumns", "Show Runtime Reference Columns"),
+		LOCTEXT("ShowRuntimeReferenceColumns_Desc", "Shows the Freed If Removed Alone and Liveness columns for snapshots taken with runtime references."),
+		FSlateIcon(),
+		FUIAction(
+			FExecuteAction::CreateLambda([this]()
+				{
+					FInsightsSettings& Settings = FInsightsManager::Get()->GetSettings();
+					Settings.SetAndSaveObjectTableRuntimeReferenceColumnsEnabled(!Settings.IsObjectTableRuntimeReferenceColumnsEnabled());
+					ApplyRuntimeReferenceColumnsVisibility();
+				}),
+			FCanExecuteAction(),
+			FIsActionChecked::CreateLambda([]()
+				{
+					return FInsightsManager::Get()->GetSettings().IsObjectTableRuntimeReferenceColumnsEnabled();
+				})),
+		NAME_None,
+		EUserInterfaceActionType::ToggleButton);
+
+	TArray<TraceServices::EObjectLiveness> Buckets = { TraceServices::EObjectLiveness::None };
+	if (!ReferencesModel.IsValid() || ReferencesModel->IsLivenessSupported())
+	{
+		Buckets.Append(ObjectOwnership::GetShowOnlyLivenesses(ReferencesModel.IsValid() && ReferencesModel->HasContentRule()));
+	}
+	for (const TraceServices::EObjectLiveness Bucket : Buckets)
+	{
+		const FText Label = Bucket == TraceServices::EObjectLiveness::None
+			? LOCTEXT("ShowOnlyLiveness_All", "Show All Objects")
+			: FText::Format(LOCTEXT("ShowOnlyLivenessFmt", "Show Only: {0}"), GetLivenessDisplayName(Bucket));
+		const FText ToolTip = Bucket == TraceServices::EObjectLiveness::None
+			? LOCTEXT("ShowOnlyLiveness_All_Desc", "Shows the objects the other filters let through.")
+			: bIsSimplifiedMode
+				? FText::Format(LOCTEXT("ShowOnlyLivenessDescFmt", "{0} Every such object in the snapshot is a row, whatever Hide External and the other filters say. Their Estimated Size adds up to the Whole Snapshot metric."), GetLivenessDescription(Bucket))
+				: FText::Format(LOCTEXT("ShowOnlyLivenessDescNoFooterFmt", "{0} Every such object is a row, whatever the other filters say."), GetLivenessDescription(Bucket));
+		MenuBuilder.AddMenuEntry(
+			Label,
+			ToolTip,
+			FSlateIcon(),
+			FUIAction(
+				FExecuteAction::CreateLambda([this, Bucket]()
+					{
+						SetLivenessFilter(Bucket);
+					}),
+				FCanExecuteAction::CreateLambda([this]()
+					{
+						return ReferencesModel.IsValid() && !bIsUpdateRunning;
+					}),
+				FIsActionChecked::CreateLambda([this, Bucket]()
+					{
+						return LivenessFilter == Bucket;
+					})),
+			NAME_None,
+			EUserInterfaceActionType::RadioButton);
+	}
+
+	MenuBuilder.EndSection();
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void SObjectTableTreeView::UpdateViewSummaryLiveness(const TraceServices::IObjectSnapshot& Snapshot)
+{
+	// The permanent pool needs no references: it is the snapshot's lowest object ids.
+	ViewSummary.PermanentBytes = 0;
+	const uint32 NumPermanent = FMath::Min(Snapshot.GetTracedObjectArrayNumPermanent(), Snapshot.GetObjectArrayNum());
+	for (uint32 ObjectId = 0; ObjectId < NumPermanent; ++ObjectId)
+	{
+		if (const TraceServices::FObjectInfo* Object = Snapshot.GetObject(ObjectId))
+		{
+			ViewSummary.PermanentBytes += Object->SystemMemoryBytes + Object->VideoMemoryBytes;
+		}
+	}
+
+	ViewSummary.bHasReferences = ReferencesModel.IsValid();
+	ViewSummary.bIsLivenessSupported = !ReferencesModel.IsValid() || ReferencesModel->IsLivenessSupported();
+	ViewSummary.bHasContentRule = ReferencesModel.IsValid() && ReferencesModel->HasContentRule();
+	for (int32 Index = 0; Index < int32(TraceServices::EObjectLiveness::Count); ++Index)
+	{
+		const TraceServices::FObjectLivenessResult::FTotal Total = ReferencesModel.IsValid()
+			? ReferencesModel->GetLiveness().GetTotal(TraceServices::EObjectLiveness(Index))
+			: TraceServices::FObjectLivenessResult::FTotal();
+		ViewSummary.LivenessBytes[Index] = Total.SystemMemoryBytes + Total.VideoMemoryBytes;
+	}
+}
 
 } // namespace UE::Insights::ObjectProfiler
 
