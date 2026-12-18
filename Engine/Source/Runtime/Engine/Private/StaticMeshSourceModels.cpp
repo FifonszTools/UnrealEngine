@@ -18,7 +18,6 @@
 #include "DerivedDataRequestOwner.h"
 #include "DerivedDataRequestTypes.h"
 #include "EditorFramework/AssetImportData.h"
-#include "Engine/StaticMeshExtension.h"
 #include "HAL/IConsoleManager.h"
 #include "IMeshReduction.h"
 #include "Interfaces/ITargetPlatform.h"
@@ -1226,13 +1225,9 @@ bool FStaticMeshEditorData::InsertUVChannel(int32 LODIndex, int32 UVChannelIndex
 				++LODBuildSettings.DstLightmapIndex;
 			}
 
-			if (IStaticMeshExtension* Extension = Cast<IStaticMeshExtension>(&GetOwner()))
+			if (UVChannelIndex <= GetOwner().GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex())
 			{
-				const int32 LightMapIndex = Extension->GetLightMapCoordinateIndex();
-				if (UVChannelIndex <= LightMapIndex)
-				{
-					Extension->SetLightMapCoordinateIndex(LightMapIndex + 1);
-				}
+				GetOwner().GetPartial<FStaticMeshEngineData>().SetLightMapCoordinateIndex(GetOwner().GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex() + 1);
 			}
 
 			CommitMeshDescription(LODIndex);
@@ -1281,13 +1276,9 @@ bool FStaticMeshEditorData::RemoveUVChannel(int32 LODIndex, int32 UVChannelIndex
 				--LODBuildSettings.DstLightmapIndex;
 			}
 
-			if (IStaticMeshExtension* Extension = Cast<IStaticMeshExtension>(&GetOwner()))
+			if (UVChannelIndex < GetOwner().GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex())
 			{
-				const int32 LightMapIndex = Extension->GetLightMapCoordinateIndex();
-				if (UVChannelIndex < LightMapIndex)
-				{
-					Extension->SetLightMapCoordinateIndex(LightMapIndex - 1);
-				}
+				GetOwner().GetPartial<FStaticMeshEngineData>().SetLightMapCoordinateIndex(GetOwner().GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex() - 1);
 			}
 
 			CommitMeshDescription(LODIndex);

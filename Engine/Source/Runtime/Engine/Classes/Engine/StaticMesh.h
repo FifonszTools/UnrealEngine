@@ -50,7 +50,6 @@ struct FStaticMeshSourceModel;
 struct FVertexInstanceID;
 enum class EStaticMeshSerializePoint : uint8;
 namespace UE::StaticMesh { struct FRenderDataEngine; }
-namespace UE::StaticMesh::Private { struct FStaticMeshBuildHost; }
 
 /*-----------------------------------------------------------------------------
 	Async Static Mesh Compilation
@@ -1087,6 +1086,13 @@ private:
 #endif
 #if WITH_EDITOR
 	void OnNaniteAssemblyReferenceBuilt(UStaticMesh* Reference);
+
+public:
+	/** Registers the editor build of static meshes. Null restores the default host, which builds nothing. */
+	static UE_API void SetBuildHost(class IStaticMeshBuildHost* Host);
+
+	/** Returns the registered editor build of static meshes, or the default host when none is registered. */
+	static UE_API class IStaticMeshBuildHost& GetBuildHost();
 #endif
 
 public:
@@ -1464,7 +1470,6 @@ protected:
 	friend struct FStaticMeshUpdateContext;
 	friend class FStaticMeshUpdate;
 	friend struct UE::StaticMesh::FRenderDataEngine;
-	friend struct UE::StaticMesh::Private::FStaticMeshBuildHost;
 
 #if WITH_EDITORONLY_DATA
 	/**
@@ -2179,7 +2184,11 @@ private:
 	// Filled at CommitDescription time and reused during build
 	TOptional<FBoxSphereBounds> CachedMeshDescriptionBounds;
 
+	// Notification about missing Nanite required shader models.
+	TWeakPtr<class SNotificationItem> ShaderModelNotificationPtr;
+
 	void CheckForValidMinLODs(FPerQualityLevelInt& QualityLocalMinLOD, FPerPlatformInt& LocalMinLOD, int32& OutMinAvailableLOD, TArray<TPair<int32, FName>>& OutInvalidMinLODs) const;
+	void CheckForMissingShaderModels();
 
 	FOnPreMeshBuild PreMeshBuild;
 	FOnPostMeshBuild PostMeshBuild;

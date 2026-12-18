@@ -31,7 +31,6 @@
 #include "RenderingThread.h"
 #include "Serialization/LargeMemoryReader.h"
 #include "Serialization/LargeMemoryWriter.h"
-#include "StaticMeshBuild/IStaticMeshBuildHost.h"
 
 #if ENABLE_COOK_STATS
 namespace SkeletalMeshCookStats
@@ -506,7 +505,8 @@ void FSkeletalMeshRenderData::Cache(const ITargetPlatform* TargetPlatform, USkin
 		if (SkelMesh->IsNaniteAssembly() && !NaniteAssembliesSupported())
 		{
 			// Pop up a notification to warn the user about assembly support
-			IStaticMeshBuildHost::Get().ShowNaniteAssembliesDisabledWarning();
+			extern void ShowNaniteAssembliesDisabledWarningNotification();
+			ShowNaniteAssembliesDisabledWarningNotification();
 		}
 
 		SkelMeshBuildVersion = SkelMesh->GetBuildVersion();
