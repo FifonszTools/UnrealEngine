@@ -7,6 +7,7 @@
 #include "AssetRegistry/AssetData.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "AsyncFunctionResult/AsyncFunctionResultUtils.h"
+#include "Containers/Set.h"
 #include "Containers/StringView.h"
 #include "Containers/Ticker.h"
 #include "UObject/IsSavingPackageIgnoreScope.h"
@@ -18,6 +19,7 @@
 #include "ISourceControlState.h"
 #include "SourceControlHost.h"
 #include "SourceControlSubmitOverride.h"
+#include "SourceControlToolPathPermissions.h"
 #include "HAL/FileManager.h"
 #include "Misc/AssertionMacros.h"
 #include "Misc/Paths.h"
@@ -87,6 +89,12 @@ FSourceControlBeginAssetEditorReloadScopeDelegate& GetSourceControlBeginAssetEdi
 FSourceControlCanDeleteAssetsDelegate& GetSourceControlCanDeleteAssetsDelegate()
 {
 	static FSourceControlCanDeleteAssetsDelegate Delegate;
+	return Delegate;
+}
+
+FSourceControlFolderPermissionListDelegate& GetSourceControlFolderPermissionListDelegate()
+{
+	static FSourceControlFolderPermissionListDelegate Delegate;
 	return Delegate;
 }
 
@@ -549,7 +557,7 @@ TArray<FName> USourceControlHelpers::GetToolsToHide_Implementation(const TScript
 		return {};
 	}
 
-	return {
+	TArray<FName> HiddenTools = {
 		// The restricted editor handles syncing, submitting, branches and changelists itself.
 		GET_FUNCTION_NAME_CHECKED(USourceControlHelpers, Sync),
 		GET_FUNCTION_NAME_CHECKED(USourceControlHelpers, SubmitChanges),
@@ -571,6 +579,34 @@ TArray<FName> USourceControlHelpers::GetToolsToHide_Implementation(const TScript
 		GET_FUNCTION_NAME_CHECKED(USourceControlHelpers, LoadAssetFromFile),
 		GET_FUNCTION_NAME_CHECKED(USourceControlHelpers, Delete),
 	};
+
+	// Without folder lists to check paths against, the tools that take a path are hidden too.
+	if (!UE::SourceControl::Private::ToolPathPermissions::IsActive())
+	{
+		HiddenTools.Append({
+			GET_FUNCTION_NAME_CHECKED(USourceControlHelpers, GetAssetSourceControlState),
+			GET_FUNCTION_NAME_CHECKED(USourceControlHelpers, ListAssetRevisions),
+			GET_FUNCTION_NAME_CHECKED(USourceControlHelpers, LoadAssetRevision),
+			GET_FUNCTION_NAME_CHECKED(USourceControlHelpers, QueryStates),
+			GET_FUNCTION_NAME_CHECKED(USourceControlHelpers, QueryHistory),
+			GET_FUNCTION_NAME_CHECKED(USourceControlHelpers, QueryChangedFiles),
+			GET_FUNCTION_NAME_CHECKED(USourceControlHelpers, QueryFileLocations),
+			GET_FUNCTION_NAME_CHECKED(USourceControlHelpers, QueryWorkspaceRevision),
+			GET_FUNCTION_NAME_CHECKED(USourceControlHelpers, QueryRevisionOrder),
+			GET_FUNCTION_NAME_CHECKED(USourceControlHelpers, Add),
+			GET_FUNCTION_NAME_CHECKED(USourceControlHelpers, CheckOut),
+			GET_FUNCTION_NAME_CHECKED(USourceControlHelpers, Resolve),
+			GET_FUNCTION_NAME_CHECKED(USourceControlHelpers, ResolveComplete),
+			GET_FUNCTION_NAME_CHECKED(USourceControlHelpers, ResolveMine),
+			GET_FUNCTION_NAME_CHECKED(USourceControlHelpers, ResolveTheirs),
+			GET_FUNCTION_NAME_CHECKED(USourceControlHelpers, Revert),
+			GET_FUNCTION_NAME_CHECKED(USourceControlHelpers, RevertUnchanged),
+			GET_FUNCTION_NAME_CHECKED(USourceControlHelpers, QueryProvider),
+			GET_FUNCTION_NAME_CHECKED(USourceControlHelpers, ListSubmittedChangelists),
+			GET_FUNCTION_NAME_CHECKED(USourceControlHelpers, QueryChangelistDetails),
+		});
+	}
+	return HiddenTools;
 #else
 	// Toolsets only exist in editor builds.
 	return {};
@@ -2410,6 +2446,19 @@ namespace
 		}
 		for (const FString& Entry : Entries)
 		{
+			// Checked first, so the error cannot reveal whether a refused file exists.
+			const FString LocalFile = SourceControlHelpersInternal::ConvertFileToQualifiedPath(Entry, /*bSilent=*/true);
+			if (!LocalFile.IsEmpty())
+			{
+				const TValueOrError<void, FString> PathCheck = UE::SourceControl::Private::ToolPathPermissions::CheckFiles(
+					{ LocalFile }, UE::SourceControl::Private::ToolPathPermissions::EPathAccess::Write, { Entry });
+				if (PathCheck.HasError())
+				{
+					OutError = PathCheck.GetError();
+					return false;
+				}
+			}
+
 			const FSourceControlState State = USourceControlHelpers::QueryFileState(Entry, /*bSilent=*/true);
 			if (!State.bIsValid)
 			{
@@ -2461,7 +2510,7 @@ UAsyncFunctionResultVoid* USourceControlHelpers::Connect()
 FSourceControlAssetState USourceControlHelpers::GetAssetSourceControlState(const FString& AssetPath)
 {
 	FSourceControlAssetState Result;
-	if (!IsExistingAsset(AssetPath))
+	if (!IsExistingAsset(AssetPath) || !UE::SourceControl::Private::ToolPathPermissions::CanReadPackage(FPackageName::ObjectPathToPackageName(AssetPath)))
 	{
 		RaiseScriptError(FString::Printf(TEXT("Asset does not exist: '%s'"), *AssetPath));
 		return Result;
@@ -2493,7 +2542,7 @@ UAsyncFunctionResultSourceControlRevisions* USourceControlHelpers::ListAssetRevi
 {
 	using namespace UE::AsyncFunctionResult;
 
-	if (!IsExistingAsset(AssetPath))
+	if (!IsExistingAsset(AssetPath) || !UE::SourceControl::Private::ToolPathPermissions::CanReadPackage(FPackageName::ObjectPathToPackageName(AssetPath)))
 	{
 		return MakeErrorResult<UAsyncFunctionResultSourceControlRevisions>(FString::Printf(
 			TEXT("Asset does not exist: '%s'"), *AssetPath));
@@ -2858,14 +2907,26 @@ UAsyncFunctionResultSourceControlChangelistValidation* USourceControlHelpers::Va
 namespace
 {
 	// No files make a provider apply a repository operation to the repository of the project, or to every repository of the workspace.
-	TValueOrError<TArray<FString>, FString> ToRepositoryFiles(const FString& Repository)
+	TValueOrError<TArray<FString>, FString> ToRepositoryFiles(const FString& Repository, UE::SourceControl::Private::ToolPathPermissions::EPathAccess Access)
 	{
-		if (Repository.IsEmpty())
+		FString RepositoryDirectory;
+		if (!Repository.IsEmpty())
+		{
+			RepositoryDirectory = FPaths::ConvertRelativePathToFull(Repository);
+		}
+
+		// Checked first, so the error cannot reveal whether a refused directory exists.
+		const TValueOrError<FString, FString> ResolvedDirectory = UE::SourceControl::Private::ToolPathPermissions::ResolveRepository(RepositoryDirectory, Access);
+		if (ResolvedDirectory.HasError())
+		{
+			return MakeError(ResolvedDirectory.GetError());
+		}
+		RepositoryDirectory = ResolvedDirectory.GetValue();
+		if (RepositoryDirectory.IsEmpty())
 		{
 			return MakeValue();
 		}
 
-		const FString RepositoryDirectory = FPaths::ConvertRelativePathToFull(Repository);
 		if (!FPaths::DirectoryExists(RepositoryDirectory))
 		{
 			return MakeError(FString::Printf(TEXT("repository directory does not exist: %s"), *RepositoryDirectory));
@@ -2874,7 +2935,7 @@ namespace
 	}
 
 	// Accepts absolute or relative file paths, and content paths. Returns absolute file paths with forward slashes.
-	TValueOrError<TArray<FString>, FString> ToLocalFiles(const TArray<FString>& Files)
+	TValueOrError<TArray<FString>, FString> ToLocalFiles(const TArray<FString>& Files, UE::SourceControl::Private::ToolPathPermissions::EPathAccess Access)
 	{
 		if (Files.IsEmpty())
 		{
@@ -2901,28 +2962,117 @@ namespace
 		{
 			return MakeError(FString::Printf(TEXT("cannot resolve these files: %s"), *FString::Join(UnresolvedFiles, TEXT(", "))));
 		}
+
+		const TValueOrError<void, FString> PathCheck = UE::SourceControl::Private::ToolPathPermissions::CheckFiles(LocalFiles, Access, Files);
+		if (PathCheck.HasError())
+		{
+			return MakeError(PathCheck.GetError());
+		}
 		return MakeValue(MoveTemp(LocalFiles));
 	}
 
+	// SourceControl doesn't depend on Engine, so worlds are identified by their packages and the host answers for them.
+	// Adds the world that owns the external asset's level and, for a sublevel, the level's own world.
+	void AddWorldPackagesOfExternalAsset(const UObject* Asset, TSet<const UPackage*>& OutWorldPackages)
+	{
+		if (const UPackage* OwningWorldPackage = ISourceControlHost::Get().GetWorldPackage(Asset))
+		{
+			OutWorldPackages.Add(OwningWorldPackage);
+		}
+		if (const UObject* LevelWorld = Asset->GetOutermostObject(); LevelWorld && LevelWorld != Asset)
+		{
+			OutWorldPackages.Add(LevelWorld->GetPackage());
+		}
+	}
+
+	bool IsPackageOfAnyWorld(UPackage* Package, const TSet<const UPackage*>& WorldPackages)
+	{
+		const ISourceControlHost& Host = ISourceControlHost::Get();
+		if (Host.IsWorldPackage(Package))
+		{
+			if (WorldPackages.Contains(Package))
+			{
+				return true;
+			}
+			// A sublevel's map counts for the world that streams it in, which owns its persistent level.
+			UObject* World = Package->FindAssetInPackage();
+			const UObject* PersistentLevel = World ? FindObjectFast<UObject>(World, NAME_PersistentLevel) : nullptr;
+			return PersistentLevel && WorldPackages.Contains(Host.GetWorldPackage(PersistentLevel));
+		}
+		const UObject* Asset = Package->FindAssetInPackage();
+		if (!Asset || !Asset->IsPackageExternal())
+		{
+			return false;
+		}
+		TSet<const UPackage*> AssetWorldPackages;
+		AddWorldPackagesOfExternalAsset(Asset, AssetWorldPackages);
+		return !AssetWorldPackages.Intersect(WorldPackages).IsEmpty();
+	}
+
+	enum class EDirtyPackageScope : uint8
+	{
+		// The files' packages and those of the worlds their reload reloads.
+		FilesAndReloadedWorlds,
+		// Only the other packages of those worlds, for an operation meant to discard the files' own unsaved changes.
+		OtherPackagesOfReloadedWorlds,
+	};
+
 	// Reloading packages without prompts silently discards their unsaved changes, so an operation that reloads files fails instead.
-	TValueOrError<TArray<FString>, FString> ToDirtyPackageNames(const TArray<FString>& Files)
+	// Reloading an external actor or object reloads its whole world, so the unsaved packages of that world count too.
+	TValueOrError<TArray<FString>, FString> ToDirtyPackageNames(const TArray<FString>& Files, EDirtyPackageScope Scope)
 	{
 		TArray<FString> DirtyPackageNames;
+		TSet<const UPackage*> ReloadedWorlds;
+		TSet<const UPackage*> FilePackages;
 		for (const FString& File : Files)
 		{
 			FString PackageName;
-			if (FPackageName::TryConvertFilenameToLongPackageName(File, PackageName))
+			if (!FPackageName::TryConvertFilenameToLongPackageName(File, PackageName))
 			{
-				const UPackage* Package = FindPackage(nullptr, *PackageName);
-				if (Package && Package->IsDirty())
+				continue;
+			}
+
+			UPackage* Package = FindPackage(nullptr, *PackageName);
+			if (!Package)
+			{
+				continue;
+			}
+
+			FilePackages.Add(Package);
+			if (ISourceControlHost::Get().IsWorldPackage(Package))
+			{
+				ReloadedWorlds.Add(Package);
+			}
+			else if (const UObject* Asset = Package->FindAssetInPackage(); Asset && Asset->IsPackageExternal())
+			{
+				AddWorldPackagesOfExternalAsset(Asset, ReloadedWorlds);
+			}
+
+			if (Scope == EDirtyPackageScope::FilesAndReloadedWorlds && Package->IsDirty())
+			{
+				DirtyPackageNames.AddUnique(MoveTemp(PackageName));
+			}
+		}
+
+		if (!ReloadedWorlds.IsEmpty())
+		{
+			for (TObjectIterator<UPackage> PackageIt; PackageIt; ++PackageIt)
+			{
+				if (PackageIt->IsDirty()
+					&& (Scope == EDirtyPackageScope::FilesAndReloadedWorlds || !FilePackages.Contains(*PackageIt))
+					&& IsPackageOfAnyWorld(*PackageIt, ReloadedWorlds))
 				{
-					DirtyPackageNames.Add(MoveTemp(PackageName));
+					DirtyPackageNames.AddUnique(PackageIt->GetName());
 				}
 			}
 		}
+
 		if (!DirtyPackageNames.IsEmpty())
 		{
-			return MakeError(FString::Printf(TEXT("the operation would discard unsaved changes; save or revert these packages first: %s"),
+			const TCHAR* const Remedy = Scope == EDirtyPackageScope::OtherPackagesOfReloadedWorlds
+				? TEXT("save them first, or revert them in the same call")
+				: TEXT("save or revert these packages first");
+			return MakeError(FString::Printf(TEXT("the operation would discard unsaved changes; %s: %s"), Remedy,
 				*FString::Join(DirtyPackageNames, TEXT(", "))));
 		}
 		return MakeValue(MoveTemp(DirtyPackageNames));
@@ -2944,7 +3094,7 @@ UAsyncFunctionResultStringArray* USourceControlHelpers::ListSubmittedChangelists
 		return MakeErrorResult<UAsyncFunctionResultStringArray>(TEXT("source control is not enabled or available"));
 	}
 
-	const TValueOrError<TArray<FString>, FString> RepositoryFilesOrError = ToRepositoryFiles(Repository);
+	const TValueOrError<TArray<FString>, FString> RepositoryFilesOrError = ToRepositoryFiles(Repository, UE::SourceControl::Private::ToolPathPermissions::EPathAccess::Read);
 	if (RepositoryFilesOrError.HasError())
 	{
 		return MakeErrorResult<UAsyncFunctionResultStringArray>(RepositoryFilesOrError.GetError());
@@ -2987,7 +3137,7 @@ UAsyncFunctionResultSourceControlStringMap* USourceControlHelpers::QueryChangeli
 		return MakeErrorResult<UAsyncFunctionResultSourceControlStringMap>(TEXT("source control is not enabled or available"));
 	}
 
-	const TValueOrError<TArray<FString>, FString> RepositoryFilesOrError = ToRepositoryFiles(Repository);
+	const TValueOrError<TArray<FString>, FString> RepositoryFilesOrError = ToRepositoryFiles(Repository, UE::SourceControl::Private::ToolPathPermissions::EPathAccess::Read);
 	if (RepositoryFilesOrError.HasError())
 	{
 		return MakeErrorResult<UAsyncFunctionResultSourceControlStringMap>(RepositoryFilesOrError.GetError());
@@ -3024,7 +3174,7 @@ UAsyncFunctionResultVoid* USourceControlHelpers::Add(const TArray<FString>& File
 		return MakeErrorResult<UAsyncFunctionResultVoid>(TEXT("source control is not enabled or available"));
 	}
 
-	const TValueOrError<TArray<FString>, FString> LocalFilesOrError = ToLocalFiles(Files);
+	const TValueOrError<TArray<FString>, FString> LocalFilesOrError = ToLocalFiles(Files, UE::SourceControl::Private::ToolPathPermissions::EPathAccess::Write);
 	if (LocalFilesOrError.HasError())
 	{
 		return MakeErrorResult<UAsyncFunctionResultVoid>(LocalFilesOrError.GetError());
@@ -3053,7 +3203,7 @@ UAsyncFunctionResultVoid* USourceControlHelpers::CheckOut(const TArray<FString>&
 		return MakeErrorResult<UAsyncFunctionResultVoid>(TEXT("source control is not enabled or available"));
 	}
 
-	const TValueOrError<TArray<FString>, FString> LocalFilesOrError = ToLocalFiles(Files);
+	const TValueOrError<TArray<FString>, FString> LocalFilesOrError = ToLocalFiles(Files, UE::SourceControl::Private::ToolPathPermissions::EPathAccess::Write);
 	if (LocalFilesOrError.HasError())
 	{
 		return MakeErrorResult<UAsyncFunctionResultVoid>(LocalFilesOrError.GetError());
@@ -3082,7 +3232,7 @@ UAsyncFunctionResultVoid* USourceControlHelpers::Resolve(const TArray<FString>& 
 		return MakeErrorResult<UAsyncFunctionResultVoid>(TEXT("source control is not enabled or available"));
 	}
 
-	const TValueOrError<TArray<FString>, FString> LocalFilesOrError = ToLocalFiles(Files);
+	const TValueOrError<TArray<FString>, FString> LocalFilesOrError = ToLocalFiles(Files, UE::SourceControl::Private::ToolPathPermissions::EPathAccess::Write);
 	if (LocalFilesOrError.HasError())
 	{
 		return MakeErrorResult<UAsyncFunctionResultVoid>(LocalFilesOrError.GetError());
@@ -3111,7 +3261,7 @@ UAsyncFunctionResultVoid* USourceControlHelpers::ResolveComplete(const TArray<FS
 		return MakeErrorResult<UAsyncFunctionResultVoid>(TEXT("source control is not enabled or available"));
 	}
 
-	const TValueOrError<TArray<FString>, FString> LocalFilesOrError = ToLocalFiles(Files);
+	const TValueOrError<TArray<FString>, FString> LocalFilesOrError = ToLocalFiles(Files, UE::SourceControl::Private::ToolPathPermissions::EPathAccess::Write);
 	if (LocalFilesOrError.HasError())
 	{
 		return MakeErrorResult<UAsyncFunctionResultVoid>(LocalFilesOrError.GetError());
@@ -3144,7 +3294,7 @@ UAsyncFunctionResultVoid* USourceControlHelpers::CreateBranch(const FString& Bra
 		return MakeErrorResult<UAsyncFunctionResultVoid>(TEXT("source control is not enabled or available"));
 	}
 
-	const TValueOrError<TArray<FString>, FString> RepositoryFilesOrError = ToRepositoryFiles(Repository);
+	const TValueOrError<TArray<FString>, FString> RepositoryFilesOrError = ToRepositoryFiles(Repository, UE::SourceControl::Private::ToolPathPermissions::EPathAccess::Write);
 	if (RepositoryFilesOrError.HasError())
 	{
 		return MakeErrorResult<UAsyncFunctionResultVoid>(RepositoryFilesOrError.GetError());
@@ -3180,7 +3330,7 @@ UAsyncFunctionResultVoid* USourceControlHelpers::DeleteBranch(const FString& Bra
 		return MakeErrorResult<UAsyncFunctionResultVoid>(TEXT("source control is not enabled or available"));
 	}
 
-	const TValueOrError<TArray<FString>, FString> RepositoryFilesOrError = ToRepositoryFiles(Repository);
+	const TValueOrError<TArray<FString>, FString> RepositoryFilesOrError = ToRepositoryFiles(Repository, UE::SourceControl::Private::ToolPathPermissions::EPathAccess::Write);
 	if (RepositoryFilesOrError.HasError())
 	{
 		return MakeErrorResult<UAsyncFunctionResultVoid>(RepositoryFilesOrError.GetError());
@@ -3216,7 +3366,7 @@ UAsyncFunctionResultVoid* USourceControlHelpers::RestoreBranch(const FString& Br
 		return MakeErrorResult<UAsyncFunctionResultVoid>(TEXT("source control is not enabled or available"));
 	}
 
-	const TValueOrError<TArray<FString>, FString> RepositoryFilesOrError = ToRepositoryFiles(Repository);
+	const TValueOrError<TArray<FString>, FString> RepositoryFilesOrError = ToRepositoryFiles(Repository, UE::SourceControl::Private::ToolPathPermissions::EPathAccess::Write);
 	if (RepositoryFilesOrError.HasError())
 	{
 		return MakeErrorResult<UAsyncFunctionResultVoid>(RepositoryFilesOrError.GetError());
@@ -3247,7 +3397,7 @@ UAsyncFunctionResultVoid* USourceControlHelpers::PushBranch(const FString& Branc
 		return MakeErrorResult<UAsyncFunctionResultVoid>(TEXT("source control is not enabled or available"));
 	}
 
-	const TValueOrError<TArray<FString>, FString> RepositoryFilesOrError = ToRepositoryFiles(Repository);
+	const TValueOrError<TArray<FString>, FString> RepositoryFilesOrError = ToRepositoryFiles(Repository, UE::SourceControl::Private::ToolPathPermissions::EPathAccess::Write);
 	if (RepositoryFilesOrError.HasError())
 	{
 		return MakeErrorResult<UAsyncFunctionResultVoid>(RepositoryFilesOrError.GetError());
@@ -3278,7 +3428,7 @@ UAsyncFunctionResultSourceControlStringMap* USourceControlHelpers::ListBranches(
 		return MakeErrorResult<UAsyncFunctionResultSourceControlStringMap>(TEXT("source control is not enabled or available"));
 	}
 
-	const TValueOrError<TArray<FString>, FString> RepositoryFilesOrError = ToRepositoryFiles(Repository);
+	const TValueOrError<TArray<FString>, FString> RepositoryFilesOrError = ToRepositoryFiles(Repository, UE::SourceControl::Private::ToolPathPermissions::EPathAccess::Read);
 	if (RepositoryFilesOrError.HasError())
 	{
 		return MakeErrorResult<UAsyncFunctionResultSourceControlStringMap>(RepositoryFilesOrError.GetError());
@@ -3306,7 +3456,7 @@ UAsyncFunctionResultSourceControlStringMap* USourceControlHelpers::QueryBranch(c
 		return MakeErrorResult<UAsyncFunctionResultSourceControlStringMap>(TEXT("source control is not enabled or available"));
 	}
 
-	const TValueOrError<TArray<FString>, FString> RepositoryFilesOrError = ToRepositoryFiles(Repository);
+	const TValueOrError<TArray<FString>, FString> RepositoryFilesOrError = ToRepositoryFiles(Repository, UE::SourceControl::Private::ToolPathPermissions::EPathAccess::Read);
 	if (RepositoryFilesOrError.HasError())
 	{
 		return MakeErrorResult<UAsyncFunctionResultSourceControlStringMap>(RepositoryFilesOrError.GetError());
@@ -3337,7 +3487,7 @@ UAsyncFunctionResultSourceControlStates* USourceControlHelpers::QueryStates(cons
 		return MakeErrorResult<UAsyncFunctionResultSourceControlStates>(TEXT("source control is not enabled or available"));
 	}
 
-	const TValueOrError<TArray<FString>, FString> LocalFilesOrError = ToLocalFiles(Files);
+	const TValueOrError<TArray<FString>, FString> LocalFilesOrError = ToLocalFiles(Files, UE::SourceControl::Private::ToolPathPermissions::EPathAccess::Read);
 	if (LocalFilesOrError.HasError())
 	{
 		return MakeErrorResult<UAsyncFunctionResultSourceControlStates>(LocalFilesOrError.GetError());
@@ -3380,7 +3530,7 @@ UAsyncFunctionResultSourceControlStringMap* USourceControlHelpers::QueryProvider
 {
 	using namespace UE::AsyncFunctionResult;
 
-	const TValueOrError<TArray<FString>, FString> RepositoryFilesOrError = ToRepositoryFiles(Repository);
+	const TValueOrError<TArray<FString>, FString> RepositoryFilesOrError = ToRepositoryFiles(Repository, UE::SourceControl::Private::ToolPathPermissions::EPathAccess::Read);
 	if (RepositoryFilesOrError.HasError())
 	{
 		return MakeErrorResult<UAsyncFunctionResultSourceControlStringMap>(RepositoryFilesOrError.GetError());
@@ -3507,7 +3657,7 @@ UAsyncFunctionResultSourceControlStringMap* USourceControlHelpers::QueryFileLoca
 		return MakeErrorResult<UAsyncFunctionResultSourceControlStringMap>(TEXT("source control is not enabled or available"));
 	}
 
-	const TValueOrError<TArray<FString>, FString> LocalFilesOrError = ToLocalFiles(Files);
+	const TValueOrError<TArray<FString>, FString> LocalFilesOrError = ToLocalFiles(Files, UE::SourceControl::Private::ToolPathPermissions::EPathAccess::Read);
 	if (LocalFilesOrError.HasError())
 	{
 		return MakeErrorResult<UAsyncFunctionResultSourceControlStringMap>(LocalFilesOrError.GetError());
@@ -3560,7 +3710,7 @@ UAsyncFunctionResultString* USourceControlHelpers::QueryWorkspaceRevision(const 
 		return MakeErrorResult<UAsyncFunctionResultString>(TEXT("source control is not enabled or available"));
 	}
 
-	const TValueOrError<TArray<FString>, FString> RepositoryFilesOrError = ToRepositoryFiles(Repository);
+	const TValueOrError<TArray<FString>, FString> RepositoryFilesOrError = ToRepositoryFiles(Repository, UE::SourceControl::Private::ToolPathPermissions::EPathAccess::Read);
 	if (RepositoryFilesOrError.HasError())
 	{
 		return MakeErrorResult<UAsyncFunctionResultString>(RepositoryFilesOrError.GetError());
@@ -3595,7 +3745,7 @@ UAsyncFunctionResultString* USourceControlHelpers::QueryRevisionOrder(const FStr
 		return MakeErrorResult<UAsyncFunctionResultString>(TEXT("source control is not enabled or available"));
 	}
 
-	const TValueOrError<TArray<FString>, FString> RepositoryFilesOrError = ToRepositoryFiles(Repository);
+	const TValueOrError<TArray<FString>, FString> RepositoryFilesOrError = ToRepositoryFiles(Repository, UE::SourceControl::Private::ToolPathPermissions::EPathAccess::Read);
 	if (RepositoryFilesOrError.HasError())
 	{
 		return MakeErrorResult<UAsyncFunctionResultString>(RepositoryFilesOrError.GetError());
@@ -3636,7 +3786,7 @@ UAsyncFunctionResultSourceControlRevisions* USourceControlHelpers::QueryHistory(
 		return MakeErrorResult<UAsyncFunctionResultSourceControlRevisions>(TEXT("source control is not enabled or available"));
 	}
 
-	const TValueOrError<TArray<FString>, FString> LocalFilesOrError = ToLocalFiles({ File });
+	const TValueOrError<TArray<FString>, FString> LocalFilesOrError = ToLocalFiles({ File }, UE::SourceControl::Private::ToolPathPermissions::EPathAccess::Read);
 	if (LocalFilesOrError.HasError())
 	{
 		return MakeErrorResult<UAsyncFunctionResultSourceControlRevisions>(LocalFilesOrError.GetError());
@@ -3697,7 +3847,7 @@ UAsyncFunctionResultString* USourceControlHelpers::Download(const FString& File,
 		return MakeErrorResult<UAsyncFunctionResultString>(TEXT("source control is not enabled or available"));
 	}
 
-	const TValueOrError<TArray<FString>, FString> LocalFilesOrError = ToLocalFiles({ File });
+	const TValueOrError<TArray<FString>, FString> LocalFilesOrError = ToLocalFiles({ File }, UE::SourceControl::Private::ToolPathPermissions::EPathAccess::Read);
 	if (LocalFilesOrError.HasError())
 	{
 		return MakeErrorResult<UAsyncFunctionResultString>(LocalFilesOrError.GetError());
@@ -4070,7 +4220,7 @@ TArray<FString> USourceControlHelpers::Sync(const FString& Revision, const FStri
 		return {};
 	}
 
-	const TValueOrError<TArray<FString>, FString> RepositoryFilesOrError = ToRepositoryFiles(Repository);
+	const TValueOrError<TArray<FString>, FString> RepositoryFilesOrError = ToRepositoryFiles(Repository, UE::SourceControl::Private::ToolPathPermissions::EPathAccess::Write);
 	if (RepositoryFilesOrError.HasError())
 	{
 		RaiseScriptError(RepositoryFilesOrError.GetError());
@@ -4088,7 +4238,7 @@ TArray<FString> USourceControlHelpers::Sync(const FString& Revision, const FStri
 	}
 	const TArray<FString>& AffectedFiles = PreviewOp->GetAffectedFiles();
 
-	const TValueOrError<TArray<FString>, FString> DirtyPackagesOrError = ToDirtyPackageNames(AffectedFiles);
+	const TValueOrError<TArray<FString>, FString> DirtyPackagesOrError = ToDirtyPackageNames(AffectedFiles, EDirtyPackageScope::FilesAndReloadedWorlds);
 	if (DirtyPackagesOrError.HasError())
 	{
 		RaiseScriptError(DirtyPackagesOrError.GetError());
@@ -4125,7 +4275,7 @@ TArray<FString> USourceControlHelpers::Revert(const TArray<FString>& Files)
 		return {};
 	}
 
-	const TValueOrError<TArray<FString>, FString> LocalFilesOrError = ToLocalFiles(Files);
+	const TValueOrError<TArray<FString>, FString> LocalFilesOrError = ToLocalFiles(Files, UE::SourceControl::Private::ToolPathPermissions::EPathAccess::Write);
 	if (LocalFilesOrError.HasError())
 	{
 		RaiseScriptError(LocalFilesOrError.GetError());
@@ -4135,6 +4285,13 @@ TArray<FString> USourceControlHelpers::Revert(const TArray<FString>& Files)
 	TArray<FString> LocalFiles;
 	LocalFiles.Append(LocalFilesOrError.GetValue());
 	LocalFiles.Append(SourceControlHelpersInternal::CollectDependentPackagesForRevert(LocalFiles));
+
+	const TValueOrError<TArray<FString>, FString> DirtyPackagesOrError = ToDirtyPackageNames(LocalFiles, EDirtyPackageScope::OtherPackagesOfReloadedWorlds);
+	if (DirtyPackagesOrError.HasError())
+	{
+		RaiseScriptError(DirtyPackagesOrError.GetError());
+		return {};
+	}
 
 	TSharedRef<FRevert> RevertOp = ISourceControlOperation::Create<FRevert>();
 	const bool bReverted = ApplyOperationAndReloadPackages(LocalFiles,
@@ -4163,7 +4320,7 @@ TArray<FString> USourceControlHelpers::RevertUnchanged(const TArray<FString>& Fi
 		return {};
 	}
 
-	const TValueOrError<TArray<FString>, FString> LocalFilesOrError = ToLocalFiles(Files);
+	const TValueOrError<TArray<FString>, FString> LocalFilesOrError = ToLocalFiles(Files, UE::SourceControl::Private::ToolPathPermissions::EPathAccess::Write);
 	if (LocalFilesOrError.HasError())
 	{
 		RaiseScriptError(LocalFilesOrError.GetError());
@@ -4223,7 +4380,7 @@ TArray<FString> USourceControlHelpers::ResolveMine(const TArray<FString>& Files)
 		return {};
 	}
 
-	const TValueOrError<TArray<FString>, FString> LocalFilesOrError = ToLocalFiles(Files);
+	const TValueOrError<TArray<FString>, FString> LocalFilesOrError = ToLocalFiles(Files, UE::SourceControl::Private::ToolPathPermissions::EPathAccess::Write);
 	if (LocalFilesOrError.HasError())
 	{
 		RaiseScriptError(LocalFilesOrError.GetError());
@@ -4231,7 +4388,7 @@ TArray<FString> USourceControlHelpers::ResolveMine(const TArray<FString>& Files)
 	}
 	const TArray<FString>& LocalFiles = LocalFilesOrError.GetValue();
 
-	const TValueOrError<TArray<FString>, FString> DirtyPackagesOrError = ToDirtyPackageNames(LocalFiles);
+	const TValueOrError<TArray<FString>, FString> DirtyPackagesOrError = ToDirtyPackageNames(LocalFiles, EDirtyPackageScope::FilesAndReloadedWorlds);
 	if (DirtyPackagesOrError.HasError())
 	{
 		RaiseScriptError(DirtyPackagesOrError.GetError());
@@ -4265,7 +4422,7 @@ TArray<FString> USourceControlHelpers::ResolveTheirs(const TArray<FString>& File
 		return {};
 	}
 
-	const TValueOrError<TArray<FString>, FString> LocalFilesOrError = ToLocalFiles(Files);
+	const TValueOrError<TArray<FString>, FString> LocalFilesOrError = ToLocalFiles(Files, UE::SourceControl::Private::ToolPathPermissions::EPathAccess::Write);
 	if (LocalFilesOrError.HasError())
 	{
 		RaiseScriptError(LocalFilesOrError.GetError());
@@ -4273,7 +4430,7 @@ TArray<FString> USourceControlHelpers::ResolveTheirs(const TArray<FString>& File
 	}
 	const TArray<FString>& LocalFiles = LocalFilesOrError.GetValue();
 
-	const TValueOrError<TArray<FString>, FString> DirtyPackagesOrError = ToDirtyPackageNames(LocalFiles);
+	const TValueOrError<TArray<FString>, FString> DirtyPackagesOrError = ToDirtyPackageNames(LocalFiles, EDirtyPackageScope::FilesAndReloadedWorlds);
 	if (DirtyPackagesOrError.HasError())
 	{
 		RaiseScriptError(DirtyPackagesOrError.GetError());
@@ -4307,7 +4464,7 @@ TArray<FString> USourceControlHelpers::Delete(const TArray<FString>& Files)
 		return {};
 	}
 
-	const TValueOrError<TArray<FString>, FString> LocalFilesOrError = ToLocalFiles(Files);
+	const TValueOrError<TArray<FString>, FString> LocalFilesOrError = ToLocalFiles(Files, UE::SourceControl::Private::ToolPathPermissions::EPathAccess::Write);
 	if (LocalFilesOrError.HasError())
 	{
 		RaiseScriptError(LocalFilesOrError.GetError());
@@ -4370,7 +4527,7 @@ TArray<FString> USourceControlHelpers::SwitchBranch(const FString& Branch, const
 		return {};
 	}
 
-	const TValueOrError<TArray<FString>, FString> RepositoryFilesOrError = ToRepositoryFiles(Repository);
+	const TValueOrError<TArray<FString>, FString> RepositoryFilesOrError = ToRepositoryFiles(Repository, UE::SourceControl::Private::ToolPathPermissions::EPathAccess::Write);
 	if (RepositoryFilesOrError.HasError())
 	{
 		RaiseScriptError(RepositoryFilesOrError.GetError());
@@ -4387,7 +4544,7 @@ TArray<FString> USourceControlHelpers::SwitchBranch(const FString& Branch, const
 	}
 	const TArray<FString>& AffectedFiles = PreviewOp->GetAffectedFiles();
 
-	const TValueOrError<TArray<FString>, FString> DirtyPackagesOrError = ToDirtyPackageNames(AffectedFiles);
+	const TValueOrError<TArray<FString>, FString> DirtyPackagesOrError = ToDirtyPackageNames(AffectedFiles, EDirtyPackageScope::FilesAndReloadedWorlds);
 	if (DirtyPackagesOrError.HasError())
 	{
 		RaiseScriptError(DirtyPackagesOrError.GetError());
@@ -4429,7 +4586,7 @@ TArray<FString> USourceControlHelpers::MergeBranch(const FString& Branch, const 
 		return {};
 	}
 
-	const TValueOrError<TArray<FString>, FString> RepositoryFilesOrError = ToRepositoryFiles(Repository);
+	const TValueOrError<TArray<FString>, FString> RepositoryFilesOrError = ToRepositoryFiles(Repository, UE::SourceControl::Private::ToolPathPermissions::EPathAccess::Write);
 	if (RepositoryFilesOrError.HasError())
 	{
 		RaiseScriptError(RepositoryFilesOrError.GetError());
@@ -4451,7 +4608,7 @@ TArray<FString> USourceControlHelpers::MergeBranch(const FString& Branch, const 
 		return {};
 	}
 
-	const TValueOrError<TArray<FString>, FString> DirtyPackagesOrError = ToDirtyPackageNames(AffectedFiles);
+	const TValueOrError<TArray<FString>, FString> DirtyPackagesOrError = ToDirtyPackageNames(AffectedFiles, EDirtyPackageScope::FilesAndReloadedWorlds);
 	if (DirtyPackagesOrError.HasError())
 	{
 		RaiseScriptError(DirtyPackagesOrError.GetError());
@@ -4495,7 +4652,7 @@ void USourceControlHelpers::RestoreAsLatest(const FString& Description, const FS
 
 	// Without a path, providers may restore every repository of the workspace, so default to the project's.
 	// FPaths::ProjectDir is the host project (the UEFN install), not the project under source control.
-	const TValueOrError<TArray<FString>, FString> RepositoryFilesOrError = ToRepositoryFiles(Repository.IsEmpty() ? ISourceControlModule::Get().GetSourceControlProjectDir() : Repository);
+	const TValueOrError<TArray<FString>, FString> RepositoryFilesOrError = ToRepositoryFiles(Repository.IsEmpty() ? ISourceControlModule::Get().GetSourceControlProjectDir() : Repository, UE::SourceControl::Private::ToolPathPermissions::EPathAccess::Write);
 	if (RepositoryFilesOrError.HasError())
 	{
 		RaiseScriptError(RepositoryFilesOrError.GetError());
@@ -4589,7 +4746,7 @@ UAsyncFunctionResultString* USourceControlHelpers::LoadAssetRevision(const FStri
 	using namespace UE::AsyncFunctionResult;
 
 	const FString PackageName = FPackageName::ObjectPathToPackageName(AssetPath);
-	if (AssetPath.IsEmpty() || !FPackageName::DoesPackageExist(PackageName))
+	if (AssetPath.IsEmpty() || !FPackageName::DoesPackageExist(PackageName) || !UE::SourceControl::Private::ToolPathPermissions::CanReadPackage(PackageName))
 	{
 		return MakeErrorResult<UAsyncFunctionResultString>(FString::Printf(
 			TEXT("asset does not exist: '%s'"), *AssetPath));

@@ -493,7 +493,8 @@ typedef class USourceControlHelpers SourceControlHelpers;
  * Editor source control common functionality.
  * Functions tagged AICallable are also exposed over MCP as the toolset "SourceControl.SourceControlHelpers".
  * Restricted editors such as UEFN hide the sync, submit, branch and changelist editing tools, and the tools that
- * download, load or delete files by path.
+ * download, load or delete files by path. The other tools there only accept files of the open project and
+ * content the editor shows; hidden assets are reported as missing.
  *
  * @note Many of these source control methods use *smart* file strings which can be one of:
  *   - fully qualified path
@@ -1031,9 +1032,9 @@ public:
 	static UE_API UAsyncFunctionResultVoid* Resolve(const TArray<FString>& Files);
 
 	/**
-	 * Completes the resolution of conflicts, once every conflicted file has been resolved with Resolve, ResolveMine or ResolveTheirs. Async: await the result.
-	 * Providers may record the resolved files locally, for example by committing them to a personal branch.
-	 * The provider decides when it accepts this; for example it fails while conflicts remain or when the repository is not resolving conflicts.
+	 * Completes the resolution of conflicts once every conflicted file is resolved with Resolve, ResolveMine or ResolveTheirs. Async: await the result.
+	 * Acts on each file's whole repository; a provider may, for example, commit the merge with its incoming changes to a personal branch.
+	 * The provider may refuse, for example while conflicts remain.
 	 *
 	 * @param Files The files that were conflicted, as absolute or relative file paths, or content paths; they identify the repositories to complete. Must not be empty.
 	 * @return Awaits no value. Fails when source control is unavailable, a file cannot be resolved or the provider fails the operation.
@@ -1237,7 +1238,7 @@ public:
 	 * Previews the sync first to find the affected files.
 	 * Raises when source control is unavailable.
 	 * Raises when the repository does not exist.
-	 * Raises, without syncing, when a loaded package the sync changes has unsaved changes: save or revert it first.
+	 * Raises, without syncing, when unsaved changes would be lost: save or revert them first.
 	 * Raises when the provider fails an operation; the error has its reason.
 	 *
 	 * @param Revision The revision to sync to. Empty syncs to the latest revision.
@@ -1256,6 +1257,7 @@ public:
 	 * Raises when no files are given.
 	 * Raises when source control is unavailable.
 	 * Raises when a file cannot be resolved.
+	 * Raises, without reverting, when it would discard unsaved changes in other packages of a reloaded level.
 	 * Raises when the provider refuses a file, for example one that is not checked out; the error has its reason.
 	 *
 	 * @param Files Files to revert, as absolute or relative file paths, or content paths. Must not be empty.
@@ -1286,7 +1288,7 @@ public:
 	 * Raises when no files are given.
 	 * Raises when source control is unavailable.
 	 * Raises when a file cannot be resolved.
-	 * Raises, without resolving, when a loaded package of the files has unsaved changes: save or revert it first.
+	 * Raises, without resolving, when unsaved changes would be lost: save or revert them first.
 	 * Raises when the provider refuses a file, for example one that is not conflicted; the error has its reason.
 	 *
 	 * @param Files Conflicted files, as absolute or relative file paths, or content paths. Must not be empty.
@@ -1302,7 +1304,7 @@ public:
 	 * Raises when no files are given.
 	 * Raises when source control is unavailable.
 	 * Raises when a file cannot be resolved.
-	 * Raises, without resolving, when a loaded package of the files has unsaved changes: save or revert it first.
+	 * Raises, without resolving, when unsaved changes would be lost: save or revert them first.
 	 * Raises when the provider refuses a file, for example one that is not conflicted; the error has its reason.
 	 *
 	 * @param Files Conflicted files, as absolute or relative file paths, or content paths. Must not be empty.
@@ -1336,7 +1338,7 @@ public:
 	 * Raises when the branch is empty.
 	 * Raises when source control is unavailable.
 	 * Raises when the repository does not exist.
-	 * Raises, without switching, when a loaded package the switch changes has unsaved changes: save or revert it first.
+	 * Raises, without switching, when unsaved changes would be lost: save or revert them first.
 	 * Raises when the provider fails an operation; the error has its reason.
 	 *
 	 * @param Branch The name or id of the branch to switch to. Must not be empty.
@@ -1356,7 +1358,7 @@ public:
 	 * Raises when source control is unavailable.
 	 * Raises when the repository does not exist.
 	 * Raises, without merging, when the preview finds no changes to merge.
-	 * Raises, without merging, when a loaded package the merge changes has unsaved changes: save or revert it first.
+	 * Raises, without merging, when unsaved changes would be lost: save or revert them first.
 	 * Raises when the provider fails an operation; the error has its reason.
 	 *
 	 * @param Branch The name or id of the branch to merge. Must not be empty.

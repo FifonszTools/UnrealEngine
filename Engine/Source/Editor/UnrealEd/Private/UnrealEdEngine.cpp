@@ -87,6 +87,7 @@
 #include "Factories/Factory.h"
 #include "AssetToolsModule.h"
 #include "IAssetTools.h"
+#include "Misc/NamePermissionList.h"
 #include "AssetThumbnail.h"
 #include "Subsystems/PropertyVisibilityOverrideSubsystem.h"
 #include "EditorClassUtils.h"
@@ -602,6 +603,11 @@ void UUnrealEdEngine::Init(IEngineLoop* InEngineLoop)
 	{
 		return MakeShared<FAssetEditorReloadScoped>();
 	});
+	GetSourceControlFolderPermissionListDelegate().BindLambda([](ESourceControlFolderPermission Permission) -> TSharedPtr<FPathPermissionList>
+	{
+		IAssetTools& AssetTools = FAssetToolsModule::GetModule().Get();
+		return Permission == ESourceControlFolderPermission::Writable ? AssetTools.GetWritableFolderPermissionList() : AssetTools.GetFolderPermissionList();
+	});
 	FEditorDelegates::OnAssetsCanDelete.AddLambda([](const TArray<UObject*>& InObjects, FCanDeleteAssetResult& OutCanDeleteAssetResult)
 	{
 		if (GetSourceControlCanDeleteAssetsDelegate().IsBound() && !GetSourceControlCanDeleteAssetsDelegate().Execute(InObjects))
@@ -857,6 +863,7 @@ void UUnrealEdEngine::PreExit()
 	GetSourceControlReloadPackagesDelegate().Unbind();
 	GetSourceControlBeginBookmarkScopeDelegate().Unbind();
 	GetSourceControlBeginAssetEditorReloadScopeDelegate().Unbind();
+	GetSourceControlFolderPermissionListDelegate().Unbind();
 
 	// Unbind the PropertyEditor editor hooks bound in Init.
 	{

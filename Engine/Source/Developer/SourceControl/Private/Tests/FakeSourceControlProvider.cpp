@@ -500,6 +500,8 @@ namespace UE::SourceControl::Testing
 		if (Outcome == ECommandResult::Succeeded && InOperation->GetName() == FName("UpdateStatus"))
 		{
 			bLastUpdateStatusRequestedModifiedState = StaticCastSharedRef<FUpdateStatus>(InOperation)->ShouldUpdateModifiedState();
+			++NumUpdateStatuses;
+			LastUpdateStatusFiles = InFiles;
 		}
 		if (Outcome == ECommandResult::Succeeded && InOperation->GetName() == FName("Sync"))
 		{

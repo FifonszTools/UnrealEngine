@@ -427,6 +427,10 @@ namespace UE::SourceControl::Testing
 		/// Whether the most recent successful FUpdateStatus op asked for the modified state of the files.
 		bool bLastUpdateStatusRequestedModifiedState = false;
 
+		/// Number of successful FUpdateStatus ops, and the files of the most recent one.
+		int32 NumUpdateStatuses = 0;
+		TArray<FString> LastUpdateStatusFiles;
+
 		/// Identifier the fake hands back from FNewChangelist::GetNewChangelist().
 		/// Tests can override to assert on the value returned by callers.
 		FString NextChangelistIdentifier = TEXT("12345");

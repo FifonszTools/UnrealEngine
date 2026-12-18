@@ -8,12 +8,14 @@
 #include "AssetRegistry/IAssetRegistry.h"
 #include "Blueprint/ScriptExceptionCapture.h"
 #include "Containers/Array.h"
+#include "Containers/ArrayView.h"
 #include "Containers/Set.h"
 #include "Containers/Ticker.h"
 #include "Containers/UnrealString.h"
 #include "Misc/AssertionMacros.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/FileHelper.h"
+#include "Misc/NamePermissionList.h"
 #include "Features/IModularFeatures.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformMisc.h"
@@ -26,6 +28,7 @@
 #include "SourceControlModule.h"
 #include "SourceControlSubmitOverride.h"
 #include "SourceControlTestPermissionProvider.h"
+#include "SourceControlToolPathPermissions.h"
 #include "Tests/FakeSourceControlProvider.h"
 #include "ToolsetCore/ToolsetPermissionProvider.h"
 #include "ToolsetCore/ToolsetProvider.h"
@@ -72,6 +75,21 @@ namespace
 		UE::SourceControl::Testing::FScopedFakeChangelistValidation Validation{ EDataValidationResult::Valid };
 		TStrongObjectPtr<UAsyncFunctionResultSourceControlChangelistValidation> Result;
 	};
+
+	TSharedRef<FPathPermissionList> MakeFolderList(TConstArrayView<const TCHAR*> AllowedFolders, TConstArrayView<const TCHAR*> DeniedFolders = {})
+	{
+		const FName Owner("SourceControlHelpersSpec");
+		TSharedRef<FPathPermissionList> List = MakeShared<FPathPermissionList>();
+		for (const TCHAR* Folder : AllowedFolders)
+		{
+			List->AddAllowListItem(Owner, Folder);
+		}
+		for (const TCHAR* Folder : DeniedFolders)
+		{
+			List->AddDenyListItem(Owner, Folder);
+		}
+		return List;
+	}
 }
 
 #if WITH_EDITOR
@@ -182,6 +200,9 @@ BEGIN_DEFINE_SPEC(FSourceControlHelpersSpec, "Editor.SourceControl.Helpers",
 	TUniquePtr<UE::SourceControl::Testing::FScopedFakeChangelistValidation> ValidationScope;
 #endif
 
+	// The path checks' inputs. Reset before replacing, since scopes nest.
+	TUniquePtr<UE::SourceControl::Private::ToolPathPermissions::FScopedTestOverride> PathPermissionsOverride;
+
 	// Validation waits for the asset registry to finish scanning, so these tests expect it to be idle.
 	bool IsAssetRegistryIdle()
 	{
@@ -198,6 +219,18 @@ END_DEFINE_SPEC(FSourceControlHelpersSpec)
 void FSourceControlHelpersSpec::Define()
 {
 	using namespace UE::SourceControl::Testing;
+
+	// The editor running the tests may restrict folders, as UEFN does, so the checks start off.
+	BeforeEach([this]()
+	{
+		PathPermissionsOverride.Reset();
+		PathPermissionsOverride = MakeUnique<UE::SourceControl::Private::ToolPathPermissions::FScopedTestOverride>(nullptr, nullptr, TArray<FString>());
+	});
+
+	AfterEach([this]()
+	{
+		PathPermissionsOverride.Reset();
+	});
 
 	// The fake provider fires async completion delegates synchronously during Execute(), so each test
 	// reads its async result right after the call. A TStrongObjectPtr keeps the result from being
@@ -2699,6 +2732,13 @@ void FSourceControlHelpersSpec::Define()
 
 	Describe(TEXT("Toolset"), [this]()
 	{
+		BeforeEach([this]()
+		{
+			PathPermissionsOverride.Reset();
+			PathPermissionsOverride = MakeUnique<UE::SourceControl::Private::ToolPathPermissions::FScopedTestOverride>(
+				MakeFolderList({ TEXT("/Engine") }), MakeFolderList({ TEXT("/Temp") }));
+		});
+
 		It(TEXT("Stays visible when the host restricts tools"), [this]()
 		{
 			TStrongObjectPtr<USourceControlTestPermissionProvider> Provider(NewObject<USourceControlTestPermissionProvider>());
@@ -2742,6 +2782,33 @@ void FSourceControlHelpersSpec::Define()
 			for (const FName Tool : ExpectedHidden)
 			{
 				TestTrue(FString::Printf(TEXT("%s is hidden"), *Tool.ToString()), Hidden.Contains(Tool));
+			}
+		});
+
+		It(TEXT("Also hides the tools that take a path when the host has no folder allow lists to check them against"), [this]()
+		{
+			PathPermissionsOverride.Reset();
+			PathPermissionsOverride = MakeUnique<UE::SourceControl::Private::ToolPathPermissions::FScopedTestOverride>(
+				MakeFolderList({}, { TEXT("/Engine/EngineMaterials") }), nullptr);
+
+			TStrongObjectPtr<USourceControlTestPermissionProvider> Provider(NewObject<USourceControlTestPermissionProvider>());
+			Provider->bRestricted = true;
+			const TSet<FName> Hidden(IToolsetProvider::Execute_GetToolsToHide(
+				GetDefault<USourceControlHelpers>(), TScriptInterface<IToolsetPermissionProvider>(Provider.Get())));
+
+			const TArray<FName> PathFreeTools = {
+				GET_FUNCTION_NAME_CHECKED(USourceControlHelpers, Connect),
+				GET_FUNCTION_NAME_CHECKED(USourceControlHelpers, GetCheckedOutAssets),
+				GET_FUNCTION_NAME_CHECKED(USourceControlHelpers, ListChangelists),
+				GET_FUNCTION_NAME_CHECKED(USourceControlHelpers, GetChangelistFiles),
+				GET_FUNCTION_NAME_CHECKED(USourceControlHelpers, ValidateChangelist),
+				GET_FUNCTION_NAME_CHECKED(USourceControlHelpers, ValidateChanges),
+			};
+			const TSet<FName> AllTools = SourceControlHelpersSpecToolset::GetAICallableTools();
+			TestEqual(TEXT("Hidden tool count"), Hidden.Num(), AllTools.Num() - PathFreeTools.Num());
+			for (const FName Tool : PathFreeTools)
+			{
+				TestFalse(FString::Printf(TEXT("%s is hidden"), *Tool.ToString()), Hidden.Contains(Tool));
 			}
 		});
 
@@ -2828,6 +2895,252 @@ void FSourceControlHelpersSpec::Define()
 	});
 
 #if WITH_EDITOR
+	Describe(TEXT("PathPermissions"), [this]()
+	{
+		// The saved directory is the /Temp mount, so the visible list grants the project's folder, as UEFN grants the project plugin.
+		const FString TestRoot = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("SourceControlPathPermissions"));
+		const FString ProjectDirectory = TestRoot / TEXT("Project");
+		const FString InsideFile = ProjectDirectory / TEXT("Inside.txt");
+		const FString OutsideFile = TestRoot / TEXT("Outside.txt");
+		const TCHAR* const VisiblePackage = TEXT("/Engine/BasicShapes/Cube");
+
+		BeforeEach([this, ProjectDirectory]()
+		{
+			IFileManager::Get().MakeDirectory(*ProjectDirectory, /*Tree=*/true);
+			PathPermissionsOverride.Reset();
+			PathPermissionsOverride = MakeUnique<UE::SourceControl::Private::ToolPathPermissions::FScopedTestOverride>(
+				MakeFolderList({ TEXT("/Engine/BasicShapes"), TEXT("/Temp/SourceControlPathPermissions/Project") }), MakeFolderList({ TEXT("/Temp") }),
+				TArray<FString>{ ProjectDirectory });
+		});
+
+		AfterEach([TestRoot]()
+		{
+			IFileManager::Get().DeleteDirectory(*TestRoot, /*RequireExists=*/false, /*Tree=*/true);
+		});
+
+		It(TEXT("Lets every path through when the folder lists have no allow entries"), [this, OutsideFile]()
+		{
+			PathPermissionsOverride.Reset();
+			PathPermissionsOverride = MakeUnique<UE::SourceControl::Private::ToolPathPermissions::FScopedTestOverride>(
+				MakeFolderList({}, { TEXT("/Engine/EngineMaterials") }), nullptr, TArray<FString>());
+			FScopedFakeSourceControl Scoped;
+			TStrongObjectPtr<UAsyncFunctionResultVoid> Result(USourceControlHelpers::Add({ OutsideFile }));
+			TestEqual(TEXT("No error"), Result->Error, FString());
+			TestEqual(TEXT("Added once"), Scoped.GetFake().NumMarkForAdds, 1);
+		});
+
+		It(TEXT("Refuses to change files outside the project"), [this, OutsideFile]()
+		{
+			FScopedFakeSourceControl Scoped;
+			TStrongObjectPtr<UAsyncFunctionResultVoid> Result(USourceControlHelpers::Add({ OutsideFile }));
+			TestTrue(TEXT("Error says what the editor allows"), Result->Error.Contains(TEXT("only lets source control tools change files of the open project")));
+			TestTrue(TEXT("Error names the file"), Result->Error.Contains(OutsideFile));
+			ExpectRaised(TEXT("only lets source control tools change files of the open project"), [OutsideFile]()
+			{
+				USourceControlHelpers::Revert({ OutsideFile });
+			});
+			TestEqual(TEXT("Nothing added"), Scoped.GetFake().NumMarkForAdds, 0);
+			TestEqual(TEXT("Nothing reverted"), Scoped.GetFake().NumReverts, 0);
+		});
+
+		It(TEXT("Changes files inside the project"), [this, InsideFile]()
+		{
+			FScopedFakeSourceControl Scoped;
+			TStrongObjectPtr<UAsyncFunctionResultVoid> Result(USourceControlHelpers::Add({ InsideFile }));
+			TestEqual(TEXT("No error"), Result->Error, FString());
+			TestEqual(TEXT("Added the file"), Scoped.GetFake().LastMarkedForAddFiles, TArray<FString>{ InsideFile });
+		});
+
+		It(TEXT("Refuses to change directories, project and plugin descriptors and repository metadata"), [this, ProjectDirectory]()
+		{
+			FScopedFakeSourceControl Scoped;
+			const TArray<FString> Paths = {
+				ProjectDirectory,
+				ProjectDirectory / TEXT("Plugins/Folder"),
+				ProjectDirectory / TEXT("Project.uefnproject"),
+				ProjectDirectory / TEXT("Project.vkproject"),
+				ProjectDirectory / TEXT("Project.uproject"),
+				ProjectDirectory / TEXT("Plugins/Plugin/Plugin.uplugin"),
+				ProjectDirectory / TEXT(".lore/config.json"),
+				ProjectDirectory / TEXT(".loreignore"),
+				ProjectDirectory / TEXT(".urcignore"),
+			};
+			for (const FString& Path : Paths)
+			{
+				ExpectRaised(TEXT("and not directories"), [Path]()
+				{
+					USourceControlHelpers::Revert({ Path });
+				});
+			}
+			TestEqual(TEXT("Nothing reverted"), Scoped.GetFake().NumReverts, 0);
+		});
+
+		It(TEXT("Refuses paths that the file system or a provider would expand or read differently"), [this, ProjectDirectory, InsideFile, VisiblePackage]()
+		{
+			using namespace UE::SourceControl::Private::ToolPathPermissions;
+			TArray<FString> Paths = {
+				ProjectDirectory / TEXT("../Outside.txt"),
+				ProjectDirectory / TEXT("a...b.txt"),
+				ProjectDirectory / TEXT("a*.txt"),
+				ProjectDirectory / TEXT("a@1.txt"),
+				ProjectDirectory / TEXT("a#1.txt"),
+				ProjectDirectory / TEXT("Folder./Inside.txt"),
+				ProjectDirectory / TEXT("Folder /Inside.txt"),
+				ProjectDirectory / TEXT("NUL.txt"),
+				ProjectDirectory / TEXT("Com1.verse"),
+				ProjectDirectory / TEXT("a<b.txt"),
+				ProjectDirectory,
+				FString(VisiblePackage) + TEXT(".uasset"),
+			};
+#if PLATFORM_WINDOWS
+			Paths.Append({ FString(TEXT("C:Inside.txt")), FString(TEXT("//Server/Share/Inside.txt")), InsideFile + TEXT(":Stream") });
+#endif
+			for (const FString& Path : Paths)
+			{
+				TestTrue(*FString::Printf(TEXT("%s is refused"), *Path), CheckFiles({ Path }, EPathAccess::Read).HasError());
+			}
+			TestFalse(TEXT("A plain project file is accepted"), CheckFiles({ InsideFile }, EPathAccess::Read).HasError());
+		});
+
+		It(TEXT("Checks package files against both folder lists, with deny entries winning"), [this, ProjectDirectory, TestRoot]()
+		{
+			using namespace UE::SourceControl::Private::ToolPathPermissions;
+			const FString CubeFile = FPaths::ConvertRelativePathToFull(FPaths::EngineContentDir() / TEXT("BasicShapes/Cube.uasset"));
+			const FString TempPackageFile = TestRoot / TEXT("Temp.uasset");
+
+			PathPermissionsOverride.Reset();
+			PathPermissionsOverride = MakeUnique<FScopedTestOverride>(
+				MakeFolderList({ TEXT("/Engine/BasicShapes") }), MakeFolderList({ TEXT("/Engine/BasicShapes"), TEXT("/Temp") }), TArray<FString>{ ProjectDirectory });
+			TestFalse(TEXT("A visible and writable package can be changed"), CheckFiles({ CubeFile }, EPathAccess::Write).HasError());
+
+			// Inside the project, so only the visible list can refuse it.
+			PathPermissionsOverride.Reset();
+			PathPermissionsOverride = MakeUnique<FScopedTestOverride>(
+				MakeFolderList({ TEXT("/Engine/BasicShapes") }), MakeFolderList({ TEXT("/Temp") }), TArray<FString>{ TestRoot });
+			TestTrue(TEXT("A writable package the editor hides cannot be read"), CheckFiles({ TempPackageFile }, EPathAccess::Read).HasError());
+
+			PathPermissionsOverride.Reset();
+			PathPermissionsOverride = MakeUnique<FScopedTestOverride>(
+				MakeFolderList({ TEXT("/Engine") }, { TEXT("/Engine/BasicShapes") }), MakeFolderList({ TEXT("/Temp") }), TArray<FString>{ ProjectDirectory });
+			TestTrue(TEXT("A denied folder stays hidden under an allowed one"), CheckFiles({ CubeFile }, EPathAccess::Read).HasError());
+		});
+
+		It(TEXT("Applies a denied folder to every file in it, also when the list grants nothing"), [this, ProjectDirectory, InsideFile]()
+		{
+			using namespace UE::SourceControl::Private::ToolPathPermissions;
+			const TCHAR* const HiddenFolder = TEXT("/Temp/SourceControlPathPermissions/Project/Hidden");
+			const FString HiddenFile = ProjectDirectory / TEXT("Hidden/Notes.txt");
+
+			PathPermissionsOverride.Reset();
+			PathPermissionsOverride = MakeUnique<FScopedTestOverride>(
+				MakeFolderList({ TEXT("/Temp/SourceControlPathPermissions/Project") }, { HiddenFolder }), MakeFolderList({ TEXT("/Temp") }),
+				TArray<FString>{ ProjectDirectory });
+			TestTrue(TEXT("A file that is not a package is refused"), CheckFiles({ HiddenFile }, EPathAccess::Read).HasError());
+			TestTrue(TEXT("A package is refused"), CheckFiles({ ProjectDirectory / TEXT("Hidden/Asset.uasset") }, EPathAccess::Read).HasError());
+			TestTrue(TEXT("A text package is refused"), CheckFiles({ ProjectDirectory / TEXT("Hidden/Asset.utxt") }, EPathAccess::Read).HasError());
+
+			PathPermissionsOverride.Reset();
+			PathPermissionsOverride = MakeUnique<FScopedTestOverride>(
+				MakeFolderList({}, { HiddenFolder }), MakeFolderList({ TEXT("/Temp") }), TArray<FString>{ ProjectDirectory });
+			TestTrue(TEXT("A deny-only list still denies"), CheckFiles({ HiddenFile }, EPathAccess::Read).HasError());
+			TestFalse(TEXT("Other project files are read"), CheckFiles({ InsideFile }, EPathAccess::Read).HasError());
+		});
+
+		It(TEXT("Checks a folder whose name has a dot as that whole name"), [this, TestRoot]()
+		{
+			using namespace UE::SourceControl::Private::ToolPathPermissions;
+			TestTrue(TEXT("A sibling of the allowed folder is refused"),
+				CheckFiles({ TestRoot / TEXT("Project.old/Asset.uasset") }, EPathAccess::Read).HasError());
+		});
+
+		It(TEXT("Names refused paths as the caller gave them"), [this]()
+		{
+			FScopedFakeSourceControl Scoped;
+			const FString MissingFile = TEXT("../SourceControlPathPermissionsMissing/Missing.txt");
+			TStrongObjectPtr<UAsyncFunctionResultSourceControlStates> States(USourceControlHelpers::QueryStates({ MissingFile }));
+			TestTrue(TEXT("Error names the path as given"), States->Error.Contains(MissingFile));
+		});
+
+		It(TEXT("Reads a package the editor shows but does not change it"), [this, VisiblePackage]()
+		{
+			FScopedFakeSourceControl Scoped;
+			TStrongObjectPtr<UAsyncFunctionResultSourceControlStates> States(USourceControlHelpers::QueryStates({ VisiblePackage }));
+			TestEqual(TEXT("No error reading"), States->Error, FString());
+			TestEqual(TEXT("Status queried once"), Scoped.GetFake().NumUpdateStatuses, 1);
+
+			TStrongObjectPtr<UAsyncFunctionResultVoid> CheckedOut(USourceControlHelpers::CheckOut({ VisiblePackage }));
+			TestTrue(TEXT("Check out refused"), CheckedOut->Error.Contains(TEXT("only lets source control tools change files of the open project")));
+			TestEqual(TEXT("Nothing checked out"), Scoped.GetFake().NumCheckOuts, 0);
+		});
+
+		It(TEXT("Refuses other files in a folder the editor shows outside the project"), [this]()
+		{
+			const FString VisibleFile = FPaths::ConvertRelativePathToFull(FPaths::EngineContentDir() / TEXT("BasicShapes/Notes.txt"));
+			FScopedFakeSourceControl Scoped;
+			TStrongObjectPtr<UAsyncFunctionResultSourceControlStates> States(USourceControlHelpers::QueryStates({ VisibleFile }));
+			TestTrue(TEXT("Read refused"), States->Error.Contains(TEXT("only lets source control tools read files of the open project")));
+			TestEqual(TEXT("Nothing queried"), Scoped.GetFake().NumUpdateStatuses, 0);
+		});
+
+		It(TEXT("Reports a hidden package as missing, and refuses its history"), [this]()
+		{
+			FScopedFakeSourceControl Scoped;
+			ExpectRaised(TEXT("Asset does not exist"), []()
+			{
+				USourceControlHelpers::GetAssetSourceControlState(TestAssetPath);
+			});
+			TStrongObjectPtr<UAsyncFunctionResultSourceControlRevisions> Revisions(USourceControlHelpers::ListAssetRevisions(TestAssetPath));
+			TestTrue(TEXT("Revisions report a missing asset"), Revisions->Error.Contains(TEXT("Asset does not exist")));
+			TStrongObjectPtr<UAsyncFunctionResultString> Loaded(USourceControlHelpers::LoadAssetRevision(TestAssetPath, TEXT("")));
+			TestTrue(TEXT("Loading completed"), Loaded->bIsComplete);
+			TestTrue(TEXT("Loading reports a missing asset"), Loaded->Error.Contains(TEXT("asset does not exist")));
+			TStrongObjectPtr<UAsyncFunctionResultSourceControlRevisions> History(USourceControlHelpers::QueryHistory(TestAssetPath));
+			TestTrue(TEXT("History refused"), History->Error.Contains(TEXT("only lets source control tools read files of the open project")));
+			TestEqual(TEXT("Status never queried"), Scoped.GetFake().NumUpdateStatuses, 0);
+		});
+
+		It(TEXT("Refuses files when no project is under revision control, but still reports the provider status"), [this, InsideFile, TestRoot]()
+		{
+			PathPermissionsOverride.Reset();
+			PathPermissionsOverride = MakeUnique<UE::SourceControl::Private::ToolPathPermissions::FScopedTestOverride>(
+				MakeFolderList({ TEXT("/Engine/BasicShapes") }), MakeFolderList({ TEXT("/Temp") }), TArray<FString>());
+			FScopedFakeSourceControl Scoped;
+			TStrongObjectPtr<UAsyncFunctionResultVoid> Added(USourceControlHelpers::Add({ InsideFile }));
+			TestTrue(TEXT("Add refused"), Added->Error.Contains(TEXT("no project under revision control is open")));
+			TestEqual(TEXT("Nothing added"), Scoped.GetFake().NumMarkForAdds, 0);
+			TStrongObjectPtr<UAsyncFunctionResultSourceControlStringMap> ProviderStatus(USourceControlHelpers::QueryProvider());
+			TestEqual(TEXT("Provider status for the default repository"), ProviderStatus->Error, FString());
+			TStrongObjectPtr<UAsyncFunctionResultSourceControlStringMap> OtherStatus(USourceControlHelpers::QueryProvider(TestRoot));
+			TestTrue(TEXT("Provider status for a directory refused"), OtherStatus->Error.Contains(TEXT("no project under revision control is open")));
+		});
+
+		It(TEXT("Only reads project files when the visible list has no allow entries"), [this, ProjectDirectory, InsideFile, VisiblePackage]()
+		{
+			PathPermissionsOverride.Reset();
+			PathPermissionsOverride = MakeUnique<UE::SourceControl::Private::ToolPathPermissions::FScopedTestOverride>(
+				MakeFolderList({}, { TEXT("/Engine/EngineMaterials") }), MakeFolderList({ TEXT("/Temp") }), TArray<FString>{ ProjectDirectory });
+			FScopedFakeSourceControl Scoped;
+			TStrongObjectPtr<UAsyncFunctionResultSourceControlStates> PackageStates(USourceControlHelpers::QueryStates({ VisiblePackage }));
+			TestTrue(TEXT("Package outside the project refused"), PackageStates->Error.Contains(TEXT("only lets source control tools read files of the open project")));
+			TStrongObjectPtr<UAsyncFunctionResultSourceControlStates> FileStates(USourceControlHelpers::QueryStates({ InsideFile }));
+			TestEqual(TEXT("Project file read"), FileStates->Error, FString());
+			TestEqual(TEXT("Status queried once"), Scoped.GetFake().NumUpdateStatuses, 1);
+		});
+
+		It(TEXT("Checks the Repository argument against the project"), [this, ProjectDirectory, TestRoot]()
+		{
+			FScopedFakeSourceControl Scoped;
+			TStrongObjectPtr<UAsyncFunctionResultSourceControlStringMap> Outside(USourceControlHelpers::QueryProvider(TestRoot));
+			TestTrue(TEXT("Repository outside the project refused"), Outside->Error.Contains(TEXT("refused")));
+			TStrongObjectPtr<UAsyncFunctionResultSourceControlStringMap> VisibleFolder(USourceControlHelpers::QueryProvider(
+				FPaths::ConvertRelativePathToFull(FPaths::EngineContentDir() / TEXT("BasicShapes"))));
+			TestTrue(TEXT("Repository in a visible folder outside the project refused"), VisibleFolder->Error.Contains(TEXT("refused")));
+			TStrongObjectPtr<UAsyncFunctionResultSourceControlStringMap> DefaultStatus(USourceControlHelpers::QueryProvider());
+			TestEqual(TEXT("No error for the default repository"), DefaultStatus->Error, FString());
+			TestEqual(TEXT("Default repository is the project"), Scoped.GetFake().LastStatusPath, ProjectDirectory);
+		});
+	});
+
 	Describe(TEXT("Sync"), [this]()
 	{
 		It(TEXT("Raises when source control is unavailable"), [this]()

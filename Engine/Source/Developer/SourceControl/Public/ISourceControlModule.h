@@ -31,12 +31,24 @@ DECLARE_DELEGATE_RetVal(TSharedPtr<void>, FSourceControlBeginBookmarkScopeDelega
 DECLARE_DELEGATE_RetVal(TSharedPtr<void>, FSourceControlBeginAssetEditorReloadScopeDelegate);
 DECLARE_DELEGATE_RetVal_OneParam(bool, FSourceControlCanDeleteAssetsDelegate, const TArray<UObject*>& /*Objects*/);
 
+class FPathPermissionList;
+
+/** Which of the editor's folder permission lists the delegate below returns. */
+enum class ESourceControlFolderPermission : uint8
+{
+	Visible,
+	Writable,
+};
+/** Returns the editor's folder permission list of that kind, which the AICallable tools check paths against. */
+DECLARE_DELEGATE_RetVal_OneParam(TSharedPtr<FPathPermissionList>, FSourceControlFolderPermissionListDelegate, ESourceControlFolderPermission /*Permission*/);
+
 SOURCECONTROL_API FSourceControlMarkFilesForAddDelegate& GetSourceControlMarkFilesForAddDelegate();
 SOURCECONTROL_API FSourceControlDeleteObjectsDelegate& GetSourceControlDeleteObjectsDelegate();
 SOURCECONTROL_API FSourceControlReloadPackagesDelegate& GetSourceControlReloadPackagesDelegate();
 SOURCECONTROL_API FSourceControlBeginBookmarkScopeDelegate& GetSourceControlBeginBookmarkScopeDelegate();
 SOURCECONTROL_API FSourceControlBeginAssetEditorReloadScopeDelegate& GetSourceControlBeginAssetEditorReloadScopeDelegate();
 SOURCECONTROL_API FSourceControlCanDeleteAssetsDelegate& GetSourceControlCanDeleteAssetsDelegate();
+SOURCECONTROL_API FSourceControlFolderPermissionListDelegate& GetSourceControlFolderPermissionListDelegate();
 
 /**
  * Describes a custom project that is under source control
