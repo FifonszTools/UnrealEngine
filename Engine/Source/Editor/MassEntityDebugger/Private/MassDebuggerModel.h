@@ -9,6 +9,7 @@
 #include "Mass/Processor.h"
 #include "Types/SlateEnums.h"
 #include "Mass/Debugger.h"
+#include "Mass/SharedFragmentStats.h"
 
 
 class FJsonObject;
@@ -165,6 +166,11 @@ struct FMassDebuggerArchetypeData
 
 	/** Archetype statistics */
 	UE::Mass::Debug::FArchetypeStats ArchetypeStats;
+
+#if WITH_MASSENTITY_DEBUG
+	/** Shared-fragment values-group and cardinality breakdown for this archetype. */
+	UE::Mass::Debug::FSharedFragmentArchetypeStats SharedFragmentStats;
+#endif // WITH_MASSENTITY_DEBUG
 
 	/** Child debugger data (same as parent, but changed in some way) */
 	TArray<TSharedPtr<FMassDebuggerArchetypeData>> Children;

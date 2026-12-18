@@ -1886,6 +1886,12 @@ private:
 
 private:
 
+	/**
+	 * Estimates the heap bytes owned by one FStructSharedMemory block, including reflected dynamic containers when bIncludeDynamicMemory is true.
+	 * Safe to call on neutralized sentinel blocks; neutralized tombstones report the sentinel size because FStructSharedMemory does not retain pre-neutralization size.
+	 */
+	static SIZE_T EstimateSharedStructAllocatedSize(const UScriptStruct* ScriptStruct, const void* StructMemory, bool bIncludeDynamicMemory = true);
+
 	friend struct UE::Mass::Private::FEntityStorageInitializer;
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	using FEntityStorageContainerType = TVariant<
@@ -1987,6 +1993,54 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		TArrayView<TSharedStructType> GetAllInstances()
 		{
 			return Instances;
+		}
+
+		TConstArrayView<TSharedStructType> GetAllInstances() const
+		{
+			return Instances;
+		}
+
+#if WITH_MASSENTITY_DEBUG
+		SIZE_T GetTypeArrayAllocatedSize(const UScriptStruct* Type) const
+		{
+			const TArray<TSharedStructType>* InstancesOfType = TypeToInstanceMap.Find(Type);
+			return InstancesOfType ? InstancesOfType->GetAllocatedSize() : 0;
+		}
+#endif // WITH_MASSENTITY_DEBUG
+
+		/** Returns the memory allocated by the container arrays and lookup tables, excluding hosted FStructSharedMemory blocks. */
+		SIZE_T GetContainerOverheadAllocatedSize() const
+		{
+			SIZE_T TotalSize = Instances.GetAllocatedSize()
+				+ HashToInstanceIndexMap.GetAllocatedSize()
+				+ TypeToInstanceMap.GetAllocatedSize();
+
+			for (const TPair<const UScriptStruct*, TArray<TSharedStructType>>& Pair : TypeToInstanceMap)
+			{
+				TotalSize += Pair.Value.GetAllocatedSize();
+			}
+
+			return TotalSize;
+		}
+
+		/**
+		 * Returns the memory allocated by this container, its lookup tables, and its hosted FStructSharedMemory blocks.
+		 * Pass bIncludeDynamicMemory = false to count only fixed block sizes without walking reflected dynamic payload members.
+		 * Neutralized tombstones report the sentinel size because FStructSharedMemory does not retain pre-neutralization size.
+		 */
+		SIZE_T GetAllocatedSize(bool bIncludeDynamicMemory = true) const
+		{
+			SIZE_T TotalSize = GetContainerOverheadAllocatedSize();
+
+			for (const TSharedStructType& Instance : Instances)
+			{
+				if (Instance.IsValid())
+				{
+					TotalSize += FMassEntityManager::EstimateSharedStructAllocatedSize(Instance.GetScriptStruct(), Instance.GetMemory(), bIncludeDynamicMemory);
+				}
+			}
+
+			return TotalSize;
 		}
 
 		/**

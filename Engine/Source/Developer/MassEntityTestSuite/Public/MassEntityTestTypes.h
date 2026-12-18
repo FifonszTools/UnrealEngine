@@ -308,6 +308,31 @@ struct FTestConstSharedFragment_Instanced : public FMassConstSharedFragment
 	FInstancedStruct Instance;
 };
 
+/** Const shared fragment exercising reflected dynamic container sizing (TArray, FString, TMap, TSet, fixed C-array, FInstancedStruct). */
+USTRUCT()
+struct FTestConstSharedFragment_DynamicMemory : public FMassConstSharedFragment
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	TArray<int32> IntArray;
+
+	UPROPERTY()
+	FString Label;
+
+	UPROPERTY()
+	TMap<int32, FString> StringMap;
+
+	UPROPERTY()
+	TSet<int32> IntSet;
+
+	UPROPERTY()
+	FString FixedStrings[2];
+
+	UPROPERTY()
+	FInstancedStruct NestedStruct;
+};
+
 /** Empty payload struct used by FTestSharedFragment_TypedInstanced below. Mirrors the licensee
  *  reproducer (an empty USTRUCT used as the BaseStructT of a TInstancedStruct<>). */
 USTRUCT()

@@ -10,6 +10,7 @@
 #include "Containers/ContainersFwd.h"
 #include "Mass/DebuggerBreakpoints.h"
 #include "Mass/ElementStats.h"
+#include "Mass/SharedFragmentStats.h"
 #include "Mass/EntityQuery.h"
 #include "Mass/EntityRelations.h"
 #include "Mass/Processor.h"
@@ -352,6 +353,29 @@ struct FMassDebugger
 	 * @return False when the call is refused because EntityManager.IsProcessing(), true otherwise.
 	 */
 	static UE_API bool ResetElementStats(FMassEntityManager& EntityManager);
+
+	/**
+	 * Gathers per-shared-value usage, container footprint, and archetype chunk-occupancy statistics across EntityManager.
+	 * Walks both shared-fragment containers and every non-retired archetype carrying shared fragments, so it is not meant for hot paths.
+	 * @param EntityManager The entity manager whose shared-fragment containers and archetypes are read.
+	 * @param OutStats Replaced with the gathered statistics, or with empty statistics when the call is refused.
+	 * @return False when the call is refused because EntityManager.IsProcessing(), true otherwise.
+	 */
+	static UE_API bool GetSharedFragmentStats(const FMassEntityManager& EntityManager, UE::Mass::Debug::FSharedFragmentStats& OutStats);
+
+	/**
+	 * Gathers shared-fragment chunk occupancy, values-group count, and per-fragment distinct-value cardinalities for one archetype.
+	 * Produces zeroed stats with empty cardinalities when ArchetypeHandle has no shared fragments or no non-empty chunks.
+	 */
+	static UE_API void GetArchetypeSharedFragmentStats(const FMassArchetypeHandle& ArchetypeHandle, UE::Mass::Debug::FSharedFragmentArchetypeStats& OutStats);
+
+	/**
+	 * Logs what GetSharedFragmentStats gathers for EntityManager: container memory, per-type usage and flags, and archetype occupancy.
+	 * @param EntityManager The entity manager whose statistics are logged.
+	 * @param Ar The output device receiving the rows, or a single line saying the manager was skipped when the call is refused.
+	 * @return False when the call is refused because EntityManager.IsProcessing(), true otherwise.
+	 */
+	static UE_API bool PrintSharedFragmentStats(const FMassEntityManager& EntityManager, FOutputDevice& Ar);
 	static UE_API const TConstArrayView<FName> GetArchetypeDebugNames(const FMassArchetypeHandle& ArchetypeHandle);
 	static UE_API TArray<FMassEntityHandle> GetEntitiesOfArchetype(const FMassArchetypeHandle& ArchetypeHandle);
 

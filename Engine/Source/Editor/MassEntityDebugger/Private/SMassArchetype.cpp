@@ -6,6 +6,7 @@
 #include "Mass/ArchetypeCompositionTypes.h"
 #include "SMassBitSet.h"
 #include "SMassEntitiesList.h"
+#include "Misc/StringBuilder.h"
 #include "Widgets/Text/SRichTextBlock.h"
 #include "Styling/AppStyle.h"
 #include "Widgets/Input/SButton.h"
@@ -97,12 +98,12 @@ void SMassArchetype::Construct(const FArguments& InArgs, TSharedPtr<FMassDebugge
 			.Text(ArchetypeDescription)
 		];
 
-	if (ArchetypeDebugData.ArchetypeStats.EntitiesCountPerChunk != 0 && ArchetypeDebugData.ArchetypeStats.ChunksCount != 0)
+	if (ArchetypeDebugData.ArchetypeStats.EntitiesCountPerChunk != 0 && ArchetypeDebugData.ArchetypeStats.NonEmptyChunksCount != 0)
 	{
-		const float AverageEntitiesPerChunkActual = float(ArchetypeDebugData.ArchetypeStats.EntitiesCount) / ArchetypeDebugData.ArchetypeStats.ChunksCount;
+		const float AverageEntitiesPerChunkActual = static_cast<float>(ArchetypeDebugData.ArchetypeStats.EntitiesCount) / static_cast<float>(ArchetypeDebugData.ArchetypeStats.NonEmptyChunksCount);
 		FText DerivedArchetypeDescription = FText::Format(LOCTEXT("ArchetypeDescriptionAux", "Actual average Entities per Chunk: {0}\nChunk occupancy: {1}")
 			, FText::AsNumber(AverageEntitiesPerChunkActual)
-			, FText::AsNumber(AverageEntitiesPerChunkActual / ArchetypeDebugData.ArchetypeStats.EntitiesCountPerChunk));
+			, FText::AsNumber(AverageEntitiesPerChunkActual / static_cast<float>(ArchetypeDebugData.ArchetypeStats.EntitiesCountPerChunk)));
 
 		Box->AddSlot()
 			.AutoHeight()
@@ -112,6 +113,34 @@ void SMassArchetype::Construct(const FArguments& InArgs, TSharedPtr<FMassDebugge
 					.Text(DerivedArchetypeDescription)
 			];
 	}
+
+#if WITH_MASSENTITY_DEBUG
+	const UE::Mass::Debug::FSharedFragmentArchetypeStats& SharedStats = ArchetypeDebugData.SharedFragmentStats;
+	if (SharedStats.NumValuesGroups > 0 || !SharedStats.FragmentCardinalities.IsEmpty())
+	{
+		TStringBuilder<256> SharedBreakdown;
+		SharedBreakdown.Appendf(TEXT("Shared values groups: %d\nSingle-entity chunks: %d")
+			, SharedStats.NumValuesGroups
+			, SharedStats.NumSingleEntityChunks);
+
+		for (const UE::Mass::Debug::FSharedFragmentArchetypeTypeCardinality& Cardinality : SharedStats.FragmentCardinalities)
+		{
+			SharedBreakdown.Append(TEXT("\n  "));
+			Cardinality.FragmentName.AppendString(SharedBreakdown);
+			SharedBreakdown.Appendf(TEXT(" (%s): %d distinct value(s)")
+				, Cardinality.bIsConst ? TEXT("const") : TEXT("shared")
+				, Cardinality.NumDistinctValues);
+		}
+
+		Box->AddSlot()
+			.AutoHeight()
+			.Padding(0, 4)
+			[
+				SNew(STextBlock)
+					.Text(FText::FromString(SharedBreakdown.ToString()))
+			];
+	}
+#endif // WITH_MASSENTITY_DEBUG
 
 	const FMassArchetypeCompositionDescriptor& Composition = ArchetypeData->Composition;
 	const FSlateBrush* Brush = FMassDebuggerStyle::GetBrush("MassDebug.Fragment");

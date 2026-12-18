@@ -270,6 +270,7 @@ FMassDebuggerArchetypeData::FMassDebuggerArchetypeData(const FMassArchetypeHandl
 	HashLabel = FText::FromString(FullHashAsString);
 
 	FMassDebugger::GetArchetypeEntityStats(ArchetypeHandle, ArchetypeStats);
+	FMassDebugger::GetArchetypeSharedFragmentStats(ArchetypeHandle, SharedFragmentStats);
 
 	const TConstArrayView<FName> DebugNames = FMassDebugger::GetArchetypeDebugNames(ArchetypeHandle);
 

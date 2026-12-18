@@ -2132,28 +2132,46 @@ void FMassArchetypeData::DebugPrintArchetype(FOutputDevice& Ar)
 		};
 		TMap<uint32, FValuesGroupTally> TallyByValuesHash;
 		int32 EmptyChunkCount = 0;
+		int32 SingleEntityChunkCount = 0;
 		for (const FMassArchetypeChunk& Chunk : Chunks)
 		{
-			if (Chunk.GetNumInstances() == 0)
+			const int32 ChunkInstances = Chunk.GetNumInstances();
+			if (ChunkInstances == 0)
 			{
 				++EmptyChunkCount;
 				continue;
 			}
+			if (ChunkInstances == 1)
+			{
+				++SingleEntityChunkCount;
+			}
 			FValuesGroupTally& Tally = TallyByValuesHash.FindOrAdd(GetTypeHash(Chunk.GetSharedFragmentValues()));
 			++Tally.ChunkCount;
-			Tally.EntityCount += Chunk.GetNumInstances();
+			Tally.EntityCount += ChunkInstances;
 		}
 		TallyByValuesHash.ValueSort([](const FValuesGroupTally& A, const FValuesGroupTally& B)
 			{
 				return A.ChunkCount > B.ChunkCount;
 			});
 
-		Ar.Logf(ELogVerbosity::Log, TEXT("\tValues Groups   : %d (%d empty chunk(s) claimable by any group)")
-			, TallyByValuesHash.Num(), EmptyChunkCount);
+		if (SingleEntityChunkCount > 0)
+		{
+			Ar.Logf(ELogVerbosity::Log, TEXT("\tValues Groups   : %d (%d empty chunk(s) claimable by any group, %d single-entity chunk(s))")
+				, TallyByValuesHash.Num(), EmptyChunkCount, SingleEntityChunkCount);
+		}
+		else
+		{
+			Ar.Logf(ELogVerbosity::Log, TEXT("\tValues Groups   : %d (%d empty chunk(s) claimable by any group)")
+				, TallyByValuesHash.Num(), EmptyChunkCount);
+		}
 		for (const TPair<uint32, FValuesGroupTally>& Group : TallyByValuesHash)
 		{
-			Ar.Logf(ELogVerbosity::Log, TEXT("\t\tGroup 0x%08X: %d chunks, %d entities")
-				, Group.Key, Group.Value.ChunkCount, Group.Value.EntityCount);
+			const int64 GroupCapacity = static_cast<int64>(Group.Value.ChunkCount) * static_cast<int64>(NumEntitiesPerChunk);
+			const float GroupOccupancy = GroupCapacity > 0
+				? static_cast<float>((static_cast<double>(Group.Value.EntityCount) * 100.0) / static_cast<double>(GroupCapacity))
+				: 0.0f;
+			Ar.Logf(ELogVerbosity::Log, TEXT("\t\tGroup 0x%08X: %d chunks, %d entities (%.1f%% occupancy)")
+				, Group.Key, Group.Value.ChunkCount, Group.Value.EntityCount, GroupOccupancy);
 		}
 	}
 

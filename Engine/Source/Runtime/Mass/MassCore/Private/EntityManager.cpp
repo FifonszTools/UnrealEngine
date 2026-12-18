@@ -30,6 +30,10 @@
 #include "Mass/ModuleElementLedger.h"
 #include "MassProcessingThreadMark.h"
 #include "UObject/StrongObjectPtr.h"
+#include "UObject/StrProperty.h"
+#include "UObject/UnrealType.h"
+#include "StructUtils/InstancedStruct.h"
+#include "StructUtils/SharedStruct.h"
 #include <atomic>
 
 #define CHECK_SYNC_API() testableCheckf(IsProcessing() == false, "Synchronous API function %hs called during mass processing. Use asynchronous API instead.", __FUNCTION__)
@@ -43,6 +47,181 @@ const FMassEntityHandle FMassEntityManager::InvalidEntity;
 
 namespace UE::Mass::Private
 {
+	namespace SharedStructSize
+	{
+		constexpr int32 MaxReflectionDepth = 16;
+
+		static SIZE_T EstimateStructDynamicMemory(const UScriptStruct* ScriptStruct, const void* StructMemory, int32 Depth);
+
+		static bool CanPropertyHoldDynamicMemory(const FProperty* const Property)
+		{
+			if (!Property)
+			{
+				return false;
+			}
+			if (Property->IsA<FArrayProperty>()
+				|| Property->IsA<FStrProperty>()
+				|| Property->IsA<FMapProperty>()
+				|| Property->IsA<FSetProperty>())
+			{
+				return true;
+			}
+			if (const FStructProperty* StructProp = CastField<FStructProperty>(Property))
+			{
+				if (StructProp->HasAnyPropertyFlags(CPF_IsPlainOldData | CPF_NoDestructor))
+				{
+					return false;
+				}
+				const UScriptStruct* InnerStruct = StructProp->Struct;
+				return InnerStruct != nullptr && (InnerStruct->StructFlags & (STRUCT_IsPlainOldData | STRUCT_NoDestructor)) == 0;
+			}
+			return false;
+		}
+
+		// ValuePtr points directly to the property's value, never to its enclosing container.
+		static SIZE_T EstimatePropertyDynamicMemory(const FProperty* const Property, const void* const ValuePtr, const int32 Depth)
+		{
+			if (!Property || !ValuePtr || Depth >= MaxReflectionDepth)
+			{
+				return 0;
+			}
+
+			if (const FStrProperty* StrProp = CastField<FStrProperty>(Property))
+			{
+				return StrProp->GetPropertyValuePtr(ValuePtr)->GetAllocatedSize();
+			}
+
+			if (const FArrayProperty* ArrayProp = CastField<FArrayProperty>(Property))
+			{
+				const FProperty* InnerProp = ArrayProp->Inner;
+				if (!InnerProp)
+				{
+					return 0;
+				}
+
+				const FScriptArray* ScriptArray = ArrayProp->GetPropertyValuePtr(ValuePtr);
+				SIZE_T TotalSize = ScriptArray->GetAllocatedSize(InnerProp->GetElementSize());
+
+				if (CanPropertyHoldDynamicMemory(InnerProp) && ScriptArray->Num() > 0)
+				{
+					FScriptArrayHelper ArrayHelper(ArrayProp, ValuePtr);
+					const int32 NumElements = ArrayHelper.Num();
+					for (int32 ElementIndex = 0; ElementIndex < NumElements; ++ElementIndex)
+					{
+						TotalSize += EstimatePropertyDynamicMemory(InnerProp, ArrayHelper.GetRawPtr(ElementIndex), Depth + 1);
+					}
+				}
+				return TotalSize;
+			}
+
+			if (const FMapProperty* MapProp = CastField<FMapProperty>(Property))
+			{
+				const FScriptMap* ScriptMap = MapProp->GetPropertyValuePtr(ValuePtr);
+				const int32 AllocatedSlots = FMath::Max(0, ScriptMap->Max());
+				SIZE_T TotalSize = static_cast<SIZE_T>(AllocatedSlots) * static_cast<SIZE_T>(FMath::Max(0, MapProp->MapLayout.SetLayout.Size));
+
+				const bool bWalkKey = CanPropertyHoldDynamicMemory(MapProp->KeyProp);
+				const bool bWalkValue = CanPropertyHoldDynamicMemory(MapProp->ValueProp);
+				if ((bWalkKey || bWalkValue) && ScriptMap->Num() > 0)
+				{
+					FScriptMapHelper MapHelper(MapProp, ValuePtr);
+					const int32 MaxIndex = MapHelper.GetMaxIndex();
+					for (int32 EntryIndex = 0; EntryIndex < MaxIndex; ++EntryIndex)
+					{
+						if (MapHelper.IsValidIndex(EntryIndex))
+						{
+							if (bWalkKey)
+							{
+								TotalSize += EstimatePropertyDynamicMemory(MapProp->KeyProp, MapHelper.GetKeyPtr(EntryIndex), Depth + 1);
+							}
+							if (bWalkValue)
+							{
+								TotalSize += EstimatePropertyDynamicMemory(MapProp->ValueProp, MapHelper.GetValuePtr(EntryIndex), Depth + 1);
+							}
+						}
+					}
+				}
+				return TotalSize;
+			}
+
+			if (const FSetProperty* SetProp = CastField<FSetProperty>(Property))
+			{
+				const FScriptSet* ScriptSet = SetProp->GetPropertyValuePtr(ValuePtr);
+#if UE_USE_COMPACT_SET_AS_DEFAULT
+				SIZE_T TotalSize = ScriptSet->GetAllocatedSize(SetProp->SetLayout);
+#else
+				const int32 AllocatedSlots = FMath::Max(0, ScriptSet->Max());
+				SIZE_T TotalSize = static_cast<SIZE_T>(AllocatedSlots) * static_cast<SIZE_T>(FMath::Max(0, SetProp->SetLayout.Size));
+#endif // UE_USE_COMPACT_SET_AS_DEFAULT
+
+				if (CanPropertyHoldDynamicMemory(SetProp->ElementProp) && ScriptSet->Num() > 0)
+				{
+					FScriptSetHelper SetHelper(SetProp, ValuePtr);
+					const int32 MaxIndex = SetHelper.GetMaxIndex();
+					for (int32 EntryIndex = 0; EntryIndex < MaxIndex; ++EntryIndex)
+					{
+						if (SetHelper.IsValidIndex(EntryIndex))
+						{
+							TotalSize += EstimatePropertyDynamicMemory(SetProp->ElementProp, SetHelper.GetElementPtr(EntryIndex), Depth + 1);
+						}
+					}
+				}
+				return TotalSize;
+			}
+
+			if (const FStructProperty* StructProp = CastField<FStructProperty>(Property))
+			{
+				const UScriptStruct* InnerStruct = StructProp->Struct;
+				if (!InnerStruct)
+				{
+					return 0;
+				}
+
+				if (InnerStruct == FInstancedStruct::StaticStruct())
+				{
+					const FInstancedStruct* Instanced = static_cast<const FInstancedStruct*>(ValuePtr);
+					if (Instanced->IsValid())
+					{
+						const UScriptStruct* PayloadStruct = Instanced->GetScriptStruct();
+						const SIZE_T PayloadSize = static_cast<SIZE_T>(FMath::Max(1, PayloadStruct->GetStructureSize()));
+						return PayloadSize + EstimateStructDynamicMemory(PayloadStruct, Instanced->GetMemory(), Depth + 1);
+					}
+					return 0;
+				}
+
+				return EstimateStructDynamicMemory(InnerStruct, ValuePtr, Depth + 1);
+			}
+
+			return 0;
+		}
+
+		static SIZE_T EstimateStructDynamicMemory(const UScriptStruct* const ScriptStruct, const void* const StructMemory, const int32 Depth)
+		{
+			if (!ScriptStruct || !StructMemory || Depth >= MaxReflectionDepth
+				|| (ScriptStruct->StructFlags & (STRUCT_IsPlainOldData | STRUCT_NoDestructor)) != 0)
+			{
+				return 0;
+			}
+
+			SIZE_T TotalSize = 0;
+			for (TFieldIterator<const FProperty> PropIt(ScriptStruct); PropIt; ++PropIt)
+			{
+				const FProperty* Property = *PropIt;
+				if (!CanPropertyHoldDynamicMemory(Property))
+				{
+					continue;
+				}
+
+				for (int32 DimIndex = 0; DimIndex < Property->ArrayDim; ++DimIndex)
+				{
+					const void* ValuePtr = Property->ContainerPtrToValuePtr<void>(StructMemory, DimIndex);
+					TotalSize += EstimatePropertyDynamicMemory(Property, ValuePtr, Depth);
+				}
+			}
+			return TotalSize;
+		}
+	} // namespace SharedStructSize
+
 	/** Every manager between Initialize and Deinitialize. Managers are not guaranteed to be created on the game thread. */
 	static TArray<TWeakPtr<FMassEntityManager>> GInitializedEntityManagers;
 	static UE::FTransactionallySafeMutex GInitializedEntityManagersLock;
@@ -315,11 +494,35 @@ FMassEntityManager::~FMassEntityManager()
 	UE::Mass::ModuleElementLedger::UnregisterUnloadParticipant(InstanceUnloadParticipantHandle);
 }
 
+SIZE_T FMassEntityManager::EstimateSharedStructAllocatedSize(const UScriptStruct* const ScriptStruct, const void* const StructMemory, const bool bIncludeDynamicMemory)
+{
+	if (!ScriptStruct || !StructMemory)
+	{
+		return 0;
+	}
+
+	const SIZE_T Alignment = static_cast<SIZE_T>(FMath::Max(1, ScriptStruct->GetMinAlignment()));
+	const SIZE_T StructSize = static_cast<SIZE_T>(FMath::Max(0, ScriptStruct->GetStructureSize()));
+	const SIZE_T BlockSize = Align(sizeof(FStructSharedMemory), Alignment) + StructSize;
+	return bIncludeDynamicMemory
+		? BlockSize + UE::Mass::Private::SharedStructSize::EstimateStructDynamicMemory(ScriptStruct, StructMemory, 0)
+		: BlockSize;
+}
+
 void FMassEntityManager::GetResourceSizeEx(FResourceSizeEx& CumulativeResourceSize)
 {
-	SIZE_T MyExtraSize = (InitializationState == EInitializationState::Initialized ? GetEntityStorageInterface().GetAllocatedSize() : 0)
-		+ FragmentHashToArchetypeMap.GetAllocatedSize()
+	SIZE_T MyExtraSize = FragmentHashToArchetypeMap.GetAllocatedSize()
 		+ FragmentTypeToArchetypeMap.GetAllocatedSize();
+
+	if (InitializationState == EInitializationState::Initialized)
+	{
+		// Mutable shared fragment payloads may be mutated by async workers during processing, so skip reflected dynamic walks while IsProcessing().
+		// Const shared fragment payloads are immutable once created, so their reflected dynamic memory remains safe to read.
+		const bool bIncludeMutableDynamicMemory = !IsProcessing();
+		MyExtraSize += GetEntityStorageInterface().GetAllocatedSize()
+			+ ConstSharedFragmentsContainer.GetAllocatedSize(/*bIncludeDynamicMemory=*/true)
+			+ SharedFragmentsContainer.GetAllocatedSize(bIncludeMutableDynamicMemory);
+	}
 
 	for (const TSharedPtr<FMassCommandBuffer>& CommandBuffer : DeferredCommandBuffers)
 	{

@@ -35,6 +35,9 @@ namespace UE::Mass::Debug
 	bool bAllowProceduralDebuggedEntitySelection = false;
 	bool bAllowBreakOnDebuggedEntity = false;
 	bool bTestSelectedEntityAgainstProcessorQueries = true;
+	static int32 SharedFragmentLowFanoutThreshold = 4;
+	static int32 SharedFragmentOversizedBytesThreshold = 64;
+	static int32 SharedFragmentMaxValuesPerType = 10;
 
 	FAutoConsoleVariableRef CVars[] =
 	{
@@ -46,6 +49,12 @@ namespace UE::Mass::Debug
 			, TEXT("Enabling will result in testing all processors' queries against SelectedEntity (as indicated by")
 			TEXT("mass.debug.DebugEntity or the gameplay debugger) and storing potential failure results to be viewed in MassDebugger")
 			, ECVF_Cheat }
+		, { TEXT("mass.debug.SharedFragmentLowFanoutThreshold"), SharedFragmentLowFanoutThreshold
+			, TEXT("Values serving at most this many entities are flagged as low-fanout."), ECVF_Default }
+		, { TEXT("mass.debug.SharedFragmentOversizedBytesThreshold"), SharedFragmentOversizedBytesThreshold
+			, TEXT("Minimum estimated byte size for a shared-fragment value to be flagged as oversized when serving few entities."), ECVF_Default }
+		, { TEXT("mass.debug.SharedFragmentMaxValuesPerType"), SharedFragmentMaxValuesPerType
+			, TEXT("Maximum number of individual flagged shared-fragment values logged per type by mass.debug.PrintSharedFragmentStats."), ECVF_Default }
 	};
 
 	struct FNoDebuggerNotification
@@ -252,6 +261,18 @@ namespace UE::Mass::Debug
 				{
 					OutputDevice.Logf(TEXT("Mass element stats for %s: %s"), *Manager.DebugGetName()
 						, FMassDebugger::ResetElementStats(Manager) ? TEXT("reset") : TEXT("skipped, the entity manager is processing"));
+				});
+			}));
+
+	static FAutoConsoleCommandWithOutputDevice PrintSharedFragmentStatsCommand(
+		TEXT("mass.debug.PrintSharedFragmentStats"),
+		TEXT("Logs every registered entity manager's shared-fragment container memory, per-value entity and chunk fanout, "
+			"oversized low-fanout flags, and shared-fragment archetype chunk occupancy. Entity managers that are processing are skipped."),
+		FConsoleCommandWithOutputDeviceDelegate::CreateStatic([](FOutputDevice& OutputDevice)
+			{
+				FMassEntityManager::ForEachInitializedEntityManager([&OutputDevice](FMassEntityManager& Manager)
+				{
+					FMassDebugger::PrintSharedFragmentStats(Manager, OutputDevice);
 				});
 			}));
 
@@ -844,6 +865,517 @@ bool FMassDebugger::ResetElementStats(FMassEntityManager& EntityManager)
 	{
 		Archetype->DebugResetElementStats();
 	}
+	return true;
+}
+
+namespace UE::Mass::Debug::Private
+{
+	using FSharedFragmentTypeKey = TPair<const UScriptStruct*, bool>;
+	using FSharedFragmentValueKey = TPair<const void*, bool>;
+
+	static void PopulateArchetypeSharedFragmentStats(const FMassArchetypeHandle& ArchetypeHandle, const FMassArchetypeData& ArchetypeData
+		, FSharedFragmentArchetypeStats& OutStats
+		, const TFunctionRef<void(const UScriptStruct* /*ScriptStruct*/, const void* /*ValueMemory*/, bool /*bIsConst*/, int32 /*ChunkEntityCount*/)> OnChunkValue)
+	{
+		const FMassArchetypeHandle LocalArchetypeHandle = ArchetypeHandle;
+		OutStats = FSharedFragmentArchetypeStats();
+
+		if (!ArchetypeData.GetCompositionBitSet().HasAnySharedElements())
+		{
+			return;
+		}
+
+		TSet<uint32> SeenGroupHashes;
+		TMap<FSharedFragmentTypeKey, TSet<const void*>> DistinctValuesByType;
+
+		FMassDebugger::EnumerateChunks(ArchetypeData, [&OutStats, &SeenGroupHashes, &DistinctValuesByType, OnChunkValue](const FMassArchetypeChunk& Chunk)
+			{
+				const int32 ChunkEntities = Chunk.GetNumInstances();
+				if (ChunkEntities <= 0)
+				{
+					return;
+				}
+
+				++OutStats.NumNonEmptyChunks;
+				if (ChunkEntities == 1)
+				{
+					++OutStats.NumSingleEntityChunks;
+				}
+
+				const FMassArchetypeSharedFragmentValues& SharedValues = Chunk.GetSharedFragmentValues();
+				SeenGroupHashes.Add(GetTypeHash(SharedValues));
+
+				for (const FConstSharedStruct& SharedStruct : SharedValues.GetConstSharedFragments())
+				{
+					if (!SharedStruct.IsValid() || SharedStruct.IsNeutralized())
+					{
+						continue;
+					}
+					const UScriptStruct* ScriptStruct = SharedStruct.GetScriptStruct();
+					const void* ValueMemory = SharedStruct.GetMemory();
+					DistinctValuesByType.FindOrAdd(FSharedFragmentTypeKey(ScriptStruct, true)).Add(ValueMemory);
+					OnChunkValue(ScriptStruct, ValueMemory, true, ChunkEntities);
+				}
+
+				for (const FSharedStruct& SharedStruct : SharedValues.GetSharedFragments())
+				{
+					if (!SharedStruct.IsValid() || SharedStruct.IsNeutralized())
+					{
+						continue;
+					}
+					const UScriptStruct* ScriptStruct = SharedStruct.GetScriptStruct();
+					const void* ValueMemory = SharedStruct.GetMemory();
+					DistinctValuesByType.FindOrAdd(FSharedFragmentTypeKey(ScriptStruct, false)).Add(ValueMemory);
+					OnChunkValue(ScriptStruct, ValueMemory, false, ChunkEntities);
+				}
+			});
+
+		if (OutStats.NumNonEmptyChunks == 0)
+		{
+			OutStats = FSharedFragmentArchetypeStats();
+			return;
+		}
+
+		OutStats.Archetype = LocalArchetypeHandle;
+		OutStats.NumEntities = ArchetypeData.GetNumEntities();
+		OutStats.NumEntitiesPerChunk = ArchetypeData.GetNumEntitiesPerChunk();
+		OutStats.NumChunks = ArchetypeData.GetChunkCount();
+		OutStats.NumValuesGroups = SeenGroupHashes.Num();
+		const SIZE_T ActiveChunksMemory = ArchetypeData.GetChunkAllocSize() * static_cast<SIZE_T>(OutStats.NumNonEmptyChunks);
+		const SIZE_T ActiveEntitiesMemory = static_cast<SIZE_T>(ArchetypeData.GetBytesPerEntity()) * static_cast<SIZE_T>(FMath::Max(0, OutStats.NumEntities));
+		OutStats.ActiveChunksMemoryBytes = ActiveChunksMemory;
+		OutStats.WastedEntityMemoryBytes = ActiveChunksMemory > ActiveEntitiesMemory ? ActiveChunksMemory - ActiveEntitiesMemory : 0;
+
+		const int64 ActiveCapacity = static_cast<int64>(OutStats.NumNonEmptyChunks) * static_cast<int64>(OutStats.NumEntitiesPerChunk);
+		OutStats.ActiveChunkOccupancy = ActiveCapacity > 0
+			? static_cast<float>(static_cast<double>(OutStats.NumEntities) / static_cast<double>(ActiveCapacity))
+			: 0.0f;
+
+		OutStats.FragmentCardinalities.Reserve(DistinctValuesByType.Num());
+		for (const TPair<FSharedFragmentTypeKey, TSet<const void*>>& Pair : DistinctValuesByType)
+		{
+			FSharedFragmentArchetypeTypeCardinality& Cardinality = OutStats.FragmentCardinalities.AddDefaulted_GetRef();
+			Cardinality.FragmentType = Pair.Key.Key;
+			Cardinality.FragmentName = Pair.Key.Key->GetFName();
+			Cardinality.bIsConst = Pair.Key.Value;
+			Cardinality.NumDistinctValues = Pair.Value.Num();
+		}
+
+		OutStats.FragmentCardinalities.Sort([](const FSharedFragmentArchetypeTypeCardinality& A, const FSharedFragmentArchetypeTypeCardinality& B)
+			{
+				if (A.NumDistinctValues != B.NumDistinctValues)
+				{
+					return A.NumDistinctValues > B.NumDistinctValues;
+				}
+				if (A.FragmentName != B.FragmentName)
+				{
+					return A.FragmentName.LexicalLess(B.FragmentName);
+				}
+				return A.bIsConst && !B.bIsConst;
+			});
+	}
+} // namespace UE::Mass::Debug::Private
+
+void FMassDebugger::GetArchetypeSharedFragmentStats(const FMassArchetypeHandle& ArchetypeHandle, UE::Mass::Debug::FSharedFragmentArchetypeStats& OutStats)
+{
+	if (!ArchetypeHandle.IsValid())
+	{
+		OutStats = UE::Mass::Debug::FSharedFragmentArchetypeStats();
+		return;
+	}
+
+	const FMassArchetypeData& ArchetypeData = FMassArchetypeHelper::ArchetypeDataFromHandleChecked(ArchetypeHandle);
+	UE::Mass::Debug::Private::PopulateArchetypeSharedFragmentStats(ArchetypeHandle, ArchetypeData, OutStats
+		, [](const UScriptStruct*, const void*, bool, int32) {});
+}
+
+bool FMassDebugger::GetSharedFragmentStats(const FMassEntityManager& EntityManager, UE::Mass::Debug::FSharedFragmentStats& OutStats)
+{
+	using namespace UE::Mass::Debug;
+	using namespace UE::Mass::Debug::Private;
+
+	OutStats = FSharedFragmentStats();
+	if (EntityManager.InitializationState != FMassEntityManager::EInitializationState::Initialized || EntityManager.IsProcessing())
+	{
+		return false;
+	}
+
+	OutStats.ConstSharedContainerAllocatedSize = EntityManager.ConstSharedFragmentsContainer.GetContainerOverheadAllocatedSize();
+	OutStats.SharedContainerAllocatedSize = EntityManager.SharedFragmentsContainer.GetContainerOverheadAllocatedSize();
+
+	struct FValueSlot
+	{
+		int32 TypeIndex = INDEX_NONE;
+		int32 ValueIndex = INDEX_NONE;
+		int32 LastArchetypeIndex = INDEX_NONE;
+	};
+
+	TMap<FSharedFragmentTypeKey, int32> TypeIndices;
+	TMap<FSharedFragmentValueKey, FValueSlot> ValueSlots;
+
+	auto FindOrAddTypeIndex = [&EntityManager, &OutStats, &TypeIndices](const UScriptStruct* const ScriptStruct, const bool bIsConst) -> int32
+	{
+		const FSharedFragmentTypeKey Key(ScriptStruct, bIsConst);
+		if (const int32* ExistingIndex = TypeIndices.Find(Key))
+		{
+			return *ExistingIndex;
+		}
+		const int32 NewIndex = OutStats.Types.Num();
+		TypeIndices.Add(Key, NewIndex);
+		FSharedFragmentTypeStats& TypeStats = OutStats.Types.AddDefaulted_GetRef();
+		TypeStats.FragmentType = ScriptStruct;
+		TypeStats.bIsConst = bIsConst;
+		TypeStats.StructSizeBytes = static_cast<SIZE_T>(FMath::Max(0, ScriptStruct->GetStructureSize()));
+		TypeStats.TypeMapArrayBytes = bIsConst
+			? EntityManager.ConstSharedFragmentsContainer.GetTypeArrayAllocatedSize(ScriptStruct)
+			: EntityManager.SharedFragmentsContainer.GetTypeArrayAllocatedSize(ScriptStruct);
+		return NewIndex;
+	};
+
+	auto FindOrAddValueSlot = [&OutStats, &ValueSlots, &FindOrAddTypeIndex](const UScriptStruct* const ScriptStruct, const void* const ValueMemory, const bool bIsConst, const bool bIsHostedInContainer) -> FValueSlot&
+	{
+		const FSharedFragmentValueKey Key(ValueMemory, bIsConst);
+		if (FValueSlot* ExistingSlot = ValueSlots.Find(Key))
+		{
+			return *ExistingSlot;
+		}
+
+		const int32 TypeIndex = FindOrAddTypeIndex(ScriptStruct, bIsConst);
+		FSharedFragmentTypeStats& TypeStats = OutStats.Types[TypeIndex];
+		const int32 ValueIndex = TypeStats.Values.Num();
+
+		FSharedFragmentValueStats& ValueStats = TypeStats.Values.AddDefaulted_GetRef();
+		ValueStats.FragmentType = ScriptStruct;
+		ValueStats.ValueIdentity = ValueMemory;
+		ValueStats.bIsConst = bIsConst;
+		ValueStats.bIsHostedInContainer = bIsHostedInContainer;
+		ValueStats.StructSizeBytes = static_cast<SIZE_T>(FMath::Max(0, ScriptStruct->GetStructureSize()));
+		ValueStats.EstimatedSizeBytes = FMassEntityManager::EstimateSharedStructAllocatedSize(ScriptStruct, ValueMemory);
+
+		return ValueSlots.Add(Key, FValueSlot{ TypeIndex, ValueIndex, INDEX_NONE });
+	};
+
+	for (const FConstSharedStruct& Instance : EntityManager.ConstSharedFragmentsContainer.GetAllInstances())
+	{
+		if (!Instance.IsValid())
+		{
+			continue;
+		}
+		if (Instance.IsNeutralized())
+		{
+			++OutStats.NumNeutralizedConstValues;
+			OutStats.ConstSharedContainerAllocatedSize += FMassEntityManager::EstimateSharedStructAllocatedSize(
+				Instance.GetScriptStruct(), Instance.GetMemory(), /*bIncludeDynamicMemory=*/false);
+			continue;
+		}
+		const FValueSlot& Slot = FindOrAddValueSlot(Instance.GetScriptStruct(), Instance.GetMemory(), /*bIsConst=*/true, /*bIsHostedInContainer=*/true);
+		OutStats.ConstSharedContainerAllocatedSize += OutStats.Types[Slot.TypeIndex].Values[Slot.ValueIndex].EstimatedSizeBytes;
+	}
+
+	for (const FSharedStruct& Instance : EntityManager.SharedFragmentsContainer.GetAllInstances())
+	{
+		if (!Instance.IsValid())
+		{
+			continue;
+		}
+		if (Instance.IsNeutralized())
+		{
+			++OutStats.NumNeutralizedSharedValues;
+			OutStats.SharedContainerAllocatedSize += FMassEntityManager::EstimateSharedStructAllocatedSize(
+				Instance.GetScriptStruct(), Instance.GetMemory(), /*bIncludeDynamicMemory=*/false);
+			continue;
+		}
+		const FValueSlot& Slot = FindOrAddValueSlot(Instance.GetScriptStruct(), Instance.GetMemory(), /*bIsConst=*/false, /*bIsHostedInContainer=*/true);
+		OutStats.SharedContainerAllocatedSize += OutStats.Types[Slot.TypeIndex].Values[Slot.ValueIndex].EstimatedSizeBytes;
+	}
+
+	for (int32 ArchetypeIndex = 0; ArchetypeIndex < EntityManager.AllArchetypes.Num(); ++ArchetypeIndex)
+	{
+		const TSharedPtr<FMassArchetypeData>& ArchetypePtr = EntityManager.AllArchetypes[ArchetypeIndex];
+		if (!ArchetypePtr.IsValid() || ArchetypePtr->IsRetired() || !ArchetypePtr->GetCompositionBitSet().HasAnySharedElements())
+		{
+			continue;
+		}
+
+		FSharedFragmentArchetypeStats ArchetypeStats;
+		PopulateArchetypeSharedFragmentStats(FMassArchetypeHelper::ArchetypeHandleFromData(ArchetypePtr), *ArchetypePtr, ArchetypeStats
+			, [&OutStats, &FindOrAddValueSlot, ArchetypeIndex](const UScriptStruct* const ScriptStruct, const void* const ValueMemory, const bool bIsConst, const int32 ChunkEntities)
+			{
+				FValueSlot& Slot = FindOrAddValueSlot(ScriptStruct, ValueMemory, bIsConst, /*bIsHostedInContainer=*/false);
+				FSharedFragmentValueStats& ValueStats = OutStats.Types[Slot.TypeIndex].Values[Slot.ValueIndex];
+				ValueStats.NumEntities += ChunkEntities;
+				++ValueStats.NumChunks;
+				if (Slot.LastArchetypeIndex != ArchetypeIndex)
+				{
+					Slot.LastArchetypeIndex = ArchetypeIndex;
+					++ValueStats.NumArchetypes;
+				}
+			});
+
+		if (ArchetypeStats.NumNonEmptyChunks > 0)
+		{
+			OutStats.Archetypes.Add(MoveTemp(ArchetypeStats));
+		}
+	}
+
+	for (FSharedFragmentTypeStats& TypeStats : OutStats.Types)
+	{
+		TypeStats.NumValues = TypeStats.Values.Num();
+		int32 ActiveValuesCount = 0;
+		int32 MinEntities = MAX_int32;
+		int32 MaxEntities = 0;
+
+		for (const FSharedFragmentValueStats& ValueStats : TypeStats.Values)
+		{
+			TypeStats.TotalEstimatedValueBytes += ValueStats.EstimatedSizeBytes;
+			TypeStats.NumEntities += ValueStats.NumEntities;
+			TypeStats.NumChunks += ValueStats.NumChunks;
+
+			if (ValueStats.NumEntities == 0)
+			{
+				++TypeStats.NumUnusedValues;
+			}
+			else
+			{
+				++ActiveValuesCount;
+				if (ValueStats.NumEntities == 1)
+				{
+					++TypeStats.NumSingleEntityValues;
+				}
+				MinEntities = FMath::Min(MinEntities, ValueStats.NumEntities);
+				MaxEntities = FMath::Max(MaxEntities, ValueStats.NumEntities);
+			}
+		}
+
+		if (ActiveValuesCount > 0)
+		{
+			TypeStats.MinEntitiesPerActiveValue = MinEntities;
+			TypeStats.MaxEntitiesPerActiveValue = MaxEntities;
+			TypeStats.AvgEntitiesPerActiveValue = static_cast<float>(static_cast<double>(TypeStats.NumEntities) / static_cast<double>(ActiveValuesCount));
+			TypeStats.AvgChunksPerActiveValue = static_cast<float>(static_cast<double>(TypeStats.NumChunks) / static_cast<double>(ActiveValuesCount));
+		}
+
+		TypeStats.Values.Sort([](const FSharedFragmentValueStats& A, const FSharedFragmentValueStats& B)
+			{
+				if (A.NumEntities != B.NumEntities)
+				{
+					return A.NumEntities < B.NumEntities;
+				}
+				if (A.EstimatedSizeBytes != B.EstimatedSizeBytes)
+				{
+					return A.EstimatedSizeBytes > B.EstimatedSizeBytes;
+				}
+				return A.ValueIdentity < B.ValueIdentity;
+			});
+	}
+
+	OutStats.Types.Sort([](const FSharedFragmentTypeStats& A, const FSharedFragmentTypeStats& B)
+		{
+			const int32 FragmentedA = A.NumSingleEntityValues + A.NumUnusedValues;
+			const int32 FragmentedB = B.NumSingleEntityValues + B.NumUnusedValues;
+			if (FragmentedA != FragmentedB)
+			{
+				return FragmentedA > FragmentedB;
+			}
+			if (A.NumValues != B.NumValues)
+			{
+				return A.NumValues > B.NumValues;
+			}
+			if (A.TotalEstimatedValueBytes != B.TotalEstimatedValueBytes)
+			{
+				return A.TotalEstimatedValueBytes > B.TotalEstimatedValueBytes;
+			}
+			const FName NameA = A.FragmentType->GetFName();
+			const FName NameB = B.FragmentType->GetFName();
+			if (NameA != NameB)
+			{
+				return NameA.LexicalLess(NameB);
+			}
+			return A.bIsConst && !B.bIsConst;
+		});
+
+	OutStats.Archetypes.Sort([](const FSharedFragmentArchetypeStats& A, const FSharedFragmentArchetypeStats& B)
+		{
+			if (A.WastedEntityMemoryBytes != B.WastedEntityMemoryBytes)
+			{
+				return A.WastedEntityMemoryBytes > B.WastedEntityMemoryBytes;
+			}
+			if (A.NumSingleEntityChunks != B.NumSingleEntityChunks)
+			{
+				return A.NumSingleEntityChunks > B.NumSingleEntityChunks;
+			}
+			return A.NumValuesGroups > B.NumValuesGroups;
+		});
+
+	return true;
+}
+
+bool FMassDebugger::PrintSharedFragmentStats(const FMassEntityManager& EntityManager, FOutputDevice& Ar)
+{
+	using namespace UE::Mass::Debug;
+
+	FSharedFragmentStats Stats;
+	if (!GetSharedFragmentStats(EntityManager, Stats))
+	{
+		const TCHAR* Reason = EntityManager.IsProcessing()
+			? TEXT("the entity manager is processing")
+			: TEXT("the entity manager is not initialized");
+		Ar.Logf(TEXT("Mass shared fragment stats for %s: skipped, %s"), *EntityManager.DebugGetName(), Reason);
+		return false;
+	}
+
+	const int32 LowFanoutMaxEntities = FMath::Max(1, SharedFragmentLowFanoutThreshold);
+	const SIZE_T OversizedMinBytes = static_cast<SIZE_T>(FMath::Max(0, SharedFragmentOversizedBytesThreshold));
+	const int32 MaxValuesPerType = FMath::Max(0, SharedFragmentMaxValuesPerType);
+
+	Ar.Logf(TEXT("Mass shared fragment stats for %s: constContainerBytes=%llu sharedContainerBytes=%llu types=%d archetypes=%d neutralizedConst=%d neutralizedShared=%d")
+		, *EntityManager.DebugGetName()
+		, static_cast<uint64>(Stats.ConstSharedContainerAllocatedSize)
+		, static_cast<uint64>(Stats.SharedContainerAllocatedSize)
+		, Stats.Types.Num()
+		, Stats.Archetypes.Num()
+		, Stats.NumNeutralizedConstValues
+		, Stats.NumNeutralizedSharedValues);
+
+	for (const FSharedFragmentTypeStats& TypeStats : Stats.Types)
+	{
+		const int32 LowFanoutCount = TypeStats.CountLowFanoutValues(LowFanoutMaxEntities);
+		const int32 OversizedLowFanoutCount = TypeStats.CountOversizedLowFanoutValues(OversizedMinBytes, LowFanoutMaxEntities);
+		const TCHAR* RoleLabel = TypeStats.bIsConst ? TEXT("constShared") : TEXT("shared");
+
+		TStringBuilder<64> Flags;
+		if (OversizedLowFanoutCount > 0)
+		{
+			Flags.Append(TEXT(" [OVERSIZED_LOW_FANOUT]"));
+		}
+		if (LowFanoutCount > 0 && TypeStats.NumValues > 1)
+		{
+			Flags.Append(TEXT(" [LOW_FANOUT]"));
+		}
+		if (TypeStats.NumUnusedValues > 0)
+		{
+			Flags.Append(TEXT(" [HAS_UNUSED]"));
+		}
+
+		Ar.Logf(TEXT("%s %s: values=%d unused=%d singleEntity=%d lowFanout=%d oversizedLowFanout=%d entities=%d chunks=%d entitiesPerActiveValue=%d/%.1f/%d chunksPerActiveValue=%.1f structBytes=%llu totalBytes=%llu%s")
+			, RoleLabel
+			, *GetNameSafe(TypeStats.FragmentType)
+			, TypeStats.NumValues
+			, TypeStats.NumUnusedValues
+			, TypeStats.NumSingleEntityValues
+			, LowFanoutCount
+			, OversizedLowFanoutCount
+			, TypeStats.NumEntities
+			, TypeStats.NumChunks
+			, TypeStats.MinEntitiesPerActiveValue
+			, TypeStats.AvgEntitiesPerActiveValue
+			, TypeStats.MaxEntitiesPerActiveValue
+			, TypeStats.AvgChunksPerActiveValue
+			, static_cast<uint64>(TypeStats.StructSizeBytes)
+			, static_cast<uint64>(TypeStats.TotalEstimatedValueBytes)
+			, Flags.ToString());
+
+		int32 PrintedValues = 0;
+		int32 TotalFlaggedValues = 0;
+		auto VisitFlaggedValue = [&Ar, &PrintedValues, &TotalFlaggedValues, MaxValuesPerType, LowFanoutMaxEntities, OversizedMinBytes](const FSharedFragmentValueStats& ValueStats)
+		{
+			const bool bUnused = ValueStats.IsUnused();
+			const bool bLowFanout = ValueStats.IsLowFanout(LowFanoutMaxEntities);
+			const bool bOversized = ValueStats.IsOversizedLowFanout(OversizedMinBytes, LowFanoutMaxEntities);
+			if (!bUnused && !bLowFanout && !bOversized)
+			{
+				return;
+			}
+
+			++TotalFlaggedValues;
+			if (PrintedValues >= MaxValuesPerType)
+			{
+				return;
+			}
+
+			TStringBuilder<64> ValueFlags;
+			if (bUnused)
+			{
+				ValueFlags.Append(TEXT(" [UNUSED]"));
+			}
+			if (bOversized)
+			{
+				ValueFlags.Append(TEXT(" [OVERSIZED_LOW_FANOUT]"));
+			}
+			else if (bLowFanout)
+			{
+				ValueFlags.Append(TEXT(" [LOW_FANOUT]"));
+			}
+
+			Ar.Logf(TEXT("\tvalue @%p: entities=%d chunks=%d archetypes=%d sizeBytes=%llu hosted=%s%s")
+				, ValueStats.ValueIdentity
+				, ValueStats.NumEntities
+				, ValueStats.NumChunks
+				, ValueStats.NumArchetypes
+				, static_cast<uint64>(ValueStats.EstimatedSizeBytes)
+				, ValueStats.bIsHostedInContainer ? TEXT("yes") : TEXT("no")
+				, ValueFlags.ToString());
+			++PrintedValues;
+		};
+
+		// Prioritize active flagged values ahead of unused entries so chunk-splitting values are not crowded out by the cap.
+		for (const FSharedFragmentValueStats& ValueStats : TypeStats.Values)
+		{
+			if (!ValueStats.IsUnused())
+			{
+				VisitFlaggedValue(ValueStats);
+			}
+		}
+		for (const FSharedFragmentValueStats& ValueStats : TypeStats.Values)
+		{
+			if (ValueStats.IsUnused())
+			{
+				VisitFlaggedValue(ValueStats);
+			}
+		}
+
+		if (TotalFlaggedValues > PrintedValues)
+		{
+			Ar.Logf(TEXT("\t... %d more flagged value(s) omitted (mass.debug.SharedFragmentMaxValuesPerType=%d)")
+				, TotalFlaggedValues - PrintedValues
+				, MaxValuesPerType);
+		}
+	}
+
+	for (const FSharedFragmentArchetypeStats& ArchetypeStats : Stats.Archetypes)
+	{
+		TStringBuilder<256> CardinalitySummary;
+		for (int32 CardinalityIndex = 0; CardinalityIndex < ArchetypeStats.FragmentCardinalities.Num(); ++CardinalityIndex)
+		{
+			if (CardinalityIndex > 0)
+			{
+				CardinalitySummary.Append(TEXT(", "));
+			}
+			const FSharedFragmentArchetypeTypeCardinality& Cardinality = ArchetypeStats.FragmentCardinalities[CardinalityIndex];
+			Cardinality.FragmentName.AppendString(CardinalitySummary);
+			CardinalitySummary.Appendf(TEXT("=%d"), Cardinality.NumDistinctValues);
+		}
+
+		const FString ArchetypeName = FMassArchetypeHelper::ArchetypeDataFromHandleChecked(ArchetypeStats.Archetype).GetCombinedDebugNamesAsString();
+		const uint32 CompositionHash = FMassDebugger::GetArchetypeComposition(ArchetypeStats.Archetype).CalculateHash();
+		const FString CompositionHashStr = BytesToHexLower(reinterpret_cast<const uint8*>(&CompositionHash), sizeof(CompositionHash));
+		const FString ArchetypeLabel = ArchetypeName.IsEmpty()
+			? FString::Printf(TEXT("[%s]"), *CompositionHashStr)
+			: FString::Printf(TEXT("%s [%s]"), *ArchetypeName, *CompositionHashStr);
+
+		Ar.Logf(TEXT("archetype %s: entities=%d chunks=%d/%d cap=%d activeOccupancy=%.1f%% groups=%d singleEntityChunks=%d wastedBytes=%llu cardinalities=[%s]")
+			, *ArchetypeLabel
+			, ArchetypeStats.NumEntities
+			, ArchetypeStats.NumNonEmptyChunks
+			, ArchetypeStats.NumChunks
+			, ArchetypeStats.NumEntitiesPerChunk
+			, ArchetypeStats.ActiveChunkOccupancy * 100.0f
+			, ArchetypeStats.NumValuesGroups
+			, ArchetypeStats.NumSingleEntityChunks
+			, static_cast<uint64>(ArchetypeStats.WastedEntityMemoryBytes)
+			, CardinalitySummary.ToString());
+	}
+
 	return true;
 }
 

@@ -255,15 +255,18 @@ void SMassArchetypesView::RebuildSelectedView()
 		}
 
 		float ChunkOccupancy = 0.f;
-		for (const TSharedPtr<FMassDebuggerArchetypeData>& ArchetypeData : DebuggerModel->SelectedArchetypes)
+		if (EntitiesCount > 0)
 		{
-			if (ArchetypeData->ArchetypeStats.ChunksCount)
+			for (const TSharedPtr<FMassDebuggerArchetypeData>& ArchetypeData : DebuggerModel->SelectedArchetypes)
 			{
-				const float AverageEntitiesPerChunkActual = float(ArchetypeData->ArchetypeStats.EntitiesCount) / ArchetypeData->ArchetypeStats.ChunksCount;
-				const float Occupancy = AverageEntitiesPerChunkActual / ArchetypeData->ArchetypeStats.EntitiesCountPerChunk;
-				// @todo we're doing a simple proportional accumulation here. Percentiles would work better to avoid
-				// outliers skewing the results. 
-				ChunkOccupancy += Occupancy * ArchetypeData->ArchetypeStats.EntitiesCount / EntitiesCount;
+				if (ArchetypeData->ArchetypeStats.NonEmptyChunksCount > 0 && ArchetypeData->ArchetypeStats.EntitiesCountPerChunk > 0)
+				{
+					const float AverageEntitiesPerChunkActual = static_cast<float>(ArchetypeData->ArchetypeStats.EntitiesCount) / static_cast<float>(ArchetypeData->ArchetypeStats.NonEmptyChunksCount);
+					const float Occupancy = AverageEntitiesPerChunkActual / static_cast<float>(ArchetypeData->ArchetypeStats.EntitiesCountPerChunk);
+					// @todo we're doing a simple proportional accumulation here. Percentiles would work better to avoid
+					// outliers skewing the results. 
+					ChunkOccupancy += Occupancy * static_cast<float>(ArchetypeData->ArchetypeStats.EntitiesCount) / static_cast<float>(EntitiesCount);
+				}
 			}
 		}
 
