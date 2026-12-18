@@ -33,6 +33,17 @@ namespace UE::ToolsetRegistry
 uint64 AllocateAgentCaptureSequence();
 
 /**
+ * A created object a restore destroys once it has told the object of the undo, as an
+ * undo of its creation would.
+ */
+struct FAgentCreatedObjectToDestroy
+{
+	UObject* Object = nullptr;
+	/** Whether the object was an asset before the restore withdrew it from the editor. */
+	bool bWasAsset = false;
+};
+
+/**
  * Reinstancing-safe undo records for one agent capture window (a single tool call).
  *
  * Unlike engine FTransaction records - whose binary snapshots and raw
@@ -186,10 +197,15 @@ public:
 	 * Pre-states are applied as the editor applies an undo: every pre-state is
 	 * read back before any object gets PostEditUndo, since a graph node's
 	 * PostEditUndo drops each link still waiting for a pin a later record puts
-	 * back. While they are read back, those objects count as transacting:
-	 * graph pins ask, to tell a link whose other end is being restored too from
-	 * one they must keep. Pin links are then resolved and sanitized as they
-	 * are after an editor undo.
+	 * back. A created object other than an actor, component or package is
+	 * destroyed inside the same notifications, as an undo of its creation does:
+	 * it gets PreEditUndo while it is still alive, so it can leave whatever
+	 * lists it, such as a Scene Graph entity's parent, and PostEditUndo once it
+	 * is garbage and, when it was saved at construction, back in that state, so
+	 * a subnode's PostEditUndo finds no parent to rejoin. While they are read
+	 * back, those objects count as transacting: graph pins ask, to tell a link
+	 * whose other end is being restored too from one they must keep. Pin links
+	 * are then resolved and sanitized as they are after an editor undo.
 	 *
 	 * @return One report per record, in restore order.
 	 */
@@ -406,18 +422,23 @@ private:
 	/**
 	 * Restore one record; never applies state to an object that fails validation.
 	 * A record whose pre-state is to be applied has its object revived, and is
-	 * left to the caller to apply.
+	 * left to the caller to apply. So is a created object's record that holds the
+	 * state the object was saved in at construction, read back into the object
+	 * the caller destroys.
 	 *
 	 * @param Record Record to restore.
 	 * @param KeptCreated The kept objects of every store in the restore, since a
 	 *        record in one store can be inside an object another store's call kept.
 	 * @param OutRecordsToReadBack Receives the record when its pre-state is to be
-	 *        applied.
+	 *        applied, or when it holds a created object's state at construction.
+	 * @param OutObjectsToDestroy Receives the record's object when it is a created
+	 *        object the caller destroys between the undo notifications.
 	 * @return What the restore did with the record.
 	 */
 	FAgentRecordRestoreReport RestoreRecord(
 		FAgentObjectRecord& Record, const TSet<FObjectKey>& KeptCreated,
-		TArray<FRecordToReadBack>& OutRecordsToReadBack);
+		TArray<FRecordToReadBack>& OutRecordsToReadBack,
+		TArray<FAgentCreatedObjectToDestroy>& OutObjectsToDestroy);
 
 	/** Find an existing record for the object, or null. */
 	FAgentObjectRecord* FindRecord(const UObject* Object);

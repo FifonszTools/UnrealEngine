@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "CoreMinimal.h"
+#include "AsyncFunctionResultEditor/TransactionBufferOverride.h"
 #include "Misc/AutomationTest.h"
 
 #include "EnvironmentQuery/EnvQuery.h"
@@ -24,6 +25,7 @@
 #include "Misc/FeedbackContext.h"
 #include "UObject/Package.h"
 #include "UObject/StrongObjectPtr.h"
+#include "ToolsetRegistry/AgentUndoRecorder.h"
 #include "ToolsetRegistry/Tests/TestAssetSandbox.h"
 #include "ToolsetRegistry/ToolCallExceptionHandler.h"
 
@@ -83,6 +85,43 @@ void FEnvironmentQueryToolsetSpec::Define()
 		Sandbox.Reset();
 	});
 	using namespace UE::ToolsetRegistry;
+
+	Describe(TEXT("AgentUndo"), [this]()
+	{
+		It(TEXT("Leaves no destroyed test in its option after rolling back a call that added it"),
+			[this]()
+		{
+			UEnvQuery* Query = Sandbox->CreateQuery();
+			UEnvironmentQueryGraphNode* Option =
+				UEnvironmentQueryToolset::AddOption(
+					Query, UEnvQueryGenerator_SimpleGrid::StaticClass());
+			if (!TestNotNull(TEXT("Option"), Option))
+			{
+				return;
+			}
+
+			FAgentUndoRecorder Recorder;
+			const FString ConversationId = TEXT("conv-1");
+			const FString CallId = TEXT("conv-1-call");
+			if (!TestTrue(TEXT("BeginToolCall"),
+				Recorder.BeginToolCall(CallId, ConversationId, TEXT("test-tool")).HasValue()))
+			{
+				return;
+			}
+			UEnvironmentQueryGraphNode* Test = nullptr;
+			{
+				const UE::AsyncFunctionResult::FTransactionBufferOverride Span(
+					Recorder.GetCaptureBuffer(CallId).Get());
+				Test = UEnvironmentQueryToolset::AddTest(
+					Option, UEnvQueryTest_Distance::StaticClass());
+			}
+			TestNotNull(TEXT("Test added"), Test);
+
+			Recorder.AbortToolCall(CallId);
+
+			TestEqual(TEXT("Option lists no subnodes"), Option->SubNodes.Num(), 0);
+		});
+	});
 
 	Describe(TEXT("Edit"), [this]()
 	{

@@ -206,6 +206,75 @@ namespace UE::ToolsetRegistry
 				(void)TestFalse(TEXT("ObjectDestroyed"), IsValid(Object.Get()));
 			});
 
+			It(TEXT("notifies a created inner of the undo while it is still alive inside its "
+				"outer, so it can leave the outer's list before it is destroyed"), [this]
+			{
+				TStrongObjectPtr<UAgentUndoTestParentObject> Parent(
+					NewObject<UAgentUndoTestParentObject>(GetTransientPackage()));
+				UAgentUndoTestChildObject* Child =
+					NewObject<UAgentUndoTestChildObject>(Parent.Get());
+				Parent->Children.Add(Child);
+				Store->MarkCreated(Child, AllocateAgentCaptureSequence());
+
+				TArray<FAgentRecordRestoreReport> Reports = Store->RestoreAll();
+
+				TestEqual(TEXT("ReportCount"), Reports.Num(), 1);
+				TestTrue(TEXT("PreEditUndoCalled"), Child->bPreEditUndoCalled);
+				TestTrue(TEXT("ValidAtPreEditUndo"), Child->bValidAtPreEditUndo);
+				TestEqual(TEXT("OuterAtPreEditUndo"),
+					Child->OuterAtPreEditUndo, static_cast<const UObject*>(Parent.Get()));
+				TestTrue(TEXT("PostEditUndoCalled"), Child->bPostEditUndoCalled);
+				TestFalse(TEXT("GarbageAtPostEditUndo"), Child->bValidAtPostEditUndo);
+				TestFalse(TEXT("ChildDestroyed"), IsValid(Child));
+				TestEqual(TEXT("ChildOuter"),
+					Child->GetOuter(), static_cast<UObject*>(GetTransientPackage()));
+				TestTrue(TEXT("ParentListsNoChild"), Parent->Children.IsEmpty());
+			});
+
+			It(TEXT("puts a created object back as it was constructed before its PostEditUndo, "
+				"as an editor undo of its creation does"), [this]
+			{
+				TStrongObjectPtr<UAgentUndoTestListOwnerObject> ListOwner(
+					NewObject<UAgentUndoTestListOwnerObject>(GetTransientPackage()));
+				TestTrue(TEXT("ListOwnerCaptured"), Store->CaptureObject(ListOwner.Get()));
+				UAgentUndoTestLinkedChildObject* Child =
+					NewObject<UAgentUndoTestLinkedChildObject>(ListOwner.Get());
+				// Saved as the engine saves an object created inside a transaction.
+				Child->MarkAsGarbage();
+				TestTrue(TEXT("ChildCapturedAtConstruction"), Store->CaptureObject(Child));
+				Child->ClearGarbage();
+				Child->ListOwner = ListOwner.Get();
+				ListOwner->Listed.Add(Child);
+				Store->MarkCreated(Child, AllocateAgentCaptureSequence());
+
+				TArray<FAgentRecordRestoreReport> Reports = Store->RestoreAll();
+
+				TestEqual(TEXT("ReportCount"), Reports.Num(), 2);
+				TestFalse(TEXT("ChildDestroyed"), IsValid(Child));
+				TestNull(TEXT("ChildListOwner"), Child->ListOwner.Get());
+				TestTrue(TEXT("ListOwnerListsNoChild"), ListOwner->Listed.IsEmpty());
+			});
+
+			It(TEXT("tells a modified owner of the undo while the part created in it is still "
+				"valid, so the owner can tear the part down before it is destroyed"), [this]
+			{
+				TStrongObjectPtr<UAgentUndoTestOwnerObject> Owner(
+					NewObject<UAgentUndoTestOwnerObject>(GetTransientPackage()));
+				TestTrue(TEXT("OwnerCaptured"), Store->CaptureObject(Owner.Get()));
+				UAgentUndoTestPartObject* Part =
+					NewObject<UAgentUndoTestPartObject>(Owner.Get());
+				Owner->Parts.Add(Part);
+				Store->MarkCreated(Part, AllocateAgentCaptureSequence());
+
+				TArray<FAgentRecordRestoreReport> Reports = Store->RestoreAll();
+
+				TestEqual(TEXT("ReportCount"), Reports.Num(), 2);
+				TestTrue(TEXT("OwnerToldOfUndo"), Owner->NumPreEditUndoCalls > 0);
+				TestEqual(TEXT("ValidPartsWhenOwnerToldOfUndo"),
+					Owner->NumValidPartsAtFirstPreEditUndo, 1);
+				TestFalse(TEXT("PartDestroyed"), IsValid(Part));
+			});
+
 			It(TEXT("resurrects objects marked garbage during the window"), [this]
 			{
 				(void)Store->CaptureObject(Object.Get());

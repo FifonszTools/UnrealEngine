@@ -211,16 +211,18 @@ namespace UE::ToolsetRegistry
 		// the asset again finds a package by that name and builds the new asset in
 		// it, where it could never be saved.
 		//
-		// Any other object is marked garbage and moved into the transient
-		// package. Marked garbage alone, it keeps its name in its outer until GC
-		// frees it, which anything still referencing it can put off
-		// indefinitely; meanwhile FindObject still finds it, and an object made
-		// with that name for the agent's next attempt, such as a new asset or a
-		// widget in the same tree, fails or collides with it.
+		// Any other object is left to the restore to destroy between its undo
+		// notifications, as an undo of its creation does, and is then moved into
+		// the transient package by FinishDestroyForRollback. Told of the undo
+		// before it is garbage, an object that something lists, such as a Scene
+		// Graph entity in its parent's owned entities, takes itself off the list;
+		// destroyed without being told, it stays on the list as a garbage entry.
 		//
 		// Returns true when a new object can take the name at once: false for
 		// actors and components, which keep it until GC.
-		static bool DestroyObjectForRollback(UObject& Object)
+		static bool DestroyObjectForRollback(
+			UObject& Object,
+			TArray<FAgentCreatedObjectToDestroy>& OutObjectsToDestroy)
 		{
 			if (!IsValid(&Object))
 			{
@@ -249,20 +251,34 @@ namespace UE::ToolsetRegistry
 				return true;
 			}
 
+			// Withdrawn while it is still valid: the registry ignores the
+			// deletion of an object that is no longer an asset.
 			const bool bWasAsset = Object.IsAsset();
-			UPackage* Package = Object.GetPackage();
 			if (bWasAsset)
 			{
 				UnregisterAssetForRollback(Object);
 			}
+			OutObjectsToDestroy.Add({&Object, bWasAsset});
+			return true;
+		}
+
+		// Move a created object the restore has marked garbage into the transient
+		// package. Marked garbage alone, it keeps its name in its outer until GC
+		// frees it, which anything still referencing it can put off
+		// indefinitely; meanwhile FindObject still finds it, and an object made
+		// with that name for the agent's next attempt, such as a new asset or a
+		// widget in the same tree, fails or collides with it.
+		static void FinishDestroyForRollback(
+			const FAgentCreatedObjectToDestroy& ObjectToDestroy)
+		{
+			UObject& Object = *ObjectToDestroy.Object;
+			UPackage* Package = Object.GetPackage();
 			Object.Rename(nullptr, GetTransientPackage(),
 				REN_DontCreateRedirectors | REN_NonTransactional | REN_DoNotDirty);
-			Object.MarkAsGarbage();
-			if (bWasAsset && Package)
+			if (ObjectToDestroy.bWasAsset && Package)
 			{
 				ClearDirtyIfEmptiedNewPackage(*Package);
 			}
-			return true;
 		}
 
 		// True when one of the objects lives inside Outer, and so would be torn
@@ -709,10 +725,11 @@ namespace UE::ToolsetRegistry
 			const AgentUndoRecords::FAgentRestoreTransactionScope TransactionScope(
 				MoveTemp(RestoringObjects));
 			TArray<FRecordToReadBack> RecordsToReadBack;
+			TArray<FAgentCreatedObjectToDestroy> ObjectsToDestroy;
 			for (const FPendingRestore& PendingRestore : PendingRestores)
 			{
 				Reports.Add(PendingRestore.Store->RestoreRecord(
-					*PendingRestore.Record, KeptCreated, RecordsToReadBack));
+					*PendingRestore.Record, KeptCreated, RecordsToReadBack, ObjectsToDestroy));
 			}
 
 			// Every pre-state is read back before the first PostEditUndo, as
@@ -731,9 +748,22 @@ namespace UE::ToolsetRegistry
 					ObjectsToNotify.Add(RecordToReadBack.Object);
 				}
 			}
+			for (const FAgentCreatedObjectToDestroy& ObjectToDestroy : ObjectsToDestroy)
+			{
+				bool bAlreadyNotified = false;
+				NotifiedObjects.Add(ObjectToDestroy.Object, &bAlreadyNotified);
+				if (!bAlreadyNotified)
+				{
+					ObjectsToNotify.Add(ObjectToDestroy.Object);
+				}
+			}
 			for (UObject* Object : ObjectsToNotify)
 			{
 				Object->PreEditUndo();
+			}
+			for (const FAgentCreatedObjectToDestroy& ObjectToDestroy : ObjectsToDestroy)
+			{
+				ObjectToDestroy.Object->MarkAsGarbage();
 			}
 			for (const FRecordToReadBack& RecordToReadBack : RecordsToReadBack)
 			{
@@ -751,6 +781,10 @@ namespace UE::ToolsetRegistry
 			for (UObject* Object : ObjectsToNotify)
 			{
 				Object->PostEditUndo();
+			}
+			for (const FAgentCreatedObjectToDestroy& ObjectToDestroy : ObjectsToDestroy)
+			{
+				AgentUndoRecords::FinishDestroyForRollback(ObjectToDestroy);
 			}
 		}
 		// What the editor does once it has applied an undo. A link whose other end
@@ -831,7 +865,8 @@ namespace UE::ToolsetRegistry
 
 	FAgentRecordRestoreReport FAgentUndoRecordStore::RestoreRecord(
 		FAgentObjectRecord& Record, const TSet<FObjectKey>& KeptCreated,
-		TArray<FRecordToReadBack>& OutRecordsToReadBack)
+		TArray<FRecordToReadBack>& OutRecordsToReadBack,
+		TArray<FAgentCreatedObjectToDestroy>& OutObjectsToDestroy)
 	{
 		FAgentRecordRestoreReport Report;
 		Report.ObjectPath = Record.ObjectPathAtCapture;
@@ -895,7 +930,23 @@ namespace UE::ToolsetRegistry
 			// A package the call created is named by its asset.
 			Report.bAddressableByAgent =
 				Report.bAddressableByAgent && !Object->IsA<UPackage>();
-			Report.bNameReleased = AgentUndoRecords::DestroyObjectForRollback(*Object);
+			{
+				const int32 NumObjectsToDestroy = OutObjectsToDestroy.Num();
+				Report.bNameReleased =
+					AgentUndoRecords::DestroyObjectForRollback(*Object, OutObjectsToDestroy);
+				// The engine saves an object created inside a transaction marked garbage,
+				// and an editor undo of its creation reads that state back before
+				// PostEditUndo. An object destroyed between the notifications gets it back
+				// the same way, so its PostEditUndo sees the object as it was constructed.
+				const bool bDestroyedBetweenNotifications =
+					OutObjectsToDestroy.Num() > NumObjectsToDestroy;
+				const bool bSavedAtConstruction =
+					Record.Info.bIsPendingKill && Record.PreState.SerializedData.Num() > 0;
+				if (bDestroyedBetweenNotifications && bSavedAtConstruction)
+				{
+					OutRecordsToReadBack.Add({&Record, Object});
+				}
+			}
 			Report.Outcome = EAgentRecordRestoreOutcome::DestroyedCreated;
 			return Report;
 

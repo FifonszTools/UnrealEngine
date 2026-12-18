@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "CoreMinimal.h"
+#include "AsyncFunctionResultEditor/TransactionBufferOverride.h"
 #include "Misc/AutomationTest.h"
 #include "UObject/Package.h"
 
@@ -22,6 +23,7 @@
 
 #include "BehaviorTreeGraphNode.h"
 #include "BehaviorTreeToolset.h"
+#include "ToolsetRegistry/AgentUndoRecorder.h"
 #include "ToolsetRegistry/Tests/TestAssetSandbox.h"
 #include "ToolsetRegistry/ToolCallExceptionHandler.h"
 
@@ -76,6 +78,48 @@ void FBehaviorTreeToolsetSpec::Define()
 	AfterAll([this]()
 	{
 		Sandbox.Reset();
+	});
+
+	Describe(TEXT("AgentUndo"), [this]()
+	{
+		It(TEXT("Leaves no destroyed subnode in its owner after rolling back a call that added a "
+			"decorator and a service"), [this]()
+		{
+			UBehaviorTree* Tree = Sandbox->CreateTree();
+			UBehaviorTreeGraphNode* Owner =
+				UBehaviorTreeToolset::AddRootComposite(Tree, UBTComposite_Selector::StaticClass());
+			if (!TestNotNull(TEXT("Owner"), Owner))
+			{
+				return;
+			}
+
+			FAgentUndoRecorder Recorder;
+			const FString ConversationId = TEXT("conv-1");
+			const FString CallId = TEXT("conv-1-call");
+			if (!TestTrue(TEXT("BeginToolCall"),
+				Recorder.BeginToolCall(CallId, ConversationId, TEXT("test-tool")).HasValue()))
+			{
+				return;
+			}
+			UBehaviorTreeGraphNode* Decorator = nullptr;
+			UBehaviorTreeGraphNode* Service = nullptr;
+			{
+				const UE::AsyncFunctionResult::FTransactionBufferOverride Span(
+					Recorder.GetCaptureBuffer(CallId).Get());
+				Decorator =
+					UBehaviorTreeToolset::AddDecorator(Owner, UBTDecorator_Cooldown::StaticClass());
+				Service =
+					UBehaviorTreeToolset::AddService(Owner, UBTService_DefaultFocus::StaticClass());
+			}
+			TestNotNull(TEXT("Decorator added"), Decorator);
+			TestNotNull(TEXT("Service added"), Service);
+
+			Recorder.AbortToolCall(CallId);
+
+			TestEqual(TEXT("Owner lists no subnodes"), Owner->SubNodes.Num(), 0);
+			TestEqual(TEXT("Owner lists no decorators"), Owner->Decorators.Num(), 0);
+			TestEqual(TEXT("Owner lists no services"), Owner->Services.Num(), 0);
+		});
 	});
 
 	Describe(TEXT("Edit"), [this]()

@@ -24,6 +24,7 @@ public class AIModuleToolset : ModuleRules
 			{
 				"Engine",
 				"AIGraph",
+				"AsyncFunctionResultEditor",
 				"AssetTools",
 				"BehaviorTreeEditor",
 				"BlueprintGraph",
