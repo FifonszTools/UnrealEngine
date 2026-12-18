@@ -270,6 +270,26 @@ public:
 		FreeTriangleSlots.Add(TriangleID);
 	}
 
+	/** Frees the unused capacity of the vertex and triangle arrays. Keeps vertex and triangle IDs. */
+	void Shrink()
+	{
+		Vertices.Shrink();
+		VertexRefCount.Shrink();
+		Normals.Shrink();
+		ChannelUVs.Shrink();
+		for (TArray<FVector2f>& UVChannel : SourceUVChannels)
+		{
+			UVChannel.Shrink();
+		}
+		for (TPair<FName, TArray<float>>& Channel : WeightLayers)
+		{
+			Channel.Value.Shrink();
+		}
+		Triangles.Shrink();
+		BaseIDLayer.Shrink();
+		TriangleRefCount.Shrink();
+	}
+
 	/** Reserves space in the internal data structures for InAdditionalNum additional triangles. */
 	void ReserveAdditionalTriangles(SIZE_T InAdditionalNum)
 	{
