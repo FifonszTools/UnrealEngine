@@ -18,6 +18,7 @@ class FWaterFFTSlopeVarianceCache;
 class FWaterInputsProxy;
 class FWaterInputProxy;
 class FWaterProfilingCollector;
+class FWaterQueryProxy;
 
 /** Reader views borrow atlas data but may be in a different zone from the writer. */
 struct FWaterReaderZones : ISceneViewFamilyExtentionData
@@ -195,6 +196,12 @@ private:
 
 	/** Slope statistics survive render graphs and are shared by inputs with the same spectrum. */
 	TUniquePtr<FWaterFFTSlopeVarianceCache> FFTSlopeVarianceCache;
+
+	/**
+	 * The scene shares ownership of the queue without keeping the subsystem alive. The subsystem closes the queue during teardown.
+	 * Only a view family updating the atlas can claim pending requests. Scenes without a query subsystem have no queue.
+	 */
+	TSharedPtr<FWaterQueryProxy, ESPMode::ThreadSafe> QueryProxy;
 
 	FWaterStaticInfoData StaticInfo;
 

@@ -81,6 +81,7 @@ namespace WaterProfiling
 			case EWaterProfilingCategory::CullInputsCPU:      OutIndent = 2; return TEXT("Cull Inputs (CPU)");
 			case EWaterProfilingCategory::AtlasClear:         OutIndent = 2; return TEXT("Atlas Clear");
 			case EWaterProfilingCategory::InputCull:          OutIndent = 2; return TEXT("Input Cull Setup");
+			case EWaterProfilingCategory::WaterQueries:       OutIndent = 0; return TEXT("Water Height Queries");
 			case EWaterProfilingCategory::HeightfieldUpdate: OutIndent = 1; return TEXT("Heightfield Update");
 			case EWaterProfilingCategory::FoamUpdate:         OutIndent = 1; return TEXT("Foam Update");
 			case EWaterProfilingCategory::FFTSpectrumInit:   OutIndent = 2; return TEXT("Spectrum Initialization");

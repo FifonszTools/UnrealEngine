@@ -1,0 +1,91 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+// Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
+
+#include "DynamicData/WaterPageCoord.ush"
+#include "WaterDataFunctions.ush"
+#include "Inputs/WaterWaveInfo.ush"
+
+// XY is in the primary writer's translated space. Z selects the water zone, as in WaterPopulatePagesForPositions.
+Buffer<float4> InQueryPoints;
+uint InNumQueryPoints;
+uint InNumSurfacePoints;
+uint InZoneFilter;
+uint InOwnerViewIndex;
+float4 InLadderGridAnchors[WATER_MAX_ANCHOR_LODS];
+float4 InLadderObserverTranslated;
+float InFallbackWaterHeight;
+float InPageExtentLOD0;
+uint InAtlasNumRows;
+uint InHashTableSize;
+uint InPageResTotal;
+Buffer<uint> InWaterDisplacementsHashTable;
+Buffer<uint> InSlotToAtlasPage;
+Texture2D<float4> InWaterDisplacementsAtlas;
+SamplerState InWaterInfoSampler;
+SamplerState InWaterDisplacementsSampler;
+RWBuffer<float> OutQueryResults;
+
+bool TryGetWaterHeight(uint InSlice, float2 InUV, out float OutWaterHeight)
+{
+	const float2 Coords = clamp(InWaterInfoTextureSize * InUV - 0.5f, 0.0f, InWaterInfoTextureSize - 1.0f);
+	const float2 Fractional = frac(Coords);
+	// Gather at the footprint center so sampler coordinate rounding cannot change the texels paired with our full-precision weights.
+	const float3 GatherUV = float3((floor(Coords) + 1.0f) / InWaterInfoTextureSize, InSlice);
+	// Gather returns 01, 11, 10, 00; the weights below use 00, 10, 01, 11.
+	const float4 Heights = InWaterInfoTexture.GatherBlue(InWaterInfoSampler, GatherUV).wzxy;
+	const float4 GroundHeights = InWaterInfoTexture.GatherAlpha(InWaterInfoSampler, GatherUV).wzxy;
+	const float4 WaterZ = Heights * (InWaterInfoHeightExtent.y - InWaterInfoHeightExtent.x) + InWaterInfoHeightExtent.x;
+	const float4 GroundZ = GroundHeights * (InWaterInfoHeightExtent.y - InWaterInfoGroundZMin) + InWaterInfoGroundZMin;
+
+	// Dry texels can contain either zero or a nonzero dilated height below terrain. Neither represents a usable water surface.
+	float4 Weights = float4(1.0f - Fractional.x, Fractional.x, 1.0f - Fractional.x, Fractional.x) * float4(1.0f - Fractional.y, 1.0f - Fractional.y, Fractional.y, Fractional.y);
+	Weights *= select(Heights > 0.0f, 1.0f, 0.0f);
+	Weights *= select(WaterZ > GroundZ, 1.0f, 0.0f);
+	const float WeightSum = dot(Weights, float4(1.0f, 1.0f, 1.0f, 1.0f));
+
+	OutWaterHeight = InFallbackWaterHeight;
+
+	if (WeightSum <= 0.0f)
+	{
+		return false;
+	}
+
+	const float NormalizedHeight = dot(Heights, Weights) / WeightSum;
+	OutWaterHeight = lerp(InWaterInfoHeightExtent.x, InWaterInfoHeightExtent.y, NormalizedHeight);
+	return true;
+}
+
+[numthreads(64, 1, 1)]
+void MainCS(uint ThreadIndex : SV_DispatchThreadID)
+{
+	if (ThreadIndex >= InNumQueryPoints)
+	{
+		return;
+	}
+
+	const float4 Query = InQueryPoints[ThreadIndex];
+	if ((uint)Query.z != InZoneFilter)
+	{
+		return;
+	}
+
+	float2 Position = Query.xy;
+	float3 Displacement = 0.0f;
+	if (ThreadIndex < InNumSurfacePoints)
+	{
+		// Two fixed-point corrections recover the undisplaced XY that maps to the requested surface XY.
+		for (uint Iteration = 0; Iteration < 3; ++Iteration)
+		{
+			Position = Query.xy - Displacement.xy;
+			Displacement = GetWaterDisplacement(Position, InZoneFilter, InOwnerViewIndex, InLadderObserverTranslated.xy,
+				InLadderGridAnchors, InPageResTotal, InPageExtentLOD0, InAtlasNumRows, InHashTableSize,
+				InWaterDisplacementsAtlas, InWaterDisplacementsSampler, InWaterDisplacementsHashTable, InSlotToAtlasPage);
+		}
+	}
+
+	float2 UV;
+	bool bInside;
+	const uint Slice = SelectWaterInfoSlice(Position, InWaterInfoAABBsViewRelative, InWaterInfoNumSlices, UV, bInside);
+	float WaterZ;
+	OutQueryResults[ThreadIndex] = TryGetWaterHeight(Slice, UV, WaterZ) ? WaterZ + Displacement.z : InFallbackWaterHeight;
+}

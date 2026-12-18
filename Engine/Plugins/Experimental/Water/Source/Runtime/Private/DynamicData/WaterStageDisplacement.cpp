@@ -484,6 +484,8 @@ void FWaterStageDisplacement::FFrame::Render_RT(FRDGBuilder& GraphBuilder, const
 
 		TArray<uint32, TInlineAllocator<4>> GeneratedViewKeys;
 		TArray<FPreparedView*, TInlineAllocator<4>> PreparedViews;
+		FPreparedView* PrimaryView = nullptr;
+
 		for (const FWaterZoneViewVisibility& Visibility : ZoneViewVisibility)
 		{
 			const uint32 ViewKey = Visibility.View->GetViewKey();
@@ -507,12 +509,6 @@ void FWaterStageDisplacement::FFrame::Render_RT(FRDGBuilder& GraphBuilder, const
 				PopulateDisplacementPagesForView_RT(GraphBuilder, Visibility, *ViewShapeData);
 			}
 
-			if (ViewKey == ShapeAtlasData->OwnerViewKey && DisplacementAtlas->HasPageRequestors_RT())
-			{
-				WATER_GPU_PROFILING_SCOPE(GraphBuilder, TimingCollector, EWaterProfilingCategory::PageRequests);
-				DisplacementAtlas->ProcessPageRequestors_RT(GraphBuilder, InputsCullData);
-			}
-
 			FPreparedView* PreparedView = GraphBuilder.AllocObject<FPreparedView>();
 			PreparedView->Visibility = &Visibility;
 			PreparedView->CullData = InputsCullData;
@@ -523,6 +519,18 @@ void FWaterStageDisplacement::FFrame::Render_RT(FRDGBuilder& GraphBuilder, const
 			}
 
 			PreparedViews.Add(PreparedView);
+
+			if (ViewKey == ShapeAtlasData->OwnerViewKey)
+			{
+				PrimaryView = PreparedView;
+			}
+		}
+
+		// Give visible water in every view first claim on the shared page pool. Only the primary view generates inputs for query pages.
+		if (PrimaryView && DisplacementAtlas->HasPageRequestors_RT())
+		{
+			WATER_GPU_PROFILING_SCOPE(GraphBuilder, TimingCollector, EWaterProfilingCategory::PageRequests);
+			DisplacementAtlas->ProcessPageRequestors_RT(GraphBuilder, PrimaryView->CullData);
 		}
 
 		FGlobalShaderMap* ShaderMap = GetGlobalShaderMap(GMaxRHIShaderPlatform);

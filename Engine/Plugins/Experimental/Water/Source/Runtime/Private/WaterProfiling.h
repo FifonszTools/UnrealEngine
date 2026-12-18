@@ -33,6 +33,7 @@ enum class EWaterProfilingCategory : uint8
 	CullInputsCPU,
 	AtlasClear,
 	InputCull,
+	WaterQueries,
 	FFTSpectrum,
 	FFTSpectrumInit,
 	FFTInverse,

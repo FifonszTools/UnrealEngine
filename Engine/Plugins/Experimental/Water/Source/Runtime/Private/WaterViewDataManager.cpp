@@ -628,6 +628,7 @@ static void AddAtlasZone(FWaterZoneStaticInfoUpdate& Update, const AWaterZone& Z
 	Entry.ZoneIndex = ZoneIndex;
 	FWaterZoneStaticInfo& Info = Entry.Info;
 	Info.ZoneObjectKey = FObjectKey(&Zone);
+	Info.OverlapPriority = Zone.GetOverlapPriority();
 
 	const FBox2D Bounds = Zone.GetZoneBounds2D();
 	if (Bounds.bIsValid && SurfaceZ.IsValid())

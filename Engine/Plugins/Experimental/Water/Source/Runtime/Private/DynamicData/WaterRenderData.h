@@ -8,6 +8,7 @@
 #include "ConvexVolume.h"
 #include "CoreMinimal.h"
 #include "Math/Box.h"
+#include "Math/Box2D.h"
 #include "Math/Interval.h"
 #include "PixelFormat.h"
 #include "RenderGraphFwd.h"
@@ -310,11 +311,64 @@ struct FWaterDataAtlasPrevFrameData
 	uint32 GetHashTableSize() const { return WaterAtlasLayout::ComputeActiveHashTableSize(AtlasPageCapacity); }
 };
 
+/** Water and terrain heights for one zone. Wave generation and queries must sample the same slice in the same coordinate space. */
+BEGIN_SHADER_PARAMETER_STRUCT(FWaterWaveInfoParameters, )
+	/** Each slice covers a view's XY window. Blue stores normalized water height and alpha stores normalized ground height. */
+	SHADER_PARAMETER_TEXTURE(Texture2DArray<float4>, InWaterInfoTexture)
+	/** Width and height of one slice in texels. */
+	SHADER_PARAMETER(FVector2f, InWaterInfoTextureSize)
+	/** XY bounds of each slice, translated by the atlas view's PreViewTranslation before conversion to float. */
+	SHADER_PARAMETER_ARRAY(FVector4f, InWaterInfoAABBsViewRelative, [WATER_INFO_MAX_SLICES])
+	/** Number of valid windows. Zero when the water info texture is unavailable. */
+	SHADER_PARAMETER(uint32, InWaterInfoNumSlices)
+	/** Absolute minimum and maximum water Z in cm used to decode the blue channel. */
+	SHADER_PARAMETER(FVector2f, InWaterInfoHeightExtent)
+	/** Minimum ground Z in cm. The ground and water encodings share the same maximum Z. */
+	SHADER_PARAMETER(float, InWaterInfoGroundZMin)
+END_SHADER_PARAMETER_STRUCT()
+
+/**
+ * Selects the nearest zone in XY for a view or a height query. The game thread supplies actor bounds and the render thread supplies cached bounds.
+ * Callers visit valid zones in index order so the lowest index wins an exact tie.
+ */
+class FWaterZoneSelection
+{
+public:
+	/** Start a fresh search at an absolute world XY position. */
+	explicit FWaterZoneSelection(const FVector2D& InPosition) : Position(InPosition) {}
+
+	/** Return true when this candidate replaces the current choice. Containing zones all have zero distance, so priority decides overlaps. */
+	bool TryUpdate(const FBox2D& Bounds, int32 OverlapPriority)
+	{
+		const double DistanceSquared = Bounds.ComputeSquaredDistanceToPoint(Position);
+		if (BestDistanceSquared < 0.0 || DistanceSquared < BestDistanceSquared || (DistanceSquared == BestDistanceSquared && OverlapPriority > BestPriority))
+		{
+			BestDistanceSquared = DistanceSquared;
+			BestPriority = OverlapPriority;
+			return true;
+		}
+
+		return false;
+	}
+
+private:
+	/** Fixed throughout this search, even when the point lies outside every zone. */
+	FVector2D Position;
+
+	/** Squared distance to the closest footprint so far. A negative value accepts the first valid candidate. */
+	double BestDistanceSquared = -1.0;
+
+	/** Higher priority wins when two candidates are equally close. */
+	int32 BestPriority = 0;
+};
+
 // Static water info of one zone. Slices are per-view windows within this zone.
 struct FWaterZoneStaticInfo
 {
 	// Actor identity distinguishes a replacement zone reusing the same index for temporal simulations.
 	FObjectKey ZoneObjectKey;
+	/** Snapshot of the actor's priority for render-thread queries without an explicit zone. */
+	int32 OverlapPriority = 0;
 	// Zone footprint at the water bodies' surface heights, available before the water info texture is ready.
 	FBox SurfaceBounds = FBox(ForceInit);
 	FTextureRHIRef TextureArray = nullptr;
@@ -328,6 +382,9 @@ struct FWaterZoneStaticInfo
 	// False while the zone's info texture is not ready (streaming in, async compile). Inputs of such a zone still generate,
 	// without depth attenuation; the zone gets no normals pages until its info is ready.
 	bool IsReady() const { return TextureArray.IsValid(); }
+
+	/** Translate slice bounds into the atlas view's space. An unavailable texture binds a black array with zero valid slices. */
+	FWaterWaveInfoParameters MakeWaterInfoParameters(const FVector3d& PreViewTranslation) const;
 };
 
 // Frame-global static info, independent of zones.

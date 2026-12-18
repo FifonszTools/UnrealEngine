@@ -5,18 +5,10 @@
 
 #include "RenderGraphBuilder.h"
 #include "WaterViewDataDefinitions.h"
+#include "DynamicData/WaterRenderData.h"
 #include "DynamicData/WaterStageDisplacement.h"
 #include "Inputs/WaterInputProxy.h"
 #include "Sim/WaterFoamSimulation.h"
-
-BEGIN_SHADER_PARAMETER_STRUCT(FWaterWaveInfoParameters, )
-	SHADER_PARAMETER_TEXTURE(Texture2DArray<float4>, InWaterInfoTexture)
-	SHADER_PARAMETER(FVector2f, InWaterInfoTextureSize)
-	SHADER_PARAMETER_ARRAY(FVector4f, InWaterInfoAABBsViewRelative, [WATER_INFO_MAX_SLICES])
-	SHADER_PARAMETER(uint32, InWaterInfoNumSlices)
-	SHADER_PARAMETER(FVector2f, InWaterInfoHeightExtent)
-	SHADER_PARAMETER(float, InWaterInfoGroundZMin)
-END_SHADER_PARAMETER_STRUCT()
 
 BEGIN_SHADER_PARAMETER_STRUCT(FWaterWaveFoamParameters, )
 	SHADER_PARAMETER_STRUCT_INCLUDE(FWaterRenderTargetTileParameters, Tiles)
@@ -51,7 +43,7 @@ struct FWaterWaveInputContext
 	{
 		const float InputWeight = Foam ? Foam->RenderTarget.InputWeight : Displacement->InputWeight;
 		Parameters.WaterInputBounds = Proxy.CreateWaterInputBoundsUniformBuffer(GraphBuilder, Atlas->PreViewTranslation, InputWeight);
-		Parameters.WaterInfo = MakeWaterInfoParameters();
+		Parameters.WaterInfo = Zone->MakeWaterInfoParameters(Atlas->PreViewTranslation);
 
 		if (Foam)
 		{
@@ -74,6 +66,5 @@ struct FWaterWaveInputContext
 	}
 
 private:
-	FWaterWaveInfoParameters MakeWaterInfoParameters() const;
 	FWaterWaveFoamParameters MakeFoamParameters(FRDGBuilder& GraphBuilder, float Strength) const;
 };

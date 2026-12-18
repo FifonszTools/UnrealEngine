@@ -4,9 +4,11 @@
 #include "DynamicData/WaterRenderData.h"
 
 #include "CoreMinimal.h"
+#include "GlobalRenderResources.h"
 #include "HAL/IConsoleManager.h"
 #include "PixelFormat.h"
 #include "RHIGlobals.h"
+#include "RHIResources.h"
 #include "UObject/UObjectIterator.h"
 #include "WaterMeshComponent.h"
 #include "WaterModule.h"
@@ -446,6 +448,30 @@ void SetWaterLadderGridAnchorParameters(FWaterLadderGridAnchorParameters& OutPar
 	OutParameters.InLadderObserverTranslated = FVector4f(InGridAnchors.ObserverTranslatedSpace.X, InGridAnchors.ObserverTranslatedSpace.Y, (float)InGridAnchors.NumLODs, 0.0f);
 }
 
+FWaterWaveInfoParameters FWaterZoneStaticInfo::MakeWaterInfoParameters(const FVector3d& PreViewTranslation) const
+{
+	FWaterWaveInfoParameters Parameters;
+	FRHITexture* InfoTexture = TextureArray;
+	Parameters.InWaterInfoTexture = InfoTexture ? InfoTexture : GBlackArrayTexture->TextureRHI.GetReference();
+	Parameters.InWaterInfoTextureSize = FVector2f(InfoTexture ? InfoTexture->GetDesc().Extent : FIntPoint(1, 1));
+	Parameters.InWaterInfoNumSlices = InfoTexture ? static_cast<uint32>(NumSlices) : 0u;
+	Parameters.InWaterInfoHeightExtent = HeightExtents;
+	Parameters.InWaterInfoGroundZMin = GroundZMin;
+
+	// Translate in double precision to match the atlas positions used for the depth lookup.
+	for (int32 SliceIndex = 0; SliceIndex < WATER_INFO_MAX_SLICES; ++SliceIndex)
+	{
+		const FVector4d& SliceAABB = SliceAABBs[SliceIndex];
+		Parameters.InWaterInfoAABBsViewRelative[SliceIndex] = FVector4f(
+			static_cast<float>(SliceAABB.X + PreViewTranslation.X),
+			static_cast<float>(SliceAABB.Y + PreViewTranslation.Y),
+			static_cast<float>(SliceAABB.Z + PreViewTranslation.X),
+			static_cast<float>(SliceAABB.W + PreViewTranslation.Y));
+	}
+
+	return Parameters;
+}
+
 void FWaterStaticInfoData::UpdateZones(const FWaterZoneStaticInfoUpdate& Update)
 {
 	TArray<FWaterZoneStaticInfo, TInlineAllocator<4>> NewZones;
@@ -474,6 +500,7 @@ void FWaterStaticInfoData::UpdateZones(const FWaterZoneStaticInfoUpdate& Update)
 		if (!Zone.IsReady() && Previous.ZoneObjectKey == Zone.ZoneObjectKey)
 		{
 			Zone = Previous;
+			Zone.OverlapPriority = Entry.Info.OverlapPriority;
 			Zone.SurfaceBounds = Entry.Info.SurfaceBounds;
 		}
 	}

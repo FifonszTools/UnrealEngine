@@ -599,6 +599,12 @@ void AWaterZone::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEv
 	else if (PropertyName == GET_MEMBER_NAME_CHECKED(AWaterZone, OverlapPriority))
 	{
 		UpdateOverlappingWaterBodies();
+
+		// Query selection can change even if every body stays assigned to the same zone.
+		if (FWaterBodyManager* Manager = UWaterSubsystem::GetWaterBodyManager(GetWorld()))
+		{
+			Manager->RequestGPUDataRebuild();
+		}
 	}
 	else if (PropertyName == GET_MEMBER_NAME_CHECKED(AWaterZone, bAutoIncludeLandscapesAsTerrain))
 	{

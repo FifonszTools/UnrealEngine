@@ -22,6 +22,8 @@
 #include "WaterGeneration.h"
 #include "WaterModule.h"
 #include "WaterProfiling.h"
+#include "WaterQueryProxy.h"
+#include "WaterQuerySubsystem.h"
 #include "WaterSceneParameters.h"
 #include "WaterSubsystem.h"
 #include "WaterViewDataDefinitions.h"
@@ -29,6 +31,7 @@
 #include "DynamicData/WaterDataAtlasStorage.h"
 #include "DynamicData/WaterInputsProxy.h"
 #include "DynamicData/WaterStageDisplacement.h"
+#include "Engine/World.h"
 #include "Inputs/WaterInputProxy.h"
 #include "Math/Box.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
@@ -110,6 +113,11 @@ FWaterSceneExtension::FWaterSceneExtension(FScene& InScene)
 	: ISceneExtension(InScene)
 	, TimingCollector(MakeShared<FWaterProfilingCollector>())
 {
+	if (UWaterQuerySubsystem* Queries = UWorld::GetSubsystem<UWaterQuerySubsystem>(InScene.GetWorld()))
+	{
+		QueryProxy = Queries->Proxy;
+	}
+
 	WaterInputsProxy = MakeShared<FWaterInputsProxy>();
 	FFTSlopeVarianceCache = MakeUnique<FWaterFFTSlopeVarianceCache>();
 	RegisterStages();
@@ -752,10 +760,27 @@ void FWaterSceneExtension::FRenderer::PreRender(FRDGBuilder& GraphBuilder)
 		FWaterGenerationContext Context(WriterViews, Extension.StaticInfo, WriterParams, Extension.WaterInputsProxy, *FFTCache, Extension, FWaterGenerationContext::EPhase::Generate);
 		const TArray<FWaterZoneViewVisibility, TInlineAllocator<4>> ZoneViewVisibility = BuildZoneViewVisibility(WriterViews, Extension.StaticInfo, Extension.WaterInputsProxy.Get());
 
+		// Scope page requests to this graph and its primary writer, including when the atlas is reallocated.
+		TOptional<FWaterQueryBatch> Batch;
+		if (Extension.QueryProxy && Extension.QueryProxy->HasPending() && DisplacementStage->GetDisplacementData())
+		{
+			Batch.Emplace(Extension.StaticInfo);
+			Extension.QueryProxy->BeginBatch(*Batch);
+			DisplacementAtlas->AddPageRequestor_RT(&Batch.GetValue());
+		}
+
 		for (const FWaterRenderStageRegistry::FStage& Stage : Extension.RenderStages.GetAllRegisteredStages())
 		{
 			WATER_GPU_PROFILING_SCOPE(GraphBuilder, Extension.TimingCollector, GetStageTimingId(Stage.TypeId));
 			Stage.Implementation->Render_RenderThread(GraphBuilder, Context, ZoneViewVisibility);
+		}
+
+		if (Batch)
+		{
+			DisplacementAtlas->RemovePageRequestor_RT(&Batch.GetValue());
+
+			WATER_GPU_PROFILING_SCOPE(GraphBuilder, Extension.TimingCollector, EWaterProfilingCategory::WaterQueries);
+			Extension.QueryProxy->EndBatch(GraphBuilder, *Batch, *DisplacementStage->GetDisplacementData());
 		}
 
 		FFTCache = nullptr;

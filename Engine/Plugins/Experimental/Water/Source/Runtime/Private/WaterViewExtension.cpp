@@ -313,8 +313,8 @@ void FWaterViewExtension::BeginRenderViewFamily(FSceneViewFamily& InViewFamily)
 static const AWaterZone* FindWaterZoneForView(const UWorld* World, const FVector2D& Position)
 {
 	const AWaterZone* BestZone = nullptr;
-	double BestDistanceSquared = DBL_MAX;
-	FWaterBodyManager::ForEachWaterZone(World, [&Position, &BestZone, &BestDistanceSquared](AWaterZone* Zone)
+	FWaterZoneSelection Selection(Position);
+	FWaterBodyManager::ForEachWaterZone(World, [&Selection, &BestZone](AWaterZone* Zone)
 	{
 		const FBox2D Bounds = Zone->GetZoneBounds2D();
 		if (!Bounds.bIsValid || !WaterAtlasLayout::IsAtlasZoneIndex(Zone->GetWaterZoneIndex()))
@@ -322,12 +322,9 @@ static const AWaterZone* FindWaterZoneForView(const UWorld* World, const FVector
 			return true;
 		}
 
-		// Containing zones all have distance zero. The manager visits equal-priority zones in index order.
-		const double DistanceSquared = Bounds.ComputeSquaredDistanceToPoint(Position);
-		if (!BestZone || DistanceSquared < BestDistanceSquared || (DistanceSquared == BestDistanceSquared && Zone->GetOverlapPriority() > BestZone->GetOverlapPriority()))
+		if (Selection.TryUpdate(Bounds, Zone->GetOverlapPriority()))
 		{
 			BestZone = Zone;
-			BestDistanceSquared = DistanceSquared;
 		}
 
 		return true;

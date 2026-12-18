@@ -3,8 +3,6 @@
 
 #include "Inputs/WaterWaveInputContext.h"
 
-#include "GlobalRenderResources.h"
-#include "RHIResources.h"
 #include "DynamicData/WaterRenderData.h"
 
 FWaterWaveInputContext::FWaterWaveInputContext(const FWaterInputDispatchData& Dispatch)
@@ -29,31 +27,6 @@ FWaterWaveInputContext::FWaterWaveInputContext(const FWaterInputDispatchData& Di
 		Zone = &Data.ZoneInfo;
 		FFTCache = &Data.FFTCache;
 	}
-}
-
-FWaterWaveInfoParameters FWaterWaveInputContext::MakeWaterInfoParameters() const
-{
-	FWaterWaveInfoParameters Parameters;
-	FRHITexture* InfoTexture = Zone->TextureArray;
-	Parameters.InWaterInfoTexture = InfoTexture ? InfoTexture : GBlackArrayTexture->TextureRHI.GetReference();
-	Parameters.InWaterInfoTextureSize = FVector2f(InfoTexture ? InfoTexture->GetDesc().Extent : FIntPoint(1, 1));
-	Parameters.InWaterInfoNumSlices = InfoTexture ? static_cast<uint32>(Zone->NumSlices) : 0u;
-	Parameters.InWaterInfoHeightExtent = Zone->HeightExtents;
-	Parameters.InWaterInfoGroundZMin = Zone->GroundZMin;
-
-	// Translate in double precision to match the atlas positions used for the depth lookup.
-	const FVector3d& PreViewTranslation = Atlas->PreViewTranslation;
-	for (int32 SliceIndex = 0; SliceIndex < WATER_INFO_MAX_SLICES; ++SliceIndex)
-	{
-		const FVector4d& SliceAABB = Zone->SliceAABBs[SliceIndex];
-		Parameters.InWaterInfoAABBsViewRelative[SliceIndex] = FVector4f(
-			static_cast<float>(SliceAABB.X + PreViewTranslation.X),
-			static_cast<float>(SliceAABB.Y + PreViewTranslation.Y),
-			static_cast<float>(SliceAABB.Z + PreViewTranslation.X),
-			static_cast<float>(SliceAABB.W + PreViewTranslation.Y));
-	}
-
-	return Parameters;
 }
 
 FWaterWaveFoamParameters FWaterWaveInputContext::MakeFoamParameters(FRDGBuilder& GraphBuilder, float Strength) const
