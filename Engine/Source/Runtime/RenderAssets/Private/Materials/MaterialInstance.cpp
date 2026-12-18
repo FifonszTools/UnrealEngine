@@ -1179,6 +1179,9 @@ void UMaterialInstance::SwapLayerParameterIndices(int32 OriginalIndex, int32 New
 {
 	if (OriginalIndex != NewIndex)
 	{
+		// The pending caches of this instance and of the instances derived from it read the parameters written below.
+		UE::Materials::GetMaterialBuildHost().AsyncCache_CancelForEdit(*this);
+
 		FStaticParameterSetEditorOnlyData* EditorOnlyStaticParameters = UE::Materials::GetMaterialEditorOnlyDataHost().GetMaterialInstanceStaticParameters(*this);
 		SwapLayerParameterIndicesArray(ScalarParameterValues, OriginalIndex, NewIndex);
 		SwapLayerParameterIndicesArray(VectorParameterValues, OriginalIndex, NewIndex);
@@ -1201,6 +1204,9 @@ void UMaterialInstance::SwapLayerParameterIndices(int32 OriginalIndex, int32 New
 
 void UMaterialInstance::RemoveLayerParameterIndex(int32 Index)
 {
+	// The pending caches of this instance and of the instances derived from it read the parameters written below.
+	UE::Materials::GetMaterialBuildHost().AsyncCache_CancelForEdit(*this);
+
 	FStaticParameterSetEditorOnlyData* EditorOnlyStaticParameters = UE::Materials::GetMaterialEditorOnlyDataHost().GetMaterialInstanceStaticParameters(*this);
 	RemoveLayerParameterIndicesArray(ScalarParameterValues, Index);
 	RemoveLayerParameterIndicesArray(VectorParameterValues, Index);
@@ -3130,6 +3136,16 @@ void UMaterialInstance::ForceRecompileForRendering(EMaterialShaderPrecompileMode
 
 void UMaterialInstance::InitStaticPermutation(EMaterialShaderPrecompileMode PrecompileMode)
 {
+#if WITH_EDITOR
+	// The pending caches of the instances derived from this one read the overrides and base properties written below.
+	UE::Materials::GetMaterialBuildHost().AsyncCache_CancelForEdit(*this);
+#endif
+
+	InitStaticPermutationInternal(PrecompileMode);
+}
+
+void UMaterialInstance::InitStaticPermutationInternal(EMaterialShaderPrecompileMode PrecompileMode)
+{
 	TRACE_CPUPROFILER_EVENT_SCOPE(UMaterialInstance::InitStaticPermutation);
 
 #if WITH_EDITOR
@@ -4435,7 +4451,9 @@ void UMaterialInstance::PostLoad()
 
 		const bool bSkipCompilationOnPostLoad = !UE::Materials::GetMaterialBuildHost().IsMaterialMapDDCEnabled();
 
-		// Make sure static parameters are up to date and shaders are cached for the current platform
+		// Make sure static parameters are up to date and shaders are cached for the current platform. Without the cancellation
+		// InitStaticPermutation starts with, which looks at every pending cache: an instance derived from this one post-loads it
+		// first, so none has a cache pending yet.
 		if (bSkipCompilationOnPostLoad)
 		{
 #if WITH_EDITOR
@@ -4445,11 +4463,11 @@ void UMaterialInstance::PostLoad()
 				UE::Materials::GetMaterialBuildHost().AsyncCache_LeaveAllowPendingScope(bAllowPendingActive);
 			};
 #endif
-			InitStaticPermutation(EMaterialShaderPrecompileMode::None);
+			InitStaticPermutationInternal(EMaterialShaderPrecompileMode::None);
 		}
 		else
 		{
-			InitStaticPermutation();
+			InitStaticPermutationInternal(EMaterialShaderPrecompileMode::Default);
 		}
 	}
 

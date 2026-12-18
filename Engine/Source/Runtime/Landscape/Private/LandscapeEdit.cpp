@@ -25,6 +25,7 @@ LandscapeEdit.cpp: Landscape editing
 #include "LandscapeModule.h"
 #include "LandscapeLayerInfoObject.h"
 #include "MaterialDomain.h"
+#include "MaterialShared.h"
 #include "Materials/Material.h"
 #if WITH_EDITORONLY_DATA
 #include "Materials/MaterialBuildData.h"
@@ -6255,6 +6256,8 @@ void ALandscapeProxy::PostEditChangeProperty(FPropertyChangedEvent& PropertyChan
 			for (const auto& MICPair : MaterialInstanceConstantMap)
 			{
 				UMaterialInstanceConstant* MaterialInstance = MICPair.Value;
+				// The pending caches of the instance read the override written below.
+				CancelPendingMaterialCachesForEdit(*MaterialInstance);
 				MaterialInstance->BasePropertyOverrides.bOverride_BlendMode = false;
 				MaterialInstance->GetPartial<FMaterialInstanceConstantBuildData>().SetParentEditorOnly(nullptr);
 				MaterialUpdateContext.AddMaterialInstance(MaterialInstance);
