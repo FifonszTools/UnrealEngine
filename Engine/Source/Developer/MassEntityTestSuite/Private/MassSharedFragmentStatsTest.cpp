@@ -36,7 +36,8 @@ struct FSharedFragmentStats_ResourceSizeCountsContainers : FEntityTestBase
 		constexpr int32 NumUniqueConst = 16;
 		for (int32 Index = 0; Index < NumUniqueConst; ++Index)
 		{
-			EntityManager->GetOrCreateConstSharedFragment(FTestConstSharedFragment_Int(Index));
+			const FConstSharedStruct ConstShared = EntityManager->GetOrCreateConstSharedFragment(FTestConstSharedFragment_Int(Index));
+			AITEST_TRUE("Created const shared fragment is valid", ConstShared.IsValid());
 		}
 		const SIZE_T AfterConstBytes = MeasureManagerResourceSizeBytes(*EntityManager);
 		const SIZE_T MinConstPayloadBytes = static_cast<SIZE_T>(NumUniqueConst) * sizeof(FTestConstSharedFragment_Int);
@@ -46,7 +47,8 @@ struct FSharedFragmentStats_ResourceSizeCountsContainers : FEntityTestBase
 		// Deduplicating existing values must not increase container memory.
 		for (int32 Index = 0; Index < NumUniqueConst; ++Index)
 		{
-			EntityManager->GetOrCreateConstSharedFragment(FTestConstSharedFragment_Int(Index));
+			const FConstSharedStruct DedupShared = EntityManager->GetOrCreateConstSharedFragment(FTestConstSharedFragment_Int(Index));
+			AITEST_TRUE("Deduplicated const shared fragment is valid", DedupShared.IsValid());
 		}
 		const SIZE_T AfterDedupBytes = MeasureManagerResourceSizeBytes(*EntityManager);
 		AITEST_EQUAL("Deduplicated const shared values add zero container bytes", AfterDedupBytes, AfterConstBytes);
@@ -55,7 +57,8 @@ struct FSharedFragmentStats_ResourceSizeCountsContainers : FEntityTestBase
 		constexpr int32 NumUniqueShared = 8;
 		for (int32 Index = 0; Index < NumUniqueShared; ++Index)
 		{
-			EntityManager->GetOrCreateSharedFragment(FTestSharedFragment_Int(Index));
+			const FSharedStruct MutableShared = EntityManager->GetOrCreateSharedFragment(FTestSharedFragment_Int(Index));
+			AITEST_TRUE("Created mutable shared fragment is valid", MutableShared.IsValid());
 		}
 		const SIZE_T AfterSharedBytes = MeasureManagerResourceSizeBytes(*EntityManager);
 		AITEST_TRUE("Adding unique mutable shared fragments increases GetResourceSizeEx"
@@ -72,7 +75,8 @@ struct FSharedFragmentStats_ResourceSizeCountsContainers : FEntityTestBase
 		DynamicFragment.FixedStrings[1] = FString::ChrN(48, TEXT('D'));
 		DynamicFragment.NestedStruct.InitializeAs<FTestFragment_Large>(static_cast<uint8>(42));
 
-		EntityManager->GetOrCreateConstSharedFragment(DynamicFragment);
+		const FConstSharedStruct DynamicShared = EntityManager->GetOrCreateConstSharedFragment(DynamicFragment);
+		AITEST_TRUE("Created dynamic const shared fragment is valid", DynamicShared.IsValid());
 		const SIZE_T AfterDynamicBytes = MeasureManagerResourceSizeBytes(*EntityManager);
 		const SIZE_T ExpectedMinDynamicBytes = DynamicFragment.IntArray.GetAllocatedSize()
 			+ DynamicFragment.Label.GetAllocatedSize()
@@ -88,7 +92,8 @@ struct FSharedFragmentStats_ResourceSizeCountsContainers : FEntityTestBase
 		{
 			MapOnlyFragment.StringMap.Add(Index, FString::ChrN(32, TEXT('M')));
 		}
-		EntityManager->GetOrCreateConstSharedFragment(MapOnlyFragment);
+		const FConstSharedStruct MapShared = EntityManager->GetOrCreateConstSharedFragment(MapOnlyFragment);
+		AITEST_TRUE("Created map const shared fragment is valid", MapShared.IsValid());
 		const SIZE_T AfterMapBytes = MeasureManagerResourceSizeBytes(*EntityManager);
 		const SIZE_T ExpectedMinMapBytes = sizeof(FTestConstSharedFragment_DynamicMemory)
 			+ static_cast<SIZE_T>(32) * (sizeof(int32) + sizeof(FString) + static_cast<SIZE_T>(33) * sizeof(TCHAR));
@@ -101,7 +106,8 @@ struct FSharedFragmentStats_ResourceSizeCountsContainers : FEntityTestBase
 		{
 			SetOnlyFragment.IntSet.Add(Index);
 		}
-		EntityManager->GetOrCreateConstSharedFragment(SetOnlyFragment);
+		const FConstSharedStruct SetShared = EntityManager->GetOrCreateConstSharedFragment(SetOnlyFragment);
+		AITEST_TRUE("Created set const shared fragment is valid", SetShared.IsValid());
 		const SIZE_T AfterSetBytes = MeasureManagerResourceSizeBytes(*EntityManager);
 		const SIZE_T ExpectedMinSetBytes = sizeof(FTestConstSharedFragment_DynamicMemory) + static_cast<SIZE_T>(256) * sizeof(int32);
 		AITEST_TRUE("Reflected TSet allocations are included in GetResourceSizeEx"
@@ -112,7 +118,8 @@ struct FSharedFragmentStats_ResourceSizeCountsContainers : FEntityTestBase
 		TArray<int32> MutablePayload;
 		MutablePayload.SetNumZeroed(512);
 		const SIZE_T MutableHeapBytes = MutablePayload.GetAllocatedSize();
-		EntityManager->GetOrCreateSharedFragment(FTestSharedFragment_Array(MoveTemp(MutablePayload)));
+		const FSharedStruct MutableArrayShared = EntityManager->GetOrCreateSharedFragment(FTestSharedFragment_Array(MoveTemp(MutablePayload)));
+		AITEST_TRUE("Created mutable array shared fragment is valid", MutableArrayShared.IsValid());
 		const SIZE_T BeforeProcessingBytes = MeasureManagerResourceSizeBytes(*EntityManager);
 		AITEST_TRUE("Mutable shared fragment dynamic array is counted outside processing"
 			, BeforeProcessingBytes >= AfterSetBytes + sizeof(FTestSharedFragment_Array) + MutableHeapBytes);
@@ -344,7 +351,8 @@ struct FSharedFragmentStats_NeutralizedAndProcessingGuard : FEntityTestBase
 			InitParams.Emplace<FMassEntityManager_InitParams_SingleThreaded>();
 #endif
 			LifecycleManager->Initialize(InitParams);
-			LifecycleManager->GetOrCreateConstSharedFragment(FTestConstSharedFragment_Int(13));
+			const FConstSharedStruct LifecycleShared = LifecycleManager->GetOrCreateConstSharedFragment(FTestConstSharedFragment_Int(13));
+			AITEST_TRUE("Created lifecycle const shared fragment is valid", LifecycleShared.IsValid());
 			AITEST_TRUE("GetSharedFragmentStats succeeds while initialized", FMassDebugger::GetSharedFragmentStats(*LifecycleManager, LifecycleStats));
 
 			LifecycleManager->Deinitialize();
@@ -367,11 +375,13 @@ struct FSharedFragmentStats_PrintFormatAndDebugPrintArchetype : FEntityTestBase
 
 		FTestConstSharedFragment_DynamicMemory UnusedOversizedA;
 		UnusedOversizedA.IntArray.SetNumZeroed(128);
-		EntityManager->GetOrCreateConstSharedFragment(UnusedOversizedA);
+		const FConstSharedStruct UnusedSharedA = EntityManager->GetOrCreateConstSharedFragment(UnusedOversizedA);
+		AITEST_TRUE("Created first unused oversized const shared fragment is valid", UnusedSharedA.IsValid());
 
 		FTestConstSharedFragment_DynamicMemory UnusedOversizedB;
 		UnusedOversizedB.IntArray.SetNumZeroed(96);
-		EntityManager->GetOrCreateConstSharedFragment(UnusedOversizedB);
+		const FConstSharedStruct UnusedSharedB = EntityManager->GetOrCreateConstSharedFragment(UnusedOversizedB);
+		AITEST_TRUE("Created second unused oversized const shared fragment is valid", UnusedSharedB.IsValid());
 
 		const FConstSharedStruct CommonShared = EntityManager->GetOrCreateConstSharedFragment(FTestConstSharedFragment_Int(5));
 

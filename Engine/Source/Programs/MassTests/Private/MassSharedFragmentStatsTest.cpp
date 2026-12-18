@@ -39,7 +39,8 @@ TEST_CASE_METHOD(FMassLLTEntityFixture, "Mass::SharedFragmentStats::ResourceSize
 	constexpr int32 NumUniqueConst = 16;
 	for (int32 Index = 0; Index < NumUniqueConst; ++Index)
 	{
-		EntityManager->GetOrCreateConstSharedFragment(FTestConstSharedFragment_Int(Index));
+		const FConstSharedStruct ConstShared = EntityManager->GetOrCreateConstSharedFragment(FTestConstSharedFragment_Int(Index));
+		CHECK(ConstShared.IsValid());
 	}
 	const SIZE_T AfterConstBytes = MeasureManagerResourceSizeBytes(*EntityManager);
 	const SIZE_T MinConstPayloadBytes = static_cast<SIZE_T>(NumUniqueConst) * sizeof(FTestConstSharedFragment_Int);
@@ -48,7 +49,8 @@ TEST_CASE_METHOD(FMassLLTEntityFixture, "Mass::SharedFragmentStats::ResourceSize
 	// Deduplicating existing values must not increase container memory.
 	for (int32 Index = 0; Index < NumUniqueConst; ++Index)
 	{
-		EntityManager->GetOrCreateConstSharedFragment(FTestConstSharedFragment_Int(Index));
+		const FConstSharedStruct DedupShared = EntityManager->GetOrCreateConstSharedFragment(FTestConstSharedFragment_Int(Index));
+		CHECK(DedupShared.IsValid());
 	}
 	const SIZE_T AfterDedupBytes = MeasureManagerResourceSizeBytes(*EntityManager);
 	CHECK(AfterDedupBytes == AfterConstBytes);
@@ -57,7 +59,8 @@ TEST_CASE_METHOD(FMassLLTEntityFixture, "Mass::SharedFragmentStats::ResourceSize
 	constexpr int32 NumUniqueShared = 8;
 	for (int32 Index = 0; Index < NumUniqueShared; ++Index)
 	{
-		EntityManager->GetOrCreateSharedFragment(FTestSharedFragment_Int(Index));
+		const FSharedStruct MutableShared = EntityManager->GetOrCreateSharedFragment(FTestSharedFragment_Int(Index));
+		CHECK(MutableShared.IsValid());
 	}
 	const SIZE_T AfterSharedBytes = MeasureManagerResourceSizeBytes(*EntityManager);
 	CHECK(AfterSharedBytes >= AfterDedupBytes + static_cast<SIZE_T>(NumUniqueShared) * sizeof(FTestSharedFragment_Int));
@@ -73,7 +76,8 @@ TEST_CASE_METHOD(FMassLLTEntityFixture, "Mass::SharedFragmentStats::ResourceSize
 	DynamicFragment.FixedStrings[1] = FString::ChrN(48, TEXT('D'));
 	DynamicFragment.NestedStruct.InitializeAs<FTestFragment_Large>(static_cast<uint8>(42));
 
-	EntityManager->GetOrCreateConstSharedFragment(DynamicFragment);
+	const FConstSharedStruct DynamicShared = EntityManager->GetOrCreateConstSharedFragment(DynamicFragment);
+	CHECK(DynamicShared.IsValid());
 	const SIZE_T AfterDynamicBytes = MeasureManagerResourceSizeBytes(*EntityManager);
 	const SIZE_T ExpectedMinDynamicBytes = DynamicFragment.IntArray.GetAllocatedSize()
 		+ DynamicFragment.Label.GetAllocatedSize()
@@ -88,7 +92,8 @@ TEST_CASE_METHOD(FMassLLTEntityFixture, "Mass::SharedFragmentStats::ResourceSize
 	{
 		MapOnlyFragment.StringMap.Add(Index, FString::ChrN(32, TEXT('M')));
 	}
-	EntityManager->GetOrCreateConstSharedFragment(MapOnlyFragment);
+	const FConstSharedStruct MapShared = EntityManager->GetOrCreateConstSharedFragment(MapOnlyFragment);
+	CHECK(MapShared.IsValid());
 	const SIZE_T AfterMapBytes = MeasureManagerResourceSizeBytes(*EntityManager);
 	const SIZE_T ExpectedMinMapBytes = sizeof(FTestConstSharedFragment_DynamicMemory)
 		+ static_cast<SIZE_T>(32) * (sizeof(int32) + sizeof(FString) + static_cast<SIZE_T>(33) * sizeof(TCHAR));
@@ -100,7 +105,8 @@ TEST_CASE_METHOD(FMassLLTEntityFixture, "Mass::SharedFragmentStats::ResourceSize
 	{
 		SetOnlyFragment.IntSet.Add(Index);
 	}
-	EntityManager->GetOrCreateConstSharedFragment(SetOnlyFragment);
+	const FConstSharedStruct SetShared = EntityManager->GetOrCreateConstSharedFragment(SetOnlyFragment);
+	CHECK(SetShared.IsValid());
 	const SIZE_T AfterSetBytes = MeasureManagerResourceSizeBytes(*EntityManager);
 	const SIZE_T ExpectedMinSetBytes = sizeof(FTestConstSharedFragment_DynamicMemory) + static_cast<SIZE_T>(256) * sizeof(int32);
 	CHECK(AfterSetBytes >= AfterMapBytes + ExpectedMinSetBytes);
@@ -110,7 +116,8 @@ TEST_CASE_METHOD(FMassLLTEntityFixture, "Mass::SharedFragmentStats::ResourceSize
 	TArray<int32> MutablePayload;
 	MutablePayload.SetNumZeroed(512);
 	const SIZE_T MutableHeapBytes = MutablePayload.GetAllocatedSize();
-	EntityManager->GetOrCreateSharedFragment(FTestSharedFragment_Array(MoveTemp(MutablePayload)));
+	const FSharedStruct MutableArrayShared = EntityManager->GetOrCreateSharedFragment(FTestSharedFragment_Array(MoveTemp(MutablePayload)));
+	CHECK(MutableArrayShared.IsValid());
 	const SIZE_T BeforeProcessingBytes = MeasureManagerResourceSizeBytes(*EntityManager);
 	CHECK(BeforeProcessingBytes >= AfterSetBytes + sizeof(FTestSharedFragment_Array) + MutableHeapBytes);
 
@@ -315,7 +322,8 @@ TEST_CASE_METHOD(FMassLLTEntityFixture, "Mass::SharedFragmentStats::NeutralizedA
 		InitParams.Emplace<FMassEntityManager_InitParams_SingleThreaded>();
 #endif
 		LifecycleManager->Initialize(InitParams);
-		LifecycleManager->GetOrCreateConstSharedFragment(FTestConstSharedFragment_Int(13));
+		const FConstSharedStruct LifecycleShared = LifecycleManager->GetOrCreateConstSharedFragment(FTestConstSharedFragment_Int(13));
+		CHECK(LifecycleShared.IsValid());
 		CHECK(FMassDebugger::GetSharedFragmentStats(*LifecycleManager, LifecycleStats));
 
 		LifecycleManager->Deinitialize();
@@ -333,11 +341,13 @@ TEST_CASE_METHOD(FMassLLTEntityFixture, "Mass::SharedFragmentStats::PrintFormatA
 
 	FTestConstSharedFragment_DynamicMemory UnusedOversizedA;
 	UnusedOversizedA.IntArray.SetNumZeroed(128);
-	EntityManager->GetOrCreateConstSharedFragment(UnusedOversizedA);
+	const FConstSharedStruct UnusedSharedA = EntityManager->GetOrCreateConstSharedFragment(UnusedOversizedA);
+	CHECK(UnusedSharedA.IsValid());
 
 	FTestConstSharedFragment_DynamicMemory UnusedOversizedB;
 	UnusedOversizedB.IntArray.SetNumZeroed(96);
-	EntityManager->GetOrCreateConstSharedFragment(UnusedOversizedB);
+	const FConstSharedStruct UnusedSharedB = EntityManager->GetOrCreateConstSharedFragment(UnusedOversizedB);
+	CHECK(UnusedSharedB.IsValid());
 
 	const FConstSharedStruct CommonShared = EntityManager->GetOrCreateConstSharedFragment(FTestConstSharedFragment_Int(5));
 
