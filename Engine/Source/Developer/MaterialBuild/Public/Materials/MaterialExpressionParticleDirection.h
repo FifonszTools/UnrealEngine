@@ -2,8 +2,8 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 /*==============================================================================
-	UMaterialExpressionParticleMotionBlurFade: Exposes a value used to fade
-		particle sprites under the effects of motion blur.
+	MaterialExpressionParticleDirection: Exposes the direction of a particle to
+		the material editor.
 ==============================================================================*/
 
 #pragma once
@@ -13,18 +13,17 @@
 #if WITH_EDITOR
 #include "Materials/MaterialExpressionExternalCodeBase.h"
 #endif // WITH_EDITOR
-#include "MaterialExpressionParticleRandom.generated.h"
+#include "MaterialExpressionParticleDirection.generated.h"
 
 #if WITH_EDITOR
-UCLASS(collapsecategories, hidecategories=Object)
-class UMaterialExpressionParticleRandom : public UMaterialExpressionExternalCodeBase
+UCLASS(collapsecategories, hidecategories=Object, MinimalAPI, Partial, ScriptPackage=Engine)
+class UMaterialExpressionParticleDirection : public UMaterialExpressionExternalCodeBase
 {
 	GENERATED_BODY()
 
 public:
 
 	//~ Begin UMaterialExpression Interface
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 
 	//~ End UMaterialExpression Interface

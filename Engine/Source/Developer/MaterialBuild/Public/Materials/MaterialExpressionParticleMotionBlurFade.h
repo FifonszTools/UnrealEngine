@@ -16,7 +16,7 @@
 #include "MaterialExpressionParticleMotionBlurFade.generated.h"
 
 #if WITH_EDITOR
-UCLASS(collapsecategories, hidecategories=Object)
+UCLASS(collapsecategories, hidecategories=Object, MinimalAPI, Partial, ScriptPackage=Engine)
 class UMaterialExpressionParticleMotionBlurFade : public UMaterialExpressionExternalCodeBase
 {
 	GENERATED_BODY()
@@ -24,7 +24,6 @@ class UMaterialExpressionParticleMotionBlurFade : public UMaterialExpressionExte
 public:
 
 	//~ Begin UMaterialExpression Interface
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 
 	//~ End UMaterialExpression Interface

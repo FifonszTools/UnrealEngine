@@ -1,10 +1,10 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
-/**
- * This UV node generates texture coordinates in view space centered on the particle system's MacroUVPosition, with tiling controlled by the particle system's MacroUVRadius.
- * It is useful for mapping a 'macro' noise texture in a continuous manner onto all particles of a particle system.
- */
+/*==============================================================================
+	MaterialExpressionParticleRelativeTime: Exposes the relative time of a
+		particle to the material editor.
+==============================================================================*/
 
 #pragma once
 
@@ -13,11 +13,11 @@
 #if WITH_EDITOR
 #include "Materials/MaterialExpressionExternalCodeBase.h"
 #endif // WITH_EDITOR
-#include "MaterialExpressionParticleMacroUV.generated.h"
+#include "MaterialExpressionParticleRelativeTime.generated.h"
 
 #if WITH_EDITOR
-UCLASS()
-class UMaterialExpressionParticleMacroUV : public UMaterialExpressionExternalCodeBase
+UCLASS(collapsecategories, hidecategories=Object, MinimalAPI, Partial, ScriptPackage=Engine)
+class UMaterialExpressionParticleRelativeTime : public UMaterialExpressionExternalCodeBase
 {
 	GENERATED_BODY()
 

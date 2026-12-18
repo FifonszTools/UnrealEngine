@@ -35,6 +35,16 @@
 #include "Materials/MaterialExpressionObjectOrientation.h"
 #include "Materials/MaterialExpressionObjectPositionWS.h"
 #include "Materials/MaterialExpressionObjectRadius.h"
+#include "Materials/MaterialExpressionParticleColor.h"
+#include "Materials/MaterialExpressionParticleDirection.h"
+#include "Materials/MaterialExpressionParticleMotionBlurFade.h"
+#include "Materials/MaterialExpressionParticlePositionWS.h"
+#include "Materials/MaterialExpressionParticleRadius.h"
+#include "Materials/MaterialExpressionParticleRandom.h"
+#include "Materials/MaterialExpressionParticleRelativeTime.h"
+#include "Materials/MaterialExpressionParticleSize.h"
+#include "Materials/MaterialExpressionParticleSpeed.h"
+#include "Materials/MaterialExpressionParticleSpriteRotation.h"
 #include "Materials/MaterialExpressionPerInstanceCustomData.h"
 #include "Materials/MaterialExpressionPerInstanceFadeAmount.h"
 #include "Materials/MaterialExpressionPerInstanceRandom.h"
@@ -981,6 +991,62 @@ bool FMaterialTranslationLegacyBatch3ObjectTest::RunTest(const FString& Paramete
 		TranslateLegacy(*this, *Material, &Errors);
 		TestTrue(TEXT("PrimitiveData reports an unknown property"), Errors.ContainsByPredicate([](const FString& Error) { return Error.Contains(TEXT("PrimitiveData: identifier 'NotAPrimitiveProperty' not found in BaseMaterialExpressions.ini")); }));
 	}
+
+	return true;
+}
+
+// The legacy translator runs the Compile of the particle expressions, which moved to translation partials.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialTranslationLegacyBatch3ParticleTest,
+	"System.Engine.Materials.Translation.Legacy.Batch3ParticleExpressions",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FMaterialTranslationLegacyBatch3ParticleTest::RunTest(const FString& Parameters)
+{
+	using namespace MaterialTranslationLegacyBatch3Tests;
+
+	// The roughness reads output OutputIndex of the expression, which the legacy translation emits as one assignment.
+	const auto ExpectRoughness = [this](const TCHAR* Name, TFunctionRef<UMaterialExpression*(UMaterial&)> AddExpressionToTest, int32 OutputIndex, const TCHAR* Expected)
+	{
+		const TStrongObjectPtr<UMaterial> Material = NewLegacyMaterial();
+		Material->GetEditorOnlyData()->Roughness.Connect(0, AddComponent(*Material, AddExpressionToTest(*Material), 0, OutputIndex));
+		const FString Source = TranslateLegacy(*this, *Material);
+
+		TArray<FString> Lines;
+		Source.ParseIntoArrayLines(Lines);
+		FString Found;
+		for (const FString& Line : Lines)
+		{
+			if (Line.TrimStart().StartsWith(TEXT("PixelMaterialInputs.Roughness = ")))
+			{
+				Found = Line.TrimStartAndEnd();
+			}
+		}
+		const FString ExpectedLine = FString::Printf(TEXT("PixelMaterialInputs.Roughness = %s;"), Expected);
+		TestEqual(*FString::Printf(TEXT("%s output %d reads the roughness"), Name, OutputIndex), Found, ExpectedLine);
+	};
+
+	ExpectRoughness(TEXT("ParticleRandom"), [](UMaterial& M) -> UMaterialExpression* { return AddExpression<UMaterialExpressionParticleRandom>(M); }, 0, TEXT("Parameters.Particle.Random.r"));
+	ExpectRoughness(TEXT("ParticleRelativeTime"), [](UMaterial& M) -> UMaterialExpression* { return AddExpression<UMaterialExpressionParticleRelativeTime>(M); }, 0, TEXT("Parameters.Particle.RelativeTime.r"));
+	ExpectRoughness(TEXT("ParticleMotionBlurFade"), [](UMaterial& M) -> UMaterialExpression* { return AddExpression<UMaterialExpressionParticleMotionBlurFade>(M); }, 0, TEXT("Parameters.Particle.MotionBlurFade.r"));
+	ExpectRoughness(TEXT("ParticleSpeed"), [](UMaterial& M) -> UMaterialExpression* { return AddExpression<UMaterialExpressionParticleSpeed>(M); }, 0, TEXT("Parameters.Particle.Velocity.w.r"));
+	ExpectRoughness(TEXT("ParticleDirection"), [](UMaterial& M) -> UMaterialExpression* { return AddExpression<UMaterialExpressionParticleDirection>(M); }, 0, TEXT("Parameters.Particle.Velocity.xyz.r"));
+	ExpectRoughness(TEXT("ParticleSize"), [](UMaterial& M) -> UMaterialExpression* { return AddExpression<UMaterialExpressionParticleSize>(M); }, 0, TEXT("Parameters.Particle.Size.r"));
+	ExpectRoughness(TEXT("ParticleRadius"), [](UMaterial& M) -> UMaterialExpression* { return AddExpression<UMaterialExpressionParticleRadius>(M); }, 0, TEXT("max(Parameters.Particle.TranslatedWorldPositionAndSize.w, .001f).r"));
+	ExpectRoughness(TEXT("ParticleSpriteRotation"), [](UMaterial& M) -> UMaterialExpression* { return AddExpression<UMaterialExpressionParticleSpriteRotation>(M); }, 0, TEXT("float2(Parameters.Particle.SpriteRotation, Parameters.Particle.SpriteRotation * 57.2957795131f).r.r"));
+	ExpectRoughness(TEXT("ParticleSpriteRotation degrees"), [](UMaterial& M) -> UMaterialExpression* { return AddExpression<UMaterialExpressionParticleSpriteRotation>(M); }, 1, TEXT("float2(Parameters.Particle.SpriteRotation, Parameters.Particle.SpriteRotation * 57.2957795131f).g.r"));
+	ExpectRoughness(TEXT("ParticleColor"), [](UMaterial& M) -> UMaterialExpression* { return AddExpression<UMaterialExpressionParticleColor>(M); }, 0, TEXT("Parameters.Particle.Color.rgb.r"));
+	ExpectRoughness(TEXT("ParticleColor alpha"), [](UMaterial& M) -> UMaterialExpression* { return AddExpression<UMaterialExpressionParticleColor>(M); }, 4, TEXT("Parameters.Particle.Color.a.r"));
+	ExpectRoughness(TEXT("ParticlePositionWS absolute"), [](UMaterial& M) -> UMaterialExpression*
+	{
+		UMaterialExpressionParticlePositionWS* Position = AddExpression<UMaterialExpressionParticlePositionWS>(M);
+		Position->OriginType = EPositionOrigin::Absolute;
+		return Position;
+	}, 0, TEXT("WSDemote(WSGetX(GetParticleWorldPosition(Parameters)))"));
+	ExpectRoughness(TEXT("ParticlePositionWS camera relative"), [](UMaterial& M) -> UMaterialExpression*
+	{
+		UMaterialExpressionParticlePositionWS* Position = AddExpression<UMaterialExpressionParticlePositionWS>(M);
+		Position->OriginType = EPositionOrigin::CameraRelative;
+		return Position;
+	}, 0, TEXT("Parameters.Particle.TranslatedWorldPositionAndSize.xyz.r"));
 
 	return true;
 }

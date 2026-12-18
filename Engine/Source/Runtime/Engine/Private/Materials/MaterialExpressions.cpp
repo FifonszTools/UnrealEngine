@@ -171,6 +171,16 @@
 #include "Materials/MaterialExpressionOneMinus.h"
 #include "Materials/MaterialExpressionPanner.h"
 #include "Materials/MaterialExpressionParameter.h"
+#include "Materials/MaterialExpressionParticleColor.h"
+#include "Materials/MaterialExpressionParticleDirection.h"
+#include "Materials/MaterialExpressionParticleMotionBlurFade.h"
+#include "Materials/MaterialExpressionParticlePositionWS.h"
+#include "Materials/MaterialExpressionParticleRadius.h"
+#include "Materials/MaterialExpressionParticleRandom.h"
+#include "Materials/MaterialExpressionParticleRelativeTime.h"
+#include "Materials/MaterialExpressionParticleSize.h"
+#include "Materials/MaterialExpressionParticleSpeed.h"
+#include "Materials/MaterialExpressionParticleSpriteRotation.h"
 #include "Materials/MaterialExpressionPerInstanceCustomData.h"
 #include "Materials/MaterialExpressionPerInstanceFadeAmount.h"
 #include "Materials/MaterialExpressionPerInstanceRandom.h"
@@ -265,17 +275,6 @@
 #include "Materials/MaterialExpressionPinBase.h"
 #include "Materials/MaterialExpressionSetMaterialAttributes.h"
 #include "Materials/MaterialExpressionDoubleVectorParameter.h"
-#include "Materials/MaterialExpressionParticleColor.h"
-#include "Materials/MaterialExpressionParticleDirection.h"
-#include "Materials/MaterialExpressionParticleMacroUV.h"
-#include "Materials/MaterialExpressionParticleMotionBlurFade.h"
-#include "Materials/MaterialExpressionParticleRandom.h"
-#include "Materials/MaterialExpressionParticlePositionWS.h"
-#include "Materials/MaterialExpressionParticleRadius.h"
-#include "Materials/MaterialExpressionParticleRelativeTime.h"
-#include "Materials/MaterialExpressionParticleSize.h"
-#include "Materials/MaterialExpressionParticleSpriteRotation.h"
-#include "Materials/MaterialExpressionParticleSpeed.h"
 #include "Materials/MaterialExpressionRuntimeVirtualTextureCustomData.h"
 #include "Materials/MaterialExpressionRuntimeVirtualTextureSample.h"
 #include "Materials/MaterialExpressionRuntimeVirtualTextureSampleParameter.h"
@@ -5801,71 +5800,24 @@ void UMaterialExpressionFontSignedDistance::GetCaption(TArray<FString>& OutCapti
 	OutCaptions.Add(TEXT("Font Signed Distance"));
 }
 
-UMaterialExpressionParticleColor::UMaterialExpressionParticleColor(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
-{
-	Outputs.Reset();
-	Outputs.Add(FExpressionOutput(TEXT("RGB"), 1, 1, 1, 1, 0));
-	Outputs.Add(FExpressionOutput(TEXT("R"), 1, 1, 0, 0, 0));
-	Outputs.Add(FExpressionOutput(TEXT("G"), 1, 0, 1, 0, 0));
-	Outputs.Add(FExpressionOutput(TEXT("B"), 1, 0, 0, 1, 0));
-	Outputs.Add(FExpressionOutput(TEXT("A"), 1, 0, 0, 0, 1));
-	Outputs.Add(FExpressionOutput(TEXT("RGBA"), 1, 1, 1, 1, 1));
-
-	bShowOutputNameOnPin = true;
-}
-
-int32 UMaterialExpressionParticleColor::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionParticleColorTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	return Compiler->ParticleColor();
 }
+#endif // WITH_EDITOR
 
-void UMaterialExpressionParticleColor::GetCaption(TArray<FString>& OutCaptions) const
+#if WITH_EDITOR
+int32 FMaterialExpressionParticlePositionWSTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	OutCaptions.Add(TEXT("Particle Color"));
+	UMaterialExpressionParticlePositionWS& ParticlePosition = GetOwner();
+	return Compiler->ParticlePosition(ParticlePosition.OriginType);
 }
 #endif // WITH_EDITOR
 
 #if WITH_EDITOR
-int32 UMaterialExpressionParticlePositionWS::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
-{
-	return Compiler->ParticlePosition(OriginType);
-}
-
-void UMaterialExpressionParticlePositionWS::GetCaption(TArray<FString>& OutCaptions) const
-{
-	switch (OriginType)
-	{
-		case EPositionOrigin::Absolute:
-		{
-			OutCaptions.Add(TEXT("Particle Position (Absolute)"));
-			break;
-		}
-
-		case EPositionOrigin::CameraRelative:
-		{
-			OutCaptions.Add(TEXT("Particle Position (Camera Relative)"));
-			break;
-		}
-
-		default:
-		{
-			UE_LOGF(LogMaterial, Fatal, "Unknown position origin type");
-			break;
-		}
-	}
-}
-#endif // WITH_EDITOR
-
-#if WITH_EDITOR
-int32 UMaterialExpressionParticleRadius::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionParticleRadiusTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	return Compiler->ParticleRadius();
-}
-
-void UMaterialExpressionParticleRadius::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Particle Radius"));
 }
 
 static constexpr int32 DynamicParameterNameCount = 4;
@@ -6098,16 +6050,6 @@ void UMaterialExpressionParticleSubUVProperties::GetExpressionToolTip(TArray<FSt
 void UMaterialExpressionParticleSubUVProperties::GetCaption(TArray<FString>& OutCaptions) const
 {
 	OutCaptions.Add(TEXT("Particle SubUV Properties"));
-}
-#endif // WITH_EDITOR
-
-//
-//	MaterialExpressionParticleMacroUV
-//
-#if WITH_EDITOR
-void UMaterialExpressionParticleMacroUV::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Particle MacroUV"));
 }
 #endif // WITH_EDITOR
 
@@ -11980,44 +11922,29 @@ int32 FMaterialExpressionDDYTranslation::Compile(class FMaterialCompiler* Compil
 	Particle relative time material expression.
 ------------------------------------------------------------------------------*/
 #if WITH_EDITOR
-int32 UMaterialExpressionParticleRelativeTime::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionParticleRelativeTimeTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	return Compiler->ParticleRelativeTime();
 }
-
-void UMaterialExpressionParticleRelativeTime::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Particle Relative Time"));
-}
 #endif // WITH_EDITOR
 
 /*------------------------------------------------------------------------------
 	Particle motion blur fade material expression.
 ------------------------------------------------------------------------------*/
 #if WITH_EDITOR
-int32 UMaterialExpressionParticleMotionBlurFade::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionParticleMotionBlurFadeTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	return Compiler->ParticleMotionBlurFade();
 }
-
-void UMaterialExpressionParticleMotionBlurFade::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Particle Motion Blur Fade"));
-}
 #endif // WITH_EDITOR
 
 /*------------------------------------------------------------------------------
 	Particle motion blur fade material expression.
 ------------------------------------------------------------------------------*/
 #if WITH_EDITOR
-int32 UMaterialExpressionParticleRandom::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionParticleRandomTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	return Compiler->ParticleRandom();
-}
-
-void UMaterialExpressionParticleRandom::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Particle Random Value"));
 }
 #endif // WITH_EDITOR
 
@@ -12025,14 +11952,9 @@ void UMaterialExpressionParticleRandom::GetCaption(TArray<FString>& OutCaptions)
 	Particle direction material expression.
 ------------------------------------------------------------------------------*/
 #if WITH_EDITOR
-int32 UMaterialExpressionParticleDirection::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionParticleDirectionTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	return Compiler->ParticleDirection();
-}
-
-void UMaterialExpressionParticleDirection::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Particle Direction"));
 }
 #endif // WITH_EDITOR
 
@@ -12040,14 +11962,9 @@ void UMaterialExpressionParticleDirection::GetCaption(TArray<FString>& OutCaptio
 	Particle speed material expression.
 ------------------------------------------------------------------------------*/
 #if WITH_EDITOR
-int32 UMaterialExpressionParticleSpeed::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionParticleSpeedTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	return Compiler->ParticleSpeed();
-}
-
-void UMaterialExpressionParticleSpeed::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Particle Speed"));
 }
 #endif // WITH_EDITOR
 
@@ -12055,37 +11972,17 @@ void UMaterialExpressionParticleSpeed::GetCaption(TArray<FString>& OutCaptions) 
 	Particle size material expression.
 ------------------------------------------------------------------------------*/
 #if WITH_EDITOR
-int32 UMaterialExpressionParticleSize::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionParticleSizeTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	return Compiler->ParticleSize();
-}
-
-void UMaterialExpressionParticleSize::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Particle Size"));
 }
 
 /*------------------------------------------------------------------------------
 	Particle sprite rotation material expression.
 ------------------------------------------------------------------------------*/
-UMaterialExpressionParticleSpriteRotation::UMaterialExpressionParticleSpriteRotation(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
-{
-	Outputs.Reset();
-	Outputs.Emplace(TEXT("Rad"), 1, 1, 0, 0, 0);
-	Outputs.Emplace(TEXT("Deg"), 1, 0, 1, 0, 0);
-
-	bShowOutputNameOnPin = true;
-}
-
-int32 UMaterialExpressionParticleSpriteRotation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionParticleSpriteRotationTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	return Compiler->ParticleSpriteRotation();
-}
-
-void UMaterialExpressionParticleSpriteRotation::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Particle Sprite Rotation"));
 }
 #endif // WITH_EDITOR
 

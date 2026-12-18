@@ -118,16 +118,6 @@
 #include "Materials/MaterialExpressionOneMinus.h"
 #include "Materials/MaterialExpressionPanner.h"
 #include "Materials/MaterialExpressionParameter.h"
-#include "Materials/MaterialExpressionParticleColor.h"
-#include "Materials/MaterialExpressionParticleDirection.h"
-#include "Materials/MaterialExpressionParticleMacroUV.h"
-#include "Materials/MaterialExpressionParticleMotionBlurFade.h"
-#include "Materials/MaterialExpressionParticlePositionWS.h"
-#include "Materials/MaterialExpressionParticleRadius.h"
-#include "Materials/MaterialExpressionParticleRandom.h"
-#include "Materials/MaterialExpressionParticleRelativeTime.h"
-#include "Materials/MaterialExpressionParticleSize.h"
-#include "Materials/MaterialExpressionParticleSpeed.h"
 #include "Materials/MaterialExpressionParticleSubUV.h"
 #include "Materials/MaterialExpressionParticleSubUVProperties.h"
 #include "Materials/MaterialExpressionPathTracingBufferTexture.h"
@@ -2539,14 +2529,6 @@ void UMaterialExpressionVectorNoise::Build(FMaterialEmitter& Em)
 	}
 
 	Em.Output(0, MaterialTranslation::EmitVectorNoise(Em, PositionInput, NoiseFunction, Quality, bTiling, static_cast<float>(TileSize)));
-}
-
-void UMaterialExpressionParticlePositionWS::Build(FMaterialEmitter& Em)
-{
-	int32 ExternalCodeIndex = OriginType == EPositionOrigin::Absolute ? 0 : 1;
-	MIR::FType ResultType = OriginType == EPositionOrigin::Absolute ? MIR::FType::MakeDoubleVector(3) : MIR::FType::MakeFloatVector(3);
-
-	Em.Output(0, EmitExternalCode(Em, ExternalCodeIndex));
 }
 
 void UMaterialExpressionHairAttributes::Build(FMaterialEmitter& Em)
