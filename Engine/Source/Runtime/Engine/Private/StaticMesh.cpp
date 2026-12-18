@@ -34,7 +34,6 @@
 #include "UObject/ICookInfo.h"
 #include "EngineUtils.h"
 #include "Engine/AssetUserData.h"
-#include "Engine/IStaticMeshBuildHost.h"
 #include "Engine/StaticMeshEditorExtension.h"
 #include "Engine/StaticMeshExtension.h"
 #include "Engine/StaticMeshMinLODSettings.h"
@@ -63,22 +62,17 @@
 #endif
 
 #if WITH_EDITOR
-#include "MeshUtilities.h"
-#include "Framework/Notifications/NotificationManager.h"
 #include "RawMesh.h"
 #include "MeshBudgetProjectSettings.h"
 #include "MeshUtilitiesCommon.h"
 #include "PlatformInfo.h"
-#include "ScopedTransaction.h"
 #include "Cooker/CookDependency.h"
 #include "Cooker/CookDependencyContext.h"
 #include "Cooker/CookEvents.h"
-#include "Editor/IEditorMeshBuilderProvider.h"
 #include "Interfaces/ITargetPlatform.h"
 #include "Interfaces/ITargetPlatformManagerModule.h"
 #include "Misc/ConfigAccessTracking.h"
 #include "Serialization/CompactBinaryWriter.h"
-#include "StaticMeshCompiler.h"
 #include "ObjectCacheContext.h"
 #include "Misc/DataValidation.h"
 #include "Engine/Texture2D.h"
@@ -90,7 +84,6 @@
 #include "DataDrivenShaderPlatformInfo.h"
 
 #include "Framework/Docking/TabManager.h"
-#include "Widgets/Notifications/SNotificationList.h"
 #else
 #include "Interfaces/ITargetPlatform.h"
 #endif // #if WITH_EDITOR
@@ -114,16 +107,18 @@
 #include "StaticMeshBuild/StaticMeshDerivedDataKey.h"
 
 #if WITH_EDITOR
+#include "Engine/StaticMeshBuildEditorEvents.h"
+#include "StaticMeshBuild/IStaticMeshBuildHost.h"
 #include "StaticMeshBuild/StaticMeshBuildEvents.h"
 #include "StaticMeshEngineRenderData.h"
 #endif
-
-#include UE_INLINE_GENERATED_CPP_BY_NAME(StaticMesh)
 
 #if WITH_EDITORONLY_DATA
 #include "Materials/Material.h"
 #include "StaticMeshNaniteBuildData.h"
 #endif
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(StaticMesh)
 
 #define LOCTEXT_NAMESPACE "StaticMesh"
 
@@ -176,69 +171,6 @@ static void FillMaterialName(const TArray<FStaticMaterial>& StaticMaterials, TMa
 	}
 }
 
-void ShowNaniteAssembliesDisabledWarningNotification()
-{
-	static std::atomic<bool> bSuppressNotification = false;
-	if (bSuppressNotification.load())
-	{
-		return;
-	}
-
-	if (!IsInGameThread())
-	{
-		// Show the notification on the game thread only
-		AsyncTask(ENamedThreads::GameThread, ShowNaniteAssembliesDisabledWarningNotification);
-		return;
-	}
-
-	static const FText NaniteAssembliesWarningText = LOCTEXT("NaniteAssembliesDisabledWarning",
-		"A Nanite Assembly asset was encountered while Nanite Assemblies are currently disabled. It may not appear as expected. "
-		"Enable Nanite Foliage in Project Settings to enable support for Nanite Assemblies.");
-	static const FText DontShowAgainMessageText = LOCTEXT("NaniteAssembliesEnabledWarningDoNotShow", "Don't show this again");
-	static const FText DismissButtonText = LOCTEXT("NaniteAssembliesEnabledWarningDismiss", "Dismiss");
-	static TWeakPtr<SNotificationItem> CurrentNotification;
-
-	if (CurrentNotification.IsValid())
-	{
-		return;
-	}
-
-	FNotificationInfo Info(NaniteAssembliesWarningText);
-	Info.Image = FAppStyle::GetBrush("Icons.WarningWithColor");
-	Info.bFireAndForget = false;
-	Info.CheckBoxText = DontShowAgainMessageText;
-	Info.CheckBoxState = ECheckBoxState::Unchecked;
-	Info.CheckBoxStateChanged = FOnCheckStateChanged::CreateLambda(
-		[&](ECheckBoxState CheckboxValue)
-		{
-			bSuppressNotification.store(CheckboxValue == ECheckBoxState::Checked);
-		}
-	);
-	Info.HyperlinkText = LOCTEXT("ProjectSettingsHyperlinkText", "Open Project Settings");
-	Info.Hyperlink = FSimpleDelegate::CreateLambda(
-		[]()
-		{
-			FGlobalTabmanager::Get()->TryInvokeTab(FName("ProjectSettings"));
-		}
-	);
-	Info.ButtonDetails.Emplace(
-		DismissButtonText,
-		FText::GetEmpty(),
-		FSimpleDelegate::CreateLambda(
-			[&]()
-			{
-				if (TSharedPtr<SNotificationItem> Notification = CurrentNotification.Pin())
-				{
-					Notification->ExpireAndFadeout();
-					CurrentNotification.Reset();
-				}
-			}
-		),
-		SNotificationItem::CS_None
-	);
-	CurrentNotification = FSlateNotificationManager::Get().AddNotification(Info);
-}
-
 #endif // WITH_EDITOR
 
 
@@ -268,19 +200,14 @@ void FStaticMeshAsyncBuildWorker::DoWork()
 
 void FStaticMeshAsyncBuildWorker::MarkAsCanceled()
 {
-	if (FStaticMeshCompilingManager::Get().IsAsyncCompilationCancelable())
+	TRACE_CPUPROFILER_EVENT_SCOPE(FStaticMeshAsyncBuildWorker::MarkAsCanceled);
+	if (PostLoadContext)
 	{
-	    TRACE_CPUPROFILER_EVENT_SCOPE(FStaticMeshAsyncBuildWorker::MarkAsCanceled);
-    
-	    if (PostLoadContext.IsValid())
-	    {
-		    PostLoadContext->CancellationToken.Cancel();
-	    }
-    
-	    if (BuildContext.IsValid())
-	    {
-		    BuildContext->CancellationToken.Cancel();
-	    }
+		IStaticMeshBuildHost::Get().MarkAsCanceled(PostLoadContext->CancellationToken);
+	}
+	if (BuildContext)
+	{
+		IStaticMeshBuildHost::Get().MarkAsCanceled(BuildContext->CancellationToken);
 	}
 }
 
@@ -404,7 +331,7 @@ void UStaticMesh::WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties Asyn
 				ToString(AsyncProperties)
 			);
 
-			FStaticMeshCompilingManager::Get().FinishCompilation({ const_cast<UStaticMesh*>(this) });
+			IStaticMeshBuildHost::Get().FinishCompilation(*const_cast<UStaticMesh*>(this));
 		}
 		else
 		{
@@ -468,7 +395,7 @@ void UStaticMesh::SetRenderDataInternal(TUniquePtr<class FStaticMeshRenderData>&
 
 #if WITH_EDITOR
 	// Before the old render data goes: its build data may be loading Nanite streaming pages into it.
-	GetBuildHost().ResetRunningRenderDataBuildData(*this);
+	IStaticMeshBuildEditorEvents::Get(this).ResetRunningRenderDataBuildData();
 #endif
 
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
@@ -603,7 +530,7 @@ void UStaticMesh::GetResourceSizeEx(FResourceSizeEx& CumulativeResourceSize)
 
 #if WITH_EDITOR
 	// When render data for other platforms is loaded, count it too.
-	GetBuildHost().GetCachedPlatformRenderDataResourceSizeEx(*this, CumulativeResourceSize);
+	IStaticMeshBuildEditorEvents::Get(this).GetCachedPlatformRenderDataResourceSizeEx(CumulativeResourceSize);
 #endif
 }
 
@@ -715,7 +642,7 @@ bool UStaticMesh::HasNaniteFallbackMesh(EShaderPlatform ShaderPlatform) const
 	if (const FStaticMeshRenderData* SMRenderData = GetRenderData())
 	{
 #if WITH_EDITOR
-		return UE::StaticMesh::FRenderDataEngine::HasNaniteFallbackMesh(*SMRenderData, ShaderPlatform, GetBuildHost().FindBuildData(*this, *SMRenderData));
+		return IStaticMeshBuildEditorEvents::Get(this).HasNaniteFallbackMesh(*SMRenderData, ShaderPlatform);
 #else
 		return SMRenderData->HasNaniteFallbackMesh(ShaderPlatform);
 #endif
@@ -1443,68 +1370,13 @@ void UStaticMesh::RegisterMeshAttributes(FMeshDescription& MeshDescription)
 #if WITH_EDITOR
 FStaticMeshRenderData& UStaticMesh::GetPlatformStaticMeshRenderData(UStaticMesh* Mesh, const ITargetPlatform* Platform)
 {
-	return GetBuildHost().GetPlatformStaticMeshRenderData(*Mesh, Platform);
-}
-
-namespace UE::Private::StaticMesh
-{
-	/** The build host UStaticMesh uses while none is registered: it builds nothing and keeps no build data. */
-	struct FDefaultBuildHost final : IStaticMeshBuildHost
+	if (FStaticMeshRenderData* Data = IStaticMeshBuildEditorEvents::Get(Mesh).BuildPlatformRenderData(Platform))
 	{
-		virtual void BeginPostLoad(UStaticMesh& Mesh, FStaticMeshPostLoadContext& Context) override
-		{
-		}
-
-		virtual bool ExecutePostLoad(UStaticMesh& Mesh, FStaticMeshPostLoadContext& Context) override
-		{
-			return true;
-		}
-
-		virtual void FinishExecutePostLoad(UStaticMesh& Mesh, FStaticMeshPostLoadContext& Context) override
-		{
-		}
-
-		virtual void BeginBuildFromMeshDescriptions(UStaticMesh& Mesh) override
-		{
-		}
-
-		virtual void ResetRunningRenderDataBuildData(UStaticMesh& Mesh) override
-		{
-		}
-
-		virtual void GetCachedPlatformRenderDataResourceSizeEx(const UStaticMesh& Mesh, FResourceSizeEx& CumulativeResourceSize) override
-		{
-		}
-
-		virtual const FStaticMeshRenderDataBuildData* FindBuildData(const UStaticMesh& Mesh, const FStaticMeshRenderData& RenderData) override
-		{
-			return nullptr;
-		}
-
-		virtual FStaticMeshRenderData& GetPlatformStaticMeshRenderData(UStaticMesh& Mesh, const ITargetPlatform* Platform) override
-		{
-			FStaticMeshRenderData* RenderData = Mesh.GetRenderData();
-			checkf(RenderData, TEXT("%s has no render data and no build host is registered to build it."), *Mesh.GetPathName());
-			return *RenderData;
-		}
-
-		virtual void OnNaniteAssemblyReferenceBuilt(UStaticMesh& Mesh) override
-		{
-		}
-	};
-
-	static FDefaultBuildHost GDefaultBuildHost;
-	static IStaticMeshBuildHost* GBuildHost = &GDefaultBuildHost;
-}
-
-void UStaticMesh::SetBuildHost(IStaticMeshBuildHost* Host)
-{
-	UE::Private::StaticMesh::GBuildHost = Host ? Host : &UE::Private::StaticMesh::GDefaultBuildHost;
-}
-
-IStaticMeshBuildHost& UStaticMesh::GetBuildHost()
-{
-	return *UE::Private::StaticMesh::GBuildHost;
+		return *Data;
+	}
+	FStaticMeshRenderData* RunningData = Mesh->GetRenderData();
+	checkf(RunningData, TEXT("%s has no render data and no editor build partial to build it."), *Mesh->GetPathName());
+	return *RunningData;
 }
 
 void UStaticMesh::WillNeverCacheCookedPlatformDataAgain()
@@ -1680,9 +1552,8 @@ void UStaticMesh::Serialize(FArchive& Ar)
 		// the protection put in place to automatically finish compilation if a locked property is accessed will not work. 
 		// We have no choice but to force finish the compilation here to avoid potential race conditions between 
 		// async compilation and the serialization.
-		FStaticMeshCompilingManager::FFinishCompilationOptions FinishCompilationOptions;
-		FinishCompilationOptions.bIncludeDependentMeshes = Ar.IsLoading(); // Wait for dependent meshes if we're about to be editing ourselves
-		FStaticMeshCompilingManager::Get().FinishCompilation({this}, FinishCompilationOptions);
+		// Wait for dependent meshes if we're about to edit this one.
+		IStaticMeshBuildHost::Get().FinishCompilation(*this, /*bIncludeDependentMeshes*/ Ar.IsLoading());
 	}
 #endif
 
@@ -1872,57 +1743,7 @@ void UStaticMesh::PostLoad()
 		BeginPostLoadInternal(*Context);
 
 	#if WITH_EDITOR
-		if (FStaticMeshCompilingManager::Get().IsAsyncCompilationAllowed(this))
-		{
-			AutoRTFM::UnreachableIfClosed("#jira SOL-10005 - Can't start async compilation within a transaction");
-			FModuleManager::Get().LoadModuleChecked<IMeshUtilities>(TEXT("MeshUtilities"));
- 
-			// Load the mesh builder module in order to cache data for the running platform.
-			ITargetPlatformManagerModule& TargetPlatformManager = GetTargetPlatformManagerRef();
-			ITargetPlatform* RunningPlatform = TargetPlatformManager.GetRunningTargetPlatform();
-			check(RunningPlatform);
-			IEditorMeshBuilderProvider* MeshBuilderProvider = GetEditorMeshBuilderProvider();
-			MeshBuilderProvider->LoadForPlatform(RunningPlatform);
-
-			// Additionally, load the mesh builder modules for any other platforms we care about.
-			const TArray<ITargetPlatform*>& TargetPlatforms = TargetPlatformManager.GetActiveTargetPlatforms();
-			for (ITargetPlatform* Platform : TargetPlatforms)
-			{
-				if (Platform != RunningPlatform)
-				{
-					MeshBuilderProvider->LoadForPlatform(Platform);
-				}
-			}
-
-			FQueuedThreadPool* StaticMeshThreadPool = FStaticMeshCompilingManager::Get().GetThreadPool();
-			EQueuedWorkPriority BasePriority = FStaticMeshCompilingManager::Get().GetBasePriority(this);
-
-			// We assume that complex collision mesh are small and fast to compute so stalling
-			// on them should be fast. This is required to avoid stalling on the RenderData of the
-			// ComplexCollisionMesh during the async build of this mesh.
-			if (ComplexCollisionMesh && ComplexCollisionMesh->IsCompiling())
-			{
-				FStaticMeshCompilingManager::Get().FinishCompilation({ ComplexCollisionMesh });
-			}
-
-			AsyncTask = MakeUnique<FStaticMeshAsyncBuildTask>(this, MoveTemp(Context));
-			if (!HasAnyDependenciesCompiling())
-			{
-				const IStaticMeshEditorExtension* EditorExtension = Cast<IStaticMeshEditorExtension>(this);
-				const int64 RequiredMemory = EditorExtension ? EditorExtension->GetBuildRequiredMemoryEstimate() : -1;
-				AsyncTask->StartBackgroundTask(StaticMeshThreadPool, BasePriority, EQueuedWorkFlags::DoNotRunInsideBusyWait, RequiredMemory, TEXT("StaticMesh"));
-			}
-
-			if (IsNaniteAssembly())
-			{
-				FStaticMeshCompilingManager::Get().AddStaticMeshesWithDependencies({this});
-			}
-			else
-			{
-				FStaticMeshCompilingManager::Get().AddStaticMeshes({this});
-			}
-		}
-		else
+		if (!IStaticMeshBuildHost::Get().TryStartAsyncPostLoad(*this, Context))
 	#endif
 		{
 			ExecutePostLoadInternal(*Context);
@@ -2055,7 +1876,7 @@ void UStaticMesh::BeginPostLoadInternal(FStaticMeshPostLoadContext& Context)
 #if WITH_EDITOR
 	TRACE_CPUPROFILER_EVENT_SCOPE(UStaticMesh::BeginPostLoadInternal);
 
-	GetBuildHost().BeginPostLoad(*this, Context);
+	IStaticMeshBuildEditorEvents::Get(this).BeginPostLoad(Context);
 #endif
 	
 #if WITH_EDITORONLY_DATA
@@ -2181,7 +2002,7 @@ void UStaticMesh::ExecutePostLoadInternal(FStaticMeshPostLoadContext& Context)
 #if WITH_EDITOR
 	TRACE_CPUPROFILER_EVENT_SCOPE(UStaticMesh::ExecutePostLoadInternal)
 
-	if (!GetBuildHost().ExecutePostLoad(*this, Context))
+	if (!IStaticMeshBuildEditorEvents::Get(this).ExecutePostLoad(Context))
 	{
 		return;
 	}
@@ -2197,7 +2018,7 @@ void UStaticMesh::ExecutePostLoadInternal(FStaticMeshPostLoadContext& Context)
 	EnforceLightmapRestrictions();
 
 #if WITH_EDITOR
-	GetBuildHost().FinishExecutePostLoad(*this, Context);
+	IStaticMeshBuildEditorEvents::Get(this).FinishExecutePostLoad(Context);
 #endif // #if WITH_EDITOR
 }
 
@@ -2242,125 +2063,6 @@ void UStaticMesh::CheckForValidMinLODs(FPerQualityLevelInt& QualityLocalMinLOD, 
 		}
 	}
 }
-
-void UStaticMesh::CheckForMissingShaderModels()
-{
-#if PLATFORM_WINDOWS || PLATFORM_LINUX
-	static bool bWarnedAboutMissingShaderModel = false;
-	if (GIsEditor && IsNaniteEnabled() && !bWarnedAboutMissingShaderModel)
-	{
-		auto CopySM6Format = [](const TCHAR* ShaderFormatName, const TArray<FString>& SrcArray, TArray<FString>& DstArray)
-		{
-			if (SrcArray.Contains(ShaderFormatName))
-			{
-				DstArray.AddUnique(ShaderFormatName);
-			}
-		};
-
-		TArray<FString> D3D11TargetedShaderFormats;
-		TArray<FString> D3D12TargetedShaderFormats;
-		TArray<FString> WindowsVulkanTargetedShaderFormats;
-		TArray<FString> WindowsTargetedRHIs;
-		TArray<FString> LinuxVulkanTargetedShaderFormats;
-		TArray<FString> LinuxTargetedRHIs;
-
-#if PLATFORM_WINDOWS
-		// Gather all Windows shader format settings
-		{
-			GConfig->GetArray(TEXT("/Script/WindowsTargetPlatform.WindowsTargetSettings"), TEXT("TargetedRHIs"), WindowsTargetedRHIs, GEngineIni);
-
-			// If using Vulkan in Windows, warn about Vulkan settings
-			if (IsVulkanPlatform(GMaxRHIShaderPlatform))
-			{
-				GConfig->GetArray(TEXT("/Script/WindowsTargetPlatform.WindowsTargetSettings"), TEXT("VulkanTargetedShaderFormats"), WindowsVulkanTargetedShaderFormats, GEngineIni);
-				CopySM6Format(TEXT("SF_VULKAN_SM6"), WindowsTargetedRHIs, WindowsVulkanTargetedShaderFormats);
-			}
-			else
-			{
-				GConfig->GetArray(TEXT("/Script/WindowsTargetPlatform.WindowsTargetSettings"), TEXT("D3D11TargetedShaderFormats"), D3D11TargetedShaderFormats, GEngineIni);
-				GConfig->GetArray(TEXT("/Script/WindowsTargetPlatform.WindowsTargetSettings"), TEXT("D3D12TargetedShaderFormats"), D3D12TargetedShaderFormats, GEngineIni);
-				CopySM6Format(TEXT("PCD3D_SM6"), WindowsTargetedRHIs, D3D12TargetedShaderFormats);
-			}
-		}
-#elif PLATFORM_LINUX
-		// Gather all Linux shader format settings
-		GConfig->GetArray(TEXT("/Script/LinuxTargetPlatform.LinuxTargetSettings"), TEXT("VulkanTargetedShaderFormats"), LinuxVulkanTargetedShaderFormats, GEngineIni);
-		GConfig->GetArray(TEXT("/Script/LinuxTargetPlatform.LinuxTargetSettings"), TEXT("TargetedRHIs"), LinuxTargetedRHIs, GEngineIni);
-		CopySM6Format(TEXT("SF_VULKAN_SM6_LINUX"), LinuxTargetedRHIs, LinuxVulkanTargetedShaderFormats);
-		// still accept legacy Linux shader format name while migrating
-		if (LinuxTargetedRHIs.Contains("SF_VULKAN_SM6"))
-		{
-			LinuxVulkanTargetedShaderFormats.AddUnique("SF_VULKAN_SM6_LINUX");
-		}
-#elif PLATFORM_MAC
-		// TODO: Gather all Mac shader format settings
-#endif
-
-		const bool bProjectUsesD3D = (D3D11TargetedShaderFormats.Num() + D3D12TargetedShaderFormats.Num()) > 0;
-		const bool bProjectMissingD3DSM6 = (bProjectUsesD3D && !D3D12TargetedShaderFormats.Contains(TEXT("PCD3D_SM6")));
-
-		const bool bProjectUsesWindowsVulkan = (WindowsVulkanTargetedShaderFormats.Num() > 0);
-		const bool bProjectMissingWindowsVulkanSM6 = (bProjectUsesWindowsVulkan && !WindowsVulkanTargetedShaderFormats.Contains(TEXT("SF_VULKAN_SM6")));
-
-		const bool bProjectUsesLinuxVulkan = (LinuxTargetedRHIs.Num() > 0) || (LinuxVulkanTargetedShaderFormats.Num() > 0);
-		const bool bProjectMissingLinuxVulkanSM6 = (bProjectUsesLinuxVulkan && !LinuxVulkanTargetedShaderFormats.Contains(TEXT("SF_VULKAN_SM6_LINUX")));
-
-		if (bProjectMissingD3DSM6 || bProjectMissingWindowsVulkanSM6 || bProjectMissingLinuxVulkanSM6)
-		{
-			bWarnedAboutMissingShaderModel = true;
-
-			auto DismissNotification = [This = TStrongObjectPtr(this)]
-			{
-				if (UStaticMesh* Mesh = This.Get())
-				{
-					if (TSharedPtr<SNotificationItem> NotificationPin = Mesh->ShaderModelNotificationPtr.Pin())
-					{
-						NotificationPin->SetCompletionState(SNotificationItem::CS_None);
-						NotificationPin->ExpireAndFadeout();
-						Mesh->ShaderModelNotificationPtr.Reset();
-					}
-				}
-			};
-
-			auto OpenProjectSettings = []()
-			{
-				FGlobalTabmanager::Get()->TryInvokeTab(FName("ProjectSettings"));
-			};
-
-			FNotificationInfo Info(LOCTEXT("NeedProjectSettings", "Missing Project Settings!"));
-			Info.bFireAndForget = false;
-			Info.FadeOutDuration = 0.0f;
-			Info.ExpireDuration = 0.0f;
-			Info.WidthOverride = FOptionalSize();
-
-			Info.ButtonDetails.Add(FNotificationButtonInfo(
-				LOCTEXT("GuidelineDismiss", "Dismiss"),
-				LOCTEXT("GuidelineDismissTT", "Dismiss this notification."),
-				FSimpleDelegate::CreateLambda(DismissNotification),
-				SNotificationItem::CS_None));
-
-			Info.Text = LOCTEXT("NeedProjectSettings", "Missing Project Settings!");
-			Info.HyperlinkText = LOCTEXT("ProjectSettingsHyperlinkText", "Open Project Settings");
-			Info.Hyperlink = FSimpleDelegate::CreateLambda(OpenProjectSettings);
-
-			if (bProjectMissingD3DSM6)
-			{
-				Info.SubText = LOCTEXT("NaniteNeedsSM6Setting", "Shader Model 6 (SM6) is required to use Nanite assets. Please enable this in:\n  Project Settings -> Platforms -> Windows -> D3D12 Targeted Shader Formats\nNanite assets will not display properly until this is enabled.");
-			}
-			else if (bProjectMissingWindowsVulkanSM6)
-			{
-				Info.SubText = LOCTEXT("NaniteNeedsSM6VulkanSM6WindowsSetting", "Shader Model 6 (SM6) is required to use Nanite assets. Please enable this in:\n  Project Settings -> Platforms -> Windows -> Vulkan Targeted Shader Formats\nNanite assets will not display properly in Vulkan on Windows until this is enabled.");
-			}
-			else if (bProjectMissingLinuxVulkanSM6)
-			{
-				Info.SubText = LOCTEXT("NaniteNeedsSM6VulkanSM6LinuxSetting", "Shader Model 6 (SM6) is required to use Nanite assets. Please enable this in:\n  Project Settings -> Platforms -> Linux -> Targeted RHIs\nNanite assets will not display properly in Vulkan on Linux until this is enabled.");
-			}
-
-			ShaderModelNotificationPtr = FSlateNotificationManager::Get().AddNotification(Info);
-		}
-	}
-#endif // PLATFORM_WINDOWS || PLATFORM_LINUX
-}
 #endif
 
 void UStaticMesh::FinishPostLoadInternal(FStaticMeshPostLoadContext& Context)
@@ -2382,7 +2084,7 @@ void UStaticMesh::FinishPostLoadInternal(FStaticMeshPostLoadContext& Context)
 #if WITH_EDITOR
 		if (GetRenderData())
 		{
-			UE::StaticMesh::FRenderDataEngine::ResolveSectionInfo(*GetRenderData(), this);
+			IStaticMeshBuildEditorEvents::Get(this).ResolveSectionInfo(*GetRenderData());
 		}
 #endif
 		ReleaseAsyncProperty(EStaticMeshAsyncProperties::RenderData);
@@ -2766,10 +2468,10 @@ bool UStaticMesh::BuildFromMeshDescriptions(const TArray<const FMeshDescription*
 	{
 		if (IsCompiling())
 		{
-			FStaticMeshCompilingManager::Get().FinishCompilation({ this });
+			IStaticMeshBuildHost::Get().FinishCompilation(*this);
 		}
 
-		GetBuildHost().BeginBuildFromMeshDescriptions(*this);
+		IStaticMeshBuildEditorEvents::Get(this).BeginBuildFromMeshDescriptions();
 	}
 #endif
 
@@ -3249,7 +2951,8 @@ void UStaticMesh::SetMaterial(int32 MaterialIndex, UMaterialInterface* NewMateri
 			EditorExtension->LoadMeshDescriptions();
 		}
 
-		FScopedTransaction ScopeTransaction(LOCTEXT("StaticMeshMaterialChanged", "StaticMesh: Material changed"));
+		const TUniquePtr<IStaticMeshBuildHost::ITransaction> ScopeTransaction =
+			IStaticMeshBuildHost::Get().BeginTransaction(LOCTEXT("StaticMeshMaterialChanged", "StaticMesh: Material changed"));
 
 		// flag the property (Materials) we're modifying so that not all of the object is rebuilt.
 		FProperty* ChangedProperty = FindFProperty<FProperty>(UStaticMesh::StaticClass(), UStaticMesh::GetStaticMaterialsName());
@@ -3567,7 +3270,7 @@ void UStaticMesh::ClearCachedNaniteAssemblyReferences()
 
 void UStaticMesh::OnNaniteAssemblyReferenceBuilt(UStaticMesh* Reference)
 {
-	GetBuildHost().OnNaniteAssemblyReferenceBuilt(*this);
+	IStaticMeshBuildEditorEvents::Get(this).OnNaniteAssemblyReferenceBuilt();
 }
 
 #endif
