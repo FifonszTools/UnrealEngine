@@ -54,14 +54,9 @@ class FVerseNativeModule : public IVerseNativeModule
 
 	inline static const FName NAME_VerseNative = FName("VerseNative");
 
-	static FVerseNativeModule* GetPtr()
-	{
-		return FModuleManager::GetModulePtr<FVerseNativeModule>(NAME_VerseNative);
-	}
-	static FVerseNativeModule& Get()
-	{
-		return FModuleManager::GetModuleChecked<FVerseNativeModule>(NAME_VerseNative);
-	}
+	// Packages and types register during static initialization, which can occur before the module manager can be used.
+	// Cache the module instance from Startup to Shutdown so we can check directly when it is too early.
+	inline static FVerseNativeModule* Instance = nullptr;
 
 	//~ Begin IModuleInterface interface
 	virtual void StartupModule() override;
@@ -136,6 +131,8 @@ class FVerseNativeModule : public IVerseNativeModule
 
 void FVerseNativeModule::StartupModule()
 {
+	Instance = this;
+
 	// Hack to add our Verse property types to FFieldClass::GetNameToFieldClassMap()
 	FOptionalProperty::StaticClass();
 	FReferenceProperty::StaticClass();
@@ -194,6 +191,7 @@ void FVerseNativeModule::ShutdownModule()
 	FCoreUObjectDelegates::CompiledInUObjectsRegisteredDelegate.RemoveAll(this);
 	FModuleManager::Get().OnModulesChanged().RemoveAll(this);
 
+	Instance = nullptr;
 }
 
 TArray<const FVniPackageDesc*> FVerseNativeModule::GetAllVniPackages() const
@@ -426,7 +424,7 @@ IVerseNativeModule& IVerseNativeModule::Get()
 void IVerseNativeModule::RegisterVniPackage(_Verse_Private___::FVniPackageAutoRegistrar* Registrar)
 {
 	Insert(GPendingVniPackageRegistrations, Registrar);
-	if (FVerseNativeModule* NativeModule = FVerseNativeModule::GetPtr())
+	if (FVerseNativeModule* NativeModule = FVerseNativeModule::Instance)
 	{
 		NativeModule->RegisterPendingVniPackages();
 	}
@@ -435,7 +433,7 @@ void IVerseNativeModule::RegisterVniPackage(_Verse_Private___::FVniPackageAutoRe
 void IVerseNativeModule::UnregisterVniPackage(_Verse_Private___::FVniPackageAutoRegistrar* Registrar)
 {
 	Remove(GPendingVniPackageRegistrations, Registrar);
-	if (FVerseNativeModule* NativeModule = FVerseNativeModule::GetPtr())
+	if (FVerseNativeModule* NativeModule = FVerseNativeModule::Instance)
 	{
 		NativeModule->UnregisterVniPackage(Registrar);
 	}
@@ -444,7 +442,7 @@ void IVerseNativeModule::UnregisterVniPackage(_Verse_Private___::FVniPackageAuto
 void IVerseNativeModule::RegisterVniType(_Verse_Private___::FVniTypeAutoRegistrar* Registrar)
 {
 	Insert(GPendingVniTypeRegistrations, Registrar);
-	if (FVerseNativeModule* NativeModule = FVerseNativeModule::GetPtr())
+	if (FVerseNativeModule* NativeModule = FVerseNativeModule::Instance)
 	{
 		NativeModule->RegisterPendingVniTypes();
 	}
@@ -453,7 +451,7 @@ void IVerseNativeModule::RegisterVniType(_Verse_Private___::FVniTypeAutoRegistra
 void IVerseNativeModule::UnregisterVniType(_Verse_Private___::FVniTypeAutoRegistrar* Registrar)
 {
 	Remove(GPendingVniTypeRegistrations, Registrar);
-	if (FVerseNativeModule* NativeModule = FVerseNativeModule::GetPtr())
+	if (FVerseNativeModule* NativeModule = FVerseNativeModule::Instance)
 	{
 		NativeModule->UnregisterVniType(Registrar);
 	}
