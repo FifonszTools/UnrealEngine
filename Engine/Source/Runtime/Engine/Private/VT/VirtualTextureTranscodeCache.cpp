@@ -268,24 +268,22 @@ FVTTranscodeKey FVirtualTextureTranscodeCache::GetKey(const FVirtualTextureProdu
 	Result.vAddress = vAddress;
 	Result.vLevel = vLevel;
 	Result.LayerMask = LayerMask;
-	Result.Hash = (uint16)MurmurFinalize64(Result.Key); //-V614
 	return Result;
 }
 
 FVTTranscodeTileHandleAndStatus FVirtualTextureTranscodeCache::FindTask(const FVTTranscodeKey& InKey) const
 {
-	for (uint32 Index = TileIDToTaskIndex.First(InKey.Hash); TileIDToTaskIndex.IsValid(Index); Index = TileIDToTaskIndex.Next(Index))
+	uint32 const* FoundIndex = TaskLookup.Find(FFlatHashMapKey64(InKey.Key));
+	if (FoundIndex == nullptr)
 	{
-		const FTaskEntry& Task = Tasks[Index];
-		if (Task.Key == InKey.Key)
-		{
-			const bool IsComplete = !Task.GraphEvent || Task.GraphEvent->IsComplete();
-			const bool bDecodeFailed = IsComplete && Task.Status->bDecodeFailed;
-			return FVTTranscodeTileHandleAndStatus(FVTTranscodeTileHandle(Index, Task.Magic), IsComplete, bDecodeFailed);
-		}
+		return FVTTranscodeTileHandleAndStatus();
 	}
 
-	return FVTTranscodeTileHandleAndStatus();
+	const uint32 Index = *FoundIndex;
+	const FTaskEntry& Task = Tasks[Index];
+	const bool IsComplete = !Task.GraphEvent || Task.GraphEvent->IsComplete();
+	const bool bDecodeFailed = IsComplete && Task.Status->bDecodeFailed;
+	return FVTTranscodeTileHandleAndStatus(FVTTranscodeTileHandle(Index, Task.Magic), IsComplete, bDecodeFailed);
 }
 
 bool FVirtualTextureTranscodeCache::IsTaskFinished(FVTTranscodeTileHandle InHandle) const
@@ -349,7 +347,7 @@ const FVTUploadTileHandle* FVirtualTextureTranscodeCache::AcquireTaskResult(FVTT
 	AddToList(LIST_FREE, TaskIndex);
 
 	++TaskEntry.Magic;
-	TileIDToTaskIndex.Remove(TaskEntry.Hash, TaskIndex);
+	verify(TaskLookup.Remove(FFlatHashMapKey64(TaskEntry.Key)));
 	ProducerToTaskIndex.Remove(MurmurFinalize32(TaskEntry.PackedProducerHandle), TaskIndex);
 
 	return TaskEntry.StageTileHandle;
@@ -379,13 +377,12 @@ FVTTranscodeTileHandle FVirtualTextureTranscodeCache::SubmitTask(
 	}
 
 	AddToList(LIST_PENDING, TaskIndex);
-	TileIDToTaskIndex.Add(InKey.Hash, TaskIndex);
+	TaskLookup.Add(FFlatHashMapKey64(InKey.Key), TaskIndex);
 	ProducerToTaskIndex.Add(MurmurFinalize32(InProducerHandle.PackedValue), TaskIndex);
 
 	FTaskEntry& TaskEntry = Tasks[TaskIndex];
 	TaskEntry.Key = InKey.Key;
 	TaskEntry.PackedProducerHandle = InProducerHandle.PackedValue;
-	TaskEntry.Hash = InKey.Hash;
 	TaskEntry.FrameSubmitted = GFrameNumberRenderThread;
 	FMemory::Memzero(TaskEntry.StageTileHandle);
 
@@ -488,6 +485,8 @@ void FVirtualTextureTranscodeCache::RetireOldTasks(FRHICommandListBase& RHICmdLi
 
 		TaskIndex = NextIndex;
 	}
+
+	TaskLookup.Shrink();
 }
 
 void FVirtualTextureTranscodeCache::RetireTask(FRHICommandListBase& RHICmdList, FVirtualTextureUploadCache& InUploadCache, FVTTranscodeTileHandle InHandle)
@@ -527,6 +526,6 @@ void FVirtualTextureTranscodeCache::RetireTaskInternal(FRHICommandListBase& RHIC
 	// release task entry back to free list
 	RemoveFromList(TaskIndex);
 	AddToList(LIST_FREE, TaskIndex);
-	TileIDToTaskIndex.Remove(TaskEntry.Hash, TaskIndex);
+	verify(TaskLookup.Remove(FFlatHashMapKey64(TaskEntry.Key)));
 	ProducerToTaskIndex.Remove(MurmurFinalize32(TaskEntry.PackedProducerHandle), TaskIndex);
 }

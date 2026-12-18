@@ -8,6 +8,7 @@
 #include "PixelFormat.h"
 #include "Templates/SharedPointer.h"
 #include "VirtualTextureUploadCache.h"
+#include "VT/FlatHashMap.h"
 
 class FUploadingVirtualTexture;
 class FVirtualTextureCodec;
@@ -65,7 +66,6 @@ struct FVTTranscodeKey
 			uint32 LayerMask : 4;
 		};
 	};
-	uint16 Hash;
 };
 
 struct FVTTranscodeTileHandleAndStatus
@@ -140,7 +140,6 @@ private:
 		uint32 PackedProducerHandle;
 		uint32 FrameSubmitted;
 		uint16 Magic;
-		uint16 Hash;
 		uint16 NextIndex;
 		uint16 PrevIndex;
 	};
@@ -174,6 +173,6 @@ private:
 	}
 
 	TArray<FTaskEntry> Tasks;
-	FHashTable TileIDToTaskIndex;
+	TFlatHashMap<FFlatHashMapKey64, uint32, FFlatHashMapKey64Funcs> TaskLookup;
 	FHashTable ProducerToTaskIndex;
 };
