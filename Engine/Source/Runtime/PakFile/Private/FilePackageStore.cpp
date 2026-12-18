@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 #include "FilePackageStore.h"
+#include "Algo/AnyOf.h"
 #include "Algo/Find.h"
 #include "HAL/LowLevelMemTracker.h"
 #include "IO/IoContainerId.h"
@@ -11,6 +12,7 @@
 #include "Misc/ScopeLock.h"
 #include "Misc/ScopeRWLock.h"
 #include "Misc/PackageName.h"
+#include "Misc/ScopeExit.h"
 #include "ProfilingDebugging/CountersTrace.h"
 #include "Templates/Sorting.h"
 
@@ -502,6 +504,58 @@ void FFilePackageStoreBackend::Unmount(const FIoContainerHeader* ContainerHeader
 			return;
 		}
 	}
+}
+
+bool FFilePackageStoreBackend::CanMountInHigherPriorityStore(const FIoContainerHeader& ContainerHeader)
+{
+	BeginRead();
+	ON_SCOPE_EXIT { EndRead(); };
+
+	// FPackageStore asks the store with the higher priority first, and asks the next store while a package is missing, not redirected or
+	// has no soft references. That gives the same results as one store if the container shares nothing with this store.
+	if (Overlaps_AssumesLocked(ContainerHeader))
+	{
+		return false;
+	}
+
+	// A container lists the sources of its localized packages, except the sources that an earlier container of the same cook listed.
+	// So a store can list a source whose localized package of the current culture is in the other store, where lookups would not find it.
+	for (const FIoContainerHeaderLocalizedPackage& LocalizedPackage : ContainerHeader.LocalizedPackages)
+	{
+		const FName SourcePackageName = ContainerHeader.RedirectsNameMap[LocalizedPackage.SourcePackageName.GetIndex()].ToName(LocalizedPackage.SourcePackageName.GetNumber());
+		const FName LocalizedPackageName = FPackageLocalizationManager::Get().FindLocalizedPackageName(SourcePackageName);
+		if (!LocalizedPackageName.IsNone() && PackageEntries.Find(FPackageId::FromName(LocalizedPackageName)) != nullptr)
+		{
+			return false;
+		}
+	}
+	TSet<FPackageId> LocalizedPackageIds;
+	for (const TPair<FPackageId, FName>& LocalizedPackage : LocalizedPackages)
+	{
+		const FName LocalizedPackageName = FPackageLocalizationManager::Get().FindLocalizedPackageName(LocalizedPackage.Value);
+		if (!LocalizedPackageName.IsNone())
+		{
+			LocalizedPackageIds.Add(FPackageId::FromName(LocalizedPackageName));
+		}
+	}
+	return LocalizedPackageIds.IsEmpty() || !Algo::AnyOf(ContainerHeader.PackageIds, [&LocalizedPackageIds](FPackageId PackageId) { return LocalizedPackageIds.Contains(PackageId); });
+}
+
+bool FFilePackageStoreBackend::Overlaps(const FIoContainerHeader& ContainerHeader)
+{
+	BeginRead();
+	ON_SCOPE_EXIT { EndRead(); };
+	return Overlaps_AssumesLocked(ContainerHeader);
+}
+
+bool FFilePackageStoreBackend::Overlaps_AssumesLocked(const FIoContainerHeader& ContainerHeader)
+{
+	auto HasPackage = [this](FPackageId PackageId) { return PackageEntries.Find(PackageId) != nullptr || RefOnlyEntries.Contains(PackageId); };
+	auto IsRedirected = [this](FPackageId PackageId) { return RedirectsPackageMap.Contains(PackageId) || LocalizedPackages.Contains(PackageId); };
+	return Algo::AnyOf(ContainerHeader.PackageIds, HasPackage) ||
+		Algo::AnyOf(ContainerHeader.RefOnlyPackages.PackageIds, HasPackage) ||
+		Algo::AnyOf(ContainerHeader.PackageRedirects, [&IsRedirected](const FIoContainerHeaderPackageRedirect& Redirect) { return IsRedirected(Redirect.SourcePackageId); }) ||
+		Algo::AnyOf(ContainerHeader.LocalizedPackages, [&IsRedirected](const FIoContainerHeaderLocalizedPackage& LocalizedPackage) { return IsRedirected(LocalizedPackage.SourcePackageId); });
 }
 
 template<class T>
@@ -1015,6 +1069,197 @@ TEST_CASE_NAMED(FPackageIdMapTest, "System::Pak::IoStore::PackageIdMap", "[Pak][
 			CHECK(PidMap.Find(Pair.Key));
 			CHECK(*PidMap.Find(Pair.Key) == Pair.Value);
 		}
+	}
+}
+
+TEST_CASE_NAMED(FFilePackageStoreHigherPriorityStoreTest, "System::Pak::IoStore::FilePackageStoreHigherPriorityStore", "[Pak][IoStore][SmokeFilter]")
+{
+	using UE::Serialization::EPackageStoreEntryRuntimeFlags;
+
+	// Every entry imports one marker package that names its container
+	auto MakeContainer = [](uint64 Marker, TConstArrayView<uint64> PackageIds)
+	{
+		TUniquePtr<FIoContainerHeader> Header = MakeUnique<FIoContainerHeader>();
+		const int32 Num = PackageIds.Num();
+		Header->StoreEntries.SetNumZeroed(Num * (sizeof(FFilePackageStoreEntry) + sizeof(FPackageId)));
+		uint8* Entries = Header->StoreEntries.GetData();
+		uint8* Imports = Entries + Num * sizeof(FFilePackageStoreEntry);
+		const FPackageId MarkerId = FPackageId::FromValue(Marker);
+		for (int32 Idx = 0; Idx < Num; ++Idx)
+		{
+			uint8* Entry = Entries + Idx * sizeof(FFilePackageStoreEntry);
+			uint8* Import = Imports + Idx * sizeof(FPackageId);
+			const uint32 ImportedPackagesView[2] = { 1, uint32(Import - Entry) };
+			FMemory::Memcpy(Entry, ImportedPackagesView, sizeof(ImportedPackagesView));
+			FMemory::Memcpy(Import, &MarkerId, sizeof(MarkerId));
+			Header->PackageIds.Add(FPackageId::FromValue(PackageIds[Idx]));
+		}
+		return Header;
+	};
+
+	struct FContainer
+	{
+		TUniquePtr<FIoContainerHeader> Header;
+		uint32 Order;
+		bool bExpectHigherPriorityStore;
+	};
+
+	// The containers mounted before the fork, then the containers mounted after it
+	auto MakeContainers = [&MakeContainer](TArray<FContainer>& OutBefore, TArray<FContainer>& OutAfter)
+	{
+		TArray<uint64> BaseIds;
+		for (uint64 Id = 1; Id <= 100; ++Id)
+		{
+			BaseIds.Add(Id);
+		}
+		OutBefore.Add({ MakeContainer(1001, BaseIds), 10, false });
+		FContainer& Second = OutBefore.Add_GetRef({ MakeContainer(1002, { 50, 101 }), 10, false });
+		FIoContainerHeaderPackageRedirect& ParentRedirect = Second.Header->PackageRedirects.AddDefaulted_GetRef();
+		ParentRedirect.SourcePackageId = FPackageId::FromValue(950);
+		ParentRedirect.TargetPackageId = FPackageId::FromValue(50);
+		ParentRedirect.SourcePackageName = FMappedName::Create(Second.Header->RedirectsNameMap.Num(), 0, FMappedName::EType::Container);
+		Second.Header->RedirectsNameMap.Add(FDisplayNameEntryId(FName(TEXT("/Game/ParentRedirected"))));
+		Second.Header->RefOnlyPackages.PackageIds = { FPackageId::FromValue(960) };
+
+		FContainer& High = OutAfter.Add_GetRef({ MakeContainer(1003, { 200, 201 }), 1000, true });
+		FIoContainerHeaderPackageRedirect& Redirect = High.Header->PackageRedirects.AddDefaulted_GetRef();
+		Redirect.SourcePackageId = FPackageId::FromValue(900);
+		Redirect.TargetPackageId = FPackageId::FromValue(2);
+		Redirect.SourcePackageName = FMappedName::Create(High.Header->RedirectsNameMap.Num(), 0, FMappedName::EType::Container);
+		High.Header->RedirectsNameMap.Add(FDisplayNameEntryId(FName(TEXT("/Game/Redirected"))));
+
+		// A lower order than the parent store does not matter if the container shares nothing with it
+		OutAfter.Add({ MakeContainer(1004, { 300 }), 5, true });
+
+		// Shares a package with the parent store
+		OutAfter.Add({ MakeContainer(1010, { 2, 202 }), 1000, false });
+
+		FContainer& Deleting = OutAfter.Add_GetRef({ MakeContainer(1005, { 3, 400 }), 1000, false });
+		Deleting.Header->PatchFlags = { EIoContainerHeaderPatchFlags::Deleted, EIoContainerHeaderPatchFlags::None };
+
+		FContainer& RefOnly = OutAfter.Add_GetRef({ MakeContainer(1006, { 500 }), 1000, false });
+		RefOnly.Header->RefOnlyPackages.PackageIds = { FPackageId::FromValue(4) };
+
+		// Shares a reference-only package with the parent store
+		FContainer& SharedRefOnly = OutAfter.Add_GetRef({ MakeContainer(1012, { 720 }), 1000, false });
+		SharedRefOnly.Header->RefOnlyPackages.PackageIds = { FPackageId::FromValue(960) };
+
+		// Shares a package with a container of the higher priority store: the container mounted later wins
+		OutAfter.Add({ MakeContainer(1007, { 200, 600 }), 1000, true });
+
+		auto AddLocalizedPackage = [](FIoContainerHeader& Header, uint64 SourcePackageId)
+		{
+			FIoContainerHeaderLocalizedPackage& LocalizedPackage = Header.LocalizedPackages.AddDefaulted_GetRef();
+			LocalizedPackage.SourcePackageId = FPackageId::FromValue(SourcePackageId);
+			LocalizedPackage.SourcePackageName = FMappedName::Create(Header.RedirectsNameMap.Num(), 0, FMappedName::EType::Container);
+			Header.RedirectsNameMap.Add(FDisplayNameEntryId(FName(TEXT("/Game/Localized"))));
+		};
+		OutAfter.Add({ MakeContainer(1009, { 800 }), 1000, true });
+
+		// Redirects a package that the parent store redirects
+		FContainer& SharedRedirect = OutAfter.Add_GetRef({ MakeContainer(1013, { 730 }), 1000, false });
+		FIoContainerHeaderPackageRedirect& ChildRedirect = SharedRedirect.Header->PackageRedirects.AddDefaulted_GetRef();
+		ChildRedirect.SourcePackageId = FPackageId::FromValue(950);
+		ChildRedirect.TargetPackageId = FPackageId::FromValue(730);
+		ChildRedirect.SourcePackageName = FMappedName::Create(SharedRedirect.Header->RedirectsNameMap.Num(), 0, FMappedName::EType::Container);
+		SharedRedirect.Header->RedirectsNameMap.Add(FDisplayNameEntryId(FName(TEXT("/Game/ChildRedirected"))));
+
+		// The parent store redirects the source of this localized package, and a package redirect wins. Mounted last, because later
+		// containers would look up the localized package of its source before the package localization manager is ready.
+		FContainer& LocalizedRedirected = OutAfter.Add_GetRef({ MakeContainer(1011, { 710 }), 1000, false });
+		AddLocalizedPackage(*LocalizedRedirected.Header, 950);
+	};
+
+	struct FResult
+	{
+		EPackageStoreEntryStatus Status;
+		EPackageStoreEntryRuntimeFlags Flags;
+		uint64 Marker;
+		bool operator==(const FResult&) const = default;
+	};
+
+	// Like FPackageStore: asks the stores in order and keeps searching while a package is missing
+	auto Find = [](TConstArrayView<FFilePackageStoreBackend*> Stores, uint64 PackageId) -> FResult
+	{
+		for (FFilePackageStoreBackend* Store : Stores)
+		{
+			FPackageStoreEntry Entry;
+			Store->BeginRead();
+			const EPackageStoreEntryStatus Status = Store->GetPackageStoreEntry(FPackageId::FromValue(PackageId), NAME_None, Entry);
+			Store->EndRead();
+			if (Status != EPackageStoreEntryStatus::Missing && Status != EPackageStoreEntryStatus::None)
+			{
+				return { Status, Entry.Flags, Entry.ImportedPackageIds.Num() == 1 ? Entry.ImportedPackageIds[0].Value() : 0 };
+			}
+		}
+		return { EPackageStoreEntryStatus::Missing, EPackageStoreEntryRuntimeFlags::None, 0 };
+	};
+
+	auto FindRedirectTarget = [](TConstArrayView<FFilePackageStoreBackend*> Stores, uint64 PackageId) -> uint64
+	{
+		for (FFilePackageStoreBackend* Store : Stores)
+		{
+			FName SourcePackageName;
+			FPackageId TargetPackageId;
+			Store->BeginRead();
+			const bool bRedirected = Store->GetPackageRedirectInfo(FPackageId::FromValue(PackageId), SourcePackageName, TargetPackageId);
+			Store->EndRead();
+			if (bRedirected)
+			{
+				return TargetPackageId.Value();
+			}
+		}
+		return 0;
+	};
+
+	TArray<FContainer> ParentBefore, ParentAfter, SingleBefore, SingleAfter;
+	MakeContainers(ParentBefore, ParentAfter);
+	MakeContainers(SingleBefore, SingleAfter);
+
+	FFilePackageStoreBackend Parent, PostFork, Single;
+	for (FContainer& Container : ParentBefore)
+	{
+		Parent.Mount(Container.Header.Get(), Container.Order);
+	}
+	CHECK(Find({ &Parent }, 50).Marker == 1002);
+	for (FContainer& Container : ParentAfter)
+	{
+		const bool bHigherPriorityStore = Parent.CanMountInHigherPriorityStore(*Container.Header);
+		CHECK(bHigherPriorityStore == Container.bExpectHigherPriorityStore);
+		(bHigherPriorityStore ? PostFork : Parent).Mount(Container.Header.Get(), Container.Order);
+	}
+	for (TArray<FContainer>* Containers : { &SingleBefore, &SingleAfter })
+	{
+		for (FContainer& Container : *Containers)
+		{
+			Single.Mount(Container.Header.Get(), Container.Order);
+		}
+	}
+
+	for (uint64 Id = 1; Id <= 1000; ++Id)
+	{
+		CHECK(Find({ &PostFork, &Parent }, Id) == Find({ &Single }, Id));
+	}
+	CHECK(Find({ &Parent }, 200).Status == EPackageStoreEntryStatus::Missing);
+	CHECK(Find({ &PostFork, &Parent }, 200).Marker == 1007);
+	CHECK(Find({ &PostFork, &Parent }, 2).Marker == 1010);
+	CHECK(Find({ &PostFork, &Parent }, 3).Status == EPackageStoreEntryStatus::Missing);
+	CHECK(Find({ &PostFork, &Parent }, 4).Marker == 1001);
+	CHECK(Find({ &PostFork, &Parent }, 960).Flags == EPackageStoreEntryRuntimeFlags::ReferenceOnly);
+	CHECK(FindRedirectTarget({ &PostFork, &Parent }, 900) == 2);
+	CHECK(FindRedirectTarget({ &PostFork, &Parent }, 950) == 730);
+	for (uint64 Id : { 900, 950 })
+	{
+		CHECK(FindRedirectTarget({ &PostFork, &Parent }, Id) == FindRedirectTarget({ &Single }, Id));
+	}
+
+	// Unmounting from the store that does not hold the container changes nothing
+	Parent.Unmount(ParentAfter[0].Header.Get());
+	PostFork.Unmount(ParentAfter[0].Header.Get());
+	Single.Unmount(SingleAfter[0].Header.Get());
+	for (uint64 Id = 1; Id <= 1000; ++Id)
+	{
+		CHECK(Find({ &PostFork, &Parent }, Id) == Find({ &Single }, Id));
 	}
 }
 

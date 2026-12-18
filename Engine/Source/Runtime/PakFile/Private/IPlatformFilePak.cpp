@@ -6065,6 +6065,14 @@ bool FDefaultPakPlatformFile::Initialize(IPlatformFile* Inner, const TCHAR* CmdL
 			IoDispatcher.Mount(IoDispatcherFileBackend.ToSharedRef(), BackendPriority);
 			PackageStoreBackend = MakeShared<FFilePackageStoreBackend>();
 			FPackageStore::Get().Mount(PackageStoreBackend.ToSharedRef(), BackendPriority);
+#if UE_SERVER
+			if (FForkProcessHelper::IsForkRequested())
+			{
+				// Mounted now, before anything reads the package store, and empty until the process forks
+				PostForkPackageStoreBackend = MakeShared<FFilePackageStoreBackend>();
+				FPackageStore::Get().Mount(PostForkPackageStoreBackend.ToSharedRef(), BackendPriority + 1);
+			}
+#endif
 
 			// Runtime containers need signature-error forwarding even when no global container is mounted.
 			SignatureErrorHandle = IoDispatcher.OnSignatureError().AddLambda([](const FIoSignatureError& Error)
@@ -6485,11 +6493,11 @@ bool FDefaultPakPlatformFile::Mount(const FPakMountArgs& MountArgs, FIoStatus* O
 
 							if (MountResult.IsOk())
 							{
-								PackageStoreBackend->Mount(Pak->IoContainerHeader.Get(), PakOrder);
+								MountPackageStoreContainer(Pak->IoContainerHeader.Get(), PakOrder);
 								UE_LOGF(LogPakFile, Display, "Mounted IoStore container \"%ls\"", *UtocPath);
 
 								Pak->OptionalSegmentIoContainerHeader = MakeUnique<FIoContainerHeader>(MountResult.ConsumeValueOrDie());
-								PackageStoreBackend->Mount(Pak->OptionalSegmentIoContainerHeader.Get(), PakOrder);
+								MountPackageStoreContainer(Pak->OptionalSegmentIoContainerHeader.Get(), PakOrder);
 								UE_LOGF(LogPakFile, Display, "Mounted optional segment extension IoStore container \"%ls\"", *OptionalSegmentUtocPath);
 							}
 							else
@@ -6500,11 +6508,11 @@ bool FDefaultPakPlatformFile::Mount(const FPakMountArgs& MountArgs, FIoStatus* O
 						}
 						else
 						{
-							PackageStoreBackend->Mount(Pak->IoContainerHeader.Get(), PakOrder);
+							MountPackageStoreContainer(Pak->IoContainerHeader.Get(), PakOrder);
 							UE_LOGF(LogPakFile, Display, "Mounted IoStore container \"%ls\"", *UtocPath);
 						}
 #else
-						PackageStoreBackend->Mount(Pak->IoContainerHeader.Get(), PakOrder);
+						MountPackageStoreContainer(Pak->IoContainerHeader.Get(), PakOrder);
 						UE_LOGF(LogPakFile, Display, "Mounted IoStore container \"%ls\"", *UtocPath);
 #endif
 					}
@@ -6710,7 +6718,7 @@ bool FDefaultPakPlatformFile::MountContainerPatch(const FPakMountArgs& MountArgs
 	{
 		PakFile->SetMountPoint(MountArgs.Path);
 	}
-	PackageStoreBackend->Mount(PakFile->IoContainerHeader.Get(), PakOrder);
+	MountPackageStoreContainer(PakFile->IoContainerHeader.Get(), PakOrder);
 
 	{
 		UE::TScopeLock ScopedLock(PakListCritical);
@@ -6771,14 +6779,14 @@ bool FDefaultPakPlatformFile::Unmount(const TCHAR* InPakFilename)
 	{
 		if (UnmountedPak)
 		{
-			PackageStoreBackend->Unmount(UnmountedPak->IoContainerHeader.Get());
+			UnmountPackageStoreContainer(UnmountedPak->IoContainerHeader.Get());
 		}
 		FString ContainerPath = FPaths::ChangeExtension(InPakFilename, FString());
 		bRemovedContainerFile = IoDispatcherFileBackend->Unmount(*ContainerPath);
 #if WITH_EDITOR
 		if (UnmountedPak && UnmountedPak->OptionalSegmentIoContainerHeader.IsValid())
 		{
-			PackageStoreBackend->Unmount(UnmountedPak->OptionalSegmentIoContainerHeader.Get());
+			UnmountPackageStoreContainer(UnmountedPak->OptionalSegmentIoContainerHeader.Get());
 			FString OptionalSegmentContainerPath = ContainerPath + FPackagePath::GetOptionalSegmentExtensionModifier();
 			IoDispatcherFileBackend->Unmount(*OptionalSegmentContainerPath);
 		}
@@ -6811,6 +6819,53 @@ bool FDefaultPakPlatformFile::Unmount(const TCHAR* InPakFilename)
 		FCoreDelegates::GetOnPakFileUnmounted().Broadcast(*UnmountedPak);
 	}
 	return UnmountedPak.IsValid() || bRemovedContainerFile;
+}
+
+#if UE_SERVER
+static bool GPak_MountInPostForkPackageStore = true;
+static FAutoConsoleVariableRef CVar_MountInPostForkPackageStore(
+	TEXT("pak.MountInPostForkPackageStore"),
+	GPak_MountInPostForkPackageStore,
+	TEXT("If a forked server mounts new containers in a package store of its own when that gives the same lookup results, so that the package store it shares with its parent stays unchanged"),
+	ECVF_SaveForNextBoot);
+#endif
+
+void FDefaultPakPlatformFile::MountPackageStoreContainer(FIoContainerHeader* ContainerHeader, uint32 Order)
+{
+#if UE_SERVER
+	// A forked child mounts its containers in its own store when that gives the same lookup results. The store that it shares with its
+	// parent then stays unchanged: mounting a container there rebuilds all of its entries in memory that only this child uses.
+	if (PostForkPackageStoreBackend && FForkProcessHelper::IsForkedChildProcess())
+	{
+		UE::TScopeLock Lock(PostForkPackageStoreCritical);
+		if (GPak_MountInPostForkPackageStore && PackageStoreBackend->CanMountInHigherPriorityStore(*ContainerHeader))
+		{
+			PostForkPackageStoreBackend->Mount(ContainerHeader, Order);
+			return;
+		}
+		// FPackageStore asks the store of this process first, so it keeps answering for what both stores have
+		UE_CLOGF(PostForkPackageStoreBackend->Overlaps(*ContainerHeader), LogPakFile, Warning,
+			"Container %ls has packages or redirects that this forked process already mounted in its own package store, which lookups prefer",
+			*LexToString(ContainerHeader->ContainerId));
+		PackageStoreBackend->Mount(ContainerHeader, Order);
+		return;
+	}
+#endif
+	PackageStoreBackend->Mount(ContainerHeader, Order);
+}
+
+void FDefaultPakPlatformFile::UnmountPackageStoreContainer(const FIoContainerHeader* ContainerHeader)
+{
+#if UE_SERVER
+	if (PostForkPackageStoreBackend)
+	{
+		UE::TScopeLock Lock(PostForkPackageStoreCritical);
+		PackageStoreBackend->Unmount(ContainerHeader);
+		PostForkPackageStoreBackend->Unmount(ContainerHeader);
+		return;
+	}
+#endif
+	PackageStoreBackend->Unmount(ContainerHeader);
 }
 
 bool FDefaultPakPlatformFile::ReloadPakReaders()

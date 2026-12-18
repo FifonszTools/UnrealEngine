@@ -62,6 +62,7 @@ public class FoundationTests : TestModuleRules
 				"AssetRegistry",
 				"Serialization",
 				"Sockets",
+				"PakFile",
 				"FoundationTestsEditorOnly", // A module whose reflected types are all inside #if WITH_EDITOR
 				"FoundationTestsPartialOwner", // Classes with partials in this module
 				"FoundationTestsPartialOnly" // A module whose only reflected type is a partial

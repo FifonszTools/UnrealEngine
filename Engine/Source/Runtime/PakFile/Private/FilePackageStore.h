@@ -99,6 +99,12 @@ public:
 	void Mount(FIoContainerHeader* ContainerHeader, uint32 Order);
 	void Unmount(const FIoContainerHeader* ContainerHeader);
 
+	/** Returns whether a store that FPackageStore asks before this one can hold the container with the same lookup results as this store */
+	bool CanMountInHigherPriorityStore(const FIoContainerHeader& ContainerHeader);
+
+	/** Returns whether the container has a package, reference-only package or redirected package that this store also has */
+	bool Overlaps(const FIoContainerHeader& ContainerHeader);
+
 private:
 	using FMountedDataRange = UE::FilePackageStorePrivate::FMountedDataRange;
 	using FMountedContainer = UE::FilePackageStorePrivate::FMountedContainer;
@@ -140,6 +146,7 @@ private:
 #endif //if WITH_EDITOR
 
 	void Update();
+	bool Overlaps_AssumesLocked(const FIoContainerHeader& ContainerHeader);
 	FEntryHandle AddNewEntryData(const FFilePackageStoreEntry& Entry, const FFilePackageStoreEntrySoftReferences* SoftReferences, bool bDeleted);
 	FEntryHandle AddOldEntryData(FEntryHandle OldHandle, TConstArrayView<uint32> OldEntryData);
 	TConstArrayView<FPackageId> GetImportedPackages(FEntryHandle Handle);

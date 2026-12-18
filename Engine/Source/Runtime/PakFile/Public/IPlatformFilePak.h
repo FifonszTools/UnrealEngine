@@ -2380,6 +2380,12 @@ class FDefaultPakPlatformFile
 	TSharedPtr<UE::IoStore::IFileIoDispatcherBackend> IoDispatcherFileBackend;
 	TSharedPtr<FFilePackageStoreBackend> PackageStoreBackend;
 	FDelegateHandle SignatureErrorHandle;
+#if UE_SERVER
+	/** Package store of the containers that a forked child mounts, so that the store of its parent stays unchanged and shared with it */
+	TSharedPtr<FFilePackageStoreBackend> PostForkPackageStoreBackend;
+	/** Makes the choice of a package store and the mount in it one step, because each choice depends on the containers of both stores */
+	FTransactionallySafeCriticalSection PostForkPackageStoreCritical;
+#endif
 
 	FTSTicker::FDelegateHandle RetireReadersHandle;
 
@@ -2991,6 +2997,15 @@ private:
 		IPlatformFile::FDirectoryStatVisitor& Visitor, bool bRecursive);
 	void FindFilesInternal(TArray<FString>& FoundFiles,
 		const TCHAR* Directory, const TCHAR* FileExtension, bool bRecursive);
+
+	/**
+	 * Mounts the package store entries of a container. Every container mount must go through here instead of calling PackageStoreBackend directly.
+	 * In a forked server, it mounts the container in PostForkPackageStoreBackend when that gives the same lookup results, so that the package store
+	 * shared with the parent process stays unchanged (pak.MountInPostForkPackageStore).
+	 */
+	void MountPackageStoreContainer(FIoContainerHeader* ContainerHeader, uint32 Order);
+	/** Unmounts the package store entries of a container from the store that holds them. Every container unmount must go through here. */
+	void UnmountPackageStoreContainer(const FIoContainerHeader* ContainerHeader);
 };
 
 /**
