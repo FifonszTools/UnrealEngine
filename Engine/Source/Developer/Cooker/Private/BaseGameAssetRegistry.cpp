@@ -37,6 +37,12 @@ namespace UE::Cook
 
 static TRefCountPtr<FBaseGameAssetRegistry> GPreloadedBaseGameAssetRegistry;
 
+/** Whether the cook that wrote the AssetRegistry cooked RegistryData's package. Uncooked packages have PackageFlags == 0. */
+static bool WasPackageCooked(const FAssetData& RegistryData)
+{
+	return EnumHasAnyFlags(static_cast<EPackageFlags>(RegistryData.PackageFlags), PKG_Cooked);
+}
+
 const FString& GetAssetRegistryFilename()
 {
 	static const FString AssetRegistryFilename = FString(TEXT("AssetRegistry.bin"));
@@ -279,8 +285,8 @@ void FBaseGameAssetRegistry::LoadPackageDatas(FCookDirector& Cooker, bool bVerif
 		{
 			// bSkipUncookedPackages: callers may want to reevaluate (try cooking again) uncooked packages
 			// (packages found empty when we cooked them before) and we should therefore not return them, or caller
-			// may want to skip them for some other reason. Uncooked packages are identified by PackageFlags == 0.
-			if (bSkipUncookedPackages && (RegistryData.PackageFlags == 0))
+			// may want to skip them for some other reason.
+			if (bSkipUncookedPackages && !WasPackageCooked(RegistryData))
 			{
 				return false;
 			}
@@ -442,6 +448,25 @@ void FBaseGameAssetRegistry::ClearPackageDatas()
 const TArray<FConstructPackageData>& FBaseGameAssetRegistry::GetPackageDatas() const
 {
 	return PackageDatas;
+}
+
+TOptional<bool> FBaseGameAssetRegistry::IsPackageCooked(FName PackageName)
+{
+	LoadStateSync();
+	const FAssetRegistryState* LocalState = GetState();
+	if (!LocalState)
+	{
+		return {};
+	}
+
+	bool bCooked = false;
+	LocalState->EnumerateAssetsByPackageName(PackageName, [&bCooked](const FAssetData* RegistryData)
+		{
+			// Every asset in a package carries the package's flags, so the first one decides, as in LoadPackageDatas.
+			bCooked = WasPackageCooked(*RegistryData);
+			return false;
+		});
+	return bCooked;
 }
 
 FString FBaseGameAssetRegistry::GetCookMetadataPath() const
@@ -865,6 +890,24 @@ void FCookDirector::SelectivelyRecordDLCPackagesFromBaseGame(const TSet<FName>& 
 	
 	PackageDatas->AddExistingPackageDatasForPlatform(BaseGameAssetRegistry->GetPackageDatas(), TargetPlatform,
 		EWhereCooked::BaseGame, false /* bExpectPackageDatasAreNew */, NumForStatusReporting);
+}
+
+TOptional<bool> FCookDirector::IsCookedInBaseGame(FName PackageName, const ITargetPlatform* TargetPlatform) const
+{
+	if (!IsCookingDLC())
+	{
+		return false;
+	}
+
+	// Asks the AssetRegistry rather than EWhereCooked, which can miss base-game packages: a plugin-only cook records
+	// only those its imports checker finds referenced, at the end of the cook, and LoadPackageDatas skips those it
+	// cannot resolve to a file, such as packages that are not mounted.
+	const FCookSavePackageContext* Context = FindSaveContext(TargetPlatform);
+	if (!Context || !Context->BaseGameAssetRegistry)
+	{
+		return {};
+	}
+	return Context->BaseGameAssetRegistry->IsPackageCooked(PackageName);
 }
 
 void FCookDirector::RecordDLCPackagesFromPluginDependencies(const TSet<FName>& PossiblePackages,

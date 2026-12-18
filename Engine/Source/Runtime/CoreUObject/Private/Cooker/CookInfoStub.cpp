@@ -92,6 +92,12 @@ ICookedPackageWriter::FCookCapabilities FCookInfoStub::GetCookCapabilities(const
 	return ICookedPackageWriter::FCookCapabilities();
 }
 
+TOptional<bool> FCookInfoStub::IsCookedInBaseGame(FName PackageName, const ITargetPlatform* TargetPlatform) const
+{
+	// The stub reports a non-DLC cook, which has no base game.
+	return false;
+}
+
 void FCookInfoStub::RegisterCollector(IMPCollector* Collector, EProcessType ProcessType)
 {
 	TRefCountPtr<IMPCollector> DeleteIfCallerHasNoReference(Collector);

@@ -682,7 +682,6 @@ bool FAssetUsageVisitor::IdentifySoftObjectPaths(const CAstNode& AstNode)
 		{
 			CUTF8StringBuilder RelativePathBuilder;
 			DataDefinition._EnclosingScope.GetScopePath(RelativePathBuilder, '/', EPathMode::PackageRelative);
-			DataDefinition._EnclosingScope.GetScopePath(RelativePathBuilder, '/', EPathMode::PackageRelative);
 
 			FString AssetName = FULangConversionUtils::ULangStrToFString(DataDefinition.AsNameCString());
 			AssetName.RemoveFromEnd(Verse::AssetReflection::ToString(Verse::AssetReflection::ESuffix::Asset));

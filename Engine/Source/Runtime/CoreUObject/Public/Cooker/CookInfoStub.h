@@ -44,6 +44,7 @@ public:
 	COREUOBJECT_API virtual const TSet<IPlugin*>* GetEnabledPlugins(const ITargetPlatform* TargetPlatform) const override;
 	COREUOBJECT_API virtual ICookedPackageWriter::FCookCapabilities GetCookCapabilities(
 		const ITargetPlatform* TargetPlatform) const override;
+	COREUOBJECT_API virtual TOptional<bool> IsCookedInBaseGame(FName PackageName, const ITargetPlatform* TargetPlatform) const override;
 	COREUOBJECT_API virtual void RegisterCollector(IMPCollector* Collector,
 		EProcessType ProcessType = EProcessType::AllMPCook) override;
 	COREUOBJECT_API virtual void UnregisterCollector(IMPCollector* Collector) override;

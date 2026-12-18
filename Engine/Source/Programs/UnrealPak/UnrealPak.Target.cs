@@ -21,6 +21,7 @@ public class UnrealPakTarget : TargetRules
 		bCompileWithPluginSupport			= true;
 		EnablePlugins.Add("PlatformCrypto");
 		EnablePlugins.Add("TcpMessaging");
+		EnablePlugins.Add("VerseIoStoreGraph");
 		bIncludePluginsForTargetPlatforms	= true;
 		bWithServerCode						= false;
 		bCompileNavmeshClusterLinks			= false;

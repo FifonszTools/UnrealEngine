@@ -7,6 +7,7 @@
 
 #include "Cooker/CookArtifact.h"
 #include "CoreGlobals.h"
+#include "Interfaces/ITargetPlatform.h"
 #include "ISolarisRuntime.h"
 #include "IVerseAssetUsageGraph.h"
 #include "SolarisLoadCompilerModule.h"
@@ -22,6 +23,7 @@
 #include "UObject/SoftObjectPath.h"
 #include "ULangUEUtils.h"
 #include "VerseAssetUsageIndex.h"
+#include "VerseClassReferenceCookArtifact.h"
 #include "VerseCollapsedReferences.h"
 #include "VerseDefinitionPackageId.h"
 #include "VerseIoGraph.h"
@@ -38,6 +40,27 @@ namespace
 {
 
 const FName SolarisLoadCompilerModuleName(TEXT("SolarisLoadCompiler"));
+
+/** The Verse package of the compiler's built-in definitions (CSemanticProgram's _BuiltInPackage). It has no UPackage. */
+const FName BuiltInVersePackageName(TEXT("$BuiltIn"));
+
+/**
+ * The token IDs of the definitions a graph imports from other Verse packages, by the UPackage each one's Verse package
+ * compiles to. NAME_None holds those of BuiltInVersePackageName.
+ */
+using FImportsByUPackage = TMap<FName, TSet<FPackageId>>;
+
+/** The UPackage the given Verse package compiles to, or NAME_None for BuiltInVersePackageName. */
+FName GetUPackageOfVersePackage(FName VersePackageName)
+{
+	if (VersePackageName == BuiltInVersePackageName)
+	{
+		return NAME_None;
+	}
+	// An FString because GetUPackagePath expects a null-terminated view.
+	const FString VersePackageNameString = VersePackageName.ToString();
+	return FName(::Verse::Names::GetUPackagePath(FStringView(VersePackageNameString)).ToView());
+}
 
 /** FGraph::AddDefinition for the compiler's (Verse package, scope path) pair. */
 FPackageId RegisterDefinition(
@@ -64,17 +87,30 @@ FPackageId RegisterDefinition(
 
 /**
  * Adds an IO node for each of one Verse package's asset-usage nodes that is not IsCullable, with the references that
- * FCollapsedReferences works out for it: its own, plus those of the cullable nodes it calls.
+ * FCollapsedReferences works out for it: its own, plus those of the cullable nodes it calls.  They are grouped under
+ * CookedPackageName, the UPackage the VPackage compiles to.
+ * 
+ * Collects imports from these nodes while crawling, depositing them into InOutImports.
  */
 void AddPackageNodes(
 	FGraph& IoGraph,
+	FImportsByUPackage& InOutImports,
 	FName VersePackageName,
+	FName CookedPackageName,
 	const IAssetUsageGraph& UsageGraph)
 {
 	using namespace UE::VersePackage;
 
 	FCollapsedReferences CollapsedReferences(UsageGraph);
 	const TIndexedBitArray<FAssetUsageNodeIndex>& Kept = CollapsedReferences.GetKeptNodes();
+
+	const int32 NumKept = Kept.CountSetBits();
+	if (NumKept == 0)
+	{
+		// Every definition is package-private and none is reached from one that is kept, so nothing here is reachable
+		// from outside the package and the graph accounts for none of its assets.
+		return;
+	}
 
 	// Nodes/calls and imports both become addressed by ref-only package IDs tokenized from the same pool.
 	TIndexedArray<FAssetUsageNodeIndex, FPackageId> NodeIds(UsageGraph.NumNodes());
@@ -88,29 +124,41 @@ void AddPackageNodes(
 		}
 		return Id;
 	};
-	auto GetImportRefonlyPackageId = [&IoGraph, &UsageGraph, &ImportIds](FAssetUsageImportIndex Import)
+	auto GetImportRefonlyPackageId = [&IoGraph, &InOutImports, &UsageGraph, &ImportIds](FAssetUsageImportIndex Import)
 	{
 		FPackageId& Id = ImportIds[Import];
 		if (!Id.IsValid())
 		{
 			const FAssetUsageNodeKey& Key = UsageGraph.GetImport(Import);
 			Id = RegisterDefinition(IoGraph, Key.GetPackage(), Key.GetPath());
+			// A set: the plugin's other Verse package may import the same definition.
+			InOutImports.FindOrAdd(GetUPackageOfVersePackage(Key.GetPackage())).Add(Id);
 		}
 		return Id;
 	};
 
-	IoGraph.Nodes.Reserve(IoGraph.Nodes.Num() + Kept.CountSetBits());
+	FGraphPackage& Package = IoGraph.Packages.AddDefaulted_GetRef();
+	Package.CookedPackageId = FPackageId::FromName(CookedPackageName);
+	Package.Nodes.Reserve(NumKept);
+
+	TArray<FName> AssetPackages;
 	for (const FAssetUsageNodeIndex Node : Kept.GetSetIndices())
 	{
 		const FUsageReferences& References = CollapsedReferences.GetReferences(Node);
 
-		FGraphNode& Definition = IoGraph.Nodes.AddDefaulted_GetRef();
+		FGraphNode& Definition = Package.Nodes.AddDefaulted_GetRef();
 		Definition.Id = GetNodeRefonlyPackageId(Node);
 
 		// Ascending path indices name lexically ordered paths, so each asset package's paths are consecutive.
+		AssetPackages.Reset();
 		for (const FSoftObjectPathIndex Asset : References.Assets)
 		{
-			AddAssetPackageOfSortedPath(Definition.AssetPackages, UsageGraph.GetSoftObjectPath(Asset));
+			AddAssetPackageOfSortedPath(AssetPackages, UsageGraph.GetSoftObjectPath(Asset));
+		}
+		Definition.AssetPackages.Reserve(AssetPackages.Num());
+		for (const FName AssetPackage : AssetPackages)
+		{
+			Definition.AssetPackages.Add(FPackageId::FromName(AssetPackage));
 		}
 
 		// Both lists are distinct, and distinct (package, path) pairs are distinct IDs (AddDefinition fails on a
@@ -138,19 +186,32 @@ void AddPackageNodes(
  * Returns false, having logged an error, if the compiler's data cannot vouch for a complete graph - in which case no
  * graph must be stored, because an incomplete one is indistinguishable from a correct one downstream.
  */
-bool BuildGraphForPlugin(const FString& DLCPluginName, FGraph& OutManifest, int32& OutNumEdges)
+bool BuildGraphForPlugin(const FString& DLCPluginName, FGraph& OutManifest, FImportsByUPackage& OutImports)
 {
 	using namespace ::Verse::Names;
 	using namespace UE::VersePackage;
 
 	ISolarisLoadCompilerModule& CompilerModule = ISolarisLoadCompilerModule::Get();
 
-	const FName PluginPackages[] = {
-		GetVersePackageNameForContent(FName(DLCPluginName)),
-		FName(GetVersePackageNameForAssets(FStringView(DLCPluginName)).ToView()),
+	struct FPluginPackage
+	{
+		FName VersePackageName;
+		/** The cooked package the Verse package compiles to. */
+		FName CookedPackageName;
+	};
+	const FPluginPackage PluginPackages[] = {
+		{
+			GetVersePackageNameForContent(FName(DLCPluginName)),
+			FName(GetUPackagePathForContent(FStringView(DLCPluginName)).ToView()),
+		},
+		{
+			FName(GetVersePackageNameForAssets(FStringView(DLCPluginName)).ToView()),
+			FName(GetUPackagePathForAssets(FStringView(DLCPluginName)).ToView()),
+		},
 	};
 
 	FGraph Manifest;
+	FImportsByUPackage Imports;
 
 	/** Only for the log line: the asset-usage nodes of every package, kept or not. */
 	int32 NumUsageNodes = 0;
@@ -162,8 +223,10 @@ bool BuildGraphForPlugin(const FString& DLCPluginName, FGraph& OutManifest, int3
 		PackageOutcomes << (PackageOutcomes.Len() > 0 ? TEXT("; ") : TEXT("")) << TEXT('\'') << VersePackageName << TEXT("' ") << Outcome;
 	};
 
-	for (const FName VersePackageName : PluginPackages)
+	for (const FPluginPackage& PluginPackage : PluginPackages)
 	{
+		const FName VersePackageName = PluginPackage.VersePackageName;
+
 		// Shared, not copied: this compile's graph stays valid for as long as this holds it.
 		const TSharedPtr<const IAssetUsageGraph> AssetUsage = CompilerModule.GetAssetUsage(VersePackageName);
 		if (!AssetUsage)
@@ -186,25 +249,22 @@ bool BuildGraphForPlugin(const FString& DLCPluginName, FGraph& OutManifest, int3
 			*VersePackageName.ToString());
 
 		RecordOutcome(VersePackageName, TEXT("has asset-graph definitions"));
-		UE_LOGF(LogVerseIoGraph, Verbose, "Verse package '%ls': asset graph has %d definition(s)",
-			*VersePackageName.ToString(), AssetUsage->NumNodes());
+		// Names the cooked package next to its ID, which is all the container build has to log it by.
+		UE_LOGF(LogVerseIoGraph, Display, "Verse package '%ls' (cooked as '%ls', 0x%016llX): asset graph has %d definition(s)",
+			*VersePackageName.ToString(), *PluginPackage.CookedPackageName.ToString(),
+			FPackageId::FromName(PluginPackage.CookedPackageName).Value(), AssetUsage->NumNodes());
 
 		NumUsageNodes += AssetUsage->NumNodes();
-		AddPackageNodes(Manifest, VersePackageName, *AssetUsage);
+		AddPackageNodes(Manifest, Imports, VersePackageName, PluginPackage.CookedPackageName, *AssetUsage);
 	}
 
 	// No sorting here: FGraph::Save writes in a canonical order whatever order the compiler handed things over in.
-	OutNumEdges = 0;
-	for (const FGraphNode& Node : Manifest.Nodes)
-	{
-		OutNumEdges += Node.AssetPackages.Num() + Node.Dependencies.Num();
-	}
 
 	// Every kept asset-usage node became exactly one IO node.
 	UE_LOGF(LogVerseIoGraph, Log,
 		"Collapsed %d of %d definition(s) out of the Verse reference graph for plugin '%ls' (the package-private ones "
 		"with at most %d asset package(s) + import(s)), leaving %d edge(s).",
-		NumUsageNodes - Manifest.Nodes.Num(), NumUsageNodes, *DLCPluginName, MaxInlinedReferences, OutNumEdges);
+		NumUsageNodes - Manifest.NumNodes(), NumUsageNodes, *DLCPluginName, MaxInlinedReferences, Manifest.NumEdges());
 
 	if (Manifest.IsEmpty())
 	{
@@ -221,7 +281,79 @@ bool BuildGraphForPlugin(const FString& DLCPluginName, FGraph& OutManifest, int3
 	}
 
 	OutManifest = MoveTemp(Manifest);
+	OutImports = MoveTemp(Imports);
 	return true;
+}
+
+/**
+ * Removes Graph's edges to imported definitions that the installed game already has: $BuiltIn's, which have no
+ * UPackage, and those whose UPackage the base game cooked for TargetPlatform. No container of the DLC holds a node
+ * for them, so an On Demand install could not resolve those edges. Every other import keeps its edges, including those
+ * whose UPackage the cook cannot classify because it has no base-game AssetRegistry for TargetPlatform.
+ */
+void RemoveBaseGameImports(
+	FGraph& Graph,
+	const FImportsByUPackage& Imports,
+	const ICookInfo& CookInfo,
+	const ITargetPlatform* TargetPlatform)
+{
+	bool bReportedNoBaseGameRegistry = false;
+	TSet<FPackageId> BaseGameImports;
+	for (const TPair<FName, TSet<FPackageId>>& Pair : Imports)
+	{
+		const FName UPackageName = Pair.Key;
+		const TOptional<bool> bCookedInBaseGame =
+			UPackageName.IsNone() ? TOptional<bool>(true) : CookInfo.IsCookedInBaseGame(UPackageName, TargetPlatform);
+		if (!bCookedInBaseGame.IsSet() && !bReportedNoBaseGameRegistry)
+		{
+			bReportedNoBaseGameRegistry = true;
+			UE_LOGF(LogVerseIoGraph, Error,
+				"The cook has no usable base-game AssetRegistry for platform %ls, so imports of base-game Verse "
+				"definitions cannot be culled.  On Demand install will try and fail to resolve these.  See LogCook for "
+				"why the AssetRegistry is missing.",
+				*TargetPlatform->PlatformName());
+		}
+		if (bCookedInBaseGame.Get(false))
+		{
+			UE_LOGF(LogVerseIoGraph, Verbose, "Omitting imports of %d definition(s) of base-game package '%ls'.",
+				Pair.Value.Num(), UPackageName.IsNone() ? *BuiltInVersePackageName.ToString() : *UPackageName.ToString());
+			BaseGameImports.Append(Pair.Value);
+		}
+		else
+		{
+			// The On Demand install must find these in some container, so a missing one is an install failure; this
+			// names the packages to look for.
+			UE_LOGF(LogVerseIoGraph, Log,
+				"Keeping imports of %d definition(s) of package '%ls', which the base-game AssetRegistry does not record "
+				"as cooked.", Pair.Value.Num(), *UPackageName.ToString());
+		}
+	}
+	if (BaseGameImports.IsEmpty())
+	{
+		return;
+	}
+
+	int32 NumRemovedEdges = 0;
+	for (FGraphPackage& Package : Graph.Packages)
+	{
+		for (FGraphNode& Node : Package.Nodes)
+		{
+			// Order does not matter: FGraph::Save sorts.
+			NumRemovedEdges += Node.Dependencies.RemoveAllSwap(
+				[&BaseGameImports](FPackageId Id) { return BaseGameImports.Contains(Id); });
+		}
+	}
+
+	// Their names no longer describe anything in the graph. No node has such an ID: a node is a definition of the
+	// plugin's own Verse packages, which the base game did not cook.
+	for (const FPackageId Id : BaseGameImports)
+	{
+		Graph.DebugPaths.Remove(Id);
+	}
+
+	UE_LOGF(LogVerseIoGraph, Log,
+		"Removed %d edge(s) to %d imported definition(s) that the base game provides from the Verse reference graph.",
+		NumRemovedEdges, BaseGameImports.Num());
 }
 
 } // namespace
@@ -237,9 +369,9 @@ public:
 	{
 		/** The DLC whose Verse build produced the graph, checked against the DLC actually being cooked. */
 		FString DLCName;
+		/** Still has every import's edges; which ones the base game provides can differ between platforms. */
 		FGraph Graph;
-		/** Only for the log line; the graph itself stores edges per node. */
-		int32 NumEdges = 0;
+		FImportsByUPackage Imports;
 	};
 
 	/**
@@ -310,12 +442,16 @@ public:
 			return;
 		}
 
-		Pending->Graph.Save(Writer);
+		// The base-game AssetRegistry is per platform, and this runs once per platform.
+		FGraph Graph = Pending->Graph;
+		RemoveBaseGameImports(Graph, Pending->Imports, *CookInfo, Context.TargetPlatform);
+
+		Graph.Save(Writer);
 		Context.AppendOp(Key, Writer.Save().AsObject());
 
 		UE_LOGF(LogVerseIoGraph, Display,
 			"Stored Verse reference graph for plugin '%ls' in the oplog as '%ls' (%d node(s), %d edge(s), %d named ID(s)).",
-			*DLCName, *Key.ToString(), Pending->Graph.Nodes.Num(), Pending->NumEdges, Pending->Graph.DebugPaths.Num());
+			*DLCName, *Key.ToString(), Graph.NumNodes(), Graph.NumEdges(), Graph.DebugPaths.Num());
 	}
 };
 
@@ -407,7 +543,7 @@ void FGraphWriter::OnBuildComplete(const TSharedRef<FSolBuildResults>& BuildResu
 
 	FGraphCookArtifact::FPending NewPending;
 	NewPending.DLCName = DLCPluginName;
-	if (BuildGraphForPlugin(DLCPluginName, NewPending.Graph, NewPending.NumEdges))
+	if (BuildGraphForPlugin(DLCPluginName, NewPending.Graph, NewPending.Imports))
 	{
 		Artifact->Pending.Emplace(MoveTemp(NewPending));
 	}
@@ -416,6 +552,13 @@ void FGraphWriter::OnBuildComplete(const TSharedRef<FSolBuildResults>& BuildResu
 void FGraphWriter::OnConfigureCookSession(UE::Cook::ICookInfo& CookInfo)
 {
 	using namespace UE::Cook;
+
+	// Before the gate, so that a later session that is not a DLC cook does not keep an earlier DLC's artifact.
+	if (ClassReferenceArtifact)
+	{
+		CookInfo.UnregisterArtifact(ClassReferenceArtifact.GetReference());
+		ClassReferenceArtifact.SafeRelease();
+	}
 
 	// Only a by-the-book DLC cook produces a plugin's containers, which is what the graph is for. Registering the same
 	// artifact again in a later session is a no-op on the cooker's side, so no unregistration is needed in between.
@@ -426,6 +569,9 @@ void FGraphWriter::OnConfigureCookSession(UE::Cook::ICookInfo& CookInfo)
 
 	Artifact->CookInfo = &CookInfo;
 	CookInfo.RegisterArtifact(Artifact.GetReference());
+
+	ClassReferenceArtifact = new FVerseClassReferenceCookArtifact(CookInfo);
+	CookInfo.RegisterArtifact(ClassReferenceArtifact.GetReference());
 }
 
 } // namespace UE::Verse::IoStore

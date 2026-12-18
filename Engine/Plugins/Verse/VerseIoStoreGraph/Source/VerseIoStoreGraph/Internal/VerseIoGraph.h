@@ -33,19 +33,36 @@ struct FGraphNode
 	/** Token package ID of this definition, from FReferenceId::CalculateReferenceOnlyPackageId. Listed in DebugPaths. */
 	FPackageId Id;
 
-	/** Cooked package names this node uses (its asset-usage node's soft object paths). */
-	TArray<FName> AssetPackages;
+	/** FPackageId::FromName of the cooked packages of the assets this node uses. */
+	TArray<FPackageId> AssetPackages;
 
-	/** Token IDs of the definitions this node references (its asset-usage node's calls, imports and class members). */
+	/**
+	 * Token IDs of the definitions this node calls or imports. The stored graph leaves out imports of definitions the
+	 * base game provides, since no container of the DLC holds a node for them.
+	 */
 	TArray<FPackageId> Dependencies;
+};
+
+/**
+ * The nodes of one Verse package's definitions, and the cooked package that Verse package compiles to.
+ */
+struct FGraphPackage
+{
+	/**
+	 * FPackageId::FromName of the cooked package the Verse package compiles to (/<plugin>/_Verse or
+	 * /<plugin>/_Verse/Assets).
+	 */
+	FPackageId CookedPackageId;
+
+	TArray<FGraphNode> Nodes;
 };
 
 /**
  * Intermediate representation of Verse asset reference graph handed off by cook to UnrealPak because only cook has
  * access to the original graph but only UnrealPak can write those dependencies into an IO header.
  *
- * Optimization for IO Store is done at this stage: *this* graph is keyed by token package ID rather than by FReferenceId's path.
- * This keeps the cook artifact no bigger than strictly necessary.
+ * Optimization for IO Store is done at this stage: *this* graph names everything by package ID rather than by
+ * path.  Cook artifact thus not bigger than strictly necessary.
  */
 struct FGraph
 {
@@ -55,7 +72,8 @@ struct FGraph
 	 */
 	static constexpr int32 CurrentVersion = 1;
 
-	TArray<FGraphNode> Nodes;
+	/** One entry per Verse package with at least one node. */
+	TArray<FGraphPackage> Packages;
 
 	/**
 	 * Token ID -> FReferenceId's canonical path. For consumers, diagnostics only (dropping it must degrade log messages to
@@ -66,7 +84,33 @@ struct FGraph
 	/** The canonical Verse path DebugPaths holds for an ID, or an empty string if it has none. */
 	UE_API const FUtf8String& DescribeId(FPackageId Id) const;
 
-	bool IsEmpty() const { return Nodes.IsEmpty(); }
+	bool IsEmpty() const
+	{
+		return Packages.IsEmpty();
+	}
+
+	int32 NumNodes() const
+	{
+		int32 Num = 0;
+		for (const FGraphPackage& Package : Packages)
+		{
+			Num += Package.Nodes.Num();
+		}
+		return Num;
+	}
+
+	int32 NumEdges() const
+	{
+		int32 Num = 0;
+		for (const FGraphPackage& Package : Packages)
+		{
+			for (const FGraphNode& Node : Package.Nodes)
+			{
+				Num += Node.AssetPackages.Num() + Node.Dependencies.Num();
+			}
+		}
+		return Num;
+	}
 
 	/**
 	 * Interns a definition: derives its token ID and records its canonical path in DebugPaths, once per distinct
@@ -88,6 +132,12 @@ struct FGraph
 	 * Writes a tombstone in place of a graph.  The oplog cannot delete an op, only supersede it.
 	 */
 	UE_API static void SaveAbsent(FCbWriter& Writer, FStringView Reason);
+
+	/**
+	 * True if Object is a tombstone SaveAbsent wrote, with its reason in OutReason. A tombstone is the producer saying
+	 * it deliberately stored no graph, so unlike a graph Load rejects it is not a sign of lost edges.
+	 */
+	UE_API static bool IsAbsent(const FCbObjectView& Object, FString& OutReason);
 
 	/** Writes the graph to a file, creating intermediate directories. */
 	UE_API bool SaveToFile(const FString& FilePath, FString& OutError) const;

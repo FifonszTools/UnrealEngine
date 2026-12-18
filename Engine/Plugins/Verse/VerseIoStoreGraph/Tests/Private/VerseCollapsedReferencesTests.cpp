@@ -7,8 +7,10 @@
 #include "Containers/Map.h"
 #include "Containers/UnrealString.h"
 #include "IVerseAssetUsageGraph.h"
+#include "uLang/Common/Common.h"
 #include "UObject/SoftObjectPath.h"
 
+#include <cstdlib>
 #include <initializer_list>
 #include "VerseAssetUsageIndex.h"
 #include "VerseCollapsedReferences.h"
@@ -26,8 +28,8 @@ using FImports = TArray<FAssetUsageImportIndex>;
 using FNodes = TArray<FAssetUsageNodeIndex>;
 
 /**
- * An asset-usage graph put together by hand.  Its definitions and imports have no names, because the collapse reads
- * nothing of them but their indices.
+ * An asset-usage graph put together by hand.  Its imports have no names and its definitions only those SetPath gives
+ * them, because the collapse reads nothing of them but their indices.
  */
 class FTestUsageGraph final : public IAssetUsageGraph
 {
@@ -53,6 +55,13 @@ public:
 		const FAssetUsageNodeIndex Node = Nodes.Add(FNode());
 		Nodes[Node].bPackagePrivate = true;
 		return Node;
+	}
+
+	/** Names the node and its nearest enclosing class, which for a class is itself and for a module-level node "". */
+	void SetPath(FAssetUsageNodeIndex Node, const char* VersePath, const char* ParentClass)
+	{
+		Nodes[Node].VersePath = VersePath;
+		Nodes[Node].ParentClass = ParentClass;
 	}
 
 	void AddAsset(FAssetUsageNodeIndex Node, FSoftObjectPathIndex Asset)
@@ -104,17 +113,24 @@ public:
 
 	virtual FAssetUsageNodeIndex FindNode(const uLang::CUTF8String& VersePath) const override
 	{
+		for (const FAssetUsageNodeIndex Node : GetNodeIndices())
+		{
+			if (Nodes[Node].VersePath == VersePath)
+			{
+				return Node;
+			}
+		}
 		return FAssetUsageNodeIndex();
 	}
 
 	virtual const uLang::CUTF8String& GetVersePath(FAssetUsageNodeIndex Node) const override
 	{
-		return uLang::CUTF8String::GetEmpty();
+		return Nodes[Node].VersePath;
 	}
 
 	virtual const uLang::CUTF8String& GetParentClass(FAssetUsageNodeIndex Node) const override
 	{
-		return uLang::CUTF8String::GetEmpty();
+		return Nodes[Node].ParentClass;
 	}
 
 	virtual TConstArrayView<FSoftObjectPathIndex> GetAssets(FAssetUsageNodeIndex Node) const override
@@ -142,6 +158,8 @@ private:
 	struct FNode
 	{
 		bool bPackagePrivate = false;
+		uLang::CUTF8String VersePath;
+		uLang::CUTF8String ParentClass;
 		FAssets Assets;
 		FNodes Calls;
 		FImports Imports;
@@ -194,6 +212,25 @@ FAssets AddAnAssetEach(FTestUsageGraph& Graph, std::initializer_list<FAssetUsage
 		Assets.Add(Asset);
 	}
 	return Assets;
+}
+
+uLang::EErrorAction BreakOnULangAssert(uLang::EAssertSeverity, const char*, const char*, int32_t, const char*, ...)
+{
+	return uLang::EErrorAction::Break;
+}
+
+void DiscardULangLogMessage(uLang::ELogVerbosity, const char*, ...)
+{
+}
+
+/** uLang strings allocate through hooks that uLang's host installs, which this test program otherwise never does. */
+void EnsureULangCanAllocate()
+{
+	if (!uLang::IsInitialized())
+	{
+		uLang::Initialize(
+			{ ULANG_API_VERSION, &malloc, &realloc, &free, &BreakOnULangAssert, &DiscardULangLogMessage });
+	}
 }
 
 } // namespace
@@ -489,5 +526,78 @@ TEST_CASE_NAMED(
 		CHECK(Collapsed[A].Assets == Assets);
 		CHECK(Collapsed[C].Calls.IsEmpty());
 		CHECK(Collapsed[C].Assets == Assets);
+	}
+}
+
+TEST_CASE_NAMED(
+	FUnlinkedClassMembersTest,
+	"Verse::IoStore::UnlinkedClassMembers",
+	"[VerseIoStoreGraph]")
+{
+	using namespace UE::Verse::IoStore;
+
+	EnsureULangCanAllocate();
+
+	FTestUsageGraph Graph;
+	auto AddNode =[&Graph](bool bPackagePrivate, const char* VersePath, const char* ParentClass)
+	{
+		const FAssetUsageNodeIndex Node = bPackagePrivate ? Graph.AddPrivateNode() : Graph.AddPublicNode();
+		Graph.SetPath(Node, VersePath, ParentClass);
+		return Node;
+	};
+
+	// The compiler links a class to its data members and to its overriding member functions, and to nothing else in it.
+	const FAssetUsageNodeIndex Class = AddNode(false, "Module.device", "Module.device");
+	const FAssetUsageNodeIndex DataMember = AddNode(false, "Module.device.Mesh", "Module.device");
+	const FAssetUsageNodeIndex Override = AddNode(false, "Module.device.OnBegin", "Module.device");
+	const FAssetUsageNodeIndex Method = AddNode(false, "Module.device.Explode", "Module.device");
+	// Culled, so there is no IO node to reference.
+	AddNode(true, "Module.device.Helper", "Module.device");
+	const FAssetUsageNodeIndex LargePrivateMethod = AddNode(true, "Module.device.Setup", "Module.device");
+	Graph.AddCall(Class, DataMember);
+	Graph.AddCall(Class, Override);
+	for (int32 Index = 0; Index <= MaxInlinedReferences; ++Index)
+	{
+		Graph.AddImport(LargePrivateMethod, Graph.AddImportedDefinition());
+	}
+
+	// Like the class's unlinked members in every way but their class.
+	const FAssetUsageNodeIndex OtherClass = AddNode(false, "Module.other_device", "Module.other_device");
+	const FAssetUsageNodeIndex OtherClassMethod = AddNode(false, "Module.other_device.Explode", "Module.other_device");
+	AddNode(false, "Module.Explode", "");
+
+	using FMembersByClass = TMap<FAssetUsageNodeIndex, FNodes>;
+
+	SECTION("MembersTheClassDoesNotLinkAreFound")
+	{
+		FMembersByClass Members{ { Class, {} } };
+		FindUnlinkedClassMembers(Graph, Members);
+		CHECK(Members[Class] == FNodes{ Method, LargePrivateMethod });
+		CHECK(Members.Num() == 1);
+	}
+
+	SECTION("MemberLinkedThroughAnotherMemberIsStillFound")
+	{
+		// Only the class's own links count.
+		Graph.AddCall(Override, Method);
+		FMembersByClass Members{ { Class, {} } };
+		FindUnlinkedClassMembers(Graph, Members);
+		CHECK(Members[Class] == FNodes{ Method, LargePrivateMethod });
+	}
+
+	SECTION("EachClassGetsItsOwnMembers")
+	{
+		FMembersByClass Members{ { Class, {} }, { OtherClass, {} } };
+		FindUnlinkedClassMembers(Graph, Members);
+		CHECK(Members[Class] == FNodes{ Method, LargePrivateMethod });
+		CHECK(Members[OtherClass] == FNodes{ OtherClassMethod });
+	}
+
+	SECTION("ClassThatLinksEveryMemberHasNone")
+	{
+		Graph.AddCall(OtherClass, OtherClassMethod);
+		FMembersByClass Members{ { OtherClass, {} } };
+		FindUnlinkedClassMembers(Graph, Members);
+		CHECK(Members[OtherClass].IsEmpty());
 	}
 }
