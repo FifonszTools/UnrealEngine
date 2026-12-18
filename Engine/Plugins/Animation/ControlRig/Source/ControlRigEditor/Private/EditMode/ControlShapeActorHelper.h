@@ -28,6 +28,9 @@ namespace ControlRigEditMode::Shapes
 	// Destroys shape actors and removes them from their UWorld
 	void DestroyShapesActorsFromWorld(const TArray<TObjectPtr<AControlRigShapeActor>>& InShapeActorsToDestroy);
 
+	// Returns true if the root component of InShapeActor has an attach parent whose AttachChildren does not hold that root component
+	bool IsShapeRootMissingFromAttachParent(const AControlRigShapeActor* InShapeActor);
+
 	// Parameters used to update shape actors (transform, visibility, etc.)
 	struct FShapeUpdateParams
 	{

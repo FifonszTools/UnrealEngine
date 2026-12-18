@@ -5198,6 +5198,23 @@ void FControlRigEditMode::PostUndo()
 		}
 	}
 
+	// When an undo or redo restores the AttachChildren of an attach parent without the root component of a
+	// shape actor, recreate all shape actors so each new shape actor follows its attach parent.
+	for (const TPair<TWeakObjectPtr<UControlRig>, TArray<TObjectPtr<AControlRigShapeActor>>>& ShapeActorsOfControlRig : ControlRigShapeActors)
+	{
+		const bool bHasShapeRootMissingFromAttachParent = ShapeActorsOfControlRig.Value.ContainsByPredicate(
+			[](const TObjectPtr<AControlRigShapeActor>& ShapeActor)
+			{
+				return ControlRigEditMode::Shapes::IsShapeRootMissingFromAttachParent(ShapeActor.Get());
+			});
+
+		if (bHasShapeRootMissingFromAttachParent)
+		{
+			RequestToRecreateControlShapeActors();
+			break;
+		}
+	}
+
 	//normal actor undo will force the redraw, so we need to do the same for our transients/controls.
 	if (!AreEditingControlRigDirectly() && (bInvalidateViewport || UsesTransformWidget()))
 	{

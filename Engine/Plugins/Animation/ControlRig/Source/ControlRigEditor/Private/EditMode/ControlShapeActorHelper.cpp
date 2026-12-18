@@ -3,6 +3,7 @@
 
 #include "ControlShapeActorHelper.h"
 
+#include "Components/SceneComponent.h"
 #include "ControlRig.h"
 #include "ControlRigEditModeSettings.h"
 #include "ControlRigGizmoActor.h"
@@ -195,6 +196,18 @@ void GetControlsEligibleForShapes(const UControlRig* InControlRig, TArray<FRigCo
 	});
 }
 	
+bool IsShapeRootMissingFromAttachParent(const AControlRigShapeActor* InShapeActor)
+{
+	const USceneComponent* ShapeRootComponent = InShapeActor ? InShapeActor->GetRootComponent() : nullptr;
+	const USceneComponent* AttachParentComponent = ShapeRootComponent ? ShapeRootComponent->GetAttachParent() : nullptr;
+	if (!AttachParentComponent)
+	{
+		return false;
+	}
+
+	return !AttachParentComponent->GetAttachChildren().Contains(ShapeRootComponent);
+}
+
 void DestroyShapesActorsFromWorld(const TArray<TObjectPtr<AControlRigShapeActor>>& InShapeActorsToDestroy)
 {
 	// NOTE: should UWorld::EditorDestroyActor really modify the level when removing the shapes?
@@ -209,6 +222,14 @@ void DestroyShapesActorsFromWorld(const TArray<TObjectPtr<AControlRigShapeActor>
 			{
 				if (ShapeActor->GetAttachParentActor())
 				{
+					// When the attach parent does not list the root component of ShapeActor, unregister all
+					// components of ShapeActor. The root component is then not registered when
+					// DetachFromActor is called, so the ensure in DetachFromComponent passes.
+					if (IsShapeRootMissingFromAttachParent(ShapeActor))
+					{
+						ShapeActor->UnregisterAllComponents();
+					}
+
 					ShapeActor->DetachFromActor(FDetachmentTransformRules::KeepRelativeTransform);
 				}
 				World->EditorDestroyActor(ShapeActor,bShouldModifyLevel);
