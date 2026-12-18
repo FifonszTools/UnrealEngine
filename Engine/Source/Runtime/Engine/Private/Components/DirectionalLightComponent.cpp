@@ -344,10 +344,52 @@ FLightSceneProxy* UDirectionalLightComponent::CreateSceneProxy() const
 		FSceneInterface* SceneInterface = GetScene();
 		if (ILegacySceneProxyFactory* LegacyFactory = SceneInterface ? SceneInterface->GetLegacySceneProxyFactory() : nullptr)
 		{
-			return LegacyFactory->CreateDirectionalLightSceneProxy(*this);
+			return LegacyFactory->CreateDirectionalLightSceneProxy(BuildSceneProxyDesc(*this));
 		}
 	}
 	return nullptr;
+}
+
+void UDirectionalLightComponent::BuildSceneProxyDesc(const UDirectionalLightComponent& InLightComponent, FDirectionalLightSceneProxyDesc& OutProxyDesc)
+{
+	ULightComponent::BuildSceneProxyDesc(InLightComponent, OutProxyDesc);
+
+	OutProxyDesc.Mobility = InLightComponent.Mobility;
+	OutProxyDesc.bEnableLightShaftOcclusion = InLightComponent.bEnableLightShaftOcclusion;
+	OutProxyDesc.bUseInsetShadowsForMovableObjects = InLightComponent.bUseInsetShadowsForMovableObjects;
+	OutProxyDesc.bPerPixelAtmosphereTransmittance = InLightComponent.bPerPixelAtmosphereTransmittance;
+	OutProxyDesc.bCastShadowsOnClouds = InLightComponent.bCastShadowsOnClouds;
+	OutProxyDesc.bCastShadowsOnAtmosphere = InLightComponent.bCastShadowsOnAtmosphere;
+	OutProxyDesc.bCastCloudShadows = InLightComponent.bCastCloudShadows;
+	OutProxyDesc.bCastModulatedShadows = InLightComponent.bCastModulatedShadows;
+	OutProxyDesc.ShadowCascadeBiasDistribution = InLightComponent.ShadowCascadeBiasDistribution;
+	OutProxyDesc.OcclusionMaskDarkness = InLightComponent.OcclusionMaskDarkness;
+	OutProxyDesc.OcclusionDepthRange = InLightComponent.OcclusionDepthRange;
+	OutProxyDesc.LightShaftOverrideDirection = InLightComponent.LightShaftOverrideDirection;
+	OutProxyDesc.DynamicShadowDistanceMovableLight = InLightComponent.DynamicShadowDistanceMovableLight;
+	OutProxyDesc.DynamicShadowDistanceStationaryLight = InLightComponent.DynamicShadowDistanceStationaryLight;
+	OutProxyDesc.DynamicShadowCascades = InLightComponent.DynamicShadowCascades;
+	OutProxyDesc.CascadeDistributionExponent = InLightComponent.CascadeDistributionExponent;
+	OutProxyDesc.CascadeTransitionFraction = InLightComponent.CascadeTransitionFraction;
+	OutProxyDesc.ShadowDistanceFadeoutFraction = InLightComponent.ShadowDistanceFadeoutFraction;
+	OutProxyDesc.FarShadowCascadeCount = InLightComponent.FarShadowCascadeCount;
+	OutProxyDesc.FarShadowDistance = InLightComponent.FarShadowDistance;
+	OutProxyDesc.DistanceFieldShadowDistance = InLightComponent.DistanceFieldShadowDistance;
+	OutProxyDesc.ForwardShadingPriority = InLightComponent.ForwardShadingPriority;
+	OutProxyDesc.LightSourceAngle = InLightComponent.LightSourceAngle;
+	OutProxyDesc.LightSourceSoftAngle = InLightComponent.LightSourceSoftAngle;
+	OutProxyDesc.ShadowSourceAngleFactor = InLightComponent.ShadowSourceAngleFactor;
+	OutProxyDesc.TraceDistance = InLightComponent.TraceDistance;
+	OutProxyDesc.CloudShadowStrength = InLightComponent.CloudShadowStrength;
+	OutProxyDesc.CloudShadowOnAtmosphereStrength = InLightComponent.CloudShadowOnAtmosphereStrength;
+	OutProxyDesc.CloudShadowOnSurfaceStrength = InLightComponent.CloudShadowOnSurfaceStrength;
+	OutProxyDesc.CloudShadowDepthBias = InLightComponent.CloudShadowDepthBias;
+	OutProxyDesc.CloudShadowExtent = InLightComponent.CloudShadowExtent;
+	OutProxyDesc.CloudShadowMapResolutionScale = InLightComponent.CloudShadowMapResolutionScale;
+	OutProxyDesc.CloudShadowRaySampleCountScale = InLightComponent.CloudShadowRaySampleCountScale;
+	OutProxyDesc.CloudScatteredLuminanceScale = InLightComponent.CloudScatteredLuminanceScale;
+	OutProxyDesc.ModulatedShadowColor = InLightComponent.ModulatedShadowColor;
+	OutProxyDesc.ShadowAmount = InLightComponent.ShadowAmount;
 }
 
 FVector4 UDirectionalLightComponent::GetLightPosition() const

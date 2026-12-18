@@ -8,7 +8,7 @@
 #include "SceneView.h"
 #include "SceneManagement.h"
 
-class UDirectionalLightComponent;
+struct FDirectionalLightSceneProxyDesc;
 
 /**
  * The scene info for a directional light.
@@ -106,7 +106,7 @@ public:
 	uint32 bPerPixelAtmosphereTransmittance : 1;
 
 	/** Initialization constructor. */
-	FDirectionalLightSceneProxy(const UDirectionalLightComponent* Component);
+	FDirectionalLightSceneProxy(const FDirectionalLightSceneProxyDesc& Desc);
 
 	void SetAtmosphereSunDiskColorScale(FLinearColor NewValue)
 	{

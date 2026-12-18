@@ -22,7 +22,7 @@ FLightSceneProxy* FLegacySceneProxyFactory::CreateRectLightSceneProxy(const FRec
 	return new FRectLightSceneProxy(Desc);
 }
 
-FLightSceneProxy* FLegacySceneProxyFactory::CreateDirectionalLightSceneProxy(const UDirectionalLightComponent& Component)
+FLightSceneProxy* FLegacySceneProxyFactory::CreateDirectionalLightSceneProxy(const FDirectionalLightSceneProxyDesc& Desc)
 {
-	return new FDirectionalLightSceneProxy(&Component);
+	return new FDirectionalLightSceneProxy(Desc);
 }

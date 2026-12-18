@@ -4,7 +4,7 @@
 #pragma once
 
 class FLightSceneProxy;
-class UDirectionalLightComponent;
+struct FDirectionalLightSceneProxyDesc;
 struct FPointLightSceneProxyDesc;
 struct FRectLightSceneProxyDesc;
 struct FSpotLightSceneProxyDesc;
@@ -22,5 +22,5 @@ public:
 	[[nodiscard]] virtual FLightSceneProxy* CreatePointLightSceneProxy(const FPointLightSceneProxyDesc& Desc) = 0;
 	[[nodiscard]] virtual FLightSceneProxy* CreateSpotLightSceneProxy(const FSpotLightSceneProxyDesc& Desc) = 0;
 	[[nodiscard]] virtual FLightSceneProxy* CreateRectLightSceneProxy(const FRectLightSceneProxyDesc& Desc) = 0;
-	[[nodiscard]] virtual FLightSceneProxy* CreateDirectionalLightSceneProxy(const UDirectionalLightComponent& Component) = 0;
+	[[nodiscard]] virtual FLightSceneProxy* CreateDirectionalLightSceneProxy(const FDirectionalLightSceneProxyDesc& Desc) = 0;
 };

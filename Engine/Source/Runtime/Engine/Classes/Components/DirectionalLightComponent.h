@@ -7,6 +7,7 @@
 #include "UObject/ObjectMacros.h"
 #include "Engine/EngineTypes.h"
 #include "Components/LightComponent.h"
+#include "DirectionalLightSceneProxyDesc.h"
 
 #include "DirectionalLightComponent.generated.h"
 
@@ -357,6 +358,16 @@ class UDirectionalLightComponent : public ULightComponent
 
 	ENGINE_API virtual void InvalidateLightingCacheDetailed(bool bInvalidateBuildEnqueuedLighting, bool bTranslationOnly) override;
 
+	inline static FDirectionalLightSceneProxyDesc BuildSceneProxyDesc(const UDirectionalLightComponent& InLightComponent)
+	{
+		FDirectionalLightSceneProxyDesc ProxyDesc;
+		BuildSceneProxyDesc(InLightComponent, ProxyDesc);
+		return ProxyDesc;
+	}
+
+protected:
+	ENGINE_API static void BuildSceneProxyDesc(const UDirectionalLightComponent& InLightComponent, FDirectionalLightSceneProxyDesc& OutProxyDesc);
+
 private:
 	/**
 	 * Publishes the five fields a live directional light takes after construction, together:
@@ -364,12 +375,6 @@ private:
 	 */
 	void PushDirectionalToStateStream() const;
 };
-
-namespace UE::Lights
-{
-	/** CSM radius for the light's mobility; shared by the editor's property gating and the scene proxy. */
-	ENGINE_API float ComputeWholeSceneDynamicShadowRadius(EComponentMobility::Type Mobility, float DynamicShadowDistanceMovableLight, float DynamicShadowDistanceStationaryLight);
-}
 
 
 

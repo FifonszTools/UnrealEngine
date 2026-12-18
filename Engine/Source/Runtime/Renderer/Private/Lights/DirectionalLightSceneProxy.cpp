@@ -2,7 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "Lights/DirectionalLightSceneProxy.h"
-#include "Components/DirectionalLightComponent.h"
+#include "DirectionalLightSceneProxyDesc.h"
 #include "DataDrivenShaderPlatformInfo.h"
 #include "Math/InverseRotationMatrix.h"
 #include "RenderUtils.h"
@@ -29,70 +29,70 @@ static TAutoConsoleVariable<float> CVarPerObjectCastDistanceMin(
 	ECVF_RenderThreadSafe
 	);
 
-FDirectionalLightSceneProxy::FDirectionalLightSceneProxy(const UDirectionalLightComponent* Component) :
-	FLightSceneProxy(Component),
-	ShadowCascadeBiasDistribution(Component->ShadowCascadeBiasDistribution),
-	bEnableLightShaftOcclusion(Component->bEnableLightShaftOcclusion),
-	bUseInsetShadowsForMovableObjects(Component->bUseInsetShadowsForMovableObjects),
-	OcclusionMaskDarkness(Component->OcclusionMaskDarkness),
-	OcclusionDepthRange(Component->OcclusionDepthRange),
-	LightShaftOverrideDirection(Component->LightShaftOverrideDirection),
-	bPerPixelTransmittanceEnabled(Component->bPerPixelAtmosphereTransmittance),
-	DynamicShadowCascades(Component->DynamicShadowCascades > 0 ? Component->DynamicShadowCascades : 0),
-	CascadeDistributionExponent(Component->CascadeDistributionExponent),
-	CascadeTransitionFraction(Component->CascadeTransitionFraction),
-	ShadowDistanceFadeoutFraction(Component->ShadowDistanceFadeoutFraction),
-	DistanceFieldShadowDistance(Component->bUseRayTracedDistanceFieldShadows ? Component->DistanceFieldShadowDistance : 0),
-	ForwardShadingPriority(Component->ForwardShadingPriority),
-	LightSourceAngle(Component->LightSourceAngle),
-	LightSourceSoftAngle(Component->LightSourceSoftAngle),
-	ShadowSourceAngleFactor(Component->ShadowSourceAngleFactor),
-	TraceDistance(FMath::Clamp(Component->TraceDistance, 1000.0f, 1000000.0f)),
-	bCastShadowsOnClouds(Component->bCastShadowsOnClouds),
-	bCastShadowsOnAtmosphere(Component->bCastShadowsOnAtmosphere),
-	bCastCloudShadows(Component->bCastCloudShadows),
-	CloudShadowExtent(Component->CloudShadowExtent),
-	CloudShadowStrength(Component->CloudShadowStrength),
-	CloudShadowOnAtmosphereStrength(Component->CloudShadowOnAtmosphereStrength),
-	CloudShadowOnSurfaceStrength(Component->CloudShadowOnSurfaceStrength),
-	CloudShadowDepthBias(Component->CloudShadowDepthBias),
-	CloudShadowMapResolutionScale(Component->CloudShadowMapResolutionScale),
-	CloudShadowRaySampleCountScale(Component->CloudShadowRaySampleCountScale),
-	CloudScatteredLuminanceScale(Component->CloudScatteredLuminanceScale),
-	bPerPixelAtmosphereTransmittance(Component->bPerPixelAtmosphereTransmittance)
+FDirectionalLightSceneProxy::FDirectionalLightSceneProxy(const FDirectionalLightSceneProxyDesc& Desc) :
+	FLightSceneProxy(Desc),
+	ShadowCascadeBiasDistribution(Desc.ShadowCascadeBiasDistribution),
+	bEnableLightShaftOcclusion(Desc.bEnableLightShaftOcclusion),
+	bUseInsetShadowsForMovableObjects(Desc.bUseInsetShadowsForMovableObjects),
+	OcclusionMaskDarkness(Desc.OcclusionMaskDarkness),
+	OcclusionDepthRange(Desc.OcclusionDepthRange),
+	LightShaftOverrideDirection(Desc.LightShaftOverrideDirection),
+	bPerPixelTransmittanceEnabled(Desc.bPerPixelAtmosphereTransmittance),
+	DynamicShadowCascades(Desc.DynamicShadowCascades > 0 ? Desc.DynamicShadowCascades : 0),
+	CascadeDistributionExponent(Desc.CascadeDistributionExponent),
+	CascadeTransitionFraction(Desc.CascadeTransitionFraction),
+	ShadowDistanceFadeoutFraction(Desc.ShadowDistanceFadeoutFraction),
+	DistanceFieldShadowDistance(Desc.bUseRayTracedDistanceFieldShadows ? Desc.DistanceFieldShadowDistance : 0),
+	ForwardShadingPriority(Desc.ForwardShadingPriority),
+	LightSourceAngle(Desc.LightSourceAngle),
+	LightSourceSoftAngle(Desc.LightSourceSoftAngle),
+	ShadowSourceAngleFactor(Desc.ShadowSourceAngleFactor),
+	TraceDistance(FMath::Clamp(Desc.TraceDistance, 1000.0f, 1000000.0f)),
+	bCastShadowsOnClouds(Desc.bCastShadowsOnClouds),
+	bCastShadowsOnAtmosphere(Desc.bCastShadowsOnAtmosphere),
+	bCastCloudShadows(Desc.bCastCloudShadows),
+	CloudShadowExtent(Desc.CloudShadowExtent),
+	CloudShadowStrength(Desc.CloudShadowStrength),
+	CloudShadowOnAtmosphereStrength(Desc.CloudShadowOnAtmosphereStrength),
+	CloudShadowOnSurfaceStrength(Desc.CloudShadowOnSurfaceStrength),
+	CloudShadowDepthBias(Desc.CloudShadowDepthBias),
+	CloudShadowMapResolutionScale(Desc.CloudShadowMapResolutionScale),
+	CloudShadowRaySampleCountScale(Desc.CloudShadowRaySampleCountScale),
+	CloudScatteredLuminanceScale(Desc.CloudScatteredLuminanceScale),
+	bPerPixelAtmosphereTransmittance(Desc.bPerPixelAtmosphereTransmittance)
 {
 	LightShaftOverrideDirection.Normalize();
 
-	WholeSceneDynamicShadowRadius = UE::Lights::ComputeWholeSceneDynamicShadowRadius(Component->Mobility, Component->DynamicShadowDistanceMovableLight, Component->DynamicShadowDistanceStationaryLight);
+	WholeSceneDynamicShadowRadius = UE::Lights::ComputeWholeSceneDynamicShadowRadius(Desc.Mobility, Desc.DynamicShadowDistanceMovableLight, Desc.DynamicShadowDistanceStationaryLight);
 
-	const float FarCascadeSize = Component->FarShadowDistance - WholeSceneDynamicShadowRadius;
+	const float FarCascadeSize = Desc.FarShadowDistance - WholeSceneDynamicShadowRadius;
 
 	// 100 is just some number to avoid cascades of 0 size, the user still can still create many tiny cascades (very inefficient)
-	if (Component->FarShadowCascadeCount && FarCascadeSize > 100.0f)
+	if (Desc.FarShadowCascadeCount && FarCascadeSize > 100.0f)
 	{
-		FarShadowDistance = Component->FarShadowDistance;
-		FarShadowCascadeCount = Component->FarShadowCascadeCount;
+		FarShadowDistance = Desc.FarShadowDistance;
+		FarShadowCascadeCount = Desc.FarShadowCascadeCount;
 	}
 
 	{
-		const FSceneInterface* Scene = Component->GetScene();
+		const FSceneInterface* Scene = Desc.SceneInterface;
 		if (Scene && IsMobilePlatform(Scene->GetShaderPlatform()))
 		{
 			// mobile uses whole-scene CSM for dynamic objects whenever modulated shadows are disabled
-			bUseWholeSceneCSMForMovableObjects = Component->Mobility == EComponentMobility::Stationary && !Component->bCastModulatedShadows;
+			bUseWholeSceneCSMForMovableObjects = Desc.Mobility == EComponentMobility::Stationary && !Desc.bCastModulatedShadows;
 		}
 		else
 		{
 			// ensure bUseWholeSceneCSMForMovableObjects is only be used with the forward renderer.
 			const bool bUsingDeferredRenderer = Scene == nullptr ? true : Scene->GetShadingPath() == EShadingPath::Deferred;
-			bUseWholeSceneCSMForMovableObjects = Component->Mobility == EComponentMobility::Stationary && !Component->bUseInsetShadowsForMovableObjects && !bUsingDeferredRenderer;
+			bUseWholeSceneCSMForMovableObjects = Desc.Mobility == EComponentMobility::Stationary && !Desc.bUseInsetShadowsForMovableObjects && !bUsingDeferredRenderer;
 		}
 		// Modulated shadow is only supported on mobile forward
-		bCastModulatedShadows = Component->bCastModulatedShadows && (Scene == nullptr || !IsMobileDeferredShadingEnabled(Scene->GetShaderPlatform()));
+		bCastModulatedShadows = Desc.bCastModulatedShadows && (Scene == nullptr || !IsMobileDeferredShadingEnabled(Scene->GetShaderPlatform()));
 	}
 
-	ModulatedShadowColor = FLinearColor(Component->ModulatedShadowColor);
-	ShadowAmount = Component->ShadowAmount;
+	ModulatedShadowColor = FLinearColor(Desc.ModulatedShadowColor);
+	ShadowAmount = Desc.ShadowAmount;
 }
 
 FLinearColor FDirectionalLightSceneProxy::GetOuterSpaceLuminance() const
