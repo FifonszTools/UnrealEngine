@@ -86,6 +86,7 @@ void FModularTestFrameworkModule::StartupModule()
 		|| FParse::Param(FCommandLine::Get(), TEXT("ModularTest.RunAll"));
 	FString IgnoredWorkerGuid;
 	const bool bIsWorker = FParse::Value(FCommandLine::Get(), TEXT("MTF.E2EWorker="), IgnoredWorkerGuid);
+	const bool bPrewarmRequested = bTestRunRequested || (!bIsWorker && FParse::Param(FCommandLine::Get(), TEXT("ModularTest.PrewarmOnStartup")));
 
 	// A launched worker builds the endpoint from the cmdline; a doorbell-woken session process builds it on wake. Both need the post-travel world refresh + bConfigured flip, so register for either - StartIfRequested no-ops until the endpoint exists.
 	if (bIsWorker || !FApp::IsStandalone())
@@ -101,7 +102,7 @@ void FModularTestFrameworkModule::StartupModule()
 		});
 	}
 
-	if (!bTestRunRequested && !bIsWorker)
+	if (!bPrewarmRequested && !bIsWorker)
 	{
 		return;
 	}
@@ -110,7 +111,7 @@ void FModularTestFrameworkModule::StartupModule()
 
 	const bool bMultiProcess = UMTFEnv::GetRequestedBackend() == EMTFBackend::MultiProcess;
 	const bool bPrewarmPoolDisabled = FParse::Param(FCommandLine::Get(), TEXT("MTF.E2E.DisablePrewarmPool"));
-	if (bMultiProcess && bTestRunRequested && !bPrewarmPoolDisabled)
+	if (bMultiProcess && bPrewarmRequested && !bPrewarmPoolDisabled)
 	{
 		EnsurePool()->KickPreSpawn();
 	}
