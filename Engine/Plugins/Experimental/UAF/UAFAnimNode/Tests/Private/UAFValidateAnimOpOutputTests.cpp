@@ -20,6 +20,7 @@
 #include "UAF/AnimOps/UAFBlendOverwriteAnimOp.h"
 #include "UAF/AnimOps/UAFBlendTwoAnimOp.h"
 #include "UAF/AnimOps/UAFBlendTwoPerValueAnimOp.h"
+#include "UAF/AnimOps/UAFCrossInertialFilterAnimOp.h"
 #include "UAF/AnimOps/UAFExtrapolateTowardsPoseAnimOp.h"
 #include "UAF/AnimOps/UAFInertializePoseAnimOp.h"
 #include "UAF/AnimOps/UAFNormalizeAnimOp.h"
@@ -547,6 +548,52 @@ TEST_CASE("FUAFAnimOpValueEvaluator.ValidateAnimOpOutput.BlendTwoOutputIsValid",
 	// The blend ran, the result matches neither input
 	CHECK_FALSE(Result.GetRotation().Equals(TransformA.GetRotation()));
 	CHECK_FALSE(Result.GetRotation().Equals(TransformB.GetRotation()));
+}
+
+TEST_CASE("FUAFAnimOpValueEvaluator.ValidateAnimOpOutput.CrossInertialFilterOutputIsValid", "[UAF][UAFAnimNode][unit][MustPass]")
+{
+	using namespace UE::UAF;
+	using namespace UE::UAF::Tests::ValidateAnimOpOutput;
+
+	FMemMark MemMark(FMemStack::Get());
+	FEvaluatorFixture Fixture;
+	REQUIRE(Fixture.Setup());
+
+	FEnsureScope EnsureScope;
+
+	const FTransform TransformA = MakeLocalTransform(FVector::UpVector, 0.3);
+	FTransform TransformB = MakeLocalTransform(FVector::ForwardVector, 1.2);
+	TransformB.SetTranslation(FVector(-5.0, 2.0, 8.0));
+	TransformB.SetScale3D(FVector(1.5));
+	FPushTransformPoseAnimOp PushPoseA(TransformA);
+	FPushTransformPoseAnimOp PushPoseB(TransformB);
+	FUAFCrossInertialFilterAnimOp FilterOp;
+	FilterOp.SetBlendTime(0.25f);
+	FilterOp.SetSmoothingTime(0.05f);
+
+	TArray<FUAFAnimOp*> AnimOps = { &PushPoseA, &PushPoseB, &FilterOp };
+	const FTransform Result = EvaluateAndRequireValid(*Fixture.Evaluator, AnimOps);
+
+	// The offset starts out equal to the difference between the inputs, so the first evaluation returns the source.
+	CHECK(Result.GetRotation().Equals(TransformA.GetRotation(), UE_KINDA_SMALL_NUMBER));
+	CHECK(Result.GetTranslation().Equals(TransformA.GetTranslation(), UE_KINDA_SMALL_NUMBER));
+	CHECK(Result.GetScale3D().Equals(TransformA.GetScale3D(), UE_KINDA_SMALL_NUMBER));
+
+	// The second evaluation runs the springs, because time passed.
+	const FPoseValueBundleCoWRef PoppedFirstFrame = Fixture.Evaluator->GetEvaluationStack().Pop();
+	FTransform MovedTransformB = TransformB;
+	MovedTransformB.ConcatenateRotation(FQuat(FVector::RightVector, 0.4));
+	MovedTransformB.AddToTranslation(FVector(3.0, -1.0, 2.0));
+	FPushTransformPoseAnimOp PushMovedPoseB(MovedTransformB);
+	FilterOp.Advance(1.0f / 30.0f);
+
+	TArray<FUAFAnimOp*> SpringAnimOps = { &PushPoseA, &PushMovedPoseB, &FilterOp };
+	const FTransform SpringResult = EvaluateAndRequireValid(*Fixture.Evaluator, SpringAnimOps);
+
+	// Without a spring step the output would be the moved target plus the first difference.
+	const FVector HeldTranslation = MovedTransformB.GetTranslation() + TransformA.GetTranslation() - TransformB.GetTranslation();
+	CHECK_FALSE(SpringResult.GetTranslation().Equals(HeldTranslation, UE_KINDA_SMALL_NUMBER));
+	CHECK_FALSE(SpringResult.GetTranslation().Equals(MovedTransformB.GetTranslation(), UE_KINDA_SMALL_NUMBER));
 }
 
 TEST_CASE("FUAFAnimOpValueEvaluator.ValidateAnimOpOutput.BlendTwoPerValueOutputIsValid", "[UAF][UAFAnimNode][unit][MustPass]")

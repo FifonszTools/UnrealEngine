@@ -107,7 +107,8 @@ namespace UE::UAF::Tests::PerValueBlend
 	// Bones and attributes are only in the everything set unless one of the named sets lists them.
 	struct FPerValueEvaluatorFixture
 	{
-		explicit FPerValueEvaluatorFixture(TConstArrayView<FSetDesc> Sets = {});
+		// Every bone below the root has BoneReferenceRotation as its reference rotation.
+		explicit FPerValueEvaluatorFixture(TConstArrayView<FSetDesc> Sets = {}, const FQuat& BoneReferenceRotation = FQuat::Identity);
 
 		// Input A is all zeroes and input B is all ones.
 		[[nodiscard]] FPoseValueBundleStack MakePose(float Value) const;

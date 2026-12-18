@@ -103,7 +103,7 @@ namespace UE::UAF::Tests::PerValueBlend
 		return static_cast<float>(Value->Value.X);
 	}
 
-	FPerValueEvaluatorFixture::FPerValueEvaluatorFixture(TConstArrayView<FSetDesc> Sets)
+	FPerValueEvaluatorFixture::FPerValueEvaluatorFixture(TConstArrayView<FSetDesc> Sets, const FQuat& BoneReferenceRotation)
 	{
 		SetCollection.Reset(NewObject<UAbstractSkeletonSetCollection>(GetTransientPackage(), NAME_None, RF_Transient));
 
@@ -111,9 +111,10 @@ namespace UE::UAF::Tests::PerValueBlend
 		{
 			FReferenceSkeletonModifier Modifier(Skeleton.Get());
 			Modifier.Add(FMeshBoneInfo(RootBoneName, RootBoneName.ToString(), INDEX_NONE), FTransform::Identity);
-			Modifier.Add(FMeshBoneInfo(PelvisBoneName, PelvisBoneName.ToString(), 0), FTransform::Identity);
-			Modifier.Add(FMeshBoneInfo(SpineBoneName, SpineBoneName.ToString(), 1), FTransform::Identity);
-			Modifier.Add(FMeshBoneInfo(HeadBoneName, HeadBoneName.ToString(), 2), FTransform::Identity);
+			const FTransform BoneReferenceTransform(BoneReferenceRotation);
+			Modifier.Add(FMeshBoneInfo(PelvisBoneName, PelvisBoneName.ToString(), 0), BoneReferenceTransform);
+			Modifier.Add(FMeshBoneInfo(SpineBoneName, SpineBoneName.ToString(), 1), BoneReferenceTransform);
+			Modifier.Add(FMeshBoneInfo(HeadBoneName, HeadBoneName.ToString(), 2), BoneReferenceTransform);
 		}
 
 		// The set collection clears existing bindings, so it is assigned before anything is bound.
