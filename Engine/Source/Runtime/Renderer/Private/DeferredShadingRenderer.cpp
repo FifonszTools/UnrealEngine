@@ -34,7 +34,7 @@
 #include "DistanceFieldLightingShared.h"
 #include "DistortionRendering.h"
 #include "DynamicRenderScaling.h"
-#include "Engine/Engine.h"
+#include "SceneRenderDelegates.h"
 #include "Engine/EngineTypes.h"
 #include "Engine/Scene.h"
 #include "Engine/SpecularProfile.h"
@@ -1752,7 +1752,7 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 	check(!UseNanite(ShaderPlatform) || bNeedsPrePass);
 
 	GetSceneExtensionsRenderers().PreRender(GraphBuilder);
-	GEngine->GetPreRenderDelegateEx().Broadcast(GraphBuilder);
+	UE::RenderScene::GetPreRenderDelegate().Broadcast(GraphBuilder);
 
 	if (DepthPass.IsComputeStencilDitherEnabled())
 	{
@@ -3917,7 +3917,7 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 			GVRSImageManager.DrawDebugPreview(GraphBuilder, ViewFamily, ViewFamilyTexture);
 		}
 
-		GEngine->GetPostRenderDelegateEx().Broadcast(GraphBuilder);
+		UE::RenderScene::GetPostRenderDelegate().Broadcast(GraphBuilder);
 	}
 
 	GetSceneExtensionsRenderers().PostRender(GraphBuilder);
