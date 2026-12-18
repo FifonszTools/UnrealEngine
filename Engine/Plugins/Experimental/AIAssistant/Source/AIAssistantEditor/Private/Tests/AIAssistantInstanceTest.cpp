@@ -8,7 +8,11 @@
 #include "Templates/SharedPointer.h"
 #include "Templates/UniquePtr.h"
 #include "Templates/ValueOrError.h"
+#include "UObject/Class.h"
+#include "UObject/StrProperty.h"
 #include "UObject/StrongObjectPtr.h"
+#include "UObject/UObjectGlobals.h"
+#include "UObject/UnrealType.h"
 
 #include "AIAssistantConversationTypes.h"
 #include "AIAssistantInstance.h"
@@ -580,6 +584,38 @@ namespace UE::AIAssistant
 						TEXT("\"keepSelection\":true"), ESearchCase::CaseSensitive));
 			});
 
+			It(TEXT("should leave HostSurface unset on a send that names none"), [this]()
+			{
+				State->SendTextMessage(TEXT(""), TEXT("Hello"), TEXT(""));
+
+				if (!TestEqual(TEXT("MessageAdded"), FakeWebApp->AddedMessages.Num(), 1))
+				{
+					return;
+				}
+				const FAddMessageToConversationOptions& Options = FakeWebApp->AddedMessages[0];
+				TestFalse(TEXT("HostSurface"), Options.HostSurface.IsSet());
+				TestFalse(
+					TEXT("Serialized"),
+					Options.ToJson(false).Contains(TEXT("hostSurface"), ESearchCase::CaseSensitive));
+			});
+
+			It(TEXT("should set HostSurface on a send that names the host feature"), [this]()
+			{
+				State->SendTextMessage(
+					TEXT(""), TEXT("Hello"), TEXT(""), /*bKeepSelection=*/false, TEXT("planning-chat"));
+
+				if (!TestEqual(TEXT("MessageAdded"), FakeWebApp->AddedMessages.Num(), 1))
+				{
+					return;
+				}
+				const FAddMessageToConversationOptions& Options = FakeWebApp->AddedMessages[0];
+				TestEqual(TEXT("HostSurface"), Options.HostSurface.Get(FString()), TEXT("planning-chat"));
+				TestTrue(
+					TEXT("Serialized"),
+					Options.ToJson(false).Contains(
+						TEXT("\"hostSurface\":\"planning-chat\""), ESearchCase::CaseSensitive));
+			});
+
 			It(TEXT("should fail a send that keeps the selected conversation and names none"), [this]()
 			{
 				TStrongObjectPtr<UAsyncFunctionResultString> Result =
@@ -612,6 +648,46 @@ namespace UE::AIAssistant
 
 				if (!TestTrue(TEXT("IsComplete"), Result->bIsComplete)) return;
 				(void)TestEqual(TEXT("Id"), Result->Value, TEXT("conv-supplied"));
+			});
+		});
+
+		Describe(TEXT("SendTextMessageWithoutInvokingPanel"), [this]()
+		{
+			// Fortnite calls this function by reflection, with these names, and reads the
+			// conversation ID from the result.
+			It(TEXT("should keep the names that a caller by reflection looks up"), [this]()
+			{
+				const UClass* InstanceClass = FindObject<UClass>(
+					nullptr, TEXT("/Script/AIAssistantEditor.AIAssistantInstance"));
+				if (!TestNotNull(TEXT("Class"), InstanceClass))
+				{
+					return;
+				}
+				const UFunction* SendFunction =
+					InstanceClass->FindFunctionByName(TEXT("SendTextMessageWithoutInvokingPanel"));
+				if (!TestNotNull(TEXT("Function"), SendFunction))
+				{
+					return;
+				}
+				const TCHAR* const ParameterNames[] = {
+					TEXT("InConversationId"),
+					TEXT("Message"),
+					TEXT("HiddenContext"),
+					TEXT("HostSurface") };
+				for (const TCHAR* ParameterName : ParameterNames)
+				{
+					TestNotNull(
+						ParameterName, FindFProperty<FStrProperty>(SendFunction, ParameterName));
+				}
+				const FObjectProperty* ReturnProperty =
+					CastField<FObjectProperty>(SendFunction->GetReturnProperty());
+				if (!TestNotNull(TEXT("Return"), ReturnProperty))
+				{
+					return;
+				}
+				TestTrue(
+					TEXT("ReturnClass"),
+					ReturnProperty->PropertyClass->IsChildOf(UAsyncFunctionResultString::StaticClass()));
 			});
 		});
 

@@ -542,7 +542,8 @@ namespace UE::AIAssistant
 		const FString& InConversationId,
 		const FString& Message,
 		const FString& HiddenContext,
-		const bool bKeepSelection)
+		const bool bKeepSelection,
+		const FString& HostSurface)
 	{
 		if (bKeepSelection && InConversationId.IsEmpty())
 		{
@@ -558,6 +559,10 @@ namespace UE::AIAssistant
 		if (bKeepSelection)
 		{
 			Options.KeepSelection = true;
+		}
+		if (!HostSurface.IsEmpty())
+		{
+			Options.HostSurface = HostSurface;
 		}
 		TFuture<TValueOrError<FConversationId, FString>> Future =
 			WebApplication->AddUserMessageToConversation(MoveTemp(Options));
@@ -960,13 +965,17 @@ UAsyncFunctionResultString* UAIAssistantInstance::SendTextMessage(
 }
 
 UAsyncFunctionResultString* UAIAssistantInstance::SendTextMessageWithoutInvokingPanel(
-	const FString& InConversationId, const FString& Message, const FString& HiddenContext)
+	const FString& InConversationId,
+	const FString& Message,
+	const FString& HiddenContext,
+	const FString& HostSurface)
 {
 	UAIAssistantSubsystem::GetAIAssistantModule().EnsureAssistantPanelAvailable();
 	return WithActiveState(
-		[&InConversationId, &Message, &HiddenContext](FAIAssistantInstanceState& State)
+		[&InConversationId, &Message, &HiddenContext, &HostSurface](FAIAssistantInstanceState& State)
 		{
-			return State.SendTextMessage(InConversationId, Message, HiddenContext);
+			return State.SendTextMessage(
+				InConversationId, Message, HiddenContext, /*bKeepSelection=*/false, HostSurface);
 		},
 		/*bInvokePanel=*/false);
 }
