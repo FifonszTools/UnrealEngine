@@ -2184,6 +2184,15 @@ struct FLedger_SettingsSweep_DeadProcessorCDO : FLedgerUnloadingModuleTestBase
 		AITEST_NOT_NULL("The dying class's CDO is expected to be reachable", DyingCDO);
 
 		UMassEntitySettings* Settings = GetMutableDefault<UMassEntitySettings>();
+		// the sweep drops every listed processor of the package: the list may already hold some, and the settings may track roots on their CDOs
+		ForEachObjectWithPackage(ModulePackage, [Settings](UObject* Object)
+			{
+				if (const UClass* Class = Cast<UClass>(Object); Class && Class->IsChildOf(UMassProcessor::StaticClass()))
+				{
+					FMassEntitySettingsTestAccess::ForgetProcessorClass(*Settings, Class);
+				}
+				return true;
+			}, EGetObjectsFlags::None);
 		constexpr int32 TouchedPhaseIndex = 0;
 		constexpr int32 UntouchedPhaseIndex = 1;
 		const int32 InitialGlobalNum = Settings->ProcessorCDOs.Num();
@@ -2193,17 +2202,28 @@ struct FLedger_SettingsSweep_DeadProcessorCDO : FLedgerUnloadingModuleTestBase
 		UMassCompositeProcessor* UntouchedPhaseProcessor = Settings->ProcessingPhasesConfig[UntouchedPhaseIndex].PhaseProcessor;
 #endif // WITH_EDITOR
 
-		// injected the way BuildProcessorList would have found it, rooted the way the disregard-for-GC path
-		// roots plugin CDOs
+		// a root the settings did not take: the engine roots every object the initial load leaves
+		const bool bWasRooted = DyingCDO->IsRooted();
+
+		// listed in the global list and one phase, with a root the settings track whatever the CDO's own root state
 		Settings->ProcessorCDOs.Add(DyingCDO);
 		Settings->ProcessingPhasesConfig[TouchedPhaseIndex].ProcessorCDOs.Add(DyingCDO);
 		FMassEntitySettingsTestAccess::AddListedRoot(*Settings, *DyingCDO);
 		ON_SCOPE_EXIT
 		{
-			// failure-path cleanup: the settings CDO is process-global, so a leftover entry would outlive the test
+			// the settings CDO is process-global, so an entry the sweep left behind would outlive the test
 			Settings->ProcessorCDOs.Remove(DyingCDO);
 			Settings->ProcessingPhasesConfig[TouchedPhaseIndex].ProcessorCDOs.Remove(DyingCDO);
 			FMassEntitySettingsTestAccess::ReleaseListedRoot(*Settings, *DyingCDO);
+			// the root is a flag, so the release above, or the sweep's, also took a root that was there before the test
+			if (bWasRooted)
+			{
+				DyingCDO->AddToRoot();
+			}
+			else
+			{
+				DyingCDO->RemoveFromRoot();
+			}
 		};
 
 		AITEST_TRUE("Any USubsystem or FMassSystem wrapper in the fodder package must be a sanctioned sacrificial type"
