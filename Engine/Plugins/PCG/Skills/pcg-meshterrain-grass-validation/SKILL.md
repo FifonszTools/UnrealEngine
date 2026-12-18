@@ -5,7 +5,7 @@ description: Validate an existing PCG runtime grass setup on MeshTerrain.
 
 # MeshTerrain grass validation
 
-Read the shared [runtime generation validation](../pcg-runtime-generation-validation/SKILL.md) and [debug and inspection](../pcg-debug-inspection/SKILL.md) guidance first. This is an initial evidence-based validation workflow, not a proven authoring recipe. Preserve the existing graph design; validation does not authorize persistent asset changes. PCG runtime generation is not supported in UEFN.
+Read the shared [runtime generation validation](../pcg-runtime-generation-validation/SKILL.md) and [debug and inspection](../pcg-debug-inspection/SKILL.md) guidance first. This is an initial evidence-based validation workflow, not a proven authoring recipe. Preserve the existing graph design; validation does not authorize persistent asset changes.
 
 ## Inspect the live setup
 

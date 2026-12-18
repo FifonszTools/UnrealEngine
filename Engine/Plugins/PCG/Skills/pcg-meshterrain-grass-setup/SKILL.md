@@ -5,7 +5,7 @@ description: Set up PCG runtime grass on MeshTerrain.
 
 # MeshTerrain grass setup
 
-Build from the target level's terrain and chosen meshes. Follow [runtime generation setup](../pcg-runtime-generation-setup/SKILL.md) for target selection, asset placement, source control, component configuration before graph assignment, and restoring temporary editor settings. PCG runtime generation is not supported in UEFN.
+Build from the target level's terrain and chosen meshes. Follow [runtime generation setup](../pcg-runtime-generation-setup/SKILL.md) for target selection, asset placement, source control, component configuration before graph assignment, and restoring temporary editor settings.
 
 ## Inspect and prepare
 

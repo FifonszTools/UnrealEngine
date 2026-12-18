@@ -1,38 +1,35 @@
 ---
 name: pcg-instant-level-operations
-description: "Use for quick, fire-and-forget batch operations: spatial placement of actors, actor transforms, or batch assets creation, spline shape or lines directly in the level. No graph authoring required — results appear immediately. Use this before reaching for a full PCG graph when the task is self-contained."
+description: "Use for quick batch operations such as placing or transforming actors, creating assets, or drawing spline shapes or lines directly in the level. For self-contained tasks, try an instant graph before authoring a full PCG graph."
 ---
 
-## Instant Fire-and-Forget PCG Operations
+# Instant PCG Operations
 
-For quick procedural operations, you can use pre-built instant PCG graphs via the `RunPCGInstantGraph`
-function in the PCG Spatial Toolset. These graphs execute asynchronously and are designed for common spatial, creation or transformation operations.
+Use `RunPCGInstantGraph` in the PCG Spatial Toolset to run a prebuilt graph asynchronously. Results appear when generation completes.
 
 ## Locating Instant Graphs
 
 Instant graphs are PCG graphs whose names start with `Instant_`. Their location depends on the editor (UE or UEFN) and can change between versions.
 
-- Last known location: `/PCGPrimitives/Instants/`. Try loading graphs from there first with `GetGraphSchema`.
+- Look in `/PCGPrimitives/Instants/` first. Use `GetGraphSchema` to inspect a candidate graph's parameters.
 - If that fails, search for PCG graph assets named `Instant_*`. The asset tools may not see plugin content, so a "does not exist" error doesn't mean the graphs are missing.
 - Content Browser paths that start with `/All/...` are display names. Use the internal path in tool calls.
-- Graphs prefixed `Input_` are helper subgraphs, not operations to run.
-
-Usage:
-- Use these for rapid iteration and common procedural tasks
-- Use these as a linear chain of instant operations
-- Insert in a series of linear operations
-- Results appear in the scene automatically when generation completes, chaining operations requires previous operation to complete and succeed.
-- Example: `RunPCGInstantGraph(InstantGraphObject, {{"ParamName": "ParamValue"}})`
+- Skip `Input_` graphs. They are helper subgraphs.
 
 ## Workflow
 
-1. **Understand** - Read the user's request. Load all relevant instants graphs with `GetGraphStructure`. Map the intent to available parameters prior execution. 
+1. **Understand** the request. Inspect the relevant instant graphs with `GetGraphStructure` and map the request to the available parameters.
+2. **Execute** the chosen graph with `RunPCGInstantGraph(InstantGraphObject, {"ParamName": "ParamValue"})`.
+3. When chaining operations, wait for each operation to finish and check that it succeeded before starting the next.
 
-2. **Execute** -  Call `RunPCGInstantGraph`
+In an editor Python coroutine, pass the graph and a dictionary of string keys and values to the PCG editor subsystem.
+
+```python
+pcg = unreal.get_editor_subsystem(unreal.PCGEditorSubsystem)
+messages = await pcg.execute_transient_graph_async(graph, params)
+```
 
 ## Constraints
 
-** Refine Intent ** - Ask user to refine intent for instant operation(s) ONLY when parameters are undefined. Propose
-options when possible. List only parameters requiring additional user's input with brief input examples based on their descriptions.
-
-** Ask Confirmation ** - MUST ask for confirmation BEFORE executing any delete operations. When in doubt, ask user for confirmation.
+- **Clarify missing parameters.** Ask only for values that need user input. Where possible, suggest options and brief examples based on the parameter descriptions.
+- **Confirm deletions.** Always ask for confirmation before executing a delete operation. When in doubt, ask for confirmation.

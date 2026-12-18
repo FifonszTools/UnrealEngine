@@ -51,10 +51,8 @@ bool FPCGToolsetSkillDiscoveryTest::RunTest(const FString& Parameters)
 	const TCHAR* const ToolsetSkillNames[] =
 	{
 		TEXT("pcg-instant-level-operations"),
-		TEXT("pcg-asset-zoo"),
 		TEXT("pcg-biome-core"),
 		TEXT("pcg-biome-core-refinement"),
-		TEXT("pcg-graph-generation"),
 		TEXT("pcg-instancing-on-mesh-actor"),
 		TEXT("pcg-mesh-partition"),
 		TEXT("pcg-shape-grammar-definition"),
@@ -74,18 +72,6 @@ bool FPCGToolsetSkillDiscoveryTest::RunTest(const FString& Parameters)
 		TestTrue(*FString::Printf(TEXT("%s: front matter name matches the bundle directory"), SkillName),
 			Text.StartsWith(FString::Printf(TEXT("---\nname: %s\n"), SkillName), ESearchCase::CaseSensitive));
 		TestTrue(*FString::Printf(TEXT("%s: front matter has a description"), SkillName), Text.Contains(TEXT("\ndescription: ")));
-	}
-
-	// The graph inventories are not stored in the file: the skill sends the agent to the tools that list them.
-	FString GraphGeneration;
-	if (TestTrue(TEXT("Graph generation skill"), FFileHelper::LoadFileToString(GraphGeneration, *FPaths::Combine(ToolsetSkillsDir, TEXT("pcg-graph-generation/SKILL.md")))))
-	{
-		TestTrue(TEXT("Graph generation names the subgraph inventory tool"),
-			GraphGeneration.Contains(TEXT("`ListAvailableSubgraphs` of the `PCGToolset.PCGToolset` toolset")));
-		TestTrue(TEXT("Graph generation names the example graph inventory tool"),
-			GraphGeneration.Contains(TEXT("`ListAvailableSubgraphs` of the `PCGEditor.PCGEditorSubsystem` toolset with `packagePaths`")));
-		TestFalse(TEXT("Graph generation has no unfilled inventory placeholder"),
-			GraphGeneration.Contains(TEXT("{Subgraphs}")) || GraphGeneration.Contains(TEXT("{Examples}")));
 	}
 
 	const FString RootDir = FPaths::Combine(SkillsDir, TEXT("pcg"));

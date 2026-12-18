@@ -23,7 +23,7 @@ Read graph wiring, node settings, component assignment and instance overrides. F
 
 Identify the relevant execution source and node invocation. Partitioned/runtime graphs can execute in local cells or componentless sources, and subgraphs or loops can execute one node multiple times. Keep that context with the evidence.
 
-Use GetNodeDataView on the relevant node/output pin. It can enable capture and request generation, so account for this temporary inspection work when reviewing or profiling an existing setup. Select the execution source and stack from the tool's returned choices. When capture, execution or readback is pending, return to editor ticks and query again; do not repeatedly regenerate or block the editor thread while waiting. If unavailable, report the reason.
+Use GetNodeDataView on the relevant node/output pin. It can enable capture and request generation, so account for this temporary inspection work when reviewing or profiling an existing setup. Use `GetExecutionSources` to identify the relevant execution source. If `GetNodeDataView` returns `selection_required`, select the appropriate execution stack from the returned choices. When capture, execution or readback is pending, return to editor ticks and query again; do not repeatedly regenerate or block the editor thread while waiting. If unavailable, report the reason.
 
 CPU and GPU data use the same workflow where the tool supports them. Without rendering, GPU proxies and unread textures can be unavailable. A missing cache entry is not evidence of empty output. Do not force CPU execution or add persistent readbacks to disguise unavailable GPU evidence.
 

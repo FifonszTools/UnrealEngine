@@ -5,8 +5,6 @@ description: Inspect a level, identify what PCG should apply to, and choose a se
 
 # Runtime generation setup
 
-PCG runtime generation is currently not supported in UEFN. If the target is UEFN, explain this limitation and do not apply this setup workflow.
-
 For handheld or mobile targets, also follow [low-end device guidance](../pcg-runtime-generation-low-end-devices/SKILL.md).
 
 Start with the currently loaded level. If the user names a different level, load that level first. Identify what the user wants PCG to apply to before choosing a recipe. Start with explicitly named or selected actors; otherwise inspect likely targets near the current editor viewport. Viewport proximity is a clue, not confirmation of intent.

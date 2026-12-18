@@ -5,8 +5,6 @@ description: Validate an existing runtime PCG setup, whether created manually or
 
 # Runtime generation validation
 
-PCG runtime generation is currently not supported in UEFN. If the target is UEFN, explain this limitation rather than treating unsupported runtime generation as a configuration issue to fix.
-
 For handheld or mobile targets, also follow [low-end device guidance](../pcg-runtime-generation-low-end-devices/SKILL.md).
 
 Use this workflow on an existing setup, including one created outside these skills. Begin with read-only inspection. Apply corrections only when requested; preserve the graph's intended design. When temporary capture, regeneration or profiling is needed, explain the scope and restore temporary settings afterward.
