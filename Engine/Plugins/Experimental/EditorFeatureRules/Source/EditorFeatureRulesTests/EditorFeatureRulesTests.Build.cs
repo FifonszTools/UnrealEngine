@@ -27,6 +27,7 @@ public class EditorFeatureRulesTests : ModuleRules
 				"SlateCore",
 				"SubobjectEditor",
 				"ToolMenus",
+				"ToolsetRegistry",
 				"EditorFeatureRules",
 				"UnrealEd",
 			}

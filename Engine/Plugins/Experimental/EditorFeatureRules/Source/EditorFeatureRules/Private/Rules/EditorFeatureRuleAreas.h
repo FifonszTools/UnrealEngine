@@ -66,6 +66,9 @@ namespace UE::EditorFeatureRules
 	/** Editor mode denies, disabled level editor commands. */
 	TUniquePtr<IEditorFeatureRuleArea> MakeActorCommandRules();
 
+	/** Agent tools blocked on the toolset registry. */
+	TUniquePtr<IEditorFeatureRuleArea> MakeToolsetRules();
+
 	/** Allow-list classes, resolved on first use and cached (the module that owns a class may load after Apply). */
 	class FResolvedClassList
 	{

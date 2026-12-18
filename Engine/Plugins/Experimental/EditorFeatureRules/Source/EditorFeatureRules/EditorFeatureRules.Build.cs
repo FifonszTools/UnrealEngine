@@ -30,6 +30,7 @@ public class EditorFeatureRules : ModuleRules
 				"Slate",
 				"SlateCore",
 				"ToolMenus",
+				"ToolsetRegistry",
 				"UnrealEd",
 			}
 		);

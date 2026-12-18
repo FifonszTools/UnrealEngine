@@ -27,6 +27,7 @@ void UEditorFeatureRuleSet::Reset()
 	DisabledLevelEditorCommands.Reset();
 	DeniedPlacementCategories.Reset();
 	PlacementFactoryAllowList.Reset();
+	BlockedToolNames.Reset();
 }
 
 void UEditorFeatureRuleSet::Append(const UEditorFeatureRuleSet& Other)
@@ -43,6 +44,7 @@ void UEditorFeatureRuleSet::Append(const UEditorFeatureRuleSet& Other)
 	DisabledLevelEditorCommands.Append(Other.DisabledLevelEditorCommands);
 	DeniedPlacementCategories.Append(Other.DeniedPlacementCategories);
 	PlacementFactoryAllowList.Append(Other.PlacementFactoryAllowList);
+	BlockedToolNames.Append(Other.BlockedToolNames);
 }
 
 const TCHAR* LexToString(EEditorFeatureRuleSet RuleSet)
@@ -90,6 +92,7 @@ FEditorFeatureRules::FEditorFeatureRules()
 	RuleAreas.Add(MakeMenuRules());
 	RuleAreas.Add(MakePlacementRules());
 	RuleAreas.Add(MakeActorCommandRules());
+	RuleAreas.Add(MakeToolsetRules());
 	AppliedSets.SetNumZeroed(RuleAreas.Num());
 }
 

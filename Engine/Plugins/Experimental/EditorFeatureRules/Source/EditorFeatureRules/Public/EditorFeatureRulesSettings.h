@@ -85,6 +85,10 @@ public:
 	/** Placeable items pass only if their factory is one of these classes or a child. Empty: no placeable item restriction. */
 	UPROPERTY(config, EditAnywhere, Category = "Placement")
 	TArray<FSoftClassPath> PlacementFactoryAllowList;
+
+	/** Agent tools blocked on the toolset registry, each named "Toolset.Tool" as the registry names it. A blocked tool is left out of the tool list and refused when called. */
+	UPROPERTY(config, EditAnywhere, Category = "Toolsets")
+	TArray<FString> BlockedToolNames;
 };
 
 /** Applied while Editor.Features.ActorAuthoring is off. */
