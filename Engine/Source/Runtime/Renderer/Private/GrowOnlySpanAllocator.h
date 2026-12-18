@@ -14,10 +14,10 @@ public:
 	{}
 
 	// Allocate a range.  Returns allocated StartOffset.
-	ENGINE_API int32 Allocate(int32 Num);
+	int32 Allocate(int32 Num);
 
 	// Free an already allocated range.  
-	ENGINE_API void Free(int32 BaseOffset, int32 Num);
+	void Free(int32 BaseOffset, int32 Num);
 
 	int32 GetSparselyAllocatedSize() const
 	{
@@ -70,8 +70,8 @@ public:
 	 * Between these calls to Free just appends the allocation to the free list, rather than trying to merge with existing allocations.
 	 * At EndDeferMerges the free list is consolidated by sorting and merging all spans. This amortises the cost of the merge over many calls.
 	 */
-	ENGINE_API void BeginDeferMerges();
-	ENGINE_API void EndDeferMerges();
+	void BeginDeferMerges();
+	void EndDeferMerges();
 
 private:
 	class FLinearAllocation
@@ -105,5 +105,5 @@ private:
 
 	bool bDeferMerges = false;
 
-	ENGINE_API int32 SearchFreeList(int32 Num);
+	int32 SearchFreeList(int32 Num);
 };
