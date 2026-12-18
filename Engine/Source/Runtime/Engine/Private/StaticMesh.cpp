@@ -1605,6 +1605,9 @@ void UStaticMesh::Serialize(FArchive& Ar)
 			SCOPE_MS_ACCUMULATOR(STAT_StaticMesh_RenderData);
 			TUniquePtr<class FStaticMeshRenderData> LocalRenderData = MakeUnique<FStaticMeshRenderData>();
 			GetRenderResources().SerializeRenderData(*LocalRenderData, Ar, bCooked);
+#if WITH_EDITOR
+			bLoadedCookedRenderData = true;
+#endif
 			if (FApp::CanEverRender() || !FPlatformProperties::RequiresCookedData())	// cooked assets can be loaded also in the headless editor commandlets
 			{
 				// The extension's data for the render data was loaded with it: the extension isn't told of the swap, which would drop it
@@ -1653,7 +1656,13 @@ void UStaticMesh::Serialize(FArchive& Ar)
 #endif // WITH_EDITORONLY_DATA
 	{
 		TArray<FStaticMaterial>& StaticMaterialsArray = GetStaticMaterials();
-		Ar << StaticMaterialsArray;
+		// Editor-only fields follow the stream's own strip flags: a package saved with editor-only properties kept but
+		// editor data stripped (an automatic optional package of a cook) has none, and is loaded unfiltered.
+		bool bEditorOnlyFields = false;
+#if WITH_EDITORONLY_DATA
+		bEditorOnlyFields = !Ar.IsFilterEditorOnly() && !StripFlags.IsEditorDataStripped();
+#endif
+		FStaticMaterial::SerializeArray(Ar, StaticMaterialsArray, bEditorOnlyFields);
 		UpdateStaticMaterialsInfoCache(StaticMaterialsArray);
 	}
 #if WITH_EDITORONLY_DATA

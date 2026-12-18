@@ -201,7 +201,7 @@ void FStaticMeshBuildEvents::BeginPostLoad(FStaticMeshPostLoadContext& Context)
 		}
 	}
 
-	Context.bIsCookedForEditor = Mesh.GetOutermost()->bIsCookedForEditor;
+	Context.bIsCookedForEditor = Mesh.IsLoadedFromCookedPackage();
 	if (!Context.bIsCookedForEditor)
 	{
 		// Needs to happen before 'CacheDerivedData'
@@ -277,7 +277,7 @@ void FStaticMeshBuildEvents::BeginPostLoad(FStaticMeshPostLoadContext& Context)
 		}
 	}
 
-	Context.bIsCookedForEditor = Mesh.GetOutermost()->bIsCookedForEditor;
+	Context.bIsCookedForEditor = Mesh.IsLoadedFromCookedPackage();
 	Context.bNeedsMaterialFixup = UE::StaticMesh::Private::GStaticMeshesThatNeedMaterialFixup.Get(&Mesh);
 
 	// The async post load uses them, and they can only be created on the game thread

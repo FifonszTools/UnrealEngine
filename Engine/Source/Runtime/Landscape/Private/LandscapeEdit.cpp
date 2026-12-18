@@ -1194,6 +1194,12 @@ TArray<UTexture*> ULandscapeComponent::RepairInvalidTextures()
 	TArray<UTexture*> InvalidTextures;
 	for (UTexture* Texture : AllTextures)
 	{
+		// A cook doesn't save texture source data, so a cooked texture has nothing to check or repair
+		if (UE::Landscape::Private::IsCookedForEditor(*Texture))
+		{
+			continue;
+		}
+
 		Texture->ConditionalPostLoad();
 		if (!IsValidLandscapeTextureSourceData(*Texture))
 		{
@@ -2952,7 +2958,7 @@ bool ULandscapeInfo::SupportsLandscapeEditing() const
 	bool bSupportsEditing = true;
 	ForEachLandscapeProxy([&bSupportsEditing](ALandscapeProxy* Proxy)
 	{
-		if(Proxy->GetOutermost()->bIsCookedForEditor)
+		if (UE::Landscape::Private::IsCookedForEditor(*Proxy))
 		{
 			bSupportsEditing = false;
 			return false;

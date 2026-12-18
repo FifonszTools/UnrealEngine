@@ -34,7 +34,7 @@ FStaticMeshRenderData& FStaticMeshBuildEvents::GetPlatformStaticMeshRenderData(c
 	const FStaticMeshLODSettings& PlatformLODSettings = Platform->GetStaticMeshLODSettings();
 	FString PlatformDerivedDataKey = UE::StaticMesh::Private::BuildStaticMeshDerivedDataKey(
 		UE::StaticMesh::Private::BuildStaticMeshDerivedDataKeySuffix(Platform, Mesh, PlatformLODSettings.GetLODGroup(Mesh->GetLODGroup())));
-	if (Mesh->GetOutermost()->bIsCookedForEditor)
+	if (Mesh->IsLoadedFromCookedPackage())
 	{
 		return *Mesh->GetRenderData();
 	}
