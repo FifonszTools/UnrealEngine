@@ -1648,4 +1648,80 @@ TEST_CASE_NAMED(FJsonSerializerMacroTestSerializeSharedPtr, "System::Engine::Fil
 	CHECK(ToJsonResult == SourceJsonString);
 }
 
+namespace UE::Json::Private::Tests
+{
+	/** @return Value written by a condensed OutCharType writer as the only element of an array */
+	template <typename OutCharType, typename InCharType>
+	TString<OutCharType> WriteCondensedStringArray(TStringView<InCharType> Value)
+	{
+		TString<OutCharType> Output;
+		const TSharedRef<TJsonWriter<OutCharType, TCondensedJsonPrintPolicy<OutCharType>>> Writer =
+			TJsonWriterFactory<OutCharType, TCondensedJsonPrintPolicy<OutCharType>>::Create(&Output);
+		Writer->WriteArrayStart();
+		Writer->WriteValue(Value);
+		Writer->WriteArrayEnd();
+		Writer->Close();
+		return Output;
+	}
+
+	/**
+	 * @return the array WriteCondensedStringArray should write for Value, converted to OutCharType in one piece.
+	 * Value must hold nothing the writer escapes.
+	 */
+	template <typename OutCharType, typename InCharType>
+	TString<OutCharType> ExpectedCondensedStringArray(TStringView<InCharType> Value)
+	{
+		TString<OutCharType> Expected;
+		Expected.AppendChars("[\"", 2);
+		Expected.AppendChars(Value.GetData(), Value.Len());
+		Expected.AppendChars("\"]", 2);
+		return Expected;
+	}
+}
+
+TEST_CASE_NAMED(FJsonWriterKeepsCharactersWholeTest, "System::Engine::FileSystem::JSON::WriterKeepsCharactersWhole", "[ApplicationContextMask][SmokeFilter]")
+{
+	using namespace UE::Json::Private::Tests;
+
+	// Must match LongestRun in TJsonWriter::WriteEscapedString: the writer converts unescaped text in runs of at most
+	// this many code units, and each string below puts a character at every position around the end of the first run.
+	constexpr int32 LongestRun = 2048;
+	const UTF8CHAR ThreeByteCharacter[] = { 0xE2, 0x82, 0xAC, 0 }; // U+20AC
+	const UTF8CHAR FourByteCharacter[] = { 0xF0, 0x9F, 0x98, 0x80, 0 }; // U+1F600, a surrogate pair in UTF-16
+	const UTF8CHAR* const MultiByteCharacters[] = { ThreeByteCharacter, FourByteCharacter };
+
+	SECTION("A UTF-8 writer keeps a surrogate pair of an FString whole")
+	{
+		for (int32 PrefixLength = LongestRun - 2; PrefixLength <= LongestRun; ++PrefixLength)
+		{
+			const FString Value = FString::ChrN(PrefixLength, TEXT('a')) + FString(FourByteCharacter) + TEXT("b");
+			const bool bMatches =
+				WriteCondensedStringArray<UTF8CHAR>(FStringView(Value)) == ExpectedCondensedStringArray<UTF8CHAR>(FStringView(Value));
+			CHECK_MESSAGE(FString::Printf(TEXT("PrefixLength=%d"), PrefixLength), bMatches);
+		}
+	}
+
+	SECTION("A TCHAR writer keeps a multi-byte character of a UTF-8 string whole")
+	{
+		for (const UTF8CHAR* Character : MultiByteCharacters)
+		{
+			for (int32 PrefixLength = LongestRun - 4; PrefixLength <= LongestRun; ++PrefixLength)
+			{
+				FUtf8String Value = FUtf8String::ChrN(PrefixLength, UTF8CHAR('a'));
+				Value += Character;
+				Value += UTF8TEXT("b");
+				const bool bMatches =
+					WriteCondensedStringArray<TCHAR>(FUtf8StringView(Value)) == ExpectedCondensedStringArray<TCHAR>(FUtf8StringView(Value));
+				CHECK_MESSAGE(FString::Printf(TEXT("PrefixLength=%d, CharacterBytes=%d"), PrefixLength, FCStringUtf8::Strlen(Character)), bMatches);
+			}
+		}
+	}
+
+	SECTION("A TCHAR writer makes progress on input of only UTF-8 continuation bytes")
+	{
+		const FUtf8String Value = FUtf8String::ChrN(3 * LongestRun + 5, UTF8CHAR(0x80));
+		CHECK(WriteCondensedStringArray<TCHAR>(FUtf8StringView(Value)) == ExpectedCondensedStringArray<TCHAR>(FUtf8StringView(Value)));
+	}
+}
+
 #endif // WITH_TESTS

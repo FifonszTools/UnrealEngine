@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "Containers/StringConv.h"
 #include "Containers/Utf8String.h"
 #include "CoreMinimal.h"
 #include "Serialization/JsonTypes.h"
@@ -649,6 +650,28 @@ protected:
 		PreviousTokenWritten = EJsonToken::String;
 	}
 
+	/**
+	 * @return true if Char continues a character started by an earlier code unit: a UTF-8 continuation byte or a UTF-16
+	 * low surrogate. Always false for ANSICHAR (its non-ASCII units are escaped one by one, never written in a run) and
+	 * for 4-byte types.
+	 */
+	template<typename InCharType>
+	static bool IsTrailingCodeUnit(InCharType Char)
+	{
+		if constexpr (std::is_same_v<InCharType, UTF8CHAR>)
+		{
+			return (static_cast<uint8>(Char) & 0xC0) == 0x80;
+		}
+		else if constexpr (sizeof(InCharType) == 2)
+		{
+			return StringConv::IsLowSurrogate(static_cast<uint32>(Char));
+		}
+		else
+		{
+			return false;
+		}
+	}
+
 	template<typename InCharType>
 	void WriteEscapedString(TStringView<InCharType> InView)
 	{
@@ -687,6 +710,21 @@ protected:
 				if (NeedsEscaping(InView[EndIndex]))
 				{ 
 					break;
+				}
+			}
+			// The print policy converts each run on its own, so a run cut at LongestRun must not end inside a character.
+			// Back off over at most one character's trailing units; malformed input with more keeps the full run.
+			if (EndIndex == LongestRun && EndIndex < InView.Len())
+			{
+				constexpr int32 MaxTrailingCodeUnits = sizeof(InCharType) == 1 ? 3 : 1;
+				int32 CharacterStart = EndIndex;
+				while (CharacterStart > EndIndex - MaxTrailingCodeUnits && IsTrailingCodeUnit(InView[CharacterStart]))
+				{
+					--CharacterStart;
+				}
+				if (!IsTrailingCodeUnit(InView[CharacterStart]))
+				{
+					EndIndex = CharacterStart;
 				}
 			}
 			if (TStringView<InCharType> Blittable = InView.Left(EndIndex); !Blittable.IsEmpty())
