@@ -1233,6 +1233,14 @@ namespace MegaLights
 			|| MegaLights::IsDebugEnabled(EMegaLightsDebugMode::GBuffer)
 			|| MegaLights::IsDebugEnabled(EMegaLightsDebugMode::HairStrands);
 	}
+
+	template<typename TShaderClass>
+	static int32 GetInlineTraceIndirectArgsOffset(EShaderPlatform ShaderPlatform)
+	{
+		const FIntPoint GroupSize = TShaderClass::GetThreadGroupSize(ShaderPlatform);
+		check(GroupSize.Y == 1 && (GroupSize.X == 32 || GroupSize.X == 64));
+		return (int32)(GroupSize.X == 64 ? ECompactedTraceIndirectArgs::NumTracesDiv64 : ECompactedTraceIndirectArgs::NumTracesDiv32);
+	}
 }
 
 #if RHI_RAYTRACING
@@ -1609,7 +1617,7 @@ MegaLights::FTraceStats MegaLights::RayTraceVolumeLightSamples(
 				PermutationVector,
 				PassParameters,
 				CompactedTraceParameters->Volume.IndirectArgs,
-				(int32)MegaLights::ECompactedTraceIndirectArgs::NumTracesDiv32,
+				MegaLights::GetInlineTraceIndirectArgsOffset<FVolumeHardwareRayTraceLightSamplesCS>(View.GetShaderPlatform()),
 				ComputePassFlags);
 		}
 
@@ -1643,7 +1651,7 @@ MegaLights::FTraceStats MegaLights::RayTraceVolumeLightSamples(
 					PermutationVector,
 					PassParameters,
 					CompactedTraceParameters->TranslucencyVolume[CascadeIndex].IndirectArgs,
-					(int32)MegaLights::ECompactedTraceIndirectArgs::NumTracesDiv32,
+					MegaLights::GetInlineTraceIndirectArgsOffset<FVolumeHardwareRayTraceLightSamplesCS>(View.GetShaderPlatform()),
 					ComputePassFlags);
 			}
 		}
@@ -1944,7 +1952,7 @@ void MegaLights::RayTraceLightSamples(
 					PermutationVector,
 					PassParameters,
 					CompactedTraceParameters.IndirectArgs,
-					(int32)MegaLights::ECompactedTraceIndirectArgs::NumTracesDiv32,
+					MegaLights::GetInlineTraceIndirectArgsOffset<FHardwareRayTraceLightSamplesCS>(View.GetShaderPlatform()),
 					ComputePassFlags);
 			}
 			else

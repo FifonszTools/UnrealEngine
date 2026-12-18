@@ -389,6 +389,11 @@ class FLumenRadiosityDistanceFieldTracingCS : public FGlobalShader
 			return false;
 		}
 
+		if (PermutationVector.Get<FThreadGroupSize32>() && !Lumen::SupportsThreadGroupSize32(Parameters.Platform))
+		{
+			return false;
+		}
+
 		return DoesPlatformSupportLumenGI(Parameters.Platform) && ShouldCompileDistanceFieldShaders(Parameters.Platform);
 	}
 
@@ -857,6 +862,7 @@ void LumenRadiosity::AddRadiosityPass(
 	{
 		FRDGTextureUAVRef TraceRadianceAtlasUAV = GraphBuilder.CreateUAV(RadiosityFrameTemporaries.TraceRadianceAtlas, ERDGUnorderedAccessViewFlags::SkipBarrier);
 		FRDGTextureUAVRef TraceHitDistanceAtlasUAV = RadiosityFrameTemporaries.TraceHitDistanceAtlas ? GraphBuilder.CreateUAV(RadiosityFrameTemporaries.TraceHitDistanceAtlas, ERDGUnorderedAccessViewFlags::SkipBarrier) : nullptr;
+		const bool bThreadGroupSize32 = Lumen::UseThreadGroupSize32(FirstView.GetShaderPlatform());
 
 		for (int32 OriginIndex = 0; OriginIndex < NumViewOrigins; ++OriginIndex)
 		{
@@ -876,7 +882,7 @@ void LumenRadiosity::AddRadiosityPass(
 			PassParameters->MaxRayIntensity = FMath::Clamp(GLumenRadiosityMaxRayIntensity, 0.0f, 1000000.0f);
 
 			FLumenRadiosityDistanceFieldTracingCS::FPermutationDomain PermutationVector;
-			PermutationVector.Set<FLumenRadiosityDistanceFieldTracingCS::FThreadGroupSize32>(Lumen::UseThreadGroupSize32());
+			PermutationVector.Set<FLumenRadiosityDistanceFieldTracingCS::FThreadGroupSize32>(bThreadGroupSize32);
 			PermutationVector.Set<FLumenRadiosityDistanceFieldTracingCS::FTraceGlobalSDF>(Lumen::UseGlobalSDFTracing(ViewOrigin.Family->EngineShowFlags));
 			PermutationVector.Set<FLumenRadiosityDistanceFieldTracingCS::FSimpleCoverageBasedExpand>(Lumen::UseGlobalSDFTracing(ViewOrigin.Family->EngineShowFlags) && Lumen::UseGlobalSDFSimpleCoverageBasedExpand());
 			PermutationVector.Set<FLumenRadiosityDistanceFieldTracingCS::FProbeOcclusion>(RadiosityFrameTemporaries.bUseProbeOcclusion);
@@ -892,7 +898,7 @@ void LumenRadiosity::AddRadiosityPass(
 				ComputeShader,
 				PassParameters,
 				RadiosityIndirectArgs,
-				(uint32)(Lumen::UseThreadGroupSize32() ? ERadiosityIndirectArgs::NumTracesDiv32 : ERadiosityIndirectArgs::NumTracesDiv64) + OriginIndex * (uint32)ERadiosityIndirectArgs::MAX * sizeof(FRHIDispatchIndirectParameters));
+				(uint32)(bThreadGroupSize32 ? ERadiosityIndirectArgs::NumTracesDiv32 : ERadiosityIndirectArgs::NumTracesDiv64) + OriginIndex * (uint32)ERadiosityIndirectArgs::MAX * sizeof(FRHIDispatchIndirectParameters));
 		}
 	}
 

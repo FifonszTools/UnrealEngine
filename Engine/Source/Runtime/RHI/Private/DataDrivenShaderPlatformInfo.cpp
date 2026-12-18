@@ -352,7 +352,7 @@ void FGenericDataDrivenShaderPlatformInfo::ParseDataDrivenShaderInfo(const FConf
 	GET_SECTION_INT_HELPER(MaxSamplers);
 	GET_SECTION_BOOL_HELPER(SupportsBarycentricsIntrinsics);
 	GET_SECTION_SUPPORT_HELPER(SupportsBarycentricsSemantic);
-	GET_SECTION_BOOL_HELPER(bSupportsWave64);
+	GET_SECTION_BOOL_HELPER(bSupportsInlineRayTracingWave64);
 	GET_SECTION_BOOL_HELPER(bSupportsIndependentSamplers);
 	GET_SECTION_BOOL_HELPER(bSupportsWorkGraphs);
 	GET_SECTION_BOOL_HELPER(bSupportsWorkGraphsTier1_1);

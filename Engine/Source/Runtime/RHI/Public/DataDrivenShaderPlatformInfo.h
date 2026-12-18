@@ -148,7 +148,7 @@ class FGenericDataDrivenShaderPlatformInfo
 	uint32 MaxSamplers : 8;
 	uint32 SupportsBarycentricsIntrinsics : 1;
 	uint32 SupportsBarycentricsSemantic : int32(ERHIFeatureSupport::NumBits);
-	uint32 bSupportsWave64 : 1;
+	uint32 bSupportsInlineRayTracingWave64 : 1;
 	uint32 bSupportsIndependentSamplers : 1;
 	uint32 bSupportsWorkGraphs : 1;
 	uint32 bSupportsWorkGraphsTier1_1 : 1;
@@ -909,10 +909,10 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		return ERHIFeatureSupport(Infos[Platform].SupportsBarycentricsSemantic);
 	}
 
-	static inline const bool GetSupportsWave64(const FStaticShaderPlatform Platform)
+	static inline const bool GetSupportsInlineRayTracingWave64(const FStaticShaderPlatform Platform)
 	{
 		check(IsValid(Platform));
-		return Infos[Platform].bSupportsWave64;
+		return Infos[Platform].bSupportsInlineRayTracingWave64;
 	}
 
 	static inline const bool GetSupportsIndependentSamplers(const FStaticShaderPlatform Platform)
@@ -1388,10 +1388,10 @@ inline bool RHISupportsVolumeTextureAtomics(EShaderPlatform Platform)
 	return FDataDrivenShaderPlatformInfo::GetSupportsVolumeTextureAtomics(Platform);
 }
 
-/** True if the platform supports wave size of 64 */
-inline bool RHISupportsWaveSize64(const FStaticShaderPlatform Platform)
+/** Whether inline ray tracing compute shaders should also compile a wave64 variant */
+inline bool RHISupportsInlineRayTracingWave64(const FStaticShaderPlatform Platform)
 {
-	return FDataDrivenShaderPlatformInfo::GetSupportsWave64(Platform);
+	return FDataDrivenShaderPlatformInfo::GetSupportsInlineRayTracingWave64(Platform);
 }
 
 /** True if the platform supports Work Graphs */

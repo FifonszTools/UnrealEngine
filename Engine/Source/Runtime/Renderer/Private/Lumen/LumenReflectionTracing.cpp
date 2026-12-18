@@ -732,6 +732,11 @@ class FReflectionTraceMeshSDFsCS : public FGlobalShader
 			return false;
 		}
 
+		if (PermutationVector.Get<FThreadGroupSize32>() && !Lumen::SupportsThreadGroupSize32(Parameters.Platform))
+		{
+			return false;
+		}
+
 		return DoesPlatformSupportLumenGI(Parameters.Platform) && ShouldCompileDistanceFieldShaders(Parameters.Platform);
 	}
 
@@ -791,6 +796,11 @@ class FReflectionTraceVoxelsCS : public FGlobalShader
 			return false;
 		}
 
+		if (PermutationVector.Get<FThreadGroupSize32>() && !Lumen::SupportsThreadGroupSize32(Parameters.Platform))
+		{
+			return false;
+		}
+
 		return DoesPlatformSupportLumenGI(Parameters.Platform) && ShouldCompileDistanceFieldShaders(Parameters.Platform);
 	}
 
@@ -803,7 +813,7 @@ class FReflectionTraceVoxelsCS : public FGlobalShader
 		const bool bDistantScreenTraces = GLumenReflectionsDistantScreenTraces != 0 && bScreenTraces;
 
 		const FPermutationDomain PermutationVector(Parameters.PermutationId);
-		if (PermutationVector.Get<FThreadGroupSize32>() != Lumen::UseThreadGroupSize32())
+		if (PermutationVector.Get<FThreadGroupSize32>() != Lumen::UseThreadGroupSize32(Parameters.Platform))
 		{
 			return EShaderPermutationPrecacheRequest::NotUsed;
 		}
@@ -1417,8 +1427,10 @@ void TraceReflections(
 					}
 					PassParameters->Substrate = Substrate::BindSubstrateGlobalUniformParameters(View);
 
+					const bool bThreadGroupSize32 = Lumen::UseThreadGroupSize32(View.GetShaderPlatform());
+
 					FReflectionTraceMeshSDFsCS::FPermutationDomain PermutationVector;
-					PermutationVector.Set< FReflectionTraceMeshSDFsCS::FThreadGroupSize32 >(Lumen::UseThreadGroupSize32());
+					PermutationVector.Set< FReflectionTraceMeshSDFsCS::FThreadGroupSize32 >(bThreadGroupSize32);
 					PermutationVector.Set< FReflectionTraceMeshSDFsCS::FHairStrands >(bNeedTraceHairVoxel);
 					PermutationVector.Set< FReflectionTraceMeshSDFsCS::FTraceMeshSDFs >(bTraceMeshSDFs);
 					PermutationVector.Set< FReflectionTraceMeshSDFsCS::FTraceHeightfields >(bTraceHeightfields);
@@ -1434,7 +1446,7 @@ void TraceReflections(
 						ComputeShader,
 						PassParameters,
 						CompactedTraceParameters.IndirectArgs,
-						(int32)(Lumen::UseThreadGroupSize32() ? ECompactedReflectionTracingIndirectArgs::NumTracesDiv32 : ECompactedReflectionTracingIndirectArgs::NumTracesDiv64));
+						(int32)(bThreadGroupSize32 ? ECompactedReflectionTracingIndirectArgs::NumTracesDiv32 : ECompactedReflectionTracingIndirectArgs::NumTracesDiv64));
 					bNeedTraceHairVoxel = false;
 				}
 			}
@@ -1481,8 +1493,10 @@ void TraceReflections(
 			PassParameters->DistantScreenTraceMaxTraceDistance = GLumenReflectionDistantScreenTraceMaxTraceDistance;
 			PassParameters->DistantScreenTraceStepOffsetBias = LumenReflections::GetDistantScreenTraceStepOffsetBias();
 
+			const bool bThreadGroupSize32 = Lumen::UseThreadGroupSize32(View.GetShaderPlatform());
+
 			FReflectionTraceVoxelsCS::FPermutationDomain PermutationVector;
-			PermutationVector.Set< FReflectionTraceVoxelsCS::FThreadGroupSize32 >(Lumen::UseThreadGroupSize32());
+			PermutationVector.Set< FReflectionTraceVoxelsCS::FThreadGroupSize32 >(bThreadGroupSize32);
 			PermutationVector.Set< FReflectionTraceVoxelsCS::FTraceGlobalSDF >(Lumen::UseGlobalSDFTracing(View.Family->EngineShowFlags));
 			PermutationVector.Set< FReflectionTraceVoxelsCS::FSimpleCoverageBasedExpand>(Lumen::UseGlobalSDFTracing(View.Family->EngineShowFlags) && Lumen::UseGlobalSDFSimpleCoverageBasedExpand());
 			PermutationVector.Set< FReflectionTraceVoxelsCS::FHairStrands >(bNeedTraceHairVoxel);
@@ -1498,7 +1512,7 @@ void TraceReflections(
 				ComputeShader,
 				PassParameters,
 				CompactedTraceParameters.IndirectArgs,
-				(int32)(Lumen::UseThreadGroupSize32() ? ECompactedReflectionTracingIndirectArgs::NumTracesDiv32 : ECompactedReflectionTracingIndirectArgs::NumTracesDiv64));
+				(int32)(bThreadGroupSize32 ? ECompactedReflectionTracingIndirectArgs::NumTracesDiv32 : ECompactedReflectionTracingIndirectArgs::NumTracesDiv64));
 			bNeedTraceHairVoxel = false;
 		}
 	}

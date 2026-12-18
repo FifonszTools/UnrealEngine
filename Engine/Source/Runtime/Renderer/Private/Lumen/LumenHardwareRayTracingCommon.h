@@ -153,6 +153,8 @@ public:
 	static bool ShouldPrecacheBasePermutation(const FBasePermutationDomain& BasePermutationVector, EShaderPlatform ShaderPlatform);
 
 	static bool UseThreadGroupSize64(EShaderPlatform ShaderPlatform);
+
+	static bool ShouldCompileThreadGroupSizePermutation(bool bUseThreadGroupSize64, EShaderPlatform ShaderPlatform);
 };
 
 #define DECLARE_LUMEN_RAYTRACING_SHADER(ShaderClass) \
@@ -169,7 +171,7 @@ public:
 		static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters) \
 		{ \
 			FPermutationDomain PermutationVector(Parameters.PermutationId); \
-			if (PermutationVector.Get<FLumenHardwareRayTracingShaderBase::FBasePermutationDomain>().Get<FUseThreadGroupSize64>() && !RHISupportsWaveSize64(Parameters.Platform)) \
+			if (!ShouldCompileThreadGroupSizePermutation(PermutationVector.Get<FLumenHardwareRayTracingShaderBase::FBasePermutationDomain>().Get<FUseThreadGroupSize64>(), Parameters.Platform)) \
 			{ \
 				return false; \
 			} \
