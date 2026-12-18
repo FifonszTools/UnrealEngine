@@ -143,7 +143,7 @@ static TAutoConsoleVariable<int32> CVarVTSyncProduceLockedTiles(
 static TAutoConsoleVariable<int32> CVarVTProduceLockedTilesOnFlush(
 	TEXT("r.VT.ProduceLockedTilesOnFlush"),
 	1,
-	TEXT("Should locked tiles be (re)produced when flushing the cache"),
+	TEXT("Whether locked tiles are produced again when the cache is flushed. Streamed tiles are not, a flush cannot change them."),
 	ECVF_RenderThreadSafe
 );
 static TAutoConsoleVariable<int32> CVarVTSpaceReleaseFrames(
@@ -3319,6 +3319,14 @@ TUniquePtr<FVirtualTextureUpdater> FVirtualTextureSystem::BeginUpdate(FRDGBuilde
 					PhysicalSpace->GetPagePool().GetAllLockedPages(this, LockedTiles);
 					for (FVirtualTextureLocalTile LockedTile : LockedTiles)
 					{
+						// Streamed tiles come from disk and are unchanged by a flush. Producing them again only takes the produce budget from the
+						// streaming tiles that the flush evicted.
+						FVirtualTextureProducer const* Producer = Producers.FindProducer(LockedTile.GetProducerHandle());
+						if (Producer == nullptr || Producer->GetVirtualTexture()->IsPageStreamed(LockedTile.Local_vLevel, LockedTile.Local_vAddress))
+						{
+							continue;
+						}
+
 						// This is not really runtime-relevant (debug cache flush) so it's fine to re-produce the tile with normal priority again : 
 						AddOrMergeTileRequest(FVirtualTextureLocalTileRequest(LockedTile, EVTProducerPriority::Normal, EVTInvalidatePriority::Normal), MappedTilesToProduce);
 					}
