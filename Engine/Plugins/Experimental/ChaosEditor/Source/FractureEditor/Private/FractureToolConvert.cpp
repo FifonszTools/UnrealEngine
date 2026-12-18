@@ -29,6 +29,7 @@
 #include "PlanarCut.h"
 
 #include "Misc/ScopedSlowTask.h"
+#include "StaticMeshEngineData.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(FractureToolConvert)
 
@@ -161,8 +162,8 @@ void CreateMeshAsset(
 
 	FMeshDescription* OutputMeshDescription = NewStaticMesh->CreateMeshDescription(0);
 
-	NewStaticMesh->CreateBodySetup();
-	NewStaticMesh->GetBodySetup()->CollisionTraceFlag = ECollisionTraceFlag::CTF_UseComplexAsSimple;
+	NewStaticMesh->GetPartial<FStaticMeshEngineData>().CreateBodySetup();
+	NewStaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->CollisionTraceFlag = ECollisionTraceFlag::CTF_UseComplexAsSimple;
 
 	TFunction<int32(int32, bool)> RemapMaterialIDs = nullptr;
 	if (bOddMaterialsAreInternal)
@@ -189,7 +190,7 @@ void CreateMeshAsset(
 
 	NewStaticMesh->CommitMeshDescription(0);
 
-	NewStaticMesh->GetBodySetup()->CollisionTraceFlag = ECollisionTraceFlag::CTF_UseComplexAsSimple;
+	NewStaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->CollisionTraceFlag = ECollisionTraceFlag::CTF_UseComplexAsSimple;
 
 
 	if (bPlaceInWorld)

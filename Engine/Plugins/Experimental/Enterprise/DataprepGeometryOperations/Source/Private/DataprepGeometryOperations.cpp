@@ -21,6 +21,7 @@
 #include "MeshDescriptionToDynamicMesh.h"
 #include "DynamicMesh/Operations/MergeCoincidentMeshEdges.h"
 #include "PhysicsEngine/BodySetup.h"
+#include "StaticMeshEngineData.h"
 #include "UObject/UObjectIterator.h"
 
 DEFINE_LOG_CATEGORY(LogDataprepGeometryOperations);
@@ -785,14 +786,14 @@ void UDataprepPlaneCutOperation::PerformCutting(
 
 			MeshDescription = NewStaticMesh->CreateMeshDescription(0);
 
-			if (StaticMesh->GetBodySetup())
+			if (StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup())
 			{
-				if (NewStaticMesh->GetBodySetup() == nullptr)
+				if (NewStaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup() == nullptr)
 				{
-					NewStaticMesh->CreateBodySetup();
+					NewStaticMesh->GetPartial<FStaticMeshEngineData>().CreateBodySetup();
 				}
 
-				NewStaticMesh->GetBodySetup()->CollisionTraceFlag = StaticMesh->GetBodySetup()->CollisionTraceFlag.GetValue();
+				NewStaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->CollisionTraceFlag = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->CollisionTraceFlag.GetValue();
 			}
 
 			const TArray<FStaticMaterial>& MeshMaterials = StaticMesh->GetStaticMaterials();
@@ -905,14 +906,14 @@ UStaticMeshComponent* UDataprepPlaneCutOperation::FinalizeStaticMeshActor(
 
 	NewStaticMesh->CreateMeshDescription(0, *InMeshDescription);
 
-	if (InOriginalMesh->GetBodySetup())
+	if (InOriginalMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup())
 	{
-		if (NewStaticMesh->GetBodySetup() == nullptr)
+		if (NewStaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup() == nullptr)
 		{
-			NewStaticMesh->CreateBodySetup();
+			NewStaticMesh->GetPartial<FStaticMeshEngineData>().CreateBodySetup();
 		}
 
-		NewStaticMesh->GetBodySetup()->CollisionTraceFlag = InOriginalMesh->GetBodySetup()->CollisionTraceFlag.GetValue();
+		NewStaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->CollisionTraceFlag = InOriginalMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->CollisionTraceFlag.GetValue();
 	}
 
 	// add a material slot. Must always have one material slot.

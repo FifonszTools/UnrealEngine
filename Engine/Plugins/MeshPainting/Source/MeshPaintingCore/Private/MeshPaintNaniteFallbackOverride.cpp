@@ -13,6 +13,7 @@
 #include "PhysicsEngine/BodySetup.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "StaticMeshCompiler.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshResources.h"
 #include "UObject/Package.h"
 #include "UObject/UObjectGlobals.h"
@@ -218,9 +219,9 @@ UStaticMesh* FMeshPaintNaniteFallbackOverride::CreateGeometryMesh(UStaticMesh* I
 	checkSlow(GeometryMesh->GetNumSourceModels() == 0 || GeometryMesh->GetSourceModel(0).StaticMeshDescriptionBulkData == InStaticMesh->GetSourceModel(0).StaticMeshDescriptionBulkData);
 
 	// The build always creates collision. Skip cooking it, full detail complex collision is expensive and never used here.
-	GeometryMesh->MarkAsNotHavingNavigationData();
-	GeometryMesh->CreateBodySetup();
-	GeometryMesh->GetBodySetup()->bNeverNeedsCookedCollisionData = true;
+	GeometryMesh->GetPartial<FStaticMeshEngineData>().MarkAsNotHavingNavigationData();
+	GeometryMesh->GetPartial<FStaticMeshEngineData>().CreateBodySetup();
+	GeometryMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->bNeverNeedsCookedCollisionData = true;
 
 	// The Nanite builder only uses the source mesh as the fallback unsimplified when neither the fallback nor the Nanite mesh
 	// itself is reduced, so trimming is disabled too. The duplicate's Nanite data is never rendered, only its LOD0 is read.

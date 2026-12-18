@@ -60,6 +60,7 @@
 #include "PhysicsEngine/PhysicsBodyInstanceOwnerInterface.h"
 #include "PhysicsInterfaceTypesCore.h"
 #include "StaticMeshCompiler.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshResources.h"
 #include "StaticMeshSceneProxy.h"
 #include "Templates/UniquePtr.h"
@@ -277,7 +278,7 @@ namespace FPackedMeshPartReplacementTests
 			{
 				TestNotNull(TEXT("The batch has a proxy on the new part mesh"), GetBatchSceneProxy());
 			}
-			TestTrue(TEXT("The batch bodies were built from the new part mesh's body setup"), Body != nullptr && Body->GetBodySetup() == NewPartMesh->GetBodySetup());
+			TestTrue(TEXT("The batch bodies were built from the new part mesh's body setup"), Body != nullptr && Body->GetBodySetup() == NewPartMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup());
 		}
 	END_DEFINE_SPEC(FPackedMeshPartReplacementSpec)
 

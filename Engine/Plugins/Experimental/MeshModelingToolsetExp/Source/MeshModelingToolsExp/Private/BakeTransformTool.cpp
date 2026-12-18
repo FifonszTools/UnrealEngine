@@ -3,6 +3,7 @@
 
 #include "BakeTransformTool.h"
 #include "InteractiveToolManager.h"
+#include "StaticMeshEngineData.h"
 #include "ToolBuilderUtil.h"
 
 #include "ToolSetupUtil.h"
@@ -192,7 +193,7 @@ void UBakeTransformTool::UpdateAssets()
 			}
 			else if (UStaticMesh* StaticMesh = UE::ToolTarget::GetStaticMeshFromTargetIfAvailable(Target))
 			{
-				if (UBodySetup* BodySetup = StaticMesh->GetBodySetup())
+				if (UBodySetup* BodySetup = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup())
 				{
 					if (BodySetup->AggGeom.ConvexElems.Num() > 0)
 					{

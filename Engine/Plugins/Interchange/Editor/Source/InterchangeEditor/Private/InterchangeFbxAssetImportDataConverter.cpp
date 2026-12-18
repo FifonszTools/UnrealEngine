@@ -8,6 +8,7 @@
 #include "Engine/SkeletalMesh.h"
 #include "Engine/SkinnedAssetCommon.h"
 #include "Engine/StaticMesh.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshResources.h"
 #include "Factories/FbxAnimSequenceImportData.h"
 #include "Factories/FbxAssetImportData.h"
@@ -1045,10 +1046,10 @@ bool UInterchangeFbxAssetImportDataConverter::ConvertImportData(UObject* Asset, 
 	{
 		if (UStaticMesh* StaticMesh = Cast<UStaticMesh>(Asset))
 		{
-			if (UAssetImportData* ConvertedAssetData = UE::Interchange::Private::ConvertData(StaticMesh, StaticMesh->GetAssetImportData(), bInterchangeSupportTargetExtension))
+			if (UAssetImportData* ConvertedAssetData = UE::Interchange::Private::ConvertData(StaticMesh, StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData(), bInterchangeSupportTargetExtension))
 			{
-				OldAssetData = StaticMesh->GetAssetImportData();
-				StaticMesh->SetAssetImportData(ConvertedAssetData);
+				OldAssetData = StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData();
+				StaticMesh->GetPartial<FStaticMeshEngineData>().SetAssetImportData(ConvertedAssetData);
 				bResult = true;
 			}
 		}

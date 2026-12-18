@@ -5,6 +5,7 @@
 #include "Assets/MeshPartValidator.h"
 #include "Engine/StaticMesh.h"
 #include "PhysicsEngine/BodySetup.h"
+#include "StaticMeshEngineData.h"
 #include "UObject/ObjectSaveContext.h"
 #include "UObject/UE5ReleaseStreamObjectVersion.h"
 
@@ -97,7 +98,7 @@ void UMeshPartAssetUserData::PostLoad()
 				return;
 			}
 
-			UBodySetup* BodySetup = StaticMesh->GetBodySetup();
+			UBodySetup* BodySetup = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 			if (!BodySetup)
 			{
 				return;
@@ -184,7 +185,7 @@ void UMeshPartAssetUserData::PreSave(FObjectPreSaveContext SaveContext)
 
 	// Skeletal meshes (and any other outer) keep their indices: only a static mesh has a single body setup to resolve against.
 	const UStaticMesh* StaticMesh = Cast<UStaticMesh>(GetOuter());
-	const UBodySetup* BodySetup = StaticMesh ? StaticMesh->GetBodySetup() : nullptr;
+	const UBodySetup* BodySetup = StaticMesh ? StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup() : nullptr;
 	if (!BodySetup)
 	{
 		return;

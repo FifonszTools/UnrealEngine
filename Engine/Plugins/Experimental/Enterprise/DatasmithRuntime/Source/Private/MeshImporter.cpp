@@ -11,6 +11,7 @@
 #include "Engine/CollisionProfile.h"
 #include "IDatasmithSceneElements.h"
 #include "Engine/StaticMeshSourceData.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshResources.h"
 #include "Misc/Paths.h"
 #include "Utility/DatasmithMeshHelper.h"
@@ -156,9 +157,9 @@ namespace DatasmithRuntime
 		}
 
 		// Create BodySetup in game thread to avoid allocating during a garbage collect later on
-		if (StaticMesh->GetBodySetup() == nullptr)
+		if (StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup() == nullptr)
 		{
-			StaticMesh->CreateBodySetup();
+			StaticMesh->GetPartial<FStaticMeshEngineData>().CreateBodySetup();
 		}
 
 		MeshData.SetState(EAssetState::Processed);
@@ -361,7 +362,7 @@ namespace DatasmithRuntime
 		}
 
 		// 4. Collisions
-		StaticMesh->GetBodySetup()->AggGeom.EmptyElements();
+		StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom.EmptyElements();
 		if (ImportOptions.BuildCollisions != ECollisionEnabled::NoCollision && ImportOptions.CollisionType != ECollisionTraceFlag::CTF_UseComplexAsSimple)
 		{
 			ProcessCollision(StaticMesh, MeshPayload);
@@ -433,7 +434,7 @@ namespace DatasmithRuntime
 
 		if (ImportOptions.BuildCollisions != ECollisionEnabled::NoCollision)
 		{
-			DatasmithRuntime::BuildCollision(StaticMesh->GetBodySetup(), ImportOptions.CollisionType, StaticMesh->GetRenderData()->LODResources[0]);
+			DatasmithRuntime::BuildCollision(StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup(), ImportOptions.CollisionType, StaticMesh->GetRenderData()->LODResources[0]);
 		}
 
 		// Free up memory

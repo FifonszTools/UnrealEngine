@@ -11,6 +11,7 @@
 #include "PhysicsEngine/BodySetup.h"
 #include "PhysicsEngine/EnvironmentalCollisions.h"
 #include "PhysicsEngine/PhysicsAsset.h"
+#include "StaticMeshEngineData.h"
 
 namespace UE::Chaos::Deformable::Private
 {
@@ -393,7 +394,7 @@ namespace UE::Chaos::Deformable
 			CachedStaticMesh = StaticMesh;
 			CachedScale3D = Scale3D;
 			CachedCollisionData.Reset();
-			if (const UBodySetup* const BodySetup = StaticMesh ? StaticMesh->GetBodySetup() : nullptr)
+			if (const UBodySetup* const BodySetup = StaticMesh ? StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup() : nullptr)
 			{
 				// External collisions don't carry extended data
 				::Chaos::FClothCollisionDataExtended ExtendedData;

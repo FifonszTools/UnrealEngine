@@ -32,6 +32,7 @@
 #include "SkeletalMeshAttributes.h"
 #include "SkeletalMeshTypes.h"
 #include "StaticMeshAttributes.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshOperations.h"
 
 #include "InterchangeAssetImportData.h"
@@ -568,7 +569,7 @@ namespace UE::Interchange::Private::MeshHelper
 
 		bool bResult = false;
 
-		FKAggregateGeom& AggGeo = StaticMesh->GetBodySetup()->AggGeom;
+		FKAggregateGeom& AggGeo = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom;
 
 		for (const TPair<FInterchangeMeshPayLoadKey, FMeshPayload>& BoxCollisionPayload : BoxCollisionPayloads)
 		{
@@ -612,7 +613,7 @@ namespace UE::Interchange::Private::MeshHelper
 
 		bool bResult = false;
 
-		FKAggregateGeom& AggGeo = StaticMesh->GetBodySetup()->AggGeom;
+		FKAggregateGeom& AggGeo = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom;
 
 		for (const TPair<FInterchangeMeshPayLoadKey, FMeshPayload>& CapsuleCollisionPayload : CapsuleCollisionPayloads)
 		{
@@ -658,7 +659,7 @@ namespace UE::Interchange::Private::MeshHelper
 
 		bool bResult = false;
 
-		FKAggregateGeom& AggGeo = StaticMesh->GetBodySetup()->AggGeom;
+		FKAggregateGeom& AggGeo = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom;
 
 		for (const TPair<FInterchangeMeshPayLoadKey, FMeshPayload>& SphereCollisionPayload : SphereCollisionPayloads)
 		{
@@ -717,7 +718,7 @@ namespace UE::Interchange::Private::MeshHelper
 					continue;
 				}
 
-				if (DecomposeConvexMesh(Arguments, PayloadData->MeshDescription, StaticMesh->GetBodySetup()))
+				if (DecomposeConvexMesh(Arguments, PayloadData->MeshDescription, StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()))
 				{
 					bResult = true;
 				}
@@ -725,7 +726,7 @@ namespace UE::Interchange::Private::MeshHelper
 		}
 		else
 		{
-			FKAggregateGeom& AggGeo = StaticMesh->GetBodySetup()->AggGeom;
+			FKAggregateGeom& AggGeo = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom;
 
 			for (const TPair<FInterchangeMeshPayLoadKey, FMeshPayload>& ConvexCollisionPayload : ConvexCollisionPayloads)
 			{
@@ -2371,7 +2372,16 @@ namespace UE::Interchange::Private::MeshHelper
 
 				if (MeshType* PartObject = Cast<MeshType>(PartObjectPath.TryLoad()))
 				{
-					if (UAssetImportData* ImportDataPtr = PartObject->GetAssetImportData())
+					UAssetImportData* ImportDataPtr = nullptr;
+					if constexpr (IsStaticMesh())
+					{
+						ImportDataPtr = PartObject->template GetPartial<FStaticMeshEngineData>().GetAssetImportData();
+					}
+					else
+					{
+						ImportDataPtr = PartObject->GetAssetImportData();
+					}
+					if (ImportDataPtr)
 					{
 						if (UInterchangeAssetImportData* AssetImportData = Cast<UInterchangeAssetImportData>(ImportDataPtr))
 						{

@@ -23,6 +23,7 @@
 #include "PhysicsEngine/BodySetup.h"
 #include "MeshPartitionTangents.h"
 #include "StaticMeshAttributes.h"
+#include "StaticMeshEngineData.h"
 #include "UObject/Class.h"
 #include "Materials/Material.h"
 #include "MaterialDomain.h"
@@ -326,9 +327,9 @@ namespace UE::MeshPartition::EditorUtils
 
 		UStaticMesh* StaticMesh = InParams.StaticMesh;
 
-		StaticMesh->CreateBodySetup();
+		StaticMesh->GetPartial<FStaticMeshEngineData>().CreateBodySetup();
 
-		UBodySetup* BodySetup = StaticMesh->GetBodySetup();
+		UBodySetup* BodySetup = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 
 		if (InParams.CollisionProfile.Name != UCollisionProfile::NoCollision_ProfileName)
 		{
@@ -344,7 +345,7 @@ namespace UE::MeshPartition::EditorUtils
 
 		if (!InParams.bCanEverAffectNavigation)
 		{
-			StaticMesh->MarkAsNotHavingNavigationData();
+			StaticMesh->GetPartial<FStaticMeshEngineData>().MarkAsNotHavingNavigationData();
 		}
 
 		TArray<FStaticMaterial> StaticMaterials;

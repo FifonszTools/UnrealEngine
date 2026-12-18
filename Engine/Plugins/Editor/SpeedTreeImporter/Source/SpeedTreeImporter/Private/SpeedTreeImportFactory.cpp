@@ -31,6 +31,7 @@
 #include "Modules/ModuleManager.h"
 #include "RenderUtils.h"
 #include "SlateOptMacros.h"
+#include "StaticMeshEngineData.h"
 #include "StaticParameterSet.h"
 #include "Styling/AppStyle.h"
 #include "Styling/SlateTypes.h"
@@ -1684,8 +1685,8 @@ static void CopySpeedTreeWind8(const GameEngine8::SWindConfig* Wind, TSharedPtr<
 
 static void MakeBodyFromCollisionObjects7(UStaticMesh* StaticMesh, const SpeedTree::SCollisionObject* CollisionObjects, int32 NumCollisionObjects)
 {
-	StaticMesh->CreateBodySetup();
-	FKAggregateGeom& AggGeo = StaticMesh->GetBodySetup()->AggGeom;
+	StaticMesh->GetPartial<FStaticMeshEngineData>().CreateBodySetup();
+	FKAggregateGeom& AggGeo = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom;
 
 	for (int32 CollisionObjectIndex = 0; CollisionObjectIndex < NumCollisionObjects; ++CollisionObjectIndex)
 	{
@@ -1715,8 +1716,8 @@ static void MakeBodyFromCollisionObjects7(UStaticMesh* StaticMesh, const SpeedTr
 		}
 	}
 
-	StaticMesh->GetBodySetup()->ClearPhysicsMeshes();
-	StaticMesh->GetBodySetup()->InvalidatePhysicsData();
+	StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->ClearPhysicsMeshes();
+	StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->InvalidatePhysicsData();
 	RefreshCollisionChange(*StaticMesh);
 }
 
@@ -1724,12 +1725,12 @@ static void MakeBodyFromCollisionObjects8(UStaticMesh* StaticMesh, SpeedTreeData
 {
 	if (aObjects.Count() > 0)
 	{
-		StaticMesh->CreateBodySetup();
-		StaticMesh->GetBodySetup()->ClearPhysicsMeshes();
-		StaticMesh->GetBodySetup()->RemoveSimpleCollision();
-		StaticMesh->GetBodySetup()->CollisionTraceFlag = CTF_UseSimpleAsComplex;
+		StaticMesh->GetPartial<FStaticMeshEngineData>().CreateBodySetup();
+		StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->ClearPhysicsMeshes();
+		StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->RemoveSimpleCollision();
+		StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->CollisionTraceFlag = CTF_UseSimpleAsComplex;
 
-		FKAggregateGeom& AggGeo = StaticMesh->GetBodySetup()->AggGeom;
+		FKAggregateGeom& AggGeo = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom;
 
 		for (uint32 CollisionObjectIndex = 0; CollisionObjectIndex < aObjects.Count(); ++CollisionObjectIndex)
 		{
@@ -1759,7 +1760,7 @@ static void MakeBodyFromCollisionObjects8(UStaticMesh* StaticMesh, SpeedTreeData
 			}
 		}
 		
-		StaticMesh->GetBodySetup()->InvalidatePhysicsData();
+		StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->InvalidatePhysicsData();
 		RefreshCollisionChange(*StaticMesh);
 	}
 }
@@ -1768,12 +1769,12 @@ static void MakeBodyFromCollisionObjects9(UStaticMesh* StaticMesh, SpeedTreeData
 {
 	if (aObjects.Count() > 0)
 	{
-		StaticMesh->CreateBodySetup();
-		StaticMesh->GetBodySetup()->ClearPhysicsMeshes();
-		StaticMesh->GetBodySetup()->RemoveSimpleCollision();
-		StaticMesh->GetBodySetup()->CollisionTraceFlag = CTF_UseSimpleAsComplex;
+		StaticMesh->GetPartial<FStaticMeshEngineData>().CreateBodySetup();
+		StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->ClearPhysicsMeshes();
+		StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->RemoveSimpleCollision();
+		StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->CollisionTraceFlag = CTF_UseSimpleAsComplex;
 
-		FKAggregateGeom& AggGeo = StaticMesh->GetBodySetup()->AggGeom;
+		FKAggregateGeom& AggGeo = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom;
 
 		for (uint32 CollisionObjectIndex = 0; CollisionObjectIndex < aObjects.Count(); ++CollisionObjectIndex)
 		{
@@ -1803,7 +1804,7 @@ static void MakeBodyFromCollisionObjects9(UStaticMesh* StaticMesh, SpeedTreeData
 			}
 		}
 
-		StaticMesh->GetBodySetup()->InvalidatePhysicsData();
+		StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->InvalidatePhysicsData();
 		RefreshCollisionChange(*StaticMesh);
 	}
 }
@@ -1961,7 +1962,7 @@ UObject* USpeedTreeImportFactory::FactoryCreateBinary7(UClass* InClass, UObject*
 	if (ExistingMesh)
 	{
 		//Grab the existing asset data to fill correctly the option with the original import value
-		ExistingImportData = Cast<USpeedTreeImportData>(ExistingMesh->GetAssetImportData());
+		ExistingImportData = Cast<USpeedTreeImportData>(ExistingMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData());
 	}
 
 	USpeedTreeImportData* SpeedTreeImportData = nullptr;
@@ -2037,14 +2038,14 @@ UObject* USpeedTreeImportFactory::FactoryCreateBinary7(UClass* InClass, UObject*
 				StaticMesh = NewObject<UStaticMesh>(Package, FName(*MeshName), Flags | RF_Public);
 
 				// Copy the speed tree import asset from the option windows
-				if (StaticMesh->GetAssetImportData() == nullptr || !StaticMesh->GetAssetImportData()->IsA(USpeedTreeImportData::StaticClass()))
+				if (StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData() == nullptr || !StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData()->IsA(USpeedTreeImportData::StaticClass()))
 				{
-					StaticMesh->SetAssetImportData(NewObject<USpeedTreeImportData>(StaticMesh, NAME_None));
+					StaticMesh->GetPartial<FStaticMeshEngineData>().SetAssetImportData(NewObject<USpeedTreeImportData>(StaticMesh, NAME_None));
 				}
 
 				check(SpeedTreeImportData);
-				StaticMesh->GetAssetImportData()->Update(UFactory::GetCurrentFilename());
-				Cast<USpeedTreeImportData>(StaticMesh->GetAssetImportData())->CopyFrom(SpeedTreeImportData);
+				StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData()->Update(UFactory::GetCurrentFilename());
+				Cast<USpeedTreeImportData>(StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData())->CopyFrom(SpeedTreeImportData);
 				
 				// clear out any old data
 				StaticMesh->SetNumSourceModels(0);
@@ -2054,8 +2055,8 @@ UObject* USpeedTreeImportFactory::FactoryCreateBinary7(UClass* InClass, UObject*
 
 				// Lightmap data
 				StaticMesh->SetLightingGuid();
-				StaticMesh->SetLightMapResolution(128);
-				StaticMesh->SetLightMapCoordinateIndex(1);
+				StaticMesh->GetPartial<FStaticMeshEngineData>().SetLightMapResolution(128);
+				StaticMesh->GetPartial<FStaticMeshEngineData>().SetLightMapCoordinateIndex(1);
 
 				// set up SpeedTree wind data
 				if (!StaticMesh->SpeedTreeWind.IsValid())
@@ -2494,7 +2495,7 @@ UObject* USpeedTreeImportFactory::FactoryCreateBinary8(UClass* InClass, UObject*
 		if (ExistingMesh)
 		{
 			//Grab the existing asset data to fill correctly the option with the original import value
-			SpeedTreeImportData = Cast<USpeedTreeImportData>(ExistingMesh->GetAssetImportData());
+			SpeedTreeImportData = Cast<USpeedTreeImportData>(ExistingMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData());
 		}
 
 		bool bIsAutomatedImport = IsAutomatedImport();
@@ -2540,14 +2541,14 @@ UObject* USpeedTreeImportFactory::FactoryCreateBinary8(UClass* InClass, UObject*
 		}
 
 		// Copy the speed tree import asset from the option windows
-		if (StaticMesh->GetAssetImportData() == nullptr || !StaticMesh->GetAssetImportData()->IsA(USpeedTreeImportData::StaticClass()))
+		if (StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData() == nullptr || !StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData()->IsA(USpeedTreeImportData::StaticClass()))
 		{
-			StaticMesh->SetAssetImportData(NewObject<USpeedTreeImportData>(StaticMesh, NAME_None));
+			StaticMesh->GetPartial<FStaticMeshEngineData>().SetAssetImportData(NewObject<USpeedTreeImportData>(StaticMesh, NAME_None));
 		}
 
 		check(SpeedTreeImportData);
-		StaticMesh->GetAssetImportData()->Update(UFactory::GetCurrentFilename());
-		Cast<USpeedTreeImportData>(StaticMesh->GetAssetImportData())->CopyFrom(SpeedTreeImportData);
+		StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData()->Update(UFactory::GetCurrentFilename());
+		Cast<USpeedTreeImportData>(StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData())->CopyFrom(SpeedTreeImportData);
 
 		// clear out any old data
 		StaticMesh->GetSectionInfoMap().Clear();
@@ -2582,8 +2583,8 @@ UObject* USpeedTreeImportFactory::FactoryCreateBinary8(UClass* InClass, UObject*
 
 		// Lightmap data
 		StaticMesh->SetLightingGuid();
-		StaticMesh->SetLightMapResolution(SpeedTree.LightmapSize());
-		StaticMesh->SetLightMapCoordinateIndex(1);
+		StaticMesh->GetPartial<FStaticMeshEngineData>().SetLightMapResolution(SpeedTree.LightmapSize());
+		StaticMesh->GetPartial<FStaticMeshEngineData>().SetLightMapCoordinateIndex(1);
 
 		// set up SpeedTree wind data
 		if (!StaticMesh->SpeedTreeWind.IsValid())
@@ -2817,10 +2818,10 @@ UObject* USpeedTreeImportFactory::FactoryCreateBinary8(UClass* InClass, UObject*
 		}
 		else
 		{
-			StaticMesh->CreateBodySetup();
-			StaticMesh->GetBodySetup()->RemoveSimpleCollision();
-			StaticMesh->GetBodySetup()->ClearPhysicsMeshes();
-			StaticMesh->GetBodySetup()->InvalidatePhysicsData();
+			StaticMesh->GetPartial<FStaticMeshEngineData>().CreateBodySetup();
+			StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->RemoveSimpleCollision();
+			StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->ClearPhysicsMeshes();
+			StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->InvalidatePhysicsData();
 			RefreshCollisionChange(*StaticMesh);
 		}
 	}
@@ -2871,7 +2872,7 @@ UObject* USpeedTreeImportFactory::FactoryCreateBinary9(UClass* InClass, UObject*
 	if (ExistingMesh)
 	{
 		//Grab the existing asset data to fill correctly the option with the original import value
-		ExistingImportData = Cast<USpeedTreeImportData>(ExistingMesh->GetAssetImportData());
+		ExistingImportData = Cast<USpeedTreeImportData>(ExistingMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData());
 	}
 
 	UStaticMesh* StaticMesh = nullptr;
@@ -2901,11 +2902,11 @@ UObject* USpeedTreeImportFactory::FactoryCreateBinary9(UClass* InClass, UObject*
 		}
 
 		// Copy the speed tree import asset from the option windows
-		if (StaticMesh->GetAssetImportData() == nullptr || !StaticMesh->GetAssetImportData()->IsA(USpeedTreeImportData::StaticClass()))
+		if (StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData() == nullptr || !StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData()->IsA(USpeedTreeImportData::StaticClass()))
 		{
-			StaticMesh->SetAssetImportData(NewObject<USpeedTreeImportData>(StaticMesh, NAME_None));
+			StaticMesh->GetPartial<FStaticMeshEngineData>().SetAssetImportData(NewObject<USpeedTreeImportData>(StaticMesh, NAME_None));
 		}
-		StaticMesh->GetAssetImportData()->Update(UFactory::GetCurrentFilename());
+		StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData()->Update(UFactory::GetCurrentFilename());
 
 		// clear out any old data
 		StaticMesh->GetSectionInfoMap().Clear();
@@ -2962,8 +2963,8 @@ UObject* USpeedTreeImportFactory::FactoryCreateBinary9(UClass* InClass, UObject*
 
 		// Lightmap data
 		StaticMesh->SetLightingGuid();
-		StaticMesh->SetLightMapResolution(SpeedTree.LightmapSize());
-		StaticMesh->SetLightMapCoordinateIndex(3);
+		StaticMesh->GetPartial<FStaticMeshEngineData>().SetLightMapResolution(SpeedTree.LightmapSize());
+		StaticMesh->GetPartial<FStaticMeshEngineData>().SetLightMapCoordinateIndex(3);
 
 		// make geometry LODs
 		for (uint32 LODIndex = 0; LODIndex < SpeedTree.Lods().Count(); ++LODIndex)

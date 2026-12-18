@@ -15,6 +15,7 @@
 #include "Modules/ModuleManager.h"
 #include "ProfilingDebugging/MiscTrace.h"
 #include "ProfilingDebugging/TraceAuxiliary.h"
+#include "StaticMeshEngineData.h"
 #include "Templates/Function.h"
 #include "Tests/EnsureScope.h"
 #include "Tests/NetTestHelpers.h"
@@ -1223,7 +1224,7 @@ namespace FEntityTest
 
 		const FCollisionResponseContainer& CollisionResponse = CollisionSettings->CollisionResponse;
 		const bool bBlocksPawnsOrVehicles = CollisionResponse.GetResponse(ECC_Pawn) == ECR_Block || CollisionResponse.GetResponse(ECC_Vehicle) == ECR_Block;
-		bool bRelevant = TestTrue(TEXT("Sphere mesh should be navigation-relevant"), Mesh->IsNavigationRelevant());
+		bool bRelevant = TestTrue(TEXT("Sphere mesh should be navigation-relevant"), Mesh->GetPartial<FStaticMeshEngineData>().IsNavigationRelevant());
 		bRelevant &= TestTrue(TEXT("Sphere should affect navigation"), CollisionSettings->bCanAffectNavigation);
 		bRelevant &= TestTrue(TEXT("Sphere collision should be queryable"), CollisionEnabledHasQuery(CollisionSettings->CollisionType));
 		bRelevant &= TestTrue(TEXT("Sphere collision should block pawns or vehicles"), bBlocksPawnsOrVehicles);

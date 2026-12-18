@@ -12,6 +12,7 @@
 
 #include "MeshDescription.h"
 #include "DynamicMeshToMeshDescription.h"
+#include "StaticMeshEngineData.h"
 #include "UObject/Package.h"
 
 #include "MaterialDomain.h"
@@ -91,8 +92,8 @@ UE::AssetUtils::ECreateStaticMeshResult UE::AssetUtils::CreateStaticMeshAsset(
 	// create physics body and configure appropriately
 	if (Options.bCreatePhysicsBody)
 	{
-		NewStaticMesh->CreateBodySetup();
-		NewStaticMesh->GetBodySetup()->CollisionTraceFlag = Options.CollisionType;
+		NewStaticMesh->GetPartial<FStaticMeshEngineData>().CreateBodySetup();
+		NewStaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->CollisionTraceFlag = Options.CollisionType;
 	}
 
 	// Must always have one material slot.
@@ -233,8 +234,8 @@ UE::AssetUtils::ECreateStaticMeshResult UE::AssetUtils::CreateStaticMeshAsset(
 	if (Options.bGenerateLightmapUVs)
 	{
 		FMeshBuildSettings& BuildSettings = NewStaticMesh->GetSourceModel(0).BuildSettings;
-		NewStaticMesh->SetLightMapCoordinateIndex(BuildSettings.DstLightmapIndex);
-		NewStaticMesh->SetLightMapResolution(BuildSettings.MinLightmapResolution);
+		NewStaticMesh->GetPartial<FStaticMeshEngineData>().SetLightMapCoordinateIndex(BuildSettings.DstLightmapIndex);
+		NewStaticMesh->GetPartial<FStaticMeshEngineData>().SetLightMapResolution(BuildSettings.MinLightmapResolution);
 	}
 
 	[[maybe_unused]] bool MarkedDirty = NewStaticMesh->MarkPackageDirty();

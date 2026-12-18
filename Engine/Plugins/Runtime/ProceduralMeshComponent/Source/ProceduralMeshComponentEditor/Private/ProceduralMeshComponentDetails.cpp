@@ -7,6 +7,7 @@
 #include "Engine/StaticMeshSourceData.h"
 #include "Misc/PackageName.h"
 #include "MeshDescription.h"
+#include "StaticMeshEngineData.h"
 #include "Widgets/Text/STextBlock.h"
 #include "Widgets/Input/SButton.h"
 #include "Engine/StaticMesh.h"
@@ -153,8 +154,8 @@ FReply FProceduralMeshComponentDetails::ClickedOnConvertToStaticMesh()
 				//// SIMPLE COLLISION
 				if (!ProcMeshComp->bUseComplexAsSimpleCollision )
 				{
-					StaticMesh->CreateBodySetup();
-					UBodySetup* NewBodySetup = StaticMesh->GetBodySetup();
+					StaticMesh->GetPartial<FStaticMeshEngineData>().CreateBodySetup();
+					UBodySetup* NewBodySetup = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 					NewBodySetup->BodySetupGuid = FGuid::NewGuid();
 					NewBodySetup->AggGeom.ConvexElems = ProcMeshComp->ProcMeshBodySetup->AggGeom.ConvexElems;
 					NewBodySetup->bGenerateMirroredCollision = false;

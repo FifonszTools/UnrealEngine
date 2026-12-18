@@ -5,6 +5,7 @@
 
 #include "MeshTranslationImpl.h"
 #include "Objects/USDPrimLinkCache.h"
+#include "StaticMeshEngineData.h"
 #include "UnrealUSDWrapper.h"
 #include "USDAssetCache3.h"
 #include "USDAssetUserData.h"
@@ -695,10 +696,10 @@ void FUsdGeomXformableTranslator::UpdateComponents(USceneComponent* SceneCompone
 			}
 
 			// Update the collision settings of the component in case they changed on the static mesh
-			if (PrimStaticMesh && PrimStaticMesh->GetBodySetup())
+			if (PrimStaticMesh && PrimStaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup())
 			{
-				StaticMeshComponent->BodyInstance.SetCollisionEnabled(PrimStaticMesh->GetBodySetup()->DefaultInstance.GetCollisionEnabled());
-				StaticMeshComponent->BodyInstance.SetCollisionProfileName(PrimStaticMesh->GetBodySetup()->DefaultInstance.GetCollisionProfileName());
+				StaticMeshComponent->BodyInstance.SetCollisionEnabled(PrimStaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->DefaultInstance.GetCollisionEnabled());
+				StaticMeshComponent->BodyInstance.SetCollisionProfileName(PrimStaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->DefaultInstance.GetCollisionProfileName());
 			}
 		}
 		else if (UUsdDrawModeComponent* DrawModeComponent = Cast<UUsdDrawModeComponent>(SceneComponent))

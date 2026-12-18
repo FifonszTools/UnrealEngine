@@ -19,6 +19,7 @@
 #include "PhysicsProxy/SingleParticlePhysicsProxy.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "ProfilingDebugging/ResourceSize.h"
+#include "StaticMeshEngineData.h"
 #include "UObject/UObjectGlobals.h"
 
 #if WITH_AUTOMATION_WORKER
@@ -91,7 +92,7 @@ void FPackedMeshBatchPhysicsState::CreateBodies(const FPackedMeshBatch& Batch, c
 	AppliedComponentTransform = ComponentTransform;
 	NumInstancesBuiltFor = Batch.GetNumInstances();
 
-	UBodySetup* Setup = Batch.Mesh ? Batch.Mesh->GetBodySetup() : nullptr;
+	UBodySetup* Setup = Batch.Mesh ? Batch.Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup() : nullptr;
 	if (Setup == nullptr || GatedCollisionEnabled == ECollisionEnabled::NoCollision || !CanBodySetupMakeShapes(*Setup))
 	{
 		return;

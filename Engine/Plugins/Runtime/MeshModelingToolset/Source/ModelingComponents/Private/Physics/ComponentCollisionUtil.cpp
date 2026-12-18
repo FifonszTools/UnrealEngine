@@ -15,6 +15,7 @@
 #include "Generators/CapsuleGenerator.h"
 #include "Parameterization/DynamicMeshUVEditor.h"
 #include "ShapeApproximation/SimpleShapeSet3.h"
+#include "StaticMeshEngineData.h"
 #include "VectorUtil.h"
 
 #include "Physics/PhysicsDataCollection.h"
@@ -142,7 +143,7 @@ void UE::Geometry::UpdateSimpleCollision(
 
 	if (StaticMesh != nullptr)
 	{
-		StaticMesh->RecreateNavCollision();
+		StaticMesh->GetPartial<FStaticMeshEngineData>().RecreateNavCollision();
 
 		// update physics state on all components using this StaticMesh
 		for (FThreadSafeObjectIterator Iter(UStaticMeshComponent::StaticClass()); Iter; ++Iter)
@@ -162,7 +163,7 @@ void UE::Geometry::UpdateSimpleCollision(
 
 #if WITH_EDITORONLY_DATA
 		// mark the static mesh as having customized collision so it is not regenerated on reimport
-		StaticMesh->SetCustomizedCollision(CollisionSettings.bIsGeneratedCollision);
+		StaticMesh->GetPartial<FStaticMeshEngineData>().SetCustomizedCollision(CollisionSettings.bIsGeneratedCollision);
 #endif // WITH_EDITORONLY_DATA
 	}
 }
@@ -176,7 +177,7 @@ const UBodySetup* UE::Geometry::GetBodySetup(const UPrimitiveComponent* Componen
 	{
 		if (UStaticMesh* StaticMesh = StaticMeshComponent->GetStaticMesh())
 		{
-			return StaticMesh->GetBodySetup();
+			return StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 		}
 	}
 	else if (const UBrushComponent* BrushComponent = Cast<UBrushComponent>(Component))
@@ -197,7 +198,7 @@ UBodySetup* UE::Geometry::GetBodySetup(UPrimitiveComponent* Component)
 	{
 		if (UStaticMesh* StaticMesh = StaticMeshComponent->GetStaticMesh())
 		{
-			return StaticMesh->GetBodySetup();
+			return StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 		}
 	}
 	else if (UBrushComponent* BrushComponent = Cast<UBrushComponent>(Component))
@@ -233,7 +234,7 @@ bool UE::Geometry::SetSimpleCollision(
 	{
 		if (UStaticMesh* StaticMesh = StaticMeshComponent->GetStaticMesh())
 		{
-			if (UBodySetup* BodySetup = StaticMesh->GetBodySetup())
+			if (UBodySetup* BodySetup = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup())
 			{
 				UpdateSimpleCollision(BodySetup, &PhysicsData.AggGeom, StaticMesh, CollisionSettings);
 				return true;
@@ -276,7 +277,7 @@ bool UE::Geometry::TransformSimpleCollision(
 		Settings.bIsGeneratedCollision = false;
 		if (UStaticMesh* StaticMesh = StaticMeshComponent->GetStaticMesh())
 		{
-			if (UBodySetup* BodySetup = StaticMesh->GetBodySetup())
+			if (UBodySetup* BodySetup = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup())
 			{
 				UpdateSimpleCollision(BodySetup, &PhysicsData.AggGeom, StaticMesh, Settings);
 				return true;
@@ -303,7 +304,7 @@ bool UE::Geometry::TransformSimpleCollisionForStaticMesh(
 		return false;
 	}
 	// Checked before InitializeFromStaticMesh, which dereferences BodySetup unguarded
-	UBodySetup* BodySetup = StaticMesh->GetBodySetup();
+	UBodySetup* BodySetup = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 	if (BodySetup == nullptr)
 	{
 		return false;

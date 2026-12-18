@@ -15,6 +15,7 @@
 #include "DatasmithTranslatableSource.h"
 #include "DatasmithTranslatorManager.h"
 #include "ObjectElements/DatasmithUSceneElement.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshResources.h"
 #include "Utility/DatasmithImporterUtils.h"
 #include "Utility/DatasmithImportFactoryHelper.h"
@@ -921,7 +922,7 @@ void UDatasmithStaticMeshBlueprintLibrary::SetupStaticLighting(const TArray< UOb
 
 					if (GeneratedLightmapChannel < Lightmass::MAX_TEXCOORDS)
 					{
-						StaticMesh->SetLightMapCoordinateIndex(GeneratedLightmapChannel);
+						StaticMesh->GetPartial<FStaticMeshEngineData>().SetLightMapCoordinateIndex(GeneratedLightmapChannel);
 					}
 					else
 					{
@@ -929,10 +930,10 @@ void UDatasmithStaticMeshBlueprintLibrary::SetupStaticLighting(const TArray< UOb
 						break;
 					}
 				}
-				else if (StaticMesh->GetLightMapCoordinateIndex() > MaxBiggestUVChannel && bDidChangeSettings)
+				else if (StaticMesh->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex() > MaxBiggestUVChannel && bDidChangeSettings)
 				{
 					// If we are not generating the lightmap anymore make sure we are selecting a valid lightmap index.
-					StaticMesh->SetLightMapCoordinateIndex(MaxBiggestUVChannel);
+					StaticMesh->GetPartial<FStaticMeshEngineData>().SetLightMapCoordinateIndex(MaxBiggestUVChannel);
 				}
 			}
 		}
@@ -984,7 +985,7 @@ void UDatasmithStaticMeshBlueprintLibrary::ComputeLightmapResolution(const TMap<
 					StaticMesh->Modify();
 				}
 
-				StaticMesh->SetLightMapResolution(LightMapResolution);
+				StaticMesh->GetPartial<FStaticMeshEngineData>().SetLightMapResolution(LightMapResolution);
 
 				if(bApplyChanges)
 				{
@@ -1076,7 +1077,7 @@ int32 UDatasmithStaticMeshBlueprintLibrary::ComputeLightmapResolution(UStaticMes
 	const FPositionVertexBuffer& PositionBuffer = StaticMesh->GetRenderData()->LODResources[0].VertexBuffers.PositionVertexBuffer;
 	const FStaticMeshVertexBuffer& VertexBuffer = StaticMesh->GetRenderData()->LODResources[0].VertexBuffers.StaticMeshVertexBuffer;
 
-	if (VertexBuffer.GetNumTexCoords() <= (uint32)StaticMesh->GetLightMapCoordinateIndex())
+	if (VertexBuffer.GetNumTexCoords() <= (uint32)StaticMesh->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex())
 	{
 		return 0;
 	}
@@ -1093,7 +1094,7 @@ int32 UDatasmithStaticMeshBlueprintLibrary::ComputeLightmapResolution(UStaticMes
 		{
 			uint32 VertexIndex = IndexBuffer.GetIndex(TriangleIndex * 3 + CornerIndex);
 			VertexPosition[CornerIndex] = (FVector)PositionBuffer.VertexPosition(VertexIndex);
-			LightmapUVs[CornerIndex] = FVector2D(VertexBuffer.GetVertexUV(VertexIndex, StaticMesh->GetLightMapCoordinateIndex()));
+			LightmapUVs[CornerIndex] = FVector2D(VertexBuffer.GetVertexUV(VertexIndex, StaticMesh->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex()));
 		}
 
 		const float PolygonArea = DatasmithStaticMeshBlueprintLibraryUtil::ParallelogramArea(VertexPosition[0], VertexPosition[1], VertexPosition[2]);

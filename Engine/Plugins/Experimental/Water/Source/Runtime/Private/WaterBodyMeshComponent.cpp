@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "WaterBodyMeshComponent.h"
+#include "StaticMeshEngineData.h"
 #include "WaterBodyActor.h"
 #include "WaterBodyComponent.h"
 #include "DynamicMeshToMeshDescription.h"
@@ -143,7 +144,7 @@ void UWaterBodyMeshComponent::FixupCollisionOnBodySetup()
 	{
 		// We don't have a body setup, or it's set up the wrong
 		// way. Create a new one.
-		Mesh->CreateBodySetup();
+		Mesh->GetPartial<FStaticMeshEngineData>().CreateBodySetup();
 		BodySetup = GetBodySetup();
 		BodySetup->bNeverNeedsCookedCollisionData = true;
 		BodySetup->bHasCookedCollisionData = false;

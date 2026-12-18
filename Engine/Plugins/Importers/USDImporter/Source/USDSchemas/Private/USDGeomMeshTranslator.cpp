@@ -44,6 +44,7 @@
 #include "PhysicsEngine/BodySetup.h"
 #include "Rendering/NaniteResources.h"
 #include "StaticMeshAttributes.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshOperations.h"
 #include "StaticMeshResources.h"
 #include "UObject/Package.h"
@@ -708,8 +709,8 @@ namespace UsdGeomMeshTranslatorImpl
 		}
 
 		StaticMesh.SetRenderData(MakeUnique<FStaticMeshRenderData>());
-		StaticMesh.CreateBodySetup();
-		StaticMesh.MarkAsNotHavingNavigationData();	   // Needed or else it will warn if we try cooking with body setup
+		StaticMesh.GetPartial<FStaticMeshEngineData>().CreateBodySetup();
+		StaticMesh.GetPartial<FStaticMeshEngineData>().MarkAsNotHavingNavigationData();	   // Needed or else it will warn if we try cooking with body setup
 
 #if WITH_EDITOR
 		// If it's a Nanite Assembly, cache references
@@ -1395,7 +1396,7 @@ namespace UE::UsdCollision::Private
 	{
 		using namespace UsdUtils;
 
-		UBodySetup* BodySetup = StaticMesh.GetBodySetup();
+		UBodySetup* BodySetup = StaticMesh.GetPartial<FStaticMeshEngineData>().GetBodySetup();
 		if (!BodySetup)
 		{
 			return;
@@ -1511,11 +1512,11 @@ namespace UE::UsdCollision::Private
 		BodySetup->CreatePhysicsMeshes();
 
 #if WITH_EDITORONLY_DATA
-		StaticMesh.SetCustomizedCollision(true);
+		StaticMesh.GetPartial<FStaticMeshEngineData>().SetCustomizedCollision(true);
 #endif
 
 		const bool bIsUpdate = true;
-		StaticMesh.CreateNavCollision(bIsUpdate);
+		StaticMesh.GetPartial<FStaticMeshEngineData>().CreateNavCollision(bIsUpdate);
 	}
 }	 // namespace UE::UsdCollision::Private
 

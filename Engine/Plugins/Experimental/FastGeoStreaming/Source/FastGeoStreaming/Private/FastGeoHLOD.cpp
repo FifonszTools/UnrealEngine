@@ -14,6 +14,7 @@
 #include "PrimitiveSceneProxy.h"
 #include "RenderingThread.h"
 #include "SceneInterface.h"
+#include "StaticMeshEngineData.h"
 #include "WorldPartition/WorldPartitionRuntimeCell.h"
 #include "WorldPartition/HLOD/HLODRuntimeSubsystem.h"
 
@@ -201,7 +202,7 @@ void FFastGeoHLOD::PreSave(FObjectPreSaveContext ObjectSaveContext)
 				// If the HLOD process did create this static mesh
 				if (StaticMesh->GetPackage() == GetOwnerContainer()->GetPackage())
 				{
-					if (UBodySetup* BodySetup = StaticMesh->GetBodySetup())
+					if (UBodySetup* BodySetup = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup())
 					{
 						// To ensure a deterministic cook, save the current GUID and restore it below
 						FGuid PreviousBodySetupGuid = BodySetup->BodySetupGuid;

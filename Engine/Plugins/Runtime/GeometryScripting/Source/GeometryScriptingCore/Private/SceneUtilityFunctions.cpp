@@ -4,6 +4,7 @@
 #include "GeometryScript/SceneUtilityFunctions.h"
 
 #include "DynamicMesh/DynamicMesh3.h"
+#include "StaticMeshEngineData.h"
 #include "UDynamicMesh.h"
 #include "GeometryScript/MeshAssetFunctions.h"
 #include "DynamicMesh/MeshTransforms.h"
@@ -194,7 +195,7 @@ UDynamicMesh* UGeometryScriptLibrary_SceneUtilityFunctions::CopyCollisionMeshesF
 		}
 		else if (const UStaticMesh* StaticMesh = Cast<UStaticMesh>(FromObject))
 		{
-			BodySetup = StaticMesh->GetBodySetup();
+			BodySetup = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 		}
 
 		if (BodySetup == nullptr)

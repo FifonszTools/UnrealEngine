@@ -30,6 +30,7 @@
 #include "PhysicsEngine/SphereElem.h"
 #include "PhysicsEngine/SphylElem.h"
 #include "StaticMeshAttributes.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshOperations.h"
 #include "StaticMeshResources.h"
 #if WITH_EDITOR
@@ -270,7 +271,7 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeStaticMeshFactory::Begin
 
 		if (GInterchangeMarkAsNotHavingNavigationData)
 		{
-			StaticMesh->MarkAsNotHavingNavigationData();
+			StaticMesh->GetPartial<FStaticMeshEngineData>().MarkAsNotHavingNavigationData();
 		}
 	}
 	else
@@ -321,7 +322,7 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeStaticMeshFactory::Begin
 	// create the BodySetup on the game thread
 	if (!ExistingAsset)
 	{
-		StaticMesh->CreateBodySetup();
+		StaticMesh->GetPartial<FStaticMeshEngineData>().CreateBodySetup();
 	}
 	
 #if WITH_EDITOR
@@ -390,7 +391,7 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeStaticMeshFactory::Impor
 	TMap<FVector3f, FColor> ExisitingVertexColorData;
 	if (bReimport)
 	{
-		StaticMesh->GetVertexColorData(ExisitingVertexColorData);
+		StaticMesh->GetPartial<FStaticMeshEngineData>().GetVertexColorData(ExisitingVertexColorData);
 	}
 
 	TMap<FString, FString> SlotNameRemaps;
@@ -588,8 +589,8 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeStaticMeshFactory::Impor
 				{
 					//Let's clean only the imported collisions first in order 
 					// to store the previous editor-generated collisions to re-generate them later in the Game Thread with their properties
-					ImportAssetObjectData.AggregateGeom = StaticMesh->GetBodySetup()->AggGeom;
-					StaticMesh->GetBodySetup()->AggGeom.EmptyElements();
+					ImportAssetObjectData.AggregateGeom = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom;
+					StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom.EmptyElements();
 				}
 
 				bool bForceGeneration = false;
@@ -625,9 +626,9 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeStaticMeshFactory::Impor
 		// Make sure the destination lightmap UV index on the factory node takes
 		// in account the potential change
 		int32 FactoryDstLightmapIndex;
-		if (StaticMeshFactoryNode->GetCustomDstLightmapIndex(FactoryDstLightmapIndex) && StaticMesh->GetLightMapCoordinateIndex() > FactoryDstLightmapIndex)
+		if (StaticMeshFactoryNode->GetCustomDstLightmapIndex(FactoryDstLightmapIndex) && StaticMesh->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex() > FactoryDstLightmapIndex)
 		{
-			StaticMeshFactoryNode->SetCustomDstLightmapIndex(StaticMesh->GetLightMapCoordinateIndex());
+			StaticMeshFactoryNode->SetCustomDstLightmapIndex(StaticMesh->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex());
 		}
 	}
 #endif // WITH_EDITOR
@@ -806,7 +807,7 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeStaticMeshFactory::EndIm
 	else
 	{
 		//Apply the re import strategy 
-		UInterchangeAssetImportData* InterchangeAssetImportData = Cast<UInterchangeAssetImportData>(StaticMesh->GetAssetImportData());
+		UInterchangeAssetImportData* InterchangeAssetImportData = Cast<UInterchangeAssetImportData>(StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData());
 		UInterchangeFactoryBaseNode* PreviousNode = nullptr;
 		if (InterchangeAssetImportData)
 		{
@@ -841,14 +842,14 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeStaticMeshFactory::EndIm
 	//Let's now re-generate the previous collisions with their properties, only the extents will be updated	
 	if(bReimport)
 	{
-		if (!StaticMesh->GetBodySetup())
+		if (!StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup())
 		{
-			StaticMesh->CreateBodySetup();
+			StaticMesh->GetPartial<FStaticMeshEngineData>().CreateBodySetup();
 		}
 		//If we do not have any imported collision, we put back the original collision body setup
-		if (StaticMesh->GetBodySetup()->AggGeom.GetElementCount() == 0)
+		if (StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom.GetElementCount() == 0)
 		{
-			StaticMesh->GetBodySetup()->AggGeom = ImportAssetObjectData.AggregateGeom;
+			StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom = ImportAssetObjectData.AggregateGeom;
 		}
 		else
 		{
@@ -858,7 +859,7 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeStaticMeshFactory::EndIm
 			for (FKBoxElem& BoxElem : ImportAssetObjectData.AggregateGeom.BoxElems)
 			{
 				int32 Index = GenerateBoxAsSimpleCollision(StaticMesh, false);
-				FKBoxElem& NewBoxElem = StaticMesh->GetBodySetup()->AggGeom.BoxElems[Index];
+				FKBoxElem& NewBoxElem = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom.BoxElems[Index];
 				//Copy element
 				NewBoxElem = BoxElem;
 			}
@@ -866,7 +867,7 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeStaticMeshFactory::EndIm
 			for (FKSphereElem& SphereElem : ImportAssetObjectData.AggregateGeom.SphereElems)
 			{
 				int32 Index = GenerateSphereAsSimpleCollision(StaticMesh, false);
-				FKSphereElem& NewSphereElem = StaticMesh->GetBodySetup()->AggGeom.SphereElems[Index];
+				FKSphereElem& NewSphereElem = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom.SphereElems[Index];
 				//Copy element
 				NewSphereElem = SphereElem;
 			}
@@ -874,7 +875,7 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeStaticMeshFactory::EndIm
 			for (FKSphylElem& CapsuleElem : ImportAssetObjectData.AggregateGeom.SphylElems)
 			{
 				int32 Index = GenerateSphylAsSimpleCollision(StaticMesh, false);
-				FKSphylElem& NewCapsuleElem = StaticMesh->GetBodySetup()->AggGeom.SphylElems[Index];
+				FKSphylElem& NewCapsuleElem = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom.SphylElems[Index];
 				//Copy element
 				NewCapsuleElem = CapsuleElem;
 			}
@@ -882,7 +883,7 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeStaticMeshFactory::EndIm
 			for (FKConvexElem& ConvexElem : ImportAssetObjectData.AggregateGeom.ConvexElems)
 			{
 				int32 Index = GenerateKDopAsSimpleCollision(StaticMesh, TArray<FVector>(KDopDir18, sizeof(KDopDir18) / sizeof(FVector)), false);
-				FKConvexElem& NewConvexElem = StaticMesh->GetBodySetup()->AggGeom.ConvexElems[Index];
+				FKConvexElem& NewConvexElem = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom.ConvexElems[Index];
 				//Copy element
 				NewConvexElem = ConvexElem;
 			}
@@ -895,10 +896,10 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeStaticMeshFactory::EndIm
 		{
 			// Don't generate collisions if the mesh already has one of the requested type, otherwise it will continue to create collisions,
 			// it can happen in the case of an import, and then importing the same file without deleting the asset in the content browser (different from a reimport)
-			bool bHasBoxCollision = !StaticMesh->GetBodySetup()->AggGeom.BoxElems.IsEmpty();
-			bool bHasSphereCollision = !StaticMesh->GetBodySetup()->AggGeom.SphereElems.IsEmpty();
-			bool bHasCapsuleCollision = !StaticMesh->GetBodySetup()->AggGeom.SphylElems.IsEmpty();
-			bool bHasConvexCollision = !StaticMesh->GetBodySetup()->AggGeom.ConvexElems.IsEmpty();
+			bool bHasBoxCollision = !StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom.BoxElems.IsEmpty();
+			bool bHasSphereCollision = !StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom.SphereElems.IsEmpty();
+			bool bHasCapsuleCollision = !StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom.SphylElems.IsEmpty();
+			bool bHasConvexCollision = !StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom.ConvexElems.IsEmpty();
 
 			constexpr bool bUpdateRendering = false;
 			switch(ImportAssetObjectData.Collision)
@@ -959,7 +960,7 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeStaticMeshFactory::EndIm
 #if WITH_EDITORONLY_DATA
 		else
 		{
-			StaticMesh->SetCustomizedCollision(true);
+			StaticMesh->GetPartial<FStaticMeshEngineData>().SetCustomizedCollision(true);
 		}
 #endif // WITH_EDITORONLY_DATA
 	}
@@ -968,7 +969,7 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeStaticMeshFactory::EndIm
 		if (GInterchangeNeverNeedsCookedCollisionData)
 		{
 			// this will prevent the complex collision mesh from being generated
-			StaticMesh->GetBodySetup()->bNeverNeedsCookedCollisionData = true;
+			StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->bNeverNeedsCookedCollisionData = true;
 		}
 	}
 
@@ -1074,12 +1075,12 @@ void UInterchangeStaticMeshFactory::BuildFromMeshDescriptions(UStaticMesh& Stati
 	{
 		if (ImportAssetObjectData.Collision != EInterchangeMeshCollision::None && !ImportAssetObjectData.bImportedCustomCollision)
 		{
-			if (StaticMesh.GetBodySetup() == nullptr)
+			if (StaticMesh.GetPartial<FStaticMeshEngineData>().GetBodySetup() == nullptr)
 			{
-				StaticMesh.CreateBodySetup();
+				StaticMesh.GetPartial<FStaticMeshEngineData>().CreateBodySetup();
 			}
 
-			StaticMesh.GetBodySetup()->CollisionTraceFlag = ECollisionTraceFlag::CTF_UseComplexAsSimple;
+			StaticMesh.GetPartial<FStaticMeshEngineData>().GetBodySetup()->CollisionTraceFlag = ECollisionTraceFlag::CTF_UseComplexAsSimple;
 		}
 	}	
 }
@@ -1135,7 +1136,7 @@ void UInterchangeStaticMeshFactory::SetupSourceModelsSettings(UStaticMesh& Stati
 
 			if (LodIndex == 0)
 			{
-				StaticMesh.SetLightMapCoordinateIndex(FirstOpenUVChannel);
+				StaticMesh.GetPartial<FStaticMeshEngineData>().SetLightMapCoordinateIndex(FirstOpenUVChannel);
 			}
 		}
 	}
@@ -1164,10 +1165,10 @@ void UInterchangeStaticMeshFactory::SetupObject_GameThread(const FSetupObjectPar
 		// We must call the Update of the asset source file in the main thread because UAssetImportData::Update execute some delegate we do not control
 		UStaticMesh* StaticMesh = CastChecked<UStaticMesh>(Arguments.ImportedObject);
 
-		UAssetImportData* ImportDataPtr = StaticMesh->GetAssetImportData();
+		UAssetImportData* ImportDataPtr = StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData();
 		UE::Interchange::FFactoryCommon::FUpdateImportAssetDataParameters UpdateImportAssetDataParameters(StaticMesh, ImportDataPtr, Arguments.SourceData, Arguments.NodeUniqueID, Arguments.NodeContainer, Arguments.OriginalPipelines, Arguments.Translator);
 		ImportDataPtr = UE::Interchange::FFactoryCommon::UpdateImportAssetData(UpdateImportAssetDataParameters);
-		StaticMesh->SetAssetImportData(ImportDataPtr);
+		StaticMesh->GetPartial<FStaticMeshEngineData>().SetAssetImportData(ImportDataPtr);
 
 #if WITH_EDITOR
 		// Create nanite assembly from all LOD0 payloads 
@@ -1245,7 +1246,7 @@ bool UInterchangeStaticMeshFactory::GetSourceFilenames(const UObject* Object, TA
 #if WITH_EDITORONLY_DATA
 	if (const UStaticMesh* StaticMesh = Cast<UStaticMesh>(Object))
 	{
-		return UE::Interchange::FFactoryCommon::GetSourceFilenames(StaticMesh->GetAssetImportData(), OutSourceFilenames);
+		return UE::Interchange::FFactoryCommon::GetSourceFilenames(StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData(), OutSourceFilenames);
 	}
 #endif
 
@@ -1257,7 +1258,7 @@ bool UInterchangeStaticMeshFactory::SetSourceFilename(const UObject* Object, con
 #if WITH_EDITORONLY_DATA
 	if (const UStaticMesh* StaticMesh = Cast<UStaticMesh>(Object))
 	{
-		return UE::Interchange::FFactoryCommon::SetSourceFilename(StaticMesh->GetAssetImportData(), SourceFilename, SourceIndex);
+		return UE::Interchange::FFactoryCommon::SetSourceFilename(StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData(), SourceFilename, SourceIndex);
 	}
 #endif
 
@@ -1269,7 +1270,7 @@ void UInterchangeStaticMeshFactory::BackupSourceData(const UObject* Object) cons
 #if WITH_EDITORONLY_DATA
 	if (const UStaticMesh* StaticMesh = Cast<UStaticMesh>(Object))
 	{
-		UE::Interchange::FFactoryCommon::BackupSourceData(StaticMesh->GetAssetImportData());
+		UE::Interchange::FFactoryCommon::BackupSourceData(StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData());
 	}
 #endif
 }
@@ -1279,7 +1280,7 @@ void UInterchangeStaticMeshFactory::ReinstateSourceData(const UObject* Object) c
 #if WITH_EDITORONLY_DATA
 	if (const UStaticMesh* StaticMesh = Cast<UStaticMesh>(Object))
 	{
-		UE::Interchange::FFactoryCommon::ReinstateSourceData(StaticMesh->GetAssetImportData());
+		UE::Interchange::FFactoryCommon::ReinstateSourceData(StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData());
 	}
 #endif
 }
@@ -1289,7 +1290,7 @@ void UInterchangeStaticMeshFactory::ClearBackupSourceData(const UObject* Object)
 #if WITH_EDITORONLY_DATA
 	if (const UStaticMesh* StaticMesh = Cast<UStaticMesh>(Object))
 	{
-		UE::Interchange::FFactoryCommon::ClearBackupSourceData(StaticMesh->GetAssetImportData());
+		UE::Interchange::FFactoryCommon::ClearBackupSourceData(StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData());
 	}
 #endif
 }

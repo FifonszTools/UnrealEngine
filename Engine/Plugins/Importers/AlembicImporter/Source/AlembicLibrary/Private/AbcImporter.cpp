@@ -39,6 +39,7 @@
 #include "RenderMath.h"
 #include "Rendering/SkeletalMeshModel.h"
 #include "StaticMeshAttributes.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshOperations.h"
 #include "Subsystems/AssetEditorSubsystem.h"
 #include "UObject/MetaData.h"
@@ -205,8 +206,8 @@ UStaticMesh* FAbcImporter::CreateStaticMeshFromSample(UObject* InParent, const F
 		StaticMesh->SetLightingGuid();
 
 		// Set it to use textured lightmaps. Note that Build Lighting will do the error-checking (texcoord index exists for all LODs, etc).
-		StaticMesh->SetLightMapResolution(64);
-		StaticMesh->SetLightMapCoordinateIndex(1);
+		StaticMesh->GetPartial<FStaticMeshEngineData>().SetLightMapResolution(64);
+		StaticMesh->GetPartial<FStaticMeshEngineData>().SetLightMapCoordinateIndex(1);
 
 		// Material setup, since there isn't much material information in the Alembic file, 
 		UMaterial* DefaultMaterial = UMaterial::GetDefaultMaterial(MD_Surface);
@@ -259,7 +260,7 @@ UStaticMesh* FAbcImporter::CreateStaticMeshFromSample(UObject* InParent, const F
 		StaticMesh->Build(false);
 
 		// No collision generation for now
-		StaticMesh->CreateBodySetup();
+		StaticMesh->GetPartial<FStaticMeshEngineData>().CreateBodySetup();
 	}
 
 	return StaticMesh;

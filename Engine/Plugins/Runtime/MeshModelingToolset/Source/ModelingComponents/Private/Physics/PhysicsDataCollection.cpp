@@ -9,6 +9,7 @@
 #include "Components/BrushComponent.h"
 #include "Components/DynamicMeshComponent.h"
 #include "PhysicsEngine/BodySetup.h"
+#include "StaticMeshEngineData.h"
 
 using namespace UE::Geometry;
 
@@ -22,7 +23,7 @@ void FPhysicsDataCollection::InitializeFromComponent(const UActorComponent* Comp
 		if (UStaticMesh* StaticMesh = StaticMeshComponent->GetStaticMesh())
 		{
 			SourceStaticMesh = StaticMesh;
-			BodySetup = StaticMesh->GetBodySetup();
+			BodySetup = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 		}
 	}
 	else if (const UBrushComponent* BrushComponent = Cast<UBrushComponent>(Component))
@@ -49,7 +50,7 @@ void FPhysicsDataCollection::InitializeFromStaticMesh(const UStaticMesh* StaticM
 	if (ensure(StaticMesh))
 	{
 		SourceStaticMesh = StaticMesh;
-		BodySetup = StaticMesh->GetBodySetup();
+		BodySetup = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 
 		ExternalScale3D = FVector(1.f, 1.f, 1.f);
 

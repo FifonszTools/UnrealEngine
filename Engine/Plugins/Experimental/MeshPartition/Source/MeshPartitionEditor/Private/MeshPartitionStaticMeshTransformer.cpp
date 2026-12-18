@@ -28,6 +28,7 @@
 #include "Serialization/CustomVersion.h"
 #include "Serialization/LargeMemoryWriter.h"
 #include "Serialization/MemoryReader.h"
+#include "StaticMeshEngineData.h"
 
 namespace UE::MeshPartition::StaticMeshTransformerPrivate
 {
@@ -414,7 +415,7 @@ TArray<UStaticMesh*> FStaticMeshTransformer::CreateStaticMeshes(MeshPartition::F
 		   	
 		if (!bCanEverAffectNavigation)
 		{
-			StaticMesh->MarkAsNotHavingNavigationData();
+			StaticMesh->GetPartial<FStaticMeshEngineData>().MarkAsNotHavingNavigationData();
 		}
 
 		Results.Add(StaticMesh);

@@ -39,6 +39,7 @@
 #include "Polygon2.h"
 #include "PrimitiveSceneProxy.h"
 #include "SceneManagement.h"
+#include "StaticMeshEngineData.h"
 #include "UObject/UObjectIterator.h"
 #include "Engine/Texture2D.h"
 #include "Materials/MaterialInstanceDynamic.h"
@@ -499,7 +500,7 @@ FCollisionOutline GatherSimpleCollision(const UStaticMesh& StaticMesh)
 {
 	FCollisionOutline Outline;
 	Outline.MeshBounds = StaticMesh.GetBoundingBox();
-	const UBodySetup* BodySetup = StaticMesh.GetBodySetup();
+	const UBodySetup* BodySetup = StaticMesh.GetPartial<FStaticMeshEngineData>().GetBodySetup();
 	if (!BodySetup)
 	{
 		return Outline;
@@ -822,7 +823,7 @@ bool ForEachCollisionTriangleCorner(const UStaticMesh* StaticMesh, TFunctionRef<
 			}
 		}
 	};
-	if (const UBodySetup* BodySetup = StaticMesh ? StaticMesh->GetBodySetup() : nullptr)
+	if (const UBodySetup* BodySetup = StaticMesh ? StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup() : nullptr)
 	{
 		for (const Chaos::FTriangleMeshImplicitObjectPtr& TriMesh : BodySetup->TriMeshGeometries)
 		{
@@ -948,7 +949,7 @@ void AppendMeshFootprints(FWorldExclusionCache& Cache, UStaticMesh* StaticMesh, 
 	if (StaticMesh && Settings.bTightFootprint)
 	{
 		FCollisionOutline* Cached = Cache.CollisionByMesh.Find(StaticMesh);
-		const UBodySetup* BodySetup = StaticMesh->GetBodySetup();
+		const UBodySetup* BodySetup = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 		const FGuid CollisionGuid = BodySetup ? BodySetup->BodySetupGuid : FGuid();
 		// Physics invalidation changes this revision even when the render bounds stay the same.
 		FCollisionOutline* Current = Cached && Cached->CollisionGuid == CollisionGuid && Cached->MeshBounds == StaticMesh->GetBoundingBox() ? Cached : &Cache.CollisionByMesh.Add(StaticMesh, GatherSimpleCollision(*StaticMesh));
@@ -1102,7 +1103,7 @@ void BuildActorFootprints(FWorldExclusionCache& Cache, const TWeakObjectPtr<cons
 GridSampleGrassExclusion::FMeshInstance::FMeshInstance(UStaticMesh* Mesh, const FBox& Bounds, const FTransform& WorldTransform)
 	: StaticMesh(Mesh), LocalBounds(Bounds), Transform(WorldTransform)
 {
-	if (const UBodySetup* BodySetup = Mesh ? Mesh->GetBodySetup() : nullptr)
+	if (const UBodySetup* BodySetup = Mesh ? Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup() : nullptr)
 	{
 		CollisionGuid = BodySetup->BodySetupGuid;
 	}

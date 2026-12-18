@@ -5,6 +5,7 @@
 #include "Scene/Lights.h"
 #include "Engine/StaticMesh.h"
 #include "LightmapGBuffer.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshResources.h"
 
 namespace GPULightmass
@@ -45,8 +46,8 @@ void FStaticMeshInstance::AllocateLightmaps(TEntityArray<FLightmap>& LightmapCon
 		bool bValidTextureMap = false;
 		if (BaseLightMapWidth > 0
 			&& BaseLightMapHeight > 0
-			&& ComponentUObject->GetStaticMesh()->GetLightMapCoordinateIndex() >= 0
-			&& (uint32)ComponentUObject->GetStaticMesh()->GetLightMapCoordinateIndex() < LODModel.VertexBuffers.StaticMeshVertexBuffer.GetNumTexCoords())
+			&& ComponentUObject->GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex() >= 0
+			&& (uint32)ComponentUObject->GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex() < LODModel.VertexBuffers.StaticMeshVertexBuffer.GetNumTexCoords())
 		{
 			bValidTextureMap = true;
 		}

@@ -38,6 +38,7 @@
 #include "RHIShaderPlatform.h"
 #include "SceneInterface.h"
 #include "StaticMeshComponentHelper.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshResources.h"
 #include "Templates/Tuple.h"
 #include "Templates/TypeHash.h"
@@ -309,7 +310,7 @@ bool FPackedMeshBatchRenderState::InitializeSceneProxyDescBatchProperties()
 	}
 
 	SceneProxyDesc.StaticMesh = Batch->Mesh;
-	SceneProxyDesc.BodySetup = Batch->Mesh->GetBodySetup();
+	SceneProxyDesc.BodySetup = Batch->Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 	if (const FStaticMeshRenderData* RenderData = Batch->Mesh->GetRenderData())
 	{
 		SceneProxyDesc.NaniteResources = RenderData->GetNaniteResources();
@@ -810,7 +811,7 @@ void FPackedMeshBatchRenderState::CollectBatchPSOPrecacheData(const FPSOPrecache
 		VertexFactoryType = &FInstancedStaticMeshVertexFactory::StaticType;
 	}
 
-	const int32 LightMapCoordinateIndex = Mesh->GetLightMapCoordinateIndex();
+	const int32 LightMapCoordinateIndex = Mesh->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex();
 	auto GetVertexElements = [LightMapCoordinateIndex, bUseInstancedVertexFactory](const FStaticMeshLODResources& LODRenderData, int32 LODIndex, bool bSupportsManualVertexFetch, FVertexDeclarationElementList& Elements)
 	{
 		if (bUseInstancedVertexFactory)

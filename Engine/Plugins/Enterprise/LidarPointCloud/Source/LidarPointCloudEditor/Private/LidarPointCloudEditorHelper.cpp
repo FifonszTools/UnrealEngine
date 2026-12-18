@@ -17,6 +17,7 @@
 #include "Engine/StaticMeshActor.h"
 #include "Misc/ScopedSlowTask.h"
 #include "PhysicsEngine/BodySetup.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshResources.h"
 #include "UObject/UObjectIterator.h"
 
@@ -345,9 +346,9 @@ namespace
 			RenderData->ScreenSize[0].Default = 1.0f;
 
 			// Set up physics-related data
-			StaticMesh->CreateBodySetup();
-			check(StaticMesh->GetBodySetup());
-			StaticMesh->GetBodySetup()->InvalidatePhysicsData();
+			StaticMesh->GetPartial<FStaticMeshEngineData>().CreateBodySetup();
+			check(StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup());
+			StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->InvalidatePhysicsData();
 
 			if (!bNewMesh)
 			{

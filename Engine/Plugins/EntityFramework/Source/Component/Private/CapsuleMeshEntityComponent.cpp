@@ -19,6 +19,7 @@
 #include "RenderingAvailable.h"
 #include "SpatialMath/Vector3.h"
 #include "StaticMeshAttributes.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshResources.h"
 
 #include "SceneGraph.capsule_mesh_component.gen.ipp"
@@ -412,9 +413,9 @@ namespace verse
 
 		// Update collision. Independent of render data so it also runs headless (dedicated server).
 		{
-			GeneratedMesh->CreateBodySetup();
+			GeneratedMesh->GetPartial<FStaticMeshEngineData>().CreateBodySetup();
 
-			if (UBodySetup* BodySetup = GeneratedMesh->GetBodySetup())
+			if (UBodySetup* BodySetup = GeneratedMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup())
 			{
 				FKSphylElem& SphylElem = BodySetup->AggGeom.SphylElems.IsEmpty() ? BodySetup->AggGeom.SphylElems.AddDefaulted_GetRef() : BodySetup->AggGeom.SphylElems[0];
 				SphylElem.Radius = FMath::Max(_Radius.Get(), MinCapsuleRadius);

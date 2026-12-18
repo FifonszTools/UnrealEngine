@@ -26,6 +26,7 @@
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "IAssetTools.h"
 #include "Misc/PackageName.h"
+#include "StaticMeshEngineData.h"
 #include "UObject/MetaData.h"
 
 #include "Editor.h"
@@ -1682,7 +1683,7 @@ void UGenerateStaticMeshLODProcess::WriteDerivedStaticMeshAsset()
 	NewCollisionGeo.CopyGeometryToAggregate();
 
 	// code below derived from FStaticMeshEditor::DuplicateSelectedPrims()
-	UBodySetup* BodySetup = GeneratedStaticMesh->GetBodySetup();
+	UBodySetup* BodySetup = GeneratedStaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 	// mark the BodySetup for modification. Do we need to modify the UStaticMesh??
 	BodySetup->Modify();
 	//Clear the cache (PIE may have created some data), create new GUID    (comment from StaticMeshEditor)
@@ -1697,7 +1698,7 @@ void UGenerateStaticMeshLODProcess::WriteDerivedStaticMeshAsset()
 
 	// do we need to do a post edit change here??
 
-	GeneratedStaticMesh->RecreateNavCollision();
+	GeneratedStaticMesh->GetPartial<FStaticMeshEngineData>().RecreateNavCollision();
 
 	GeneratedStaticMesh->GetPackage()->GetMetaData().SetValue(GeneratedStaticMesh, TEXT("StaticMeshLOD.IsGeneratedMesh"), TEXT("true"));
 	GeneratedStaticMesh->GetPackage()->GetMetaData().SetValue(GeneratedStaticMesh, TEXT("StaticMeshLOD.SourceAssetPath"), *GetSourceAssetPath());
@@ -1876,7 +1877,7 @@ void UGenerateStaticMeshLODProcess::UpdateSourceStaticMeshAsset(bool bSetNewHDSo
 	NewCollisionGeo.CopyGeometryToAggregate();
 
 	// code below derived from FStaticMeshEditor::DuplicateSelectedPrims()
-	UBodySetup* BodySetup = SourceStaticMesh->GetBodySetup();
+	UBodySetup* BodySetup = SourceStaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 	// mark the BodySetup for modification. Do we need to modify the UStaticMesh??
 	BodySetup->Modify();
 	//Clear the cache (PIE may have created some data), create new GUID    (comment from StaticMeshEditor)
@@ -1891,7 +1892,7 @@ void UGenerateStaticMeshLODProcess::UpdateSourceStaticMeshAsset(bool bSetNewHDSo
 
 	// do we need to do a post edit change here??
 
-	SourceStaticMesh->RecreateNavCollision();
+	SourceStaticMesh->GetPartial<FStaticMeshEngineData>().RecreateNavCollision();
 
 	// save UUID used for generated Assets
 	SourceStaticMesh->GetPackage()->GetMetaData().SetValue(SourceStaticMesh, TEXT("StaticMeshLOD.GenerationGUID"), *DerivedAssetGUIDKey);

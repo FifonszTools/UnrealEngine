@@ -3,6 +3,7 @@
 
 #include "WaterBodyMeshBuilder.h"
 
+#include "StaticMeshEngineData.h"
 #include "WaterBodyComponent.h"
 #include "WaterBodyStaticMeshComponent.h"
 #include "WaterBodyInfoMeshComponent.h"
@@ -617,15 +618,15 @@ UStaticMesh* FWaterBodyMeshBuilder::CreateUStaticMesh(UObject* Outer, FName Mesh
 	UStaticMesh* StaticMesh = NewObject<UStaticMesh>(Outer, MeshName, RF_TextExportTransient | RF_NonPIEDuplicateTransient);
 
 	// Disable navigation
-	StaticMesh->MarkAsNotHavingNavigationData();
+	StaticMesh->GetPartial<FStaticMeshEngineData>().MarkAsNotHavingNavigationData();
 
 	// Disable ray tracing as we don't want water meshes to show up in LumenScene.
 	StaticMesh->bSupportRayTracing = false;
 
 	// Always call CreateBodySetup before attempting to modify it.  The BodySetup is normally created when the mesh data is built, but can be created ahead of time to set default data
-	StaticMesh->CreateBodySetup();
+	StaticMesh->GetPartial<FStaticMeshEngineData>().CreateBodySetup();
 
-	if (UBodySetup* BodySetup = StaticMesh->GetBodySetup())
+	if (UBodySetup* BodySetup = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup())
 	{
 		BodySetup->DefaultInstance.SetCollisionProfileName(UCollisionProfile::NoCollision_ProfileName);
 		BodySetup->CollisionTraceFlag = CTF_UseSimpleAsComplex;

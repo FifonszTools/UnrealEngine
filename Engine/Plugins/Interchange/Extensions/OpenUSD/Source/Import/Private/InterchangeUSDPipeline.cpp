@@ -35,6 +35,7 @@
 #include "StaticMeshAttributes.h"
 
 #include "SchemaHandlers/SchemaHandlerUtils.h"
+#include "StaticMeshEngineData.h"
 #include "UnrealUSDWrapper.h"
 #include "Usd/InterchangeUsdDefinitions.h"
 #include "USDConversionUtils.h"
@@ -1906,9 +1907,9 @@ namespace UE::InterchangeUsdPipeline::Private
 							BuildSettings.DstLightmapIndex = NextUVChannel;
 						}
 
-						if (StaticMeshAsset->GetLightMapCoordinateIndex() == UVChannel)
+						if (StaticMeshAsset->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex() == UVChannel)
 						{
-							StaticMeshAsset->SetLightMapCoordinateIndex(NextUVChannel);
+							StaticMeshAsset->GetPartial<FStaticMeshEngineData>().SetLightMapCoordinateIndex(NextUVChannel);
 						}
 					}
 				}

@@ -10,6 +10,7 @@
 #include "Materials/MaterialInterface.h"
 #include "MeshDescription.h"
 #include "PhysicsEngine/BodySetup.h"
+#include "StaticMeshEngineData.h"
 #include "Text3DInternalTypes.h"
 #include "UDynamicMesh.h"
 #include "Subsystems/Text3DEngineSubsystem.h"
@@ -77,7 +78,7 @@ void FText3DGlyph::Build(FText3DCachedMesh& InMesh, EText3DMeshType InMeshType, 
 		InMesh.StaticMesh->BuildFromMeshDescriptions(MeshDescriptions, BuildParams);
 
 		// Setup collision
-		if (UBodySetup* Body = InMesh.StaticMesh->GetBodySetup())
+		if (UBodySetup* Body = InMesh.StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup())
 		{
 			Body->CollisionTraceFlag = ECollisionTraceFlag::CTF_UseComplexAsSimple;
 		}

@@ -5,6 +5,7 @@
 
 #include "MeshTranslationImpl.h"
 #include "Objects/USDPrimLinkCache.h"
+#include "StaticMeshEngineData.h"
 #include "USDAssetCache3.h"
 #include "USDAssetUserData.h"
 #include "USDConversionUtils.h"
@@ -79,8 +80,8 @@ namespace UsdGeomPointInstancerTranslatorImpl
 
 		if (StaticMesh)
 		{
-			StaticMesh->CreateBodySetup();					// BodySetup is required for ISM component
-			StaticMesh->MarkAsNotHavingNavigationData();	// Needed or else it will warn if we try cooking with body setup
+			StaticMesh->GetPartial<FStaticMeshEngineData>().CreateBodySetup();					// BodySetup is required for ISM component
+			StaticMesh->GetPartial<FStaticMeshEngineData>().MarkAsNotHavingNavigationData();	// Needed or else it will warn if we try cooking with body setup
 		}
 
 		MeshComponent.SetStaticMesh(StaticMesh);

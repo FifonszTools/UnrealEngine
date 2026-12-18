@@ -10,6 +10,7 @@
 #include "FbxMeshUtils.h"
 #include "Misc/MessageDialog.h"
 #include "StaticMeshCompiler.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshResources.h"
 #include "ThumbnailRendering/SceneThumbnailInfo.h"
 #include "ToolMenu.h"
@@ -67,7 +68,7 @@ namespace MenuExtension_StaticMesh
 		{
 			for (UStaticMesh* StaticMesh : CBContext->LoadSelectedObjects<UStaticMesh>())
 			{
-				StaticMesh->GenerateLodsInPackage();
+				StaticMesh->GetPartial<FStaticMeshEngineData>().GenerateLodsInPackage();
 			}
 		}
 	}
@@ -82,7 +83,7 @@ namespace MenuExtension_StaticMesh
             {
             	for (UStaticMesh* StaticMesh : CBContext->LoadSelectedObjects<UStaticMesh>())
             	{
-					StaticMesh->RemoveVertexColors();
+					StaticMesh->GetPartial<FStaticMeshEngineData>().RemoveVertexColors();
 				}
 			}
 		}

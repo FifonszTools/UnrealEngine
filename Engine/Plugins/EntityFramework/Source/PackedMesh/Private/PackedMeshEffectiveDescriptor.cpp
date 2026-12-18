@@ -14,6 +14,7 @@
 #include "Misc/StringBuilder.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "Physics/VerseRigidBody.h"
+#include "StaticMeshEngineData.h"
 #include "UObject/Class.h"
 #include "UObject/UnrealType.h"
 #include "VerseVM/VVMNames.h"
@@ -343,7 +344,7 @@ namespace UE::SceneGraph::PackedMesh
 
 	ECollisionEnabled::Type GetBatchDescriptorCollisionEnabled(const FPackedMeshBatch& Batch)
 	{
-		const UBodySetup* Setup = Batch.Mesh ? Batch.Mesh->GetBodySetup() : nullptr;
+		const UBodySetup* Setup = Batch.Mesh ? Batch.Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup() : nullptr;
 		if (Setup == nullptr)
 		{
 			return ECollisionEnabled::NoCollision;

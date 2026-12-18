@@ -17,6 +17,7 @@
 #include "DatasmithUtils.h"
 #include "IDatasmithSceneElements.h"
 #include "LayoutUV.h"
+#include "StaticMeshEngineData.h"
 #include "Utility/DatasmithImporterUtils.h"
 #include "Utility/DatasmithImportFactoryHelper.h"
 
@@ -86,7 +87,7 @@ namespace DatasmithImportFactoryImpl
 			}
 			if (Class == UStaticMesh::StaticClass())
 			{
-				return Cast< UDatasmithStaticMeshImportData >(Cast< UStaticMesh >(Obj)->GetAssetImportData());
+				return Cast< UDatasmithStaticMeshImportData >(Cast< UStaticMesh >(Obj)->GetPartial<FStaticMeshEngineData>().GetAssetImportData());
 			}
 			if (Class->IsChildOf(UMaterialInterface::StaticClass()))
 			{

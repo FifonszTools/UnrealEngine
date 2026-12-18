@@ -4,6 +4,7 @@
 #include "EditPivotTool.h"
 #include "InteractiveToolManager.h"
 #include "InteractiveGizmoManager.h"
+#include "StaticMeshEngineData.h"
 #include "ToolBuilderUtil.h"
 #include "ToolSetupUtil.h"
 #include "DynamicMesh/DynamicMesh3.h"
@@ -497,7 +498,7 @@ void UEditPivotTool::UpdateAssets(const FFrame3d& NewPivotWorldFrame)
 			// For non-PrimitiveComponent, static mesh backed targets (e.g. static mesh backed entities) check the static mesh directly for convex hulls
 			else if (UStaticMesh* StaticMesh = UE::ToolTarget::GetStaticMeshFromTargetIfAvailable(Target))
 			{
-				if (UBodySetup* BodySetup = StaticMesh->GetBodySetup())
+				if (UBodySetup* BodySetup = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup())
 				{
 					if (BodySetup->AggGeom.ConvexElems.Num() > 0)
 					{

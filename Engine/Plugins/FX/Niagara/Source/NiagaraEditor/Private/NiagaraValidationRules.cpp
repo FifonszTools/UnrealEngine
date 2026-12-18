@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "NiagaraValidationRules.h"
+#include "StaticMeshEngineData.h"
 #include "StructUtils/InstancedStruct.h"
 
 #include "NiagaraClipboard.h"
@@ -1946,7 +1947,7 @@ void UNiagaraValidationRule_RequireParentEmitter::CheckValidity(const FNiagaraVa
 
 bool UNiagaraValidationRule_FXMeshProperties::HasBodySetupCollision(const TNotNull<UStaticMesh*> InMesh) const
 {	
-	const UBodySetup* BodySetup = InMesh->GetBodySetup();
+	const UBodySetup* BodySetup = InMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 	if (BodySetup == nullptr)
 	{
 		return false;
@@ -2014,7 +2015,7 @@ void UNiagaraValidationRule_FXMeshProperties::AddRemoveCollisionFix(FNiagaraVali
 				FScopedTransaction Transaction(LOCTEXT("FXMesh_RemoveCollisionTransaction", "Remove Collision from FX Mesh"));
 				Mesh->Modify();
 
-				if (UBodySetup* BodySetup = Mesh->GetBodySetup())
+				if (UBodySetup* BodySetup = Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup())
 				{
 					BodySetup->Modify();
 					BodySetup->RemoveSimpleCollision();

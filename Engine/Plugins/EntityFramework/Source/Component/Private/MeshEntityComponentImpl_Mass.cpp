@@ -21,6 +21,7 @@
 #include "ProfilingDebugging/ResourceSize.h"
 #include "SceneGraphMassCVarNames.h"
 #include "SceneGraphMassEditorPresentation.h"
+#include "StaticMeshEngineData.h"
 #include "VerseVM/VVMNames.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogMeshEntityComponentMass, Log, All);
@@ -161,7 +162,7 @@ UBodySetup* FMeshEntityComponentImpl_Mass::GetBodySetup() const
 
 	if (UStaticMesh* StaticMesh = Cast<UStaticMesh>(Component->GetUEAsset()))
 	{
-		return StaticMesh->GetBodySetup();
+		return StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 	}
 	return nullptr;
 }

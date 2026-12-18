@@ -9,6 +9,7 @@
 #include "Mesh/MassEngineMeshFragments.h"
 #include "ObjectCacheEventSink.h"
 #include "SceneInterface.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshSceneProxyDesc.h"
 #include "NaniteSceneProxy.h"
 #include "StaticMeshComponentHelper.h"
@@ -336,7 +337,7 @@ UBodySetup* FMeshEntityComponentImpl_Static::GetBodySetup() const
 {
 	if (const UStaticMesh* StaticMesh = GetStaticMesh())
 	{
-		return StaticMesh->GetBodySetup();
+		return StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 	}
 
 	return nullptr;

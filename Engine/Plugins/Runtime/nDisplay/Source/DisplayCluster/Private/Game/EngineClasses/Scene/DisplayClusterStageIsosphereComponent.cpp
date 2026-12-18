@@ -6,6 +6,7 @@
 #include "Engine/StaticMesh.h"
 #include "KismetProceduralMeshLibrary.h"
 #include "PhysicsEngine/BodySetup.h"
+#include "StaticMeshEngineData.h"
 #include "UObject/ConstructorHelpers.h"
 
 UDisplayClusterStageIsosphereComponent::UDisplayClusterStageIsosphereComponent(const FObjectInitializer& ObjectInitializer)
@@ -86,7 +87,7 @@ void UDisplayClusterStageIsosphereComponent::ResetIsosphere()
 		}
 
 		// Match the sided-ness setting of the IsosphereMesh.
-		const UBodySetup* IsosphereMeshBodySetup = IsosphereMesh->GetBodySetup();
+		const UBodySetup* IsosphereMeshBodySetup = IsosphereMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 		if (ProcMeshBodySetup && IsosphereMeshBodySetup)
 		{
 			ProcMeshBodySetup->bDoubleSidedGeometry = IsosphereMeshBodySetup->bDoubleSidedGeometry;

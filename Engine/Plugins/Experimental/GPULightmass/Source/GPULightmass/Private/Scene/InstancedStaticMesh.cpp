@@ -9,6 +9,7 @@
 #include "Misc/UObjectToken.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "GameFramework/WorldSettings.h"
+#include "StaticMeshEngineData.h"
 
 namespace GPULightmass
 {
@@ -97,8 +98,8 @@ void FInstanceGroup::AllocateLightmaps(TEntityArray<FLightmap>& LightmapContaine
 		if (bFit 
 			&& LightMapWidth > 0
 			&& LightMapHeight > 0
-			&& ComponentUObject->GetStaticMesh()->GetLightMapCoordinateIndex() >= 0
-			&& (uint32)ComponentUObject->GetStaticMesh()->GetLightMapCoordinateIndex() < LODModel.VertexBuffers.StaticMeshVertexBuffer.GetNumTexCoords())
+			&& ComponentUObject->GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex() >= 0
+			&& (uint32)ComponentUObject->GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex() < LODModel.VertexBuffers.StaticMeshVertexBuffer.GetNumTexCoords())
 		{
 			bValidTextureMap = true;
 		}

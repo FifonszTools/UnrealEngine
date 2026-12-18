@@ -126,6 +126,7 @@
 #include "ProfilingDebugging/ResourceSize.h"
 #include "RigidBodyComponent.h"
 #include "StaticMeshCompiler.h"
+#include "StaticMeshEngineData.h"
 #include "String/Find.h"
 #include "Templates/Function.h"
 #include "Tests/EnsureScope.h"
@@ -1572,7 +1573,7 @@ namespace FPackedMeshCollisionTests
 					Descriptor.bForceNavigationObstacle = true;
 				});
 				ENTITY_TEST_NOT_NULL(TEXT("The packed mesh entity is created"), Subject.MeshComponent);
-				ENTITY_TEST_NOT_NULL(TEXT("The cube has navigation collision"), LoadCube()->GetNavCollision());
+				ENTITY_TEST_NOT_NULL(TEXT("The cube has navigation collision"), LoadCube()->GetPartial<FStaticMeshEngineData>().GetNavCollision());
 				AddToScene(Subject, *World);
 				TickWorld(*World, 2);
 
@@ -1921,7 +1922,7 @@ namespace FPackedMeshCollisionTests
 				FallingBody.SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics, /*bUpdatePhysicsFilterData=*/false);
 				FallingBody.SetInstanceNotifyRBCollision(true);
 				FallingBody.bSimulatePhysics = true;
-				FallingBody.InitBody(LoadSphere()->GetBodySetup(), FTransform(FVector(0.0, 0.0, 300.0)), nullptr, World->GetPhysicsScene(), FInitBodySpawnParams(/*bStaticPhysics=*/false, /*bPhysicsTypeDeterminesSimulation=*/false));
+				FallingBody.InitBody(LoadSphere()->GetPartial<FStaticMeshEngineData>().GetBodySetup(), FTransform(FVector(0.0, 0.0, 300.0)), nullptr, World->GetPhysicsScene(), FInitBodySpawnParams(/*bStaticPhysics=*/false, /*bPhysicsTypeDeterminesSimulation=*/false));
 				const IPhysicsProxyBase* FallingProxy = FallingBody.GetPhysicsActor();
 				ENTITY_TEST_NOT_NULL(TEXT("The falling body was created"), FallingProxy);
 				VersePhysicsScene->RegisterProxy(FallingProxy);

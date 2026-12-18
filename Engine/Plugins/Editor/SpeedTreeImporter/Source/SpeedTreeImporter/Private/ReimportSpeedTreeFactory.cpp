@@ -6,6 +6,7 @@
 #include "EditorFramework/AssetImportData.h"
 #include "Engine/StaticMesh.h"
 #include "Factories.h"
+#include "StaticMeshEngineData.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(ReimportSpeedTreeFactory)
 
@@ -33,9 +34,9 @@ bool UReimportSpeedTreeFactory::CanReimport(UObject* Obj, TArray<FString>& OutFi
 {
 #if WITH_SPEEDTREE
 	UStaticMesh* Mesh = Cast<UStaticMesh>(Obj);
-	if (Mesh && Mesh->GetAssetImportData())
+	if (Mesh && Mesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData())
 	{
-		const FString FileExtension = FPaths::GetExtension(Mesh->GetAssetImportData()->GetFirstFilename());
+		const FString FileExtension = FPaths::GetExtension(Mesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData()->GetFirstFilename());
 			const bool bIsSpeedTree = (FCString::Stricmp(*FileExtension, TEXT("SRT")) == 0) ||
 										(FCString::Stricmp(*FileExtension, TEXT("ST")) == 0) ||
 										(FCString::Stricmp(*FileExtension, TEXT("ST9")) == 0);
@@ -43,7 +44,7 @@ bool UReimportSpeedTreeFactory::CanReimport(UObject* Obj, TArray<FString>& OutFi
 		if (bIsSpeedTree)
 		{
 			// SpeedTrees file extension matches with filepath			
-			Mesh->GetAssetImportData()->ExtractFilenames(OutFilenames);
+			Mesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData()->ExtractFilenames(OutFilenames);
 			return true;
 		}		
 	}
@@ -55,9 +56,9 @@ void UReimportSpeedTreeFactory::SetReimportPaths(UObject* Obj, const TArray<FStr
 {
 #if WITH_SPEEDTREE
 	UStaticMesh* Mesh = Cast<UStaticMesh>(Obj);
-	if (Mesh && Mesh->GetAssetImportData() && ensure(NewReimportPaths.Num() == 1))
+	if (Mesh && Mesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData() && ensure(NewReimportPaths.Num() == 1))
 	{
-		Mesh->GetAssetImportData()->UpdateFilenameOnly(NewReimportPaths[0]);
+		Mesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData()->UpdateFilenameOnly(NewReimportPaths[0]);
 	}
 #endif // #if WITH_SPEEDTREE
 }
@@ -71,7 +72,7 @@ EReimportResult::Type UReimportSpeedTreeFactory::Reimport(UObject* Obj)
 		return EReimportResult::Failed;
 	}
 
-	const FString Filename = Mesh->GetAssetImportData()->GetFirstFilename();
+	const FString Filename = Mesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData()->GetFirstFilename();
 	const FString FileExtension = FPaths::GetExtension(Filename);
 	const bool bIsSpeedTree = (FCString::Stricmp(*FileExtension, TEXT("SRT")) == 0) ||
 								(FCString::Stricmp(*FileExtension, TEXT("ST")) == 0) ||
@@ -97,7 +98,7 @@ EReimportResult::Type UReimportSpeedTreeFactory::Reimport(UObject* Obj)
 	{
 		UE_LOGF(LogEditorFactories, Log, "-- imported successfully");
 
-		Mesh->GetAssetImportData()->Update(Filename);
+		Mesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData()->Update(Filename);
 		Mesh->MarkPackageDirty();
 
 		return EReimportResult::Succeeded;

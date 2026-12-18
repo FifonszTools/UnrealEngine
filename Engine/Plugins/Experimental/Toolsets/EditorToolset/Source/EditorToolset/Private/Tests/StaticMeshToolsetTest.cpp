@@ -28,6 +28,7 @@
 #include "Rendering/NaniteResources.h"
 #include "StaticMeshEditorSubsystem.h"
 #include "StaticMeshCompiler.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshToolset.h"
 #include "Subsystems/EditorAssetSubsystem.h"
 #include "ToolsetRegistry/Tests/TestAssetSandbox.h"
@@ -426,7 +427,7 @@ void FStaticMeshToolsetSpec::Define()
 						UStaticMesh* Mesh = FindStaticMesh(Result);
 						if (TestNotNull(TEXT("Import succeeds"), Mesh))
 						{
-							const UBodySetup* BodySetup = Mesh->GetBodySetup();
+							const UBodySetup* BodySetup = Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 							const int32 ShapeCount = BodySetup ? BodySetup->AggGeom.GetElementCount() : 0;
 							TestEqual(TEXT("Has collision shapes only when asked"), ShapeCount > 0, bCollision);
 						}
@@ -471,7 +472,7 @@ void FStaticMeshToolsetSpec::Define()
 				UStaticMesh* Mesh = FindStaticMesh(Result);
 				if (TestNotNull(TEXT("Import without options succeeds"), Mesh))
 				{
-					const UBodySetup* BodySetup = Mesh->GetBodySetup();
+					const UBodySetup* BodySetup = Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 					TestEqual(TEXT("Collision follows the project"), BodySetup ? BodySetup->AggGeom.GetElementCount() : 0, 0);
 					TestFalse(TEXT("Recompute normals follows the project"), Mesh->GetSourceModel(0).BuildSettings.bRecomputeNormals);
 				}
@@ -481,7 +482,7 @@ void FStaticMeshToolsetSpec::Define()
 				UStaticMesh* Mesh = FindStaticMesh(Result);
 				if (TestNotNull(TEXT("Import with options succeeds"), Mesh))
 				{
-					const UBodySetup* BodySetup = Mesh->GetBodySetup();
+					const UBodySetup* BodySetup = Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 					TestTrue(TEXT("Collision follows the option"), BodySetup && BodySetup->AggGeom.GetElementCount() > 0);
 					TestTrue(TEXT("Recompute normals follows the option"), Mesh->GetSourceModel(0).BuildSettings.bRecomputeNormals);
 				}

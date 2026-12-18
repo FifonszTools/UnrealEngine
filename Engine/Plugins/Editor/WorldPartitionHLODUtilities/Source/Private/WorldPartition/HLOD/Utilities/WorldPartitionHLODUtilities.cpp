@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "WorldPartition/HLOD/Utilities/WorldPartitionHLODUtilities.h"
+#include "StaticMeshEngineData.h"
 #include "WorldPartition/WorldPartitionStreamingGeneration.h"
 
 #if WITH_EDITOR
@@ -1208,12 +1209,12 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				}
 
 				// Disable navigation data on HLODs
-				StaticMesh->MarkAsNotHavingNavigationData();
+				StaticMesh->GetPartial<FStaticMeshEngineData>().MarkAsNotHavingNavigationData();
 
 				// Ensure we can perform line trace on HLOD static meshes. This is useful for all kind of editor features on HLODs (Actor placement, Play from here, Go Here, etc)
 				// Collision data will be stripped at cook.
-				StaticMesh->CreateBodySetup();
-				UBodySetup* BodySetup = StaticMesh->GetBodySetup();
+				StaticMesh->GetPartial<FStaticMeshEngineData>().CreateBodySetup();
+				UBodySetup* BodySetup = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 				BodySetup->DefaultInstance.SetCollisionEnabled(ECollisionEnabled::QueryOnly);
 				BodySetup->DefaultInstance.SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
 				for (int32 LODIndex = 0; LODIndex < StaticMesh->GetNumLODs(); ++LODIndex)

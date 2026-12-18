@@ -21,6 +21,7 @@
 #include "Materials/MaterialInterfaceBuildData.h"
 #include "MaterialEditingLibrary.h"
 #include "Misc/ScopedSlowTask.h"
+#include "StaticMeshEngineData.h"
 
 #define LOCTEXT_NAMESPACE "AnimToTextureEditor"
 
@@ -778,7 +779,7 @@ bool UAnimToTextureBPLibrary::SetLightMapIndex(UStaticMesh* StaticMesh, const in
 	FStaticMeshSourceModel& SourceModel = StaticMesh->GetSourceModel(LODIndex);
 	SourceModel.BuildSettings.bGenerateLightmapUVs = bGenerateLightmapUVs;
 	SourceModel.BuildSettings.DstLightmapIndex = LightmapIndex;
-	StaticMesh->SetLightMapCoordinateIndex(LightmapIndex);
+	StaticMesh->GetPartial<FStaticMeshEngineData>().SetLightMapCoordinateIndex(LightmapIndex);
 
 	// Build Mesh
 	StaticMesh->Build(false);

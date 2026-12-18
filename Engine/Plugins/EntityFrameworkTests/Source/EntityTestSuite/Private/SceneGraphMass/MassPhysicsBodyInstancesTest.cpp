@@ -30,6 +30,7 @@
 #include "RigidBodyComponent.h"
 #include "SceneGraphMassCVarNames.h"
 #include "SceneGraphTestFixtures.h"
+#include "StaticMeshEngineData.h"
 #include "UObject/Package.h"
 #include "UObject/ScriptInterface.h"
 #include "UObject/WeakInterfacePtr.h"
@@ -246,7 +247,7 @@ struct FTestResultRecorder
 static UStaticMesh* LoadCubeMesh(FAutomationTestBase& Test)
 {
 	UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, CubeMeshAssetPath);
-	if (Mesh == nullptr || Mesh->GetBodySetup() == nullptr)
+	if (Mesh == nullptr || Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup() == nullptr)
 	{
 		Test.AddError(FString::Printf(TEXT("Failed to load '%s' with a body setup"), CubeMeshAssetPath));
 		return nullptr;
@@ -342,7 +343,7 @@ bool FMassPhysicsInitializeBodyInstancesTest::RunTest(const FString& Parameters)
 	Results.Init(EResult::Created, 4);
 
 	AddExpectedMessage(TEXT("Scale3D is (nearly) zero"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1, /*IsRegex*/false);
-	const int32 NumInitialized = InitializeBodyInstances(*PhysScene, Mesh->GetBodySetup(), FBodyInstancesInitializationParams{
+	const int32 NumInitialized = InitializeBodyInstances(*PhysScene, Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup(), FBodyInstancesInitializationParams{
 		.Bodies = Bodies
 		, .Transforms = Transforms
 		, .OutResults = Results
@@ -408,7 +409,7 @@ bool FMassPhysicsRawOwnersTest::RunTest(const FString& Parameters)
 			{.Owner = &OwnerB, .LivenessObject = DeadObject},
 		};
 
-	const int32 NumInitialized = InitializeBodyInstances(*PhysScene, Mesh->GetBodySetup(), FBodyInstancesInitializationParams{
+	const int32 NumInitialized = InitializeBodyInstances(*PhysScene, Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup(), FBodyInstancesInitializationParams{
 		.Bodies = Bodies
 		, .Transforms = Transforms
 		, .Ownerships = Ownerships});
@@ -457,7 +458,7 @@ bool FMassPhysicsUserDefinedEntitiesTest::RunTest(const FString& Parameters)
 	FBodyInstance* FirstBodies[] = {&Body0};
 	const FTransform FirstTransforms[] = {MakeInstanceTransform(0)};
 	FChaosUserDefinedEntity* FirstEntities[] = {&EntityA};
-	InitializeBodyInstances(*PhysScene, Mesh->GetBodySetup(), FBodyInstancesInitializationParams{
+	InitializeBodyInstances(*PhysScene, Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup(), FBodyInstancesInitializationParams{
 		.Bodies = FirstBodies
 		, .Transforms = FirstTransforms
 		, .UserDefinedEntities = FirstEntities});
@@ -467,7 +468,7 @@ bool FMassPhysicsUserDefinedEntitiesTest::RunTest(const FString& Parameters)
 	const FTransform Transforms[] = {MakeInstanceTransform(0), MakeInstanceTransform(1)};
 	const FMassPhysicsBodyInstanceOwnership Ownerships[] = {{.LivenessObject = NewDeadObject()}, {.LivenessObject = NewLiveObject()}};
 	FChaosUserDefinedEntity* NoEntity[] = {nullptr};
-	const int32 NumInitialized = InitializeBodyInstances(*PhysScene, Mesh->GetBodySetup(), FBodyInstancesInitializationParams{
+	const int32 NumInitialized = InitializeBodyInstances(*PhysScene, Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup(), FBodyInstancesInitializationParams{
 		.Bodies = Bodies
 		, .Transforms = Transforms
 		, .Ownerships = Ownerships
@@ -479,7 +480,7 @@ bool FMassPhysicsUserDefinedEntitiesTest::RunTest(const FString& Parameters)
 
 	// One shared entity reaches the body the call initialized, body 1 again, and leaves the skipped body alone.
 	FChaosUserDefinedEntity* SharedEntity[] = {&EntityB};
-	UTEST_EQUAL(TEXT("Only body 1 is initialized again with the shared entity"), InitializeBodyInstances(*PhysScene, Mesh->GetBodySetup(), FBodyInstancesInitializationParams{
+	UTEST_EQUAL(TEXT("Only body 1 is initialized again with the shared entity"), InitializeBodyInstances(*PhysScene, Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup(), FBodyInstancesInitializationParams{
 		.Bodies = Bodies
 		, .Transforms = Transforms
 		, .Ownerships = Ownerships
@@ -489,7 +490,7 @@ bool FMassPhysicsUserDefinedEntitiesTest::RunTest(const FString& Parameters)
 
 	// Per-body entities: body 1 gets its own slot's entity, the skipped body's slot is applied nowhere.
 	FChaosUserDefinedEntity* PerBodyEntities[] = {&EntityD, &EntityC};
-	UTEST_EQUAL(TEXT("Only body 1 is initialized again with its own entity"), InitializeBodyInstances(*PhysScene, Mesh->GetBodySetup(), FBodyInstancesInitializationParams{
+	UTEST_EQUAL(TEXT("Only body 1 is initialized again with its own entity"), InitializeBodyInstances(*PhysScene, Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup(), FBodyInstancesInitializationParams{
 		.Bodies = Bodies
 		, .Transforms = Transforms
 		, .Ownerships = Ownerships

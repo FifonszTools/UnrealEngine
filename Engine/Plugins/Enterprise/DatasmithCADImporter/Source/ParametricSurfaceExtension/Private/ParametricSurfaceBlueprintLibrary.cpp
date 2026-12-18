@@ -16,6 +16,7 @@
 #include "Physics/PhysScene.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "StaticMeshAttributes.h"
+#include "StaticMeshEngineData.h"
 #include "Toolkits/ToolkitManager.h"
 
 
@@ -85,7 +86,7 @@ bool UParametricSurfaceBlueprintLibrary::RetessellateStaticMeshWithNotification(
 				else
 				{
 					// Invalidate physics data as the mesh is rebuild.
-					StaticMesh->GetBodySetup()->InvalidatePhysicsData();
+					StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->InvalidatePhysicsData();
 
 					UStaticMesh::FCommitMeshDescriptionParams Params;
 					Params.bMarkPackageDirty = false;

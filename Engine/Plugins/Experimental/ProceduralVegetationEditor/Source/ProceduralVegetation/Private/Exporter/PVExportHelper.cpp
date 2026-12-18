@@ -22,6 +22,7 @@
 #include "ProceduralVegetationModule.h"
 #include "RenderUtils.h"
 #include "SkeletalMeshAttributes.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshResources.h"
 #include "UDynamicMesh.h"
 
@@ -487,7 +488,7 @@ namespace PV::Export::Internal
 	void AddCollisionToStaticMesh(const UE::Geometry::FDynamicMesh3& InMesh, const TObjectPtr<UStaticMesh> ExportMesh)
 	{
 		// TODO: Create 2 convex elements. One for trunk, one for canopy (child branches end points)
-		UBodySetup* BodySetup = ExportMesh->GetBodySetup();
+		UBodySetup* BodySetup = ExportMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 		if (!BodySetup)
 		{
 			BodySetup = NewObject<UBodySetup>(ExportMesh);
@@ -513,7 +514,7 @@ namespace PV::Export::Internal
 		BodySetup->InvalidatePhysicsData();
 		BodySetup->CreatePhysicsMeshes();
 
-		ExportMesh->SetBodySetup(BodySetup);
+		ExportMesh->GetPartial<FStaticMeshEngineData>().SetBodySetup(BodySetup);
 	}
 
 	void SetupPhysicAsset(

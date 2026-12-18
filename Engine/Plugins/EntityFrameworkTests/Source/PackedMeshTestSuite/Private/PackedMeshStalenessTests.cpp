@@ -102,6 +102,7 @@
 #include "PackedMeshTestHelpers.h"
 #include "MeshEntityComponent.h"
 #include "Misc/AutomationTest.h"
+#include "StaticMeshEngineData.h"
 #include "TransformEntityComponent.h"
 #include "VersePackedMesh.h"
 #include "Assets/AssetTypes.h"
@@ -528,7 +529,7 @@ namespace FPackedMeshStalenessTests
 				FHitResult BaselineHit;
 				ENTITY_TEST_TRUE(TEXT("The baked bodies are hit at the origin"), SweepDownAt(*World, FVector2D(0.0, 0.0), BaselineHit));
 
-				UBodySetup* BodySetup = Mesh->GetBodySetup();
+				UBodySetup* BodySetup = Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 				ENTITY_TEST_NOT_NULL(TEXT("The mesh has a body setup"), BodySetup);
 				FKBoxElem NewBox(100.0f, 100.0f, 100.0f);
 				NewBox.Center = FVector(500.0, 0.0, 0.0);
@@ -538,7 +539,7 @@ namespace FPackedMeshStalenessTests
 				FinishBuild(Mesh);
 				TickWorld(2);
 
-				ENTITY_TEST_EQUAL(TEXT("The live body setup carries the new box"), 1, Mesh->GetBodySetup()->AggGeom.BoxElems.Num());
+				ENTITY_TEST_EQUAL(TEXT("The live body setup carries the new box"), 1, Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom.BoxElems.Num());
 				FHitResult NewBoxHit;
 				const bool bHitNewBox = SweepDownAt(*World, FVector2D(500.0, 0.0), NewBoxHit);
 				ENTITY_TEST_TRUE(TEXT("The bodies follow the new shape once the mesh has recompiled"), bHitNewBox);
@@ -1799,7 +1800,7 @@ namespace FPackedMeshStalenessTests
 				FHitResult BaselineHit;
 				ENTITY_TEST_TRUE(TEXT("The baked bodies are hit at the origin"), SweepDownAt(*World, FVector2D(0.0, 0.0), BaselineHit));
 
-				UBodySetup* BodySetup = Mesh->GetBodySetup();
+				UBodySetup* BodySetup = Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 				ENTITY_TEST_NOT_NULL(TEXT("The mesh has a body setup"), BodySetup);
 				FKBoxElem NewBox(100.0f, 100.0f, 100.0f);
 				NewBox.Center = FVector(500.0, 0.0, 0.0);
@@ -1811,7 +1812,7 @@ namespace FPackedMeshStalenessTests
 				ENTITY_TEST_FALSE(TEXT("The build completed synchronously"), Mesh->IsCompiling());
 				TickWorld(2);
 
-				ENTITY_TEST_EQUAL(TEXT("The live body setup carries the new box"), 1, Mesh->GetBodySetup()->AggGeom.BoxElems.Num());
+				ENTITY_TEST_EQUAL(TEXT("The live body setup carries the new box"), 1, Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom.BoxElems.Num());
 				FHitResult NewBoxHit;
 				ENTITY_TEST_TRUE(TEXT("The bodies follow the new shape after a synchronous build"), SweepDownAt(*World, FVector2D(500.0, 0.0), NewBoxHit));
 			});
@@ -1899,7 +1900,7 @@ namespace FPackedMeshStalenessTests
 				FHitResult BaselineHit;
 				ENTITY_TEST_TRUE(TEXT("The baked bodies are hit at the origin"), SweepDownAt(*World, FVector2D(0.0, 0.0), BaselineHit));
 
-				UBodySetup* BodySetup = Mesh->GetBodySetup();
+				UBodySetup* BodySetup = Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 				ENTITY_TEST_NOT_NULL(TEXT("The mesh has a body setup"), BodySetup);
 				FKBoxElem NewBox(100.0f, 100.0f, 100.0f);
 				NewBox.Center = FVector(500.0, 0.0, 0.0);

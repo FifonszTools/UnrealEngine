@@ -8,6 +8,7 @@
 #include "CoreTypes.h"
 #include "Engine/StaticMesh.h"
 #include "StaticMeshAttributes.h"
+#include "StaticMeshEngineData.h"
 #include "Templates/Casts.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(DatasmithStaticMeshTemplate)
@@ -187,9 +188,11 @@ UObject* UDatasmithStaticMeshTemplate::UpdateObject( UObject* Destination, bool 
 #if WITH_EDITORONLY_DATA
 	UDatasmithStaticMeshTemplate* PreviousStaticMeshTemplate = !bForce ? FDatasmithObjectTemplateUtils::GetObjectTemplate< UDatasmithStaticMeshTemplate >( StaticMesh ) : nullptr;
 
-	DATASMITHOBJECTTEMPLATE_CONDITIONALSET_ACCESSORS( LightMapCoordinateIndex, StaticMesh, PreviousStaticMeshTemplate );
+	FStaticMeshEngineData* StaticMeshEngineData = &StaticMesh->GetPartial<FStaticMeshEngineData>();
 
-	DATASMITHOBJECTTEMPLATE_CONDITIONALSET_ACCESSORS( LightMapResolution, StaticMesh, PreviousStaticMeshTemplate );
+	DATASMITHOBJECTTEMPLATE_CONDITIONALSET_ACCESSORS( LightMapCoordinateIndex, StaticMeshEngineData, PreviousStaticMeshTemplate );
+
+	DATASMITHOBJECTTEMPLATE_CONDITIONALSET_ACCESSORS( LightMapResolution, StaticMeshEngineData, PreviousStaticMeshTemplate );
 
 	// Section info map
 	bool bResetSectionInfoMap = false;
@@ -308,8 +311,8 @@ void UDatasmithStaticMeshTemplate::Load( const UObject* Source )
 		return;
 	}
 
-	LightMapCoordinateIndex = SourceStaticMesh->GetLightMapCoordinateIndex();
-	LightMapResolution = SourceStaticMesh->GetLightMapResolution();
+	LightMapCoordinateIndex = SourceStaticMesh->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex();
+	LightMapResolution = SourceStaticMesh->GetPartial<FStaticMeshEngineData>().GetLightMapResolution();
 
 	// Section info map
 	SectionInfoMap.Load( SourceStaticMesh->GetSectionInfoMap() );

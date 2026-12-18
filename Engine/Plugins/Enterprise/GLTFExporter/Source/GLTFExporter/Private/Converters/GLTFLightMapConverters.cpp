@@ -9,6 +9,7 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/MapBuildDataRegistry.h"
 #include "StaticMeshComponentLODInfo.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshResources.h"
 
 FGLTFJsonLightMap* FGLTFLightMapConverter::Convert(const UStaticMeshComponent* StaticMeshComponent)
@@ -27,7 +28,7 @@ FGLTFJsonLightMap* FGLTFLightMapConverter::Convert(const UStaticMeshComponent* S
 
 	const int32 LODIndex = FGLTFMeshUtilities::GetLOD(StaticMesh, StaticMeshComponent, Builder.ExportOptions->DefaultLevelOfDetail);
 	const FStaticMeshLODResources& LODResources = StaticMesh->GetLODForExport(LODIndex);
-	const int32 CoordinateIndex = StaticMesh->GetLightMapCoordinateIndex();
+	const int32 CoordinateIndex = StaticMesh->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex();
 
 	if (CoordinateIndex < 0 || CoordinateIndex >= LODResources.GetNumTexCoords())
 	{

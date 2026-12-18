@@ -9,6 +9,7 @@
 #include "DynamicMesh/MeshNormals.h"
 #include "Operations/MeshConvexHull.h"
 #include "Operations/MeshProjectionHull.h"
+#include "StaticMeshEngineData.h"
 #include "UDynamicMesh.h"
 #include "Components/DynamicMeshComponent.h"
 #include "Spatial/FastWinding.h"
@@ -174,7 +175,7 @@ static void UpdateStaticMeshCollision(UStaticMesh* StaticMeshAsset, TFunctionRef
 	}
 #endif
 
-	UBodySetup* BodySetup = StaticMeshAsset->GetBodySetup();
+	UBodySetup* BodySetup = StaticMeshAsset->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 	if (BodySetup != nullptr)
 	{
 		// mark the BodySetup for modification.
@@ -194,7 +195,7 @@ static void UpdateStaticMeshCollision(UStaticMesh* StaticMeshAsset, TFunctionRef
 			BodySetup->CreatePhysicsMeshes();
 		}
 
-		StaticMeshAsset->RecreateNavCollision();
+		StaticMeshAsset->GetPartial<FStaticMeshEngineData>().RecreateNavCollision();
 
 		// update physics state on all components using this StaticMesh
 		for (FThreadSafeObjectIterator Iter(UStaticMeshComponent::StaticClass()); Iter; ++Iter)
@@ -218,7 +219,7 @@ static void UpdateStaticMeshCollision(UStaticMesh* StaticMeshAsset, TFunctionRef
 		// mark the static mesh as having customized collision so it is not regenerated on reimport
 		if (bMarkCollisionAsCustomized)
 		{
-			StaticMeshAsset->SetCustomizedCollision(true);
+			StaticMeshAsset->GetPartial<FStaticMeshEngineData>().SetCustomizedCollision(true);
 		}
 #endif // WITH_EDITORONLY_DATA
 	}
@@ -472,7 +473,7 @@ bool UGeometryScriptLibrary_CollisionFunctions::StaticMeshHasCustomizedCollision
 		UE_LOGF(LogGeometry, Warning, "StaticMeshHasCustomizedCollision: StaticMeshAsset is Null");
 		return false;
 	}
-	return StaticMeshAsset->GetCustomizedCollision();
+	return StaticMeshAsset->GetPartial<FStaticMeshEngineData>().GetCustomizedCollision();
 #else
 	return false;
 #endif
@@ -691,7 +692,7 @@ FGeometryScriptSimpleCollision UGeometryScriptLibrary_CollisionFunctions::GetSim
 		UE::Geometry::AppendError(Debug, EGeometryScriptErrorType::InvalidInputs, LOCTEXT("GetSimpleCollisionFromStaticMesh_InvalidStaticMesh", "GetSimpleCollisionFromStaticMesh: Input Mesh is Null"));
 		return ToRet;
 	}
-	const UBodySetup* BodySetup = StaticMeshAsset->GetBodySetup();
+	const UBodySetup* BodySetup = StaticMeshAsset->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 	if (BodySetup == nullptr)
 	{
 		UE::Geometry::AppendError(Debug, EGeometryScriptErrorType::InvalidInputs, LOCTEXT("GetSimpleCollisionFromStaticMesh_InvalidBodySetup", "GetSimpleCollisionFromStaticMesh: Input Mesh's BodySetup is Null"));

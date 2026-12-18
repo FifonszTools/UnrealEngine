@@ -10,6 +10,7 @@
 #include "Extensions/ActorModifierSceneTreeUpdateExtension.h"
 #include "GeometryScript/MeshAssetFunctions.h"
 #include "GeometryScript/MeshBasicEditFunctions.h"
+#include "StaticMeshEngineData.h"
 
 #if WITH_EDITOR
 #include "AssetRegistry/AssetRegistryModule.h"
@@ -317,7 +318,7 @@ void UAvaDynamicMeshConverterModifier::ConvertToStaticMeshAsset()
 	EGeometryScriptOutcomePins OutResult;
 
 	UGeometryScriptLibrary_StaticMeshFunctions::CopyMeshToStaticMesh(SourceMesh, DestinationMesh, AssetOptions, TargetLOD, OutResult);
-	DestinationMesh->GetBodySetup()->AggGeom = DynMeshComponent->GetBodySetup()->AggGeom;
+	DestinationMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom = DynMeshComponent->GetBodySetup()->AggGeom;
 
 	if (OutResult == EGeometryScriptOutcomePins::Success)
 	{

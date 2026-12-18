@@ -7,6 +7,7 @@
 #include "Materials/MaterialInterface.h"
 #include "ProceduralMeshComponentPluginPrivate.h"
 #include "ProceduralMeshComponent.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshResources.h"
 #include "Engine/StaticMesh.h"
 #include "GeomTools.h"
@@ -535,14 +536,14 @@ void UKismetProceduralMeshLibrary::CopyProceduralMeshFromStaticMeshComponent(USt
 		// Clear any existing collision hulls
 		ProcMeshComponent->ClearCollisionConvexMeshes();
 
-		if (StaticMesh->GetBodySetup() != nullptr)
+		if (StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup() != nullptr)
 		{
 			// Iterate over all convex hulls on static mesh..
-			const int32 NumConvex = StaticMesh->GetBodySetup()->AggGeom.ConvexElems.Num();
+			const int32 NumConvex = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom.ConvexElems.Num();
 			for (int ConvexIndex = 0; ConvexIndex < NumConvex; ConvexIndex++)
 			{
 				// Copy convex verts to ProcMesh
-				FKConvexElem& MeshConvex = StaticMesh->GetBodySetup()->AggGeom.ConvexElems[ConvexIndex];
+				FKConvexElem& MeshConvex = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom.ConvexElems[ConvexIndex];
 				ProcMeshComponent->AddCollisionConvexMesh(MeshConvex.VertexData);
 			}
 		}

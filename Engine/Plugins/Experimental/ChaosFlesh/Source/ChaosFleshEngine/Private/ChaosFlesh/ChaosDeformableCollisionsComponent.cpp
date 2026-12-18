@@ -13,6 +13,7 @@
 #include "Components/StaticMeshComponent.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "Engine/StaticMesh.h"
+#include "StaticMeshEngineData.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogUDeformableCollisionsComponentInternal, Log, All);
 
@@ -93,7 +94,7 @@ UDeformableCollisionsComponent::NewDeformableData()
 		{
 			if (UStaticMesh* StaticMesh = CollisionBody->GetStaticMesh())
 			{
-				if (UBodySetup* BodySetup = StaticMesh->GetBodySetup())
+				if (UBodySetup* BodySetup = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup())
 				{
 					using namespace Chaos;
 					FImplicitObject* Geometry = nullptr;
@@ -176,7 +177,7 @@ UDeformableCollisionsComponent::NewDeformableData()
 		{
 			if (UStaticMesh* StaticMesh = CollisionBody->GetStaticMesh())
 			{
-				if (UBodySetup* BodySetup = StaticMesh->GetBodySetup())
+				if (UBodySetup* BodySetup = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup())
 				{
 					FTransform P = CollisionBody->GetComponentToWorld();
 					FVector Scale = P.GetScale3D();

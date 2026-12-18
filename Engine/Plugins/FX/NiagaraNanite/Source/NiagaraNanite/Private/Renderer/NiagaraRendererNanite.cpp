@@ -30,6 +30,7 @@
 #include "RHIUtilities.h"
 #include "RenderGraphBuilder.h"
 #include "RenderGraphUtils.h"
+#include "StaticMeshEngineData.h"
 
 namespace NiagaraRendererNaniteLocal
 {
@@ -290,7 +291,7 @@ namespace NiagaraRendererNaniteLocal
 
 			OutDesc.StaticMesh						= StaticMesh;
 			OutDesc.NaniteResources					= StaticMesh->GetRenderData()->GetNaniteResources();
-			OutDesc.BodySetup						= StaticMesh->GetBodySetup();
+			OutDesc.BodySetup						= StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 			OutDesc.SetOverrideMaterials(OverrideMaterials);
 			OutDesc.Scene							= Scene;
 			OutDesc.World							= World;

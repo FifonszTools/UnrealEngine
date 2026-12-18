@@ -20,6 +20,7 @@
 
 #include "GeometryCache.h"
 #include "RenderingThread.h"
+#include "StaticMeshEngineData.h"
 #include "Subsystems/AssetEditorSubsystem.h"
 
 #include "AI/Navigation/NavCollisionBase.h"
@@ -267,13 +268,13 @@ TArray<UObject*> UAlembicImportFactory::ImportStaticMesh(FAbcImporter& Importer,
 			if (StaticMesh)
 			{
 				// Setup asset import data
-				if (!StaticMesh->GetAssetImportData() || !StaticMesh->GetAssetImportData()->IsA<UAbcAssetImportData>())
+				if (!StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData() || !StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData()->IsA<UAbcAssetImportData>())
 				{
-					StaticMesh->SetAssetImportData(NewObject<UAbcAssetImportData>(StaticMesh));
+					StaticMesh->GetPartial<FStaticMeshEngineData>().SetAssetImportData(NewObject<UAbcAssetImportData>(StaticMesh));
 				}
-				StaticMesh->GetAssetImportData()->Update(UFactory::CurrentFilename);
+				StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData()->Update(UFactory::CurrentFilename);
 
-				UAbcAssetImportData* AssetImportData = Cast<UAbcAssetImportData>(StaticMesh->GetAssetImportData());
+				UAbcAssetImportData* AssetImportData = Cast<UAbcAssetImportData>(StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData());
 				if (AssetImportData)
 				{
 					Importer.UpdateAssetImportData(AssetImportData);
@@ -399,7 +400,7 @@ bool UAlembicImportFactory::CanReimport(UObject* Obj, TArray<FString>& OutFilena
 	if (Obj->GetClass() == UStaticMesh::StaticClass())
 	{
 		UStaticMesh* Mesh = Cast<UStaticMesh>(Obj);
-		ImportData = Mesh->GetAssetImportData();
+		ImportData = Mesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData();
 	}
 	else if (Obj->GetClass() == UGeometryCache::StaticClass())
 	{
@@ -431,9 +432,9 @@ bool UAlembicImportFactory::CanReimport(UObject* Obj, TArray<FString>& OutFilena
 void UAlembicImportFactory::SetReimportPaths(UObject* Obj, const TArray<FString>& NewReimportPaths)
 {
 	UStaticMesh* Mesh = Cast<UStaticMesh>(Obj);
-	if (Mesh && Mesh->GetAssetImportData() && ensure(NewReimportPaths.Num() == 1))
+	if (Mesh && Mesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData() && ensure(NewReimportPaths.Num() == 1))
 	{
-		Mesh->GetAssetImportData()->UpdateFilenameOnly(NewReimportPaths[0]);
+		Mesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData()->UpdateFilenameOnly(NewReimportPaths[0]);
 	}
 
 	USkeletalMesh* SkeletalMesh = Cast<USkeletalMesh>(Obj);
@@ -475,7 +476,7 @@ EReimportResult::Type UAlembicImportFactory::Reimport(UObject* Obj)
 			return EReimportResult::Failed;
 		}
 
-		CurrentFilename = Mesh->GetAssetImportData()->GetFirstFilename();
+		CurrentFilename = Mesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData()->GetFirstFilename();
 
 		// Close possible open editors using this asset	
 		GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->CloseAllEditorsForAsset(Mesh);
@@ -850,9 +851,9 @@ EReimportResult::Type UAlembicImportFactory::ReimportStaticMesh(UStaticMesh* Mes
 		return EReimportResult::Failed;
 	}
 
-	if (Mesh->GetAssetImportData() && Mesh->GetAssetImportData()->IsA<UAbcAssetImportData>())
+	if (Mesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData() && Mesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData()->IsA<UAbcAssetImportData>())
 	{
-		UAbcAssetImportData* ImportData = Cast<UAbcAssetImportData>(Mesh->GetAssetImportData());
+		UAbcAssetImportData* ImportData = Cast<UAbcAssetImportData>(Mesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData());
 		PopulateOptionsWithImportData(ImportData);
 		Importer.RetrieveAssetImportData(ImportData);
 	}
@@ -930,10 +931,10 @@ EReimportResult::Type UAlembicImportFactory::ReimportStaticMesh(UStaticMesh* Mes
 
 		// Preserve settings in navcollision subobject
 		UNavCollisionBase* NavCollision = nullptr;
-		if (Mesh->GetNavCollision())
+		if (Mesh->GetPartial<FStaticMeshEngineData>().GetNavCollision())
 		{
 			FObjectDuplicationParameters DupParams(
-				Mesh->GetNavCollision(), GetTransientPackage());
+				Mesh->GetPartial<FStaticMeshEngineData>().GetNavCollision(), GetTransientPackage());
 			NavCollision = Cast<UNavCollisionBase>(StaticDuplicateObjectEx(DupParams));
 		}
 
@@ -950,12 +951,12 @@ EReimportResult::Type UAlembicImportFactory::ReimportStaticMesh(UStaticMesh* Mes
 			if (StaticMesh)
 			{
 				// Setup asset import data
-				if (!StaticMesh->GetAssetImportData() || !StaticMesh->GetAssetImportData()->IsA<UAbcAssetImportData>())
+				if (!StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData() || !StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData()->IsA<UAbcAssetImportData>())
 				{
-					StaticMesh->SetAssetImportData(NewObject<UAbcAssetImportData>(StaticMesh));
+					StaticMesh->GetPartial<FStaticMeshEngineData>().SetAssetImportData(NewObject<UAbcAssetImportData>(StaticMesh));
 				}
-				StaticMesh->GetAssetImportData()->Update(UFactory::CurrentFilename);
-				UAbcAssetImportData* AssetImportData = Cast<UAbcAssetImportData>(StaticMesh->GetAssetImportData());
+				StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData()->Update(UFactory::CurrentFilename);
+				UAbcAssetImportData* AssetImportData = Cast<UAbcAssetImportData>(StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData());
 				if (AssetImportData)
 				{
 					Importer.UpdateAssetImportData(AssetImportData);
@@ -985,7 +986,7 @@ EReimportResult::Type UAlembicImportFactory::ReimportStaticMesh(UStaticMesh* Mes
 						// we must remove it from the root
 						NavCollision->RemoveFromRoot();
 					}
-					StaticMesh->SetNavCollision(NavCollision);
+					StaticMesh->GetPartial<FStaticMeshEngineData>().SetNavCollision(NavCollision);
 					NavCollision->Rename(NULL, Mesh,
 						REN_DontCreateRedirectors | REN_DoNotDirty);
 				}

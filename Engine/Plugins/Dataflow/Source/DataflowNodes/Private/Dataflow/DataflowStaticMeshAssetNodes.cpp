@@ -11,6 +11,7 @@
 #include "Materials/MaterialInterface.h"
 #include "MeshConversionOptions.h"
 #include "StaticMeshDescription.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshOperations.h"
 #include "UDynamicMesh.h"
 
@@ -107,7 +108,7 @@ bool FDataflowStaticMeshTerminalNode::ConvertDynamicMeshToStaticMesh(
 {
 	using namespace UE::Geometry;
 
-	UStaticMeshDescription* StaticMeshDescription = OutMesh.GetStaticMeshDescription(0);
+	UStaticMeshDescription* StaticMeshDescription = OutMesh.GetPartial<FStaticMeshEngineData>().GetStaticMeshDescription(0);
 	if (!StaticMeshDescription)
 	{
 		StaticMeshDescription = UStaticMesh::CreateStaticMeshDescription(&OutMesh);

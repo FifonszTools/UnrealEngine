@@ -13,6 +13,7 @@
 #include "Materials/MaterialInterface.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "StaticMeshEngineData.h"
 #include "UObject/AssetRegistryTagsContext.h"
 #include "UObject/EnterpriseObjectVersion.h"
 
@@ -58,7 +59,7 @@ UDatasmithStaticMeshImportData* UDatasmithStaticMeshImportData::GetImportDataFor
 
 	UDatasmithStaticMeshImportData* ImportData = nullptr;
 
-	ImportData = Cast< UDatasmithStaticMeshImportData >( StaticMesh->GetAssetImportData());
+	ImportData = Cast< UDatasmithStaticMeshImportData >( StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData());
 	if ( !ImportData )
 	{
 		ImportData = NewObject< UDatasmithStaticMeshImportData >( StaticMesh );
@@ -70,12 +71,12 @@ UDatasmithStaticMeshImportData* UDatasmithStaticMeshImportData::GetImportDataFor
 		}
 
 		// Try to preserve the source file path if possible
-		if ( StaticMesh->GetAssetImportData() != nullptr )
+		if ( StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData() != nullptr )
 		{
-			ImportData->SourceData = StaticMesh->GetAssetImportData()->SourceData;
+			ImportData->SourceData = StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData()->SourceData;
 		}
 
-		StaticMesh->SetAssetImportData(ImportData);
+		StaticMesh->GetPartial<FStaticMeshEngineData>().SetAssetImportData(ImportData);
 	}
 
 	return ImportData;
@@ -88,7 +89,7 @@ UDatasmithStaticMeshCADImportData * UDatasmithStaticMeshCADImportData::GetCADImp
 {
 	check( StaticMesh );
 
-	UDatasmithStaticMeshCADImportData* ImportData = Cast< UDatasmithStaticMeshCADImportData >( StaticMesh->GetAssetImportData());
+	UDatasmithStaticMeshCADImportData* ImportData = Cast< UDatasmithStaticMeshCADImportData >( StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData());
 
 	if ( !ImportData )
 	{
@@ -96,12 +97,12 @@ UDatasmithStaticMeshCADImportData * UDatasmithStaticMeshCADImportData::GetCADImp
 
 
 		// Try to preserve the source file path if possible
-		if ( StaticMesh->GetAssetImportData() != nullptr )
+		if ( StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData() != nullptr )
 		{
-			ImportData->SourceData = StaticMesh->GetAssetImportData()->SourceData;
+			ImportData->SourceData = StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData()->SourceData;
 		}
 
-		StaticMesh->SetAssetImportData(ImportData);
+		StaticMesh->GetPartial<FStaticMeshEngineData>().SetAssetImportData(ImportData);
 	}
 
 	if ( DefaultImportOptions.IsSet() )
@@ -182,7 +183,7 @@ UAssetImportData* Datasmith::GetAssetImportData(UObject* Asset)
 #if WITH_EDITOR
 	if (UStaticMesh* Mesh = Cast<UStaticMesh>(Asset))
 	{
-		return Mesh->GetAssetImportData();
+		return Mesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData();
 	}
 	else if (UTexture* Texture = Cast<UTexture>(Asset))
 	{

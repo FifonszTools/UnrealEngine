@@ -8,6 +8,7 @@
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/SkeletalMesh.h"
+#include "StaticMeshEngineData.h"
 #if WITH_EDITOR
 #include "Editor.h"
 #include "Engine/MapBuildDataRegistry.h"
@@ -69,7 +70,7 @@ FGLTFMeshData::FGLTFMeshData(const UStaticMesh* StaticMesh, const UStaticMeshCom
 	}
 
 #if WITH_EDITOR
-	LightMapTexCoord = StaticMesh->GetLightMapCoordinateIndex();
+	LightMapTexCoord = StaticMesh->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex();
  	const int32 NumTexCoords = FGLTFMeshUtilities::GetRenderData(StaticMesh, LODIndex).VertexBuffers.StaticMeshVertexBuffer.GetNumTexCoords();
 	BakeUsingTexCoord = FMath::Min(LightMapTexCoord, NumTexCoords - 1);
 	// TODO: add warning if texture coordinate for baking has overlap

@@ -8,6 +8,7 @@
 #include "DestructibleMesh.h"
 #include "Async/TaskGraphInterfaces.h"
 #include "DestructibleFractureSettings.h"
+#include "StaticMeshEngineData.h"
 #include "UObject/FrameworkObjectVersion.h"
 #include "Engine/StaticMesh.h"
 
@@ -192,9 +193,9 @@ APEXDESTRUCTION_API bool UDestructibleMesh::BuildFromStaticMesh( UStaticMesh& St
 	SourceStaticMesh = &StaticMesh;
 
 	SourceSMImportTimestamp = FDateTime::MinValue();
-	if ( StaticMesh.GetAssetImportData() && StaticMesh.GetAssetImportData()->SourceData.SourceFiles.Num() == 1)
+	if ( StaticMesh.GetPartial<FStaticMeshEngineData>().GetAssetImportData() && StaticMesh.GetPartial<FStaticMeshEngineData>().GetAssetImportData()->SourceData.SourceFiles.Num() == 1)
 	{
-		SourceSMImportTimestamp = StaticMesh.GetAssetImportData()->SourceData.SourceFiles[0].Timestamp;
+		SourceSMImportTimestamp = StaticMesh.GetPartial<FStaticMeshEngineData>().GetAssetImportData()->SourceData.SourceFiles[0].Timestamp;
 	}
 
 	PostEditChange();

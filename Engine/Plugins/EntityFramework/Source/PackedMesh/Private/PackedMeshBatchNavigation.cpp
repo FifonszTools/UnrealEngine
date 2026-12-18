@@ -16,6 +16,7 @@
 #include "MeshEntityComponent.h"
 #include "PackedMesh.h"
 #include "PhysicsEngine/BodyInstance.h"
+#include "StaticMeshEngineData.h"
 #include "Templates/Function.h"
 #include "Templates/SubclassOf.h"
 
@@ -78,7 +79,7 @@ namespace UE::SceneGraph::PackedMesh::Private
 	/** Navigation bounds of one instance in its own space: the mesh's navigation collision bounds, else its bounds, as FInstancedStaticMeshComponentHelper::GetInstanceNavigationBounds. */
 	static FBox GetInstanceNavigationBox(const UStaticMesh& Mesh)
 	{
-		const UNavCollisionBase* NavCollision = Mesh.GetNavCollision();
+		const UNavCollisionBase* NavCollision = Mesh.GetPartial<FStaticMeshEngineData>().GetNavCollision();
 		const FBox NavCollisionBox = NavCollision != nullptr ? NavCollision->GetBounds() : FBox(ForceInit);
 		return NavCollisionBox.IsValid ? NavCollisionBox : Mesh.GetBounds().GetBox();
 	}
@@ -106,7 +107,7 @@ namespace UE::SceneGraph::PackedMesh::Private
 		}
 
 		const UStaticMesh* Mesh = Batch.Mesh;
-		return Mesh != nullptr && Mesh->IsNavigationRelevant();
+		return Mesh != nullptr && Mesh->GetPartial<FStaticMeshEngineData>().IsNavigationRelevant();
 	}
 
 	/** Whether the batch's element belongs in the navigation repository: the rules static mesh entities follow, plus the descriptor's own opt-out. */
@@ -234,7 +235,7 @@ void FPackedMeshBatchNavigation::ConfigureElement(const verse::mesh_component& M
 
 	OutElement.SetTransform(ExportSnapshot->ComponentTransform);
 	OutElement.SetBounds(LocalNavigationBox.TransformBy(ExportSnapshot->ComponentTransform));
-	OutElement.SetBodySetup(Mesh != nullptr ? Mesh->GetBodySetup() : nullptr);
+	OutElement.SetBodySetup(Mesh != nullptr ? Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup() : nullptr);
 	OutElement.SetGeometryExportType(EHasCustomNavigableGeometry::Yes);
 
 	// Every delegate captures the snapshot by value: the generator can run them on a worker thread, and after this element

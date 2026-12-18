@@ -11,6 +11,7 @@
 #include "Interfaces/Interface_CollisionDataProvider.h"
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
+#include "StaticMeshEngineData.h"
 #include "ToolTargets/StaticMeshToolTarget.h"
 #include "AssetUtils/MeshDescriptionUtil.h"
 #include "StaticMeshAttributes.h"
@@ -277,7 +278,7 @@ UBodySetup* UStaticMeshComponentReadOnlyToolTarget::GetBodySetup() const
 	UStaticMesh* StaticMesh = GetStaticMesh();
 	if (StaticMesh)
 	{
-		return StaticMesh->GetBodySetup();
+		return StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 	}
 	return nullptr;
 }

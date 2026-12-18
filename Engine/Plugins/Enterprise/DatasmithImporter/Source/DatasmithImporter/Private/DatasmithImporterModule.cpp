@@ -20,6 +20,7 @@
 #include "DirectLinkExternalSource.h"
 #include "ObjectTemplates/DatasmithObjectTemplate.h"
 #include "ObjectTemplates/DatasmithStaticMeshTemplate.h"
+#include "StaticMeshEngineData.h"
 #include "UI/DatasmithConsumerDetails.h"
 #include "UI/DatasmithStyle.h"
 
@@ -421,7 +422,7 @@ TSharedRef<FExtender> FDatasmithImporterModule::OnExtendContentBrowserAssetSelec
 		{
 			UStaticMesh* StaticMesh = Cast< UStaticMesh >( Asset.GetAsset() ); // Need to load the asset at this point to figure out the type of the AssetImportData
 
-			if ( StaticMesh && StaticMesh->GetAssetImportData() && StaticMesh->GetAssetImportData()->IsA< UDatasmithAssetImportData >())
+			if ( StaticMesh && StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData() && StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData()->IsA< UDatasmithAssetImportData >())
 			{
 				bShouldExtendAssetActions = true;
 				break;

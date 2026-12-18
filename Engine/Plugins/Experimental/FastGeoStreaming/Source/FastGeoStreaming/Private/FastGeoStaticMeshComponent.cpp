@@ -18,6 +18,7 @@
 #include "PhysicalMaterials/PhysicalMaterial.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "NaniteVertexFactory.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshSceneProxy.h"
 #include "VT/MeshPaintVirtualTexture.h"
 
@@ -184,7 +185,7 @@ UBodySetup* FFastGeoStaticMeshComponentBase::GetBodySetup() const
 		return Cached->ResolvedBodySetup;
 	}
 
-	return GetStaticMesh() ? GetStaticMesh()->GetBodySetup() : nullptr;
+	return GetStaticMesh() ? GetStaticMesh()->GetPartial<FStaticMeshEngineData>().GetBodySetup() : nullptr;
 }
 
 #if WITH_EDITOR

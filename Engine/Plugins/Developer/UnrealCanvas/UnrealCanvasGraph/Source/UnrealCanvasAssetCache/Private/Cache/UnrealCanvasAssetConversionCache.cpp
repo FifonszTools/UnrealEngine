@@ -12,6 +12,7 @@
 #include "Editor.h"
 #include "EditorReimportHandler.h"
 #include "EditorValidatorSubsystem.h"
+#include "StaticMeshEngineData.h"
 #include "Subsystems/EditorAssetSubsystem.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/StaticMesh.h"
@@ -1977,7 +1978,7 @@ void UUnrealCanvasAssetConversionCache::RecenterStaticMeshesAtGround(TConstArray
 		}
 
 		// Simple collision moves with the surface it approximates.
-		if (UBodySetup* Body = StaticMesh->GetBodySetup())
+		if (UBodySetup* Body = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup())
 		{
 			const FVector Delta(Offset);
 			for (FKSphereElem& E : Body->AggGeom.SphereElems) { E.Center += Delta; }

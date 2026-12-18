@@ -29,6 +29,7 @@
 #include "ProceduralMeshComponent.h"
 #include "Rendering/SkeletalMeshRenderData.h"
 #include "StaticMeshDescription.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshOperations.h"
 #include "UDynamicMesh.h"
 
@@ -1041,7 +1042,7 @@ bool FCEMeshBuilder::DynamicMeshToStaticMesh(UDynamicMesh* InMesh, UStaticMesh* 
         return bResult;
     }
 
-	UStaticMeshDescription* StaticMeshDescription = OutMesh->GetStaticMeshDescription(0);
+	UStaticMeshDescription* StaticMeshDescription = OutMesh->GetPartial<FStaticMeshEngineData>().GetStaticMeshDescription(0);
 
 	if (!StaticMeshDescription)
 	{

@@ -10,6 +10,7 @@
 #include "IDatasmithSceneElements.h"
 #include "ObjectTemplates/DatasmithStaticMeshTemplate.h"
 #include "DatasmithPayload.h"
+#include "StaticMeshEngineData.h"
 #include "Utility/DatasmithImporterUtils.h"
 #include "Utility/DatasmithMeshHelper.h"
 
@@ -376,15 +377,15 @@ void FDatasmithStaticMeshImporter::ProcessCollision(UStaticMesh* StaticMesh, con
 		return;
 	}
 
-	StaticMesh->SetCustomizedCollision(true);
-	StaticMesh->CreateBodySetup();
-	if ( !ensure(StaticMesh->GetBodySetup()) )
+	StaticMesh->GetPartial<FStaticMeshEngineData>().SetCustomizedCollision(true);
+	StaticMesh->GetPartial<FStaticMeshEngineData>().CreateBodySetup();
+	if ( !ensure(StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()) )
 	{
 		return;
 	}
 
 	// Convex elements must be removed first since the re-import process uses the same flow
-	FKAggregateGeom& AggGeom = StaticMesh->GetBodySetup()->AggGeom;
+	FKAggregateGeom& AggGeom = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom;
 	AggGeom.ConvexElems.Reset();
 	FKConvexElem& ConvexElem = AggGeom.ConvexElems.AddDefaulted_GetRef();
 

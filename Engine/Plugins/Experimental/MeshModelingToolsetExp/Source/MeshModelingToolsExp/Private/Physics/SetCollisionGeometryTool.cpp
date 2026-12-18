@@ -3,6 +3,7 @@
 
 #include "Physics/SetCollisionGeometryTool.h"
 #include "InteractiveToolManager.h"
+#include "StaticMeshEngineData.h"
 #include "ToolBuilderUtil.h"
 #include "ToolSetupUtil.h"
 #include "DynamicMesh/MeshTransforms.h"
@@ -573,12 +574,12 @@ void USetCollisionGeometryTool::OnShutdown(EToolShutdownType ShutdownType)
 		{
 			// code below derived from FStaticMeshEditor::DuplicateSelectedPrims(), FStaticMeshEditor::OnCollisionSphere(), and GeomFitUtils.cpp::GenerateSphylAsSimpleCollision()
 			TObjectPtr<UStaticMesh> StaticMesh = (StaticMeshComponent) ? StaticMeshComponent->GetStaticMesh() : nullptr;
-			UBodySetup* BodySetup = (StaticMesh) ? StaticMesh->GetBodySetup() : nullptr;
+			UBodySetup* BodySetup = (StaticMesh) ? StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup() : nullptr;
 			if (BodySetup != nullptr)
 			{
 				UpdateBodySetup(BodySetup);
 
-				StaticMesh->RecreateNavCollision();
+				StaticMesh->GetPartial<FStaticMeshEngineData>().RecreateNavCollision();
 
 				// update physics state on all components using this StaticMesh
 				for (FThreadSafeObjectIterator Iter(UStaticMeshComponent::StaticClass()); Iter; ++Iter)
@@ -602,7 +603,7 @@ void USetCollisionGeometryTool::OnShutdown(EToolShutdownType ShutdownType)
 
 #if WITH_EDITORONLY_DATA
 				// mark the static mesh as having customized collision so it is not regenerated on reimport
-				StaticMesh->SetCustomizedCollision(true);
+				StaticMesh->GetPartial<FStaticMeshEngineData>().SetCustomizedCollision(true);
 #endif // WITH_EDITORONLY_DATA
 			}
 		}

@@ -31,6 +31,7 @@
 #include "Modules/ModuleManager.h"
 #include "Parameterization/DynamicMeshUVEditor.h"
 #include "PhysicsEngine/AggregateGeom.h"
+#include "StaticMeshEngineData.h"
 #include "Subsystems/ActorModifierCoreSubsystem.h"
 #include "UObject/Package.h"
 #include "Viewport/Interaction/AvaSnapPoint.h"
@@ -2598,7 +2599,7 @@ bool UAvaShapeDynamicMeshBase::ExportToStaticMesh(UStaticMesh* DestinationMesh)
 
 	EGeometryScriptOutcomePins OutResult;
 	UGeometryScriptLibrary_StaticMeshFunctions::CopyMeshToStaticMesh(SourceMesh, DestinationMesh, AssetOptions, TargetLOD, OutResult);
-	DestinationMesh->GetBodySetup()->AggGeom = CachedComponent->GetBodySetup()->AggGeom;
+	DestinationMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom = CachedComponent->GetBodySetup()->AggGeom;
 	return OutResult == EGeometryScriptOutcomePins::Success;
 }
 

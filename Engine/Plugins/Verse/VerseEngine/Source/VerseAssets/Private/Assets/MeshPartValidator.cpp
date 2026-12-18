@@ -5,6 +5,7 @@
 #include "Assets/MeshPartAssetUserData.h"
 #include "Engine/StaticMesh.h"
 #include "PhysicsEngine/BodySetup.h"
+#include "StaticMeshEngineData.h"
 
 #define LOCTEXT_NAMESPACE "VerseMeshPartValidator"
 
@@ -23,7 +24,7 @@ FMeshPartValidatorPhysics::FMeshPartValidatorPhysics(const UMeshPartAssetUserDat
 		FBodyData& BodyData = BodyDataMap.FindOrAdd(BodyIndex);
 
 		// Look at the body setup to determine the "complex as simple" state for the body
-		if (const UBodySetup* BodySetup = StaticMesh->GetBodySetup())
+		if (const UBodySetup* BodySetup = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup())
 		{
 			BodyData.bComplexAsSimple = (BodySetup->CollisionTraceFlag == ECollisionTraceFlag::CTF_UseComplexAsSimple);
 		}

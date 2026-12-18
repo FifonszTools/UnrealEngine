@@ -20,6 +20,7 @@
 #include "ObjectTools.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "StaticMeshEditorSubsystemHelpers.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshOperations.h"
 #include "StaticMeshEditorSubsystem.h"
 #include "UObject/UObjectIterator.h"
@@ -741,7 +742,7 @@ void UDataprepOperationsLibrary::SetCollisionComplexity(const TArray<UObject*>& 
 		{
 			DataprepOperationsLibraryUtil::FScopedStaticMeshEdit StaticMeshEdit( StaticMesh );
 
-			if (UBodySetup* BodySetup = StaticMesh->GetBodySetup())
+			if (UBodySetup* BodySetup = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup())
 			{
 				BodySetup->CollisionTraceFlag = InCollisionTraceFlag;
 				InModifiedObjects.Add( StaticMesh );

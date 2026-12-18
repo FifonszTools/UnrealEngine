@@ -29,6 +29,7 @@
 #include "Misc/ScopedCVar.h"
 #include "Physics/MassEnginePhysicsFragments.h"
 #include "SceneGraphTestFixtures.h"
+#include "StaticMeshEngineData.h"
 #if WITH_EDITOR
 #include "AssetCompilingManager.h"
 #include "EntityTestUtils.h"
@@ -347,7 +348,7 @@ bool FMassISMGroupNavigationAreaQueryTest::RunTest(const FString& Parameters)
 		UTEST_TRUE(TEXT("The element hands the generator a per-instance transform delegate"), GeometryExport.PerInstanceDelegate.IsBound());
 
 		// The reference answer tests every instance box, the way an unsorted scan would.
-		const UNavCollisionBase* NavCollision = Mesh->GetNavCollision();
+		const UNavCollisionBase* NavCollision = Mesh->GetPartial<FStaticMeshEngineData>().GetNavCollision();
 		const FBox NavBounds = NavCollision ? NavCollision->GetBounds() : FBox(ForceInit);
 		const FBox InstanceBox = NavBounds.IsValid ? NavBounds : Mesh->GetBounds().GetBox();
 		TArray<FBox> InstanceWorldBoxes;
@@ -429,7 +430,7 @@ bool FMassISMGroupNavigationParametersTest::RunTest(const FString& Parameters)
 	// A forced obstacle builds its areas as instanced convexes the generator places per instance.
 	// The per-instance mark before the build decides that.
 	{
-		UTEST_NOT_NULL(TEXT("The cube carries a navigation collision to build the obstacle from"), Mesh->GetNavCollision());
+		UTEST_NOT_NULL(TEXT("The cube carries a navigation collision to build the obstacle from"), Mesh->GetPartial<FStaticMeshEngineData>().GetNavCollision());
 		FMassNavigationRelevantParameters ObstacleParameters;
 		ObstacleParameters.bOverrideNavigationExport = true;
 		ObstacleParameters.bForceNavigationObstacle = true;

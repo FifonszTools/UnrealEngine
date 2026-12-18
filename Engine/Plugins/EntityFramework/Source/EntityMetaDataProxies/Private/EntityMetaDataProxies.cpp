@@ -32,6 +32,7 @@
 #include "PhysicsEngine/BodySetup.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "Read/EntityMetaDataNodeReaders.h"
+#include "StaticMeshEngineData.h"
 #include "TransformEntityComponent.h"
 
 DEFINE_LOG_CATEGORY(LogEntityMetaDataProxies);
@@ -902,12 +903,12 @@ namespace UE::EntityMetaData
 
 		// Like a loaded entity's, the Mass entity of a mesh that collides with something carries the collision settings of its body,
 		// which is set up as FVerseRigidBody sets up a loaded entity's: from the mesh's body setup and the component's Collidable and Queryable
-		const ECollisionEnabled::Type CollisionEnabled = StaticMesh->GetBodySetup()
+		const ECollisionEnabled::Type CollisionEnabled = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()
 			? verse::MakeCollisionEnabled(Pending.Collision.IsCollidable(), Pending.Collision.IsQueryable()) : ECollisionEnabled::NoCollision;
 		if (CollisionEnabled != ECollisionEnabled::NoCollision)
 		{
 			FBodyInstance BodyInstance;
-			UE::SceneGraphPhysics::ConfigureMeshBodyInstance(BodyInstance, StaticMesh->GetBodySetup());
+			UE::SceneGraphPhysics::ConfigureMeshBodyInstance(BodyInstance, StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup());
 
 			FMassPhysicsCollisionSettingsFragment CollisionSettingsFragment;
 			UE::SceneGraphPhysics::BuildMeshCollisionSettingsFragment(BodyInstance.GetResponseToChannels(), CollisionEnabled, Pending.Collision.CanAffectNavigation(), CollisionSettingsFragment);
@@ -1212,7 +1213,7 @@ namespace UE::EntityMetaData
 		UWorld* WorldPtr = World.Get();
 		FPhysScene* PhysicsScene = WorldPtr ? WorldPtr->GetPhysicsScene() : nullptr;
 		const UStaticMesh* StaticMesh = Presentation->Assets.IsEmpty() ? nullptr : Cast<UStaticMesh>(Presentation->Assets[0]);
-		UBodySetup* BodySetup = StaticMesh ? StaticMesh->GetBodySetup() : nullptr;
+		UBodySetup* BodySetup = StaticMesh ? StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup() : nullptr;
 		if (!PhysicsScene || !BodySetup)
 		{
 			return;

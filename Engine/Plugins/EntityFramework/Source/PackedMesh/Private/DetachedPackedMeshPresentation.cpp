@@ -36,6 +36,7 @@
 #include "SceneInterface.h"
 #include "StateStream/StateStreamPrimitiveUtils.h"
 #include "StaticMeshComponentHelper.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshResources.h"
 #include "Streaming/RenderAssetOwnerStreamingState.h"
 #include "Templates/TypeHash.h"
@@ -499,7 +500,7 @@ namespace UE::SceneGraph::PackedMesh
 			SceneProxyDesc.bUsePSOPrecacheFallbackMaterial = false;
 			SceneProxyDesc.bIsInstancedStaticMesh = true;
 			SceneProxyDesc.StaticMesh = Batch->Mesh;
-			SceneProxyDesc.BodySetup = Batch->Mesh->GetBodySetup();
+			SceneProxyDesc.BodySetup = Batch->Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 			if (const FStaticMeshRenderData* RenderData = Batch->Mesh->GetRenderData())
 			{
 				SceneProxyDesc.NaniteResources = RenderData->GetNaniteResources();
@@ -704,7 +705,7 @@ namespace UE::SceneGraph::PackedMesh
 				return;
 			}
 
-			UBodySetup* Setup = Batch.Mesh->GetBodySetup();
+			UBodySetup* Setup = Batch.Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 			if (Setup == nullptr || GatedCollisionEnabled == ECollisionEnabled::NoCollision || !DetachedPrivate::CanBodySetupMakeShapes(*Setup))
 			{
 				return;
