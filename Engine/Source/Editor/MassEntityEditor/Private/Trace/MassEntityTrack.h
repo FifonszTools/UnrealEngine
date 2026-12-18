@@ -21,7 +21,7 @@ namespace UE::Mass::Trace
 class FEntityTrack : public RewindDebugger::FRewindDebuggerTrack
 {
 public:
-	FEntityTrack(uint64 InEntityId, TSharedRef<FEntityEventCache> InCache);
+	FEntityTrack(uint64 InEntityId, TSharedRef<FEntityEventCache> InCache, FText InDisplayName = FText(), uint64 InOwnerId = 0);
 
 	uint64 GetEntityId() const
 	{
@@ -44,12 +44,11 @@ private:
 	virtual FText GetStepCommandTooltipInternal(RewindDebugger::EStepMode StepMode) const override;
 	virtual TOptional<double> GetStepFrameTimeInternal(RewindDebugger::EStepMode StepMode, const FScrubTimeInformation& CurrentScrubTime) const override;
 
-	TSharedPtr<SEventTimelineView::FTimelineEventData> GetEventData() const;
-
 	uint64 EntityId = 0;
+	uint64 OwnerId = 0;
 	TSharedRef<FEntityEventCache> Cache;
 
-	mutable TSharedPtr<SEventTimelineView::FTimelineEventData> EventData;
+	TSharedPtr<SEventTimelineView::FTimelineEventData> EventData;
 
 	/**
 	 * Rebuilds the timeline when the view range or the recording changes,
@@ -69,6 +68,9 @@ private:
  */
 class FEntityTrackCreator : public RewindDebugger::IRewindDebuggerTrackCreator
 {
+public:
+	explicit FEntityTrackCreator(TSharedRef<FEntityEventCache> InCache = MakeShared<FEntityEventCache>());
+
 private:
 	virtual FName GetTargetTypeNameInternal() const override;
 	virtual FName GetNameInternal() const override;
@@ -76,7 +78,7 @@ private:
 	virtual TSharedPtr<RewindDebugger::FRewindDebuggerTrack> CreateTrackInternal(const RewindDebugger::FObjectId& InObjectId) const override;
 	virtual bool HasDebugInfoInternal(const RewindDebugger::FObjectId& InObjectId) const override;
 
-	mutable TSharedRef<FEntityEventCache> Cache = MakeShared<FEntityEventCache>();
+	mutable TSharedRef<FEntityEventCache> Cache;
 };
 
 } // UE::Mass::Trace

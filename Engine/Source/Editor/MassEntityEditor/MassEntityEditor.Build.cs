@@ -42,6 +42,7 @@ namespace UnrealBuildTool.Rules
 					"RewindDebuggerInterface",
 					"Slate",
 					"ToolMenus",
+					"TraceAnalysis",
 					"TraceLog",
 					"TraceServices",
 				}

@@ -192,6 +192,7 @@ void SMassEntityDetailsView::Construct(const FArguments& InArgs)
 {
 	using namespace UE::MassEntityDetailsView::Private;
 	EntityId = InArgs._EntityId;
+	OwnerId = InArgs._OwnerId;
 	Cache = InArgs._Cache;
 
 	SortColumn = CurrentColumnName;
@@ -236,6 +237,16 @@ void SMassEntityDetailsView::Construct(const FArguments& InArgs)
 	ChildSlot
 	[
 		SNew(SVerticalBox)
+		+ SVerticalBox::Slot()
+		.AutoHeight()
+		.Padding(4.0f, 2.0f)
+		[
+			SAssignNew(AmbiguousOwnerText, STextBlock)
+			.Font(FCoreStyle::GetDefaultFontStyle("Italic", 8))
+			.ColorAndOpacity(FSlateColor(FLinearColor(0.95f, 0.75f, 0.25f)))
+			.AutoWrapText(true)
+			.Visibility(EVisibility::Collapsed)
+		]
 		+ SVerticalBox::Slot()
 		.AutoHeight()
 		.Padding(4.0f, 2.0f)
@@ -310,6 +321,26 @@ void SMassEntityDetailsView::Tick(const FGeometry& AllottedGeometry, const doubl
 	const double ScrubTime = IRewindDebugger::Instance()->GetScrubTime();
 	SetScrubTime(ScrubTime);
 
+	const int32 MatchingOwnerCount = (OwnerId == 0 && Cache != nullptr) ? Cache->CountOwnersForEntity(EntityId) : 0;
+	if (MatchingOwnerCount != LastDisplayedOwnerCount)
+	{
+		LastDisplayedOwnerCount = MatchingOwnerCount;
+		if (AmbiguousOwnerText.IsValid())
+		{
+			if (MatchingOwnerCount > 1)
+			{
+				AmbiguousOwnerText->SetText(FText::Format(
+					LOCTEXT("AmbiguousOwnerNote", "Entity handle exists in {0} Mass worlds; showing one owner's events. Inspect under Mass Entities for per-world history."),
+					FText::AsNumber(MatchingOwnerCount)));
+				AmbiguousOwnerText->SetVisibility(EVisibility::Visible);
+			}
+			else
+			{
+				AmbiguousOwnerText->SetVisibility(EVisibility::Collapsed);
+			}
+		}
+	}
+
 	const FArchetypeResolution Resolution = ResolveArchetypesAtScrubTime();
 
 	if (Resolution.CurrentArchetype != LastDisplayedArchetypeId ||
@@ -343,7 +374,7 @@ SMassEntityDetailsView::FArchetypeResolution SMassEntityDetailsView::ResolveArch
 		return Result;
 	}
 
-	TConstArrayView<FEntityEventCache::FCachedEntityEventRecord> Events = Cache->GetEntityEvents(EntityId);
+	const TConstArrayView<FEntityEventCache::FCachedEntityEventRecord> Events = Cache->GetEntityEvents(EntityId, OwnerId);
 	uint32 LastFrameIndex = MAX_uint32;
 	int32 CurrentBatchChangeCount = 0;
 	TArray<uint64> CurrentBatchArchetypeIds;

@@ -1839,11 +1839,10 @@ FMassDebugger::FEnvironment::FEnvironment(FMassEntityManager& InEntityManager)
 	, MutableEntityManager(InEntityManager.AsWeak())
 {
 #if UE_MASS_TRACE_ENABLED
-	// Advance the trace-session generation FIRST so the bulk re-registration below stamps each
-	// archetype's LastTraceRegistrationGeneration with the new value. If we bumped after, every
-	// RegisterArchetype call below would fast-path on the stale generation and skip emission,
-	// leaving archetypes unregistered in the new session - critical for static / quiescent worlds
-	// where no subsequent entity events would trigger the lazy defensive registration path.
+	// Advance the trace-session generation first so archetypes re-emit once MassChannel is active.
+	// When MassChannel is already enabled on trace start (Insights/CLI), the bulk loop below stamps each archetype immediately.
+	// Rewind Debugger disables channels before OnTraceStarted and re-enables MassChannel on connection,
+	// so its archetypes rely on the bumped generation to re-register lazily on the next entity event.
 	//
 	// For a single entity manager the generation bumps exactly once per trace start. Multi-manager
 	// setups bump N times (once per FEnvironment); archetypes of earlier-fired managers end up with
@@ -1852,7 +1851,18 @@ FMassDebugger::FEnvironment::FEnvironment(FMassEntityManager& InEntityManager)
 	// to relying on TMulticastDelegate::Broadcast ordering (it fires in reverse registration order).
 	auto ReRegisterAllArchetypes = [](const FMassEntityManager& Manager)
 	{
-		FMassTrace::AdvanceRegistrationGeneration();
+		if (!FMassTrace::IsManagerAllowedToTrace(Manager))
+		{
+			return;
+		}
+		if (IsInGameThread())
+		{
+			Manager.RefreshTraceOwnerId(/*bStampGeneration=*/false);
+		}
+		if (!FMassTrace::ShouldTraceManager(Manager))
+		{
+			return;
+		}
 		ForEachArchetype(Manager, [](FMassArchetypeHandle ArchetypeHandle)
 		{
 			UE_TRACE_MASS_ARCHETYPE_CREATED(ArchetypeHandle)
@@ -1862,6 +1872,9 @@ FMassDebugger::FEnvironment::FEnvironment(FMassEntityManager& InEntityManager)
 	TraceStartedDelegateHandle = FTraceAuxiliary::OnTraceStarted.AddLambda(
 		[WeakEntityManager = EntityManager, ReRegisterAllArchetypes](FTraceAuxiliary::EConnectionType TraceType, const FString& TraceDestination)
 	{
+		// Always advance the registration generation on trace start even while MassChannel is disabled or tracing is gated off.
+		// Rewind Debugger disables channels before OnTraceStarted and re-enables MassChannel on connection.
+		FMassTrace::AdvanceRegistrationGeneration();
 		if (TSharedPtr<const FMassEntityManager> Manager = WeakEntityManager.Pin())
 		{
 			ReRegisterAllArchetypes(*Manager);
@@ -1870,10 +1883,9 @@ FMassDebugger::FEnvironment::FEnvironment(FMassEntityManager& InEntityManager)
 
 	// If trace is already running by the time this FEnvironment is constructed the OnTraceStarted delegate above will never fire for this session,
 	// so run ReRegisterAllArchetypes inline to cover archetypes already present on this manager.
-	// In typical usage a freshly-constructed FMassEntityManager has an empty archetype map, so the iteration emits nothing and mid-trace
-	// entity operations rely on the defensive RegisterArchetype calls in FMassTrace::EntityCreated and FMassTrace::EntityMoved to get their archetypes into the stream.
-	// The inline path is kept for symmetry with the OnTraceStarted handler and to cover the edge case of a manager handed
-	// pre-existing archetypes (and to bump the generation so any stale per-archetype stamps from a prior trace session invalidate immediately).
+	// In typical usage a freshly-constructed FMassEntityManager has an empty archetype map,
+	// so mid-trace operations rely on RegisterArchetype in EntityCreated, EntitiesCreated, and EntityMoved.
+	// Do not advance GRegistrationGeneration here - mid-trace world creation must not invalidate stamps for other live worlds.
 	if (FTraceAuxiliary::IsConnected() && UE_TRACE_CHANNELEXPR_IS_ENABLED(MassChannel))
 	{
 		ReRegisterAllArchetypes(InEntityManager);

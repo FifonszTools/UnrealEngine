@@ -315,12 +315,22 @@ void FMassProcessingPhaseManager::Deinitialize()
 void FMassProcessingPhaseManager::ExecutePhaseFromTick(const FMassProcessingPhase& Phase, const float DeltaTime
 	, const ENamedThreads::Type CurrentThread, const FGraphEventRef& MyCompletionGraphEvent)
 {
-#if OBJECT_TRACE_ENABLED
+#if OBJECT_TRACE_ENABLED && UE_MASS_TRACE_ENABLED
 	if (const TSharedPtr<FMassEntityManager>& LocalEntityManager = Coordinator.GetEntityManager())
 	{
-		UE_TRACE_MASS_SET_RECORDING_TIME(FObjectTrace::GetWorldElapsedTime(LocalEntityManager->GetWorld()))
+		if (FMassTrace::IsManagerAllowedToTrace(*LocalEntityManager))
+		{
+			if (const UWorld* World = LocalEntityManager->GetWorld())
+			{
+				UE_TRACE_MASS_SET_MANAGER_RECORDING_TIME(*LocalEntityManager, FObjectTrace::GetWorldElapsedTime(World))
+			}
+			if (UE_TRACE_CHANNELEXPR_IS_ENABLED(MassChannel))
+			{
+				FMassTrace::PrewarmOwnerId(&LocalEntityManager->GetTraceOwnerInfo().Get());
+			}
+		}
 	}
-#endif
+#endif // OBJECT_TRACE_ENABLED && UE_MASS_TRACE_ENABLED
 
 	Coordinator.ExecutePhase(Coordinator.GetPhaseHandle(Phase.Phase), DeltaTime, MyCompletionGraphEvent, CurrentThread);
 }

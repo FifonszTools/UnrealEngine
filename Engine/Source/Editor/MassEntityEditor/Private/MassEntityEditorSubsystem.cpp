@@ -3,8 +3,10 @@
 
 #include "MassEntityEditorSubsystem.h"
 #include "Mass/EntityManager.h"
+#include "Mass/EntityTrace.h"
 #include "MassEntitySettings.h"
 #include "Modules/ModuleManager.h"
+#include "ObjectTrace.h"
 #include "TickableEditorObject.h"
 #include "Async/TaskGraphInterfaces.h"
 #include "Engine/Engine.h"
@@ -82,6 +84,23 @@ struct FMassEditorTickFunction : FTickableEditorObject
 	UMassEntityEditorSubsystem& Owner;
 };
 
+#if OBJECT_TRACE_ENABLED && UE_MASS_TRACE_ENABLED
+static const UWorld* FindEditorWorldForTrace()
+{
+	if (GEngine != nullptr)
+	{
+		for (const FWorldContext& Context : GEngine->GetWorldContexts())
+		{
+			if (Context.WorldType == EWorldType::Editor && Context.World() != nullptr)
+			{
+				return Context.World();
+			}
+		}
+	}
+	return nullptr;
+}
+#endif // OBJECT_TRACE_ENABLED && UE_MASS_TRACE_ENABLED
+
 } // namespace UE::Mass
 
 //-----------------------------------------------------------------------------
@@ -93,7 +112,9 @@ UMassEntityEditorSubsystem::UMassEntityEditorSubsystem()
 	// get a valid UWorld to deduce that - this subsystem runs for the editor itself, not for worlds loaded in the editor. 
 	, PhaseManager(new FMassProcessingPhaseManager(EProcessorExecutionFlags::Editor))
 {
-
+#if UE_MASS_TRACE_ENABLED
+	EntityManager->SetTraceIsEditorWorld(true);
+#endif // UE_MASS_TRACE_ENABLED
 }
 
 UMassEntityEditorSubsystem::~UMassEntityEditorSubsystem()
@@ -196,6 +217,20 @@ void UMassEntityEditorSubsystem::StopAndCleanUp()
 void UMassEntityEditorSubsystem::Tick(float DeltaTime)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UMassEntityEditorSubsystem::Tick)
+
+#if OBJECT_TRACE_ENABLED && UE_MASS_TRACE_ENABLED
+	if (FMassTrace::IsManagerAllowedToTrace(*EntityManager))
+	{
+		if (const UWorld* EditorWorld = UE::Mass::FindEditorWorldForTrace())
+		{
+			UE_TRACE_MASS_SET_MANAGER_RECORDING_TIME(*EntityManager, FObjectTrace::GetWorldElapsedTime(EditorWorld))
+		}
+		if (UE_TRACE_CHANNELEXPR_IS_ENABLED(MassChannel))
+		{
+			FMassTrace::PrewarmOwnerId(&EntityManager->GetTraceOwnerInfo().Get());
+		}
+	}
+#endif // OBJECT_TRACE_ENABLED && UE_MASS_TRACE_ENABLED
 
 	// Local-queue pumping is only safe with the processing queue on; with it off the game-thread processors land
 	// on the main queue and a local-only wait would deadlock. The pointer is stable once registered, so it is

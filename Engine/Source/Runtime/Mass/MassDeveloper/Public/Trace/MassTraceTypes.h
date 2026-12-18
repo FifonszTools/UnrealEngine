@@ -105,6 +105,8 @@ struct FEntityEventRecord
 	double ProfileTime = 0;
 	uint64 Entity = INDEX_NONE;
 	uint64 ArchetypeID = INDEX_NONE;
+	/** ObjectTrace ID of the owning Mass subsystem or override (0 for legacy traces or ownerless managers). */
+	uint64 OwnerId = 0;
 	EEntityEventType Operation = EEntityEventType::Unknown;
 };
 
@@ -183,9 +185,23 @@ public:
 	virtual void AddFragment(const FFragmentInfo& FragmentInfo) = 0;
 	virtual void AddArchetype(const FArchetypeInfo& ArchetypeInfo) = 0;
 
-	virtual void BulkAddEntity(double RecordingTime, double ProfileTime, TConstArrayView<uint64> Entities, TConstArrayView<uint64> ArchetypeIDs) = 0;
-	virtual void BulkMoveEntity(double RecordingTime, double ProfileTime, TConstArrayView<uint64> Entities, TConstArrayView<uint64> ArchetypeIDs) = 0;
-	virtual void BulkDestroyEntity(double RecordingTime, double ProfileTime, TConstArrayView<uint64> Entities) = 0;
+	virtual void BulkAddEntity(
+		double RecordingTime
+		, double ProfileTime
+		, TConstArrayView<uint64> Entities
+		, TConstArrayView<uint64> ArchetypeIDs
+		, uint64 OwnerId = 0) = 0;
+	virtual void BulkMoveEntity(
+		double RecordingTime
+		, double ProfileTime
+		, TConstArrayView<uint64> Entities
+		, TConstArrayView<uint64> ArchetypeIDs
+		, uint64 OwnerId = 0) = 0;
+	virtual void BulkDestroyEntity(
+		double RecordingTime
+		, double ProfileTime
+		, TConstArrayView<uint64> Entities
+		, uint64 OwnerId = 0) = 0;
 
 	/**
 	 * Append a new begin event of a region from the trace session.

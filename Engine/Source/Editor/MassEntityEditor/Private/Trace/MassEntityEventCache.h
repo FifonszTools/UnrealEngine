@@ -43,18 +43,29 @@ public:
 	void Update(const IMassTraceProvider& Provider,
 		const TSharedRef<const TraceServices::IAnalysisSession>& Session);
 
-	/** Get all events for a specific entity. Returns empty array if entity not found. */
-	TConstArrayView<FCachedEntityEventRecord> GetEntityEvents(uint64 EntityId) const;
+	/**
+	 * Returns cached events for EntityId.
+	 * When OwnerId is non-zero, returns that owner's events, falling back to legacy key 0 only if the cache contains untagged key-0 events exclusively.
+	 * When OwnerId is 0 (used by standalone FEntityTrack instances that lack an owner ID), checks key 0 first and then returns the first matching owner.
+	 */
+	TConstArrayView<FCachedEntityEventRecord> GetEntityEvents(uint64 EntityId, uint64 OwnerId = 0) const;
 
-	/** Get all entity IDs that have events referencing a specific archetype. */
-	const TSet<uint64>* GetEntitiesForArchetype(uint64 ArchetypeId) const;
+	/** Returns the number of distinct owner indices in the cache that have events for EntityId. */
+	int32 CountOwnersForEntity(uint64 EntityId) const;
 
-	/** Get all archetype IDs that appear in the event data. */
-	const TSet<uint64>& GetActiveArchetypeIds() const
-	{
-		FReadScopeLock ReadLock(CacheLock);
-		return ActiveArchetypeIds;
-	}
+	/**
+	 * Returns entity IDs referencing ArchetypeId for OwnerId.
+	 * A non-zero OwnerId falls back to legacy key 0 only when the cache contains untagged key-0 events exclusively.
+	 * OwnerId 0 queries only the key-0 index.
+	 */
+	const TSet<uint64>* GetEntitiesForArchetype(uint64 ArchetypeId, uint64 OwnerId) const;
+
+	/**
+	 * Returns all archetype IDs that appear in the event data for OwnerId.
+	 * A non-zero OwnerId falls back to legacy key 0 only when the cache contains untagged key-0 events exclusively.
+	 * OwnerId 0 queries only the key-0 index.
+	 */
+	const TSet<uint64>& GetActiveArchetypeIds(uint64 OwnerId) const;
 
 	/** @return a value that changes whenever Update indexes new events or drops the indices. */
 	uint64 GetVersion() const
@@ -63,19 +74,38 @@ public:
 		return Version;
 	}
 
-	/** Whether any data has been cached. */
-	bool HasData() const
-	{
-		FReadScopeLock ReadLock(CacheLock);
-		return EntityEvents.Num() > 0;
-	}
+	/** Whether any data has been cached across all owners. */
+	bool HasData() const;
 
 private:
 	/**
-	 * Entity id to the index of its first event appended by the current Update.
+	 * Per-owner event indices keyed by the owning Mass subsystem ObjectTrace ID or override.
+	 * Key 0 holds legacy or ownerless events.
+	 */
+	struct FOwnerEventIndex
+	{
+		/** Entity ID -> array of events, sorted by ascending ProfileTime after Update(). */
+		TMap<uint64, TArray<FCachedEntityEventRecord>> EntityEvents;
+
+		/** Archetype ID -> set of entity IDs that reference it. */
+		TMap<uint64, TSet<uint64>> ArchetypeEntities;
+
+		/** All archetype IDs that appear in this owner's event data. */
+		TSet<uint64> ActiveArchetypeIds;
+	};
+
+	/**
+	 * Resolves the index for OwnerId (caller must hold CacheLock).
+	 * For non-zero OwnerId, returns the exact match when present.
+	 * Falls back to key 0 only when the cache contains untagged legacy events exclusively.
+	 */
+	const FOwnerEventIndex* FindOwnerIndex(uint64 OwnerId) const;
+
+	/**
+	 * (OwnerId, EntityId) pair to the index of its first event appended by the current Update.
 	 * Time conversion visits only that tail, and sorting visits only the entities listed here.
 	 */
-	using FAppendedRanges = TMap<uint64, int32>;
+	using FAppendedRanges = TMap<TPair<uint64, uint64>, int32>;
 
 	/**
 	 * Resolves frame indices from ProfileTime and puts Event.Time in ElapsedTime (recording time) space,
@@ -86,14 +116,8 @@ private:
 	 */
 	void ConvertTimesToRecordingTime(const TraceServices::IAnalysisSession& Session, const FAppendedRanges& AppendedRanges);
 
-	/** Entity ID -> array of events, sorted by ascending ProfileTime after Update() */
-	TMap<uint64, TArray<FCachedEntityEventRecord>> EntityEvents;
-
-	/** Archetype ID -> set of entity IDs that reference it */
-	TMap<uint64, TSet<uint64>> ArchetypeEntities;
-
-	/** All archetype IDs that appear in the event data */
-	TSet<uint64> ActiveArchetypeIds;
+	/** OwnerId -> per-owner entity and archetype indices. */
+	TMap<uint64, FOwnerEventIndex> OwnerIndices;
 
 	/** Last seen update counter from the provider */
 	uint64 LastUpdateCounter = 0;

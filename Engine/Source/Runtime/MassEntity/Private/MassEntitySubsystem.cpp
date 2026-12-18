@@ -5,6 +5,7 @@
 #include "HAL/IConsoleManager.h"
 #include "Engine/World.h"
 #include "Modules/ModuleManager.h"
+#include "ObjectTrace.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MassEntitySubsystem)
 
@@ -92,7 +93,19 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 
+#if UE_MASS_TRACE_ENABLED
+	const UWorld* World = GetWorld();
+	EntityManager->SetTraceIsEditorWorld(World != nullptr && World->IsEditorWorld() && !World->IsGameWorld());
+#endif // UE_MASS_TRACE_ENABLED
+
 	EntityManager->Initialize(InitializationParams);
+
+#if OBJECT_TRACE_ENABLED && UE_MASS_TRACE_ENABLED
+	if (World != nullptr && FMassTrace::IsManagerAllowedToTrace(*EntityManager))
+	{
+		UE_TRACE_MASS_SET_MANAGER_RECORDING_TIME(*EntityManager, FObjectTrace::GetWorldElapsedTime(World))
+	}
+#endif // OBJECT_TRACE_ENABLED && UE_MASS_TRACE_ENABLED
 
 	UE::Mass::Subsystems::RegisterSubsystemType(EntityManager.ToSharedRef(), GetClass(), UE::Mass::FSystemTypeTraits::Make<UMassEntitySubsystem>());
 }

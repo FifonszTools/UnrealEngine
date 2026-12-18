@@ -7,10 +7,13 @@
 
 #include "MassArchetypeData.h"
 #include "Mass/ArchetypeTypes.h"
+#include "Mass/EntityManager.h"
 #include "Mass/EntityQuery.h"
 #include "Mass/EntityUtils.h"
 #include "Mass/Processor.h"
 #include "Mass/Debugger.h"
+#include "CoreGlobals.h"
+#include "HAL/IConsoleManager.h"
 
 #include "Trace/Trace.inl"
 
@@ -18,7 +21,108 @@
 
 namespace UE::Mass::Trace
 {
-static double GMassRecordingTime = -1.0;
+std::atomic<FGetOwnerTraceIdFn> GetOwnerTraceIdHook{ nullptr };
+
+static bool bTraceEditorWorldsCVar = false;
+static std::atomic<bool> GTraceEditorWorlds{ false };
+static FAutoConsoleVariableRef CVarTraceEditorWorlds(
+	TEXT("mass.TraceEditorWorlds")
+	, bTraceEditorWorldsCVar
+	, TEXT("When true, Mass trace events are emitted for Editor/EditorPreview worlds and UMassEntityEditorSubsystem. Defaults to false.")
+	, FConsoleVariableDelegate::CreateLambda([](IConsoleVariable* Var)
+	{
+		GTraceEditorWorlds.store(Var->GetBool(), std::memory_order_relaxed);
+	})
+	, ECVF_Default);
+static const bool bInitTraceEditorWorlds = []()
+{
+	GTraceEditorWorlds.store(bTraceEditorWorldsCVar, std::memory_order_relaxed);
+	return true;
+}();
+
+static std::atomic<double> GMassRecordingTime{ -1.0 };
+
+/**
+ * Monotonically increasing owner-id generation bumped whenever FObjectTrace::Reset() clears UObject trace-id annotations.
+ * Starts at 1 and skips 0 on wrap so 0 remains the never-resolved sentinel.
+ */
+static std::atomic<uint64> GOwnerIdGeneration{ 1 };
+
+static FORCEINLINE bool IsOwnerAllowedToTrace(const FTraceOwnerInfo* OwnerInfo)
+{
+	return GTraceEditorWorlds.load(std::memory_order_relaxed) || OwnerInfo == nullptr || !OwnerInfo->IsEditorWorld();
+}
+
+static FORCEINLINE bool ShouldTraceOwner(const FTraceOwnerInfo* OwnerInfo)
+{
+	return UE_TRACE_CHANNELEXPR_IS_ENABLED(MassChannel)
+		&& IsOwnerAllowedToTrace(OwnerInfo)
+		&& (OwnerInfo == nullptr || !OwnerInfo->IsFilteredOut());
+}
+
+static FORCEINLINE double GetEffectiveRecordingTime(const FTraceOwnerInfo* OwnerInfo)
+{
+	if (OwnerInfo != nullptr)
+	{
+		const double ManagerTime = OwnerInfo->GetRecordingTime();
+		if (ManagerTime >= 0.0)
+		{
+			return ManagerTime;
+		}
+	}
+	return GMassRecordingTime.load(std::memory_order_relaxed);
+}
+
+static uint64 ResolveOwnerIdInternal(FTraceOwnerInfo* OwnerInfo, const bool bEmitTraceObject)
+{
+	if (OwnerInfo == nullptr)
+	{
+		return 0;
+	}
+	if (OwnerInfo->HasExplicitOwnerId())
+	{
+		return OwnerInfo->GetCachedOwnerId();
+	}
+
+	const uint64 CurrentGeneration = GOwnerIdGeneration.load(std::memory_order_acquire);
+	const bool bGenerationStale = OwnerInfo->GetOwnerIdGeneration() != CurrentGeneration;
+	if (bGenerationStale)
+	{
+		if (IsInGameThread())
+		{
+			if (const FGetOwnerTraceIdFn Hook = GetOwnerTraceIdHook.load(std::memory_order_acquire))
+			{
+				const bool bShouldEmit = bEmitTraceObject || OwnerInfo->IsPendingTraceObjectEmit();
+				bool bDidEmitTraceObject = false;
+				bool bIsFilteredOut = false;
+				const uint64 ResolvedId = Hook(OwnerInfo->GetOwner(), bShouldEmit, bDidEmitTraceObject, bIsFilteredOut);
+				OwnerInfo->SetIsFilteredOut(bIsFilteredOut);
+				OwnerInfo->StoreResolvedOwnerId(ResolvedId, bShouldEmit && bDidEmitTraceObject, CurrentGeneration);
+				return ResolvedId;
+			}
+		}
+		else if (bEmitTraceObject)
+		{
+			// Defer TRACE_OBJECT(Owner) until the next game-thread PrewarmOwnerId or ResolveAndEmitOwnerId call so worker-only worlds still appear in Rewind Debugger.
+			OwnerInfo->MarkPendingTraceObjectEmit();
+		}
+	}
+	else if (!bEmitTraceObject && IsInGameThread())
+	{
+		// Refresh cached world trace-filter state at frame/phase prewarm boundaries so mid-session TraceFilter toggles take effect.
+		if (const FGetOwnerTraceIdFn Hook = GetOwnerTraceIdHook.load(std::memory_order_acquire))
+		{
+			bool bDidEmitTraceObject = false;
+			bool bIsFilteredOut = false;
+			Hook(OwnerInfo->GetOwner(), /*bEmitTraceObject=*/false, bDidEmitTraceObject, bIsFilteredOut);
+			OwnerInfo->SetIsFilteredOut(bIsFilteredOut);
+		}
+	}
+
+	return OwnerInfo->GetCachedOwnerId();
+}
+
+static constexpr int32 MaxEntitiesPerTraceEvent = 512;
 
 /**
  * Monotonically increasing trace-session generation. Bumped by each FMassDebugger::FEnvironment's
@@ -92,6 +196,7 @@ UE_TRACE_EVENT_END()
 UE_TRACE_EVENT_BEGIN(MassTrace, MassBulkAddEntity)
 	UE_TRACE_EVENT_FIELD(uint64, Cycle)
 	UE_TRACE_EVENT_FIELD(double, RecordingTime)
+	UE_TRACE_EVENT_FIELD(uint64, OwnerId)
 	UE_TRACE_EVENT_FIELD(uint64[], Entities)
 	UE_TRACE_EVENT_FIELD(uint64[], ArchetypeIDs)
 UE_TRACE_EVENT_END()
@@ -99,12 +204,14 @@ UE_TRACE_EVENT_END()
 UE_TRACE_EVENT_BEGIN(MassTrace, MassBulkEntityDestroyed)
 	UE_TRACE_EVENT_FIELD(uint64, Cycle)
 	UE_TRACE_EVENT_FIELD(double, RecordingTime)
+	UE_TRACE_EVENT_FIELD(uint64, OwnerId)
 	UE_TRACE_EVENT_FIELD(uint64[], Entities)
 UE_TRACE_EVENT_END()
 
 UE_TRACE_EVENT_BEGIN(MassTrace, MassEntityMoved)
 	UE_TRACE_EVENT_FIELD(uint64, Cycle)
 	UE_TRACE_EVENT_FIELD(double, RecordingTime)
+	UE_TRACE_EVENT_FIELD(uint64, OwnerId)
 	UE_TRACE_EVENT_FIELD(uint64, Entity)
 	UE_TRACE_EVENT_FIELD(uint64, NewArchetypeID)
 UE_TRACE_EVENT_END()
@@ -204,7 +311,7 @@ void FMassTrace::QueryArchetypeAdded(const FMassEntityQuery* Query, const FMassA
 	if (UE_TRACE_CHANNELEXPR_IS_ENABLED(MassChannel))
 	{
 		const FMassArchetypeData* Data = FMassArchetypeHelper::ArchetypeDataFromHandle(Archetype);
-		if (!Data)
+		if (!Data || !UE::Mass::Trace::ShouldTraceOwner(Data->GetTraceOwnerInfo()))
 		{
 			return;
 		}
@@ -226,24 +333,35 @@ void FMassTrace::QueryArchetypeAdded(const FMassEntityQuery* Query, const FMassA
 FMassTrace::FScopedQueryForEachTrace::FScopedQueryForEachTrace(const FMassEntityQuery* InQuery)
 	: Query(InQuery)
 {
-	UE_TRACE_LOG(MassTrace, QueryForEachStarted, MassChannel)
-		<< QueryForEachStarted.Cycle(FPlatformTime::Cycles64())
-		<< QueryForEachStarted.QueryID(reinterpret_cast<uint64>(Query));
+	if (UE_TRACE_CHANNELEXPR_IS_ENABLED(MassChannel))
+	{
+		const TSharedPtr<FMassEntityManager> EntityManager = Query != nullptr ? Query->GetEntityManager() : nullptr;
+		bShouldTrace = EntityManager == nullptr || FMassTrace::ShouldTraceManager(*EntityManager);
+		if (bShouldTrace)
+		{
+			UE_TRACE_LOG(MassTrace, QueryForEachStarted, MassChannel)
+				<< QueryForEachStarted.Cycle(FPlatformTime::Cycles64())
+				<< QueryForEachStarted.QueryID(reinterpret_cast<uint64>(Query));
+		}
+	}
 }
 
 FMassTrace::FScopedQueryForEachTrace::~FScopedQueryForEachTrace()
 {
-	UE_TRACE_LOG(MassTrace, QueryForEachComplete, MassChannel)
-		<< QueryForEachComplete.Cycle(FPlatformTime::Cycles64())
-		<< QueryForEachComplete.QueryID(reinterpret_cast<uint64>(Query))
-		<< QueryForEachComplete.ArchetypeCount(ArchetypeCount)
-		<< QueryForEachComplete.ChunkCount(ChunkCount)
-		<< QueryForEachComplete.EntityCount(EntityCount);
+	if (bShouldTrace)
+	{
+		UE_TRACE_LOG(MassTrace, QueryForEachComplete, MassChannel)
+			<< QueryForEachComplete.Cycle(FPlatformTime::Cycles64())
+			<< QueryForEachComplete.QueryID(reinterpret_cast<uint64>(Query))
+			<< QueryForEachComplete.ArchetypeCount(ArchetypeCount)
+			<< QueryForEachComplete.ChunkCount(ChunkCount)
+			<< QueryForEachComplete.EntityCount(EntityCount);
+	}
 }
 
 void FMassTrace::FScopedQueryForEachTrace::ReportArchetype(const FMassArchetypeData& Archetype)
 {
-	if (UE_TRACE_CHANNELEXPR_IS_ENABLED(MassChannel))
+	if (bShouldTrace)
 	{
 		++ArchetypeCount;
 		ChunkCount += Archetype.GetChunkCount();
@@ -373,7 +491,7 @@ uint64 FMassTrace::RegisterArchetype(const FMassArchetypeHandle& ArchetypeHandle
 
 uint64 FMassTrace::RegisterArchetype(const FMassArchetypeData& Data)
 {
-	if (!UE_TRACE_CHANNELEXPR_IS_ENABLED(MassChannel))
+	if (!UE::Mass::Trace::ShouldTraceOwner(Data.GetTraceOwnerInfo()))
 	{
 		return 0;
 	}
@@ -435,75 +553,254 @@ void FMassTrace::AdvanceRegistrationGeneration()
 	}
 }
 
-void FMassTrace::EntityCreated(FMassEntityHandle Entity, const FMassArchetypeData& Archetype)
+bool FMassTrace::IsEditorWorldTracingEnabled()
 {
-	if (UE_TRACE_CHANNELEXPR_IS_ENABLED(MassChannel))
+	return UE::Mass::Trace::GTraceEditorWorlds.load(std::memory_order_relaxed);
+}
+
+bool FMassTrace::IsManagerAllowedToTrace(const FMassEntityManager& EntityManager)
+{
+	return UE::Mass::Trace::IsOwnerAllowedToTrace(&EntityManager.GetTraceOwnerInfo().Get());
+}
+
+bool FMassTrace::ShouldTraceManager(const FMassEntityManager& EntityManager)
+{
+	return UE::Mass::Trace::ShouldTraceOwner(&EntityManager.GetTraceOwnerInfo().Get());
+}
+
+void FMassTrace::AdvanceOwnerIdGeneration()
+{
+	const uint64 Previous = UE::Mass::Trace::GOwnerIdGeneration.fetch_add(1, std::memory_order_acq_rel);
+	if (Previous + 1 == 0)
+	{
+		UE::Mass::Trace::GOwnerIdGeneration.fetch_add(1, std::memory_order_acq_rel);
+	}
+}
+
+uint64 FMassTrace::GetOwnerIdGeneration()
+{
+	return UE::Mass::Trace::GOwnerIdGeneration.load(std::memory_order_acquire);
+}
+
+uint64 FMassTrace::ResolveAndEmitOwnerId(UE::Mass::Trace::FTraceOwnerInfo* OwnerInfo)
+{
+	return UE::Mass::Trace::ResolveOwnerIdInternal(OwnerInfo, /*bEmitTraceObject=*/true);
+}
+
+uint64 FMassTrace::PrewarmOwnerId(UE::Mass::Trace::FTraceOwnerInfo* OwnerInfo)
+{
+	return UE::Mass::Trace::ResolveOwnerIdInternal(OwnerInfo, /*bEmitTraceObject=*/false);
+}
+
+void FMassTrace::EntityCreated(const FMassEntityHandle Entity, const FMassArchetypeData& Archetype)
+{
+	UE::Mass::Trace::FTraceOwnerInfo* OwnerInfo = Archetype.GetTraceOwnerInfo();
+	if (UE::Mass::Trace::ShouldTraceOwner(OwnerInfo))
 	{
 		// Defensive: guarantee the analyzer will have a RegisterMassArchetype in the stream
 		// for this archetype in the current trace session, even if upstream code missed it.
 		RegisterArchetype(Archetype);
 
 		const uint64 Cycle = FPlatformTime::Cycles64();
+		const double RecordingTime = UE::Mass::Trace::GetEffectiveRecordingTime(OwnerInfo);
+		const uint64 OwnerId = ResolveAndEmitOwnerId(OwnerInfo);
 		const uint64 EntityAsU64 = Entity.AsNumber();
 		const uint64 ArchetypeID = FMassDebugger::GetArchetypeTraceID(Archetype);
 		UE_TRACE_LOG(MassTrace, MassBulkAddEntity, MassChannel)
 			<< MassBulkAddEntity.Cycle(Cycle)
-			<< MassBulkAddEntity.RecordingTime(UE::Mass::Trace::GMassRecordingTime)
+			<< MassBulkAddEntity.RecordingTime(RecordingTime)
+			<< MassBulkAddEntity.OwnerId(OwnerId)
 			<< MassBulkAddEntity.Entities(&EntityAsU64, 1)
 			<< MassBulkAddEntity.ArchetypeIDs(&ArchetypeID, 1);
 	}
 }
 
-void FMassTrace::EntityMoved(FMassEntityHandle Entity, const FMassArchetypeData& NewArchetype)
+namespace UE::Mass::Trace
 {
-	if (UE_TRACE_CHANNELEXPR_IS_ENABLED(MassChannel))
+static FORCENOINLINE void EmitEntitiesCreatedChunks(
+	const TConstArrayView<FMassEntityHandle> Entities
+	, const uint64 Cycle
+	, const double RecordingTime
+	, const uint64 OwnerId
+	, const uint64 ArchetypeID)
+{
+	uint64 EntityIds[MaxEntitiesPerTraceEvent];
+	uint64 ArchetypeIds[MaxEntitiesPerTraceEvent];
+	const int32 FirstChunkSize = FMath::Min(Entities.Num(), MaxEntitiesPerTraceEvent);
+	for (int32 Idx = 0; Idx < FirstChunkSize; ++Idx)
+	{
+		ArchetypeIds[Idx] = ArchetypeID;
+	}
+
+	for (int32 Offset = 0; Offset < Entities.Num(); Offset += MaxEntitiesPerTraceEvent)
+	{
+		const int32 ChunkCount = FMath::Min(Entities.Num() - Offset, MaxEntitiesPerTraceEvent);
+		for (int32 Idx = 0; Idx < ChunkCount; ++Idx)
+		{
+			EntityIds[Idx] = Entities[Offset + Idx].AsNumber();
+		}
+
+		UE_TRACE_LOG(MassTrace, MassBulkAddEntity, MassChannel)
+			<< MassBulkAddEntity.Cycle(Cycle)
+			<< MassBulkAddEntity.RecordingTime(RecordingTime)
+			<< MassBulkAddEntity.OwnerId(OwnerId)
+			<< MassBulkAddEntity.Entities(EntityIds, ChunkCount)
+			<< MassBulkAddEntity.ArchetypeIDs(ArchetypeIds, ChunkCount);
+	}
+}
+
+static FORCENOINLINE void EmitEntitiesDestroyedChunks(
+	const TConstArrayView<FMassEntityHandle> Entities
+	, const uint64 Cycle
+	, const double RecordingTime
+	, const uint64 OwnerId)
+{
+	uint64 EntityIds[MaxEntitiesPerTraceEvent];
+	for (int32 Offset = 0; Offset < Entities.Num(); Offset += MaxEntitiesPerTraceEvent)
+	{
+		const int32 ChunkCount = FMath::Min(Entities.Num() - Offset, MaxEntitiesPerTraceEvent);
+		for (int32 Idx = 0; Idx < ChunkCount; ++Idx)
+		{
+			EntityIds[Idx] = Entities[Offset + Idx].AsNumber();
+		}
+
+		UE_TRACE_LOG(MassTrace, MassBulkEntityDestroyed, MassChannel)
+			<< MassBulkEntityDestroyed.Cycle(Cycle)
+			<< MassBulkEntityDestroyed.RecordingTime(RecordingTime)
+			<< MassBulkEntityDestroyed.OwnerId(OwnerId)
+			<< MassBulkEntityDestroyed.Entities(EntityIds, ChunkCount);
+	}
+}
+} // namespace UE::Mass::Trace
+
+void FMassTrace::EntitiesCreated(const TConstArrayView<FMassEntityHandle> Entities, const FMassArchetypeData& Archetype)
+{
+	if (Entities.IsEmpty())
+	{
+		return;
+	}
+
+	UE::Mass::Trace::FTraceOwnerInfo* OwnerInfo = Archetype.GetTraceOwnerInfo();
+	if (!UE::Mass::Trace::ShouldTraceOwner(OwnerInfo))
+	{
+		return;
+	}
+
+	RegisterArchetype(Archetype);
+
+	const uint64 Cycle = FPlatformTime::Cycles64();
+	const double RecordingTime = UE::Mass::Trace::GetEffectiveRecordingTime(OwnerInfo);
+	const uint64 OwnerId = ResolveAndEmitOwnerId(OwnerInfo);
+	const uint64 ArchetypeID = FMassDebugger::GetArchetypeTraceID(Archetype);
+	UE::Mass::Trace::EmitEntitiesCreatedChunks(Entities, Cycle, RecordingTime, OwnerId, ArchetypeID);
+}
+
+void FMassTrace::EntityMoved(const FMassEntityHandle Entity, const FMassArchetypeData& NewArchetype)
+{
+	UE::Mass::Trace::FTraceOwnerInfo* OwnerInfo = NewArchetype.GetTraceOwnerInfo();
+	if (UE::Mass::Trace::ShouldTraceOwner(OwnerInfo))
 	{
 		// Defensive: guarantee the analyzer will have a RegisterMassArchetype in the stream
 		// for this archetype in the current trace session, even if upstream code missed it.
 		RegisterArchetype(NewArchetype);
 
 		const uint64 Cycle = FPlatformTime::Cycles64();
+		const double RecordingTime = UE::Mass::Trace::GetEffectiveRecordingTime(OwnerInfo);
+		const uint64 OwnerId = ResolveAndEmitOwnerId(OwnerInfo);
 		const uint64 EntityAsU64 = Entity.AsNumber();
 		UE_TRACE_LOG(MassTrace, MassEntityMoved, MassChannel)
 			<< MassEntityMoved.Cycle(Cycle)
-			<< MassEntityMoved.RecordingTime(UE::Mass::Trace::GMassRecordingTime)
+			<< MassEntityMoved.RecordingTime(RecordingTime)
+			<< MassEntityMoved.OwnerId(OwnerId)
 			<< MassEntityMoved.Entity(EntityAsU64)
 			<< MassEntityMoved.NewArchetypeID(FMassDebugger::GetArchetypeTraceID(NewArchetype));
 	}
 }
 
-void FMassTrace::EntityDestroyed(FMassEntityHandle Entity)
+void FMassTrace::EntitiesMoved(const TConstArrayView<FMassEntityHandle> Entities, const FMassArchetypeData& NewArchetype)
 {
-	if (UE_TRACE_CHANNELEXPR_IS_ENABLED(MassChannel))
+	if (Entities.IsEmpty())
+	{
+		return;
+	}
+
+	UE::Mass::Trace::FTraceOwnerInfo* OwnerInfo = NewArchetype.GetTraceOwnerInfo();
+	if (!UE::Mass::Trace::ShouldTraceOwner(OwnerInfo))
+	{
+		return;
+	}
+
+	RegisterArchetype(NewArchetype);
+
+	const uint64 Cycle = FPlatformTime::Cycles64();
+	const double RecordingTime = UE::Mass::Trace::GetEffectiveRecordingTime(OwnerInfo);
+	const uint64 OwnerId = ResolveAndEmitOwnerId(OwnerInfo);
+	const uint64 NewArchetypeID = FMassDebugger::GetArchetypeTraceID(NewArchetype);
+	for (const FMassEntityHandle& Entity : Entities)
+	{
+		const uint64 EntityAsU64 = Entity.AsNumber();
+		UE_TRACE_LOG(MassTrace, MassEntityMoved, MassChannel)
+			<< MassEntityMoved.Cycle(Cycle)
+			<< MassEntityMoved.RecordingTime(RecordingTime)
+			<< MassEntityMoved.OwnerId(OwnerId)
+			<< MassEntityMoved.Entity(EntityAsU64)
+			<< MassEntityMoved.NewArchetypeID(NewArchetypeID);
+	}
+}
+
+void FMassTrace::EntityDestroyed(const FMassEntityHandle Entity, const FMassEntityManager& EntityManager)
+{
+	UE::Mass::Trace::FTraceOwnerInfo* OwnerInfo = &EntityManager.GetTraceOwnerInfo().Get();
+	if (UE::Mass::Trace::ShouldTraceOwner(OwnerInfo))
 	{
 		const uint64 Cycle = FPlatformTime::Cycles64();
+		const double RecordingTime = UE::Mass::Trace::GetEffectiveRecordingTime(OwnerInfo);
+		const uint64 OwnerId = ResolveAndEmitOwnerId(OwnerInfo);
 		const uint64 EntityAsU64 = Entity.AsNumber();
 		UE_TRACE_LOG(MassTrace, MassBulkEntityDestroyed, MassChannel)
 			<< MassBulkEntityDestroyed.Cycle(Cycle)
-			<< MassBulkEntityDestroyed.RecordingTime(UE::Mass::Trace::GMassRecordingTime)
+			<< MassBulkEntityDestroyed.RecordingTime(RecordingTime)
+			<< MassBulkEntityDestroyed.OwnerId(OwnerId)
 			<< MassBulkEntityDestroyed.Entities(&EntityAsU64, 1);
 	}
 }
 
-void FMassTrace::EntitiesDestroyed(TConstArrayView<FMassEntityHandle> Entities)
+void FMassTrace::EntitiesDestroyed(const TConstArrayView<FMassEntityHandle> Entities, const FMassEntityManager& EntityManager)
 {
-	if (UE_TRACE_CHANNELEXPR_IS_ENABLED(MassChannel))
+	if (Entities.IsEmpty())
 	{
-		const uint64 Cycle = FPlatformTime::Cycles64();
-
-		TConstArrayView<uint64> EntitiesAsU64(
-			reinterpret_cast<const uint64*>(Entities.GetData()),
-			Entities.Num());
-		UE_TRACE_LOG(MassTrace, MassBulkEntityDestroyed, MassChannel)
-			<< MassBulkEntityDestroyed.Cycle(Cycle)
-			<< MassBulkEntityDestroyed.RecordingTime(UE::Mass::Trace::GMassRecordingTime)
-			<< MassBulkEntityDestroyed.Entities(EntitiesAsU64.GetData(), EntitiesAsU64.Num());
+		return;
 	}
+
+	UE::Mass::Trace::FTraceOwnerInfo* OwnerInfo = &EntityManager.GetTraceOwnerInfo().Get();
+	if (!UE::Mass::Trace::ShouldTraceOwner(OwnerInfo))
+	{
+		return;
+	}
+
+	const uint64 Cycle = FPlatformTime::Cycles64();
+	const double RecordingTime = UE::Mass::Trace::GetEffectiveRecordingTime(OwnerInfo);
+	const uint64 OwnerId = ResolveAndEmitOwnerId(OwnerInfo);
+	UE::Mass::Trace::EmitEntitiesDestroyedChunks(Entities, Cycle, RecordingTime, OwnerId);
 }
 
 void FMassTrace::SetRecordingTime(const double InRecordingTime)
 {
-	UE::Mass::Trace::GMassRecordingTime = InRecordingTime;
+	UE::Mass::Trace::GMassRecordingTime.store(InRecordingTime, std::memory_order_relaxed);
+}
+
+void FMassTrace::SetRecordingTime(const FMassEntityManager& EntityManager, const double InRecordingTime)
+{
+	const TSharedRef<UE::Mass::Trace::FTraceOwnerInfo>& OwnerInfo = EntityManager.GetTraceOwnerInfo();
+	if (UE::Mass::Trace::IsOwnerAllowedToTrace(&OwnerInfo.Get()))
+	{
+		OwnerInfo->SetRecordingTime(InRecordingTime);
+	}
+}
+
+void FMassTrace::ResetRecordingTime()
+{
+	UE::Mass::Trace::GMassRecordingTime.store(UE::Mass::Trace::FTraceOwnerInfo::UnsetRecordingTime, std::memory_order_relaxed);
 }
 
 uint64 FMassTrace::OutputBeginPhaseWithID(const TCHAR* PhaseName)

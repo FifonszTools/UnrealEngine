@@ -110,11 +110,12 @@ bool FMassTraceAnalyzer::OnEvent(uint16 RouteId, EStyle Style, const FOnEventCon
 		// Fall back to ProfileTime which gives the old behavior (not pause-aligned but functional).
 		const double RecordingTime = EventData.GetValue<double>("RecordingTime", -1.0);
 		const double EffectiveTime = RecordingTime >= 0.0 ? RecordingTime : ProfileTime;
+		const uint64 OwnerId = EventData.GetValue<uint64>("OwnerId", 0);
 		const TArrayView<const uint64> Entities = EventData.GetArrayView<uint64>("Entities");
 		const TArrayView<const uint64> ArchetypeIDs = EventData.GetArrayView<uint64>("ArchetypeIDs");
 
 		TraceServices::FProviderEditScopeLock EditLock(MassTraceProvider.Get());
-		MassTraceProvider.Get().BulkAddEntity(EffectiveTime, ProfileTime, Entities, ArchetypeIDs);
+		MassTraceProvider.Get().BulkAddEntity(EffectiveTime, ProfileTime, Entities, ArchetypeIDs, OwnerId);
 		break;
 	}
 	case RouteId_MassEntityMoved:
@@ -123,15 +124,17 @@ bool FMassTraceAnalyzer::OnEvent(uint16 RouteId, EStyle Style, const FOnEventCon
 		const double ProfileTime = Context.EventTime.AsSeconds(Cycle);
 		const double RecordingTime = EventData.GetValue<double>("RecordingTime", -1.0);
 		const double EffectiveTime = RecordingTime >= 0.0 ? RecordingTime : ProfileTime;
+		const uint64 OwnerId = EventData.GetValue<uint64>("OwnerId", 0);
 		const uint64 Entity = EventData.GetValue<uint64>("Entity");
 		const uint64 Archetype = EventData.GetValue<uint64>("NewArchetypeID");
 
 		TraceServices::FProviderEditScopeLock EditLock(MassTraceProvider.Get());
 		MassTraceProvider.Get().BulkMoveEntity(
-			EffectiveTime,
-			ProfileTime,
-			MakeConstArrayView(&Entity, 1),
-			MakeConstArrayView(&Archetype, 1));
+			EffectiveTime
+			, ProfileTime
+			, MakeConstArrayView(&Entity, 1)
+			, MakeConstArrayView(&Archetype, 1)
+			, OwnerId);
 		break;
 	}
 	case RouteId_MassBulkEntityDestroyed:
@@ -140,13 +143,15 @@ bool FMassTraceAnalyzer::OnEvent(uint16 RouteId, EStyle Style, const FOnEventCon
 		const double ProfileTime = Context.EventTime.AsSeconds(Cycle);
 		const double RecordingTime = EventData.GetValue<double>("RecordingTime", -1.0);
 		const double EffectiveTime = RecordingTime >= 0.0 ? RecordingTime : ProfileTime;
+		const uint64 OwnerId = EventData.GetValue<uint64>("OwnerId", 0);
 		const TArrayView<const uint64> Entities = EventData.GetArrayView<uint64>("Entities");
 
 		TraceServices::FProviderEditScopeLock EditLock(MassTraceProvider.Get());
 		MassTraceProvider.Get().BulkDestroyEntity(
-			EffectiveTime,
-			ProfileTime,
-			Entities);
+			EffectiveTime
+			, ProfileTime
+			, Entities
+			, OwnerId);
 		break;
 	}
 	case RouteId_MassPhaseBegin:

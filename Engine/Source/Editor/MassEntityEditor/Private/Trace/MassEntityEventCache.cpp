@@ -61,9 +61,7 @@ void FEntityEventCache::Update(
 	{
 		// Each analysis session has its own provider, so the indices built from the previous one are dropped.
 		FWriteScopeLock WriteLock(CacheLock);
-		EntityEvents.Reset();
-		ArchetypeEntities.Reset();
-		ActiveArchetypeIds.Reset();
+		OwnerIndices.Reset();
 		IndexedEventCount = 0;
 		LastUpdateCounter = 0;
 		LastIndexBeforeTime = -1.0;
@@ -100,9 +98,7 @@ void FEntityEventCache::Update(
 		const uint64 TotalEvents = Provider.GetEntityEventCount();
 		if (TotalEvents < IndexedEventCount)
 		{
-			EntityEvents.Reset();
-			ArchetypeEntities.Reset();
-			ActiveArchetypeIds.Reset();
+			OwnerIndices.Reset();
 			IndexedEventCount = 0;
 			++Version;
 		}
@@ -132,12 +128,16 @@ void FEntityEventCache::Update(
 					return;
 				}
 
-				TArray<FCachedEntityEventRecord>& Events = EntityEvents.FindOrAdd(Record.Entity);
-				AppendedRanges.FindOrAdd(Record.Entity, Events.Num());
+				FOwnerEventIndex& OwnerIndex = OwnerIndices.FindOrAdd(Record.OwnerId);
+				TArray<FCachedEntityEventRecord>& Events = OwnerIndex.EntityEvents.FindOrAdd(Record.Entity);
+				AppendedRanges.FindOrAdd(TPair<uint64, uint64>(Record.OwnerId, Record.Entity), Events.Num());
 				FCachedEntityEventRecord& CachedRecord = Events.AddDefaulted_GetRef();
 				static_cast<FEntityEventRecord&>(CachedRecord) = Record;
-				ArchetypeEntities.FindOrAdd(Record.ArchetypeID).Add(Record.Entity);
-				ActiveArchetypeIds.Add(Record.ArchetypeID);
+				if (Record.ArchetypeID != 0)
+				{
+					OwnerIndex.ArchetypeEntities.FindOrAdd(Record.ArchetypeID).Add(Record.Entity);
+					OwnerIndex.ActiveArchetypeIds.Add(Record.ArchetypeID);
+				}
 				++NewIndexedEventCount;
 			});
 
@@ -161,10 +161,11 @@ void FEntityEventCache::Update(
 		FWriteScopeLock WriteLock(CacheLock);
 		for (const FAppendedRanges::ElementType& Appended : AppendedRanges)
 		{
-			EntityEvents[Appended.Key].StableSort([](const FCachedEntityEventRecord& A, const FCachedEntityEventRecord& B)
-			{
-				return A.ProfileTime < B.ProfileTime;
-			});
+			OwnerIndices[Appended.Key.Key].EntityEvents[Appended.Key.Value].StableSort(
+				[](const FCachedEntityEventRecord& A, const FCachedEntityEventRecord& B)
+				{
+					return A.ProfileTime < B.ProfileTime;
+				});
 		}
 	}
 }
@@ -189,7 +190,7 @@ void FEntityEventCache::ConvertTimesToRecordingTime(const TraceServices::IAnalys
 	FWriteScopeLock WriteLock(CacheLock);
 	for (const FAppendedRanges::ElementType& Appended : AppendedRanges)
 	{
-		TArray<FCachedEntityEventRecord>& Events = EntityEvents[Appended.Key];
+		TArray<FCachedEntityEventRecord>& Events = OwnerIndices[Appended.Key.Key].EntityEvents[Appended.Key.Value];
 		for (int32 Index = Appended.Value; Index < Events.Num(); ++Index)
 		{
 			FCachedEntityEventRecord& Event = Events[Index];
@@ -205,20 +206,111 @@ void FEntityEventCache::ConvertTimesToRecordingTime(const TraceServices::IAnalys
 	}
 }
 
-TConstArrayView<FEntityEventCache::FCachedEntityEventRecord> FEntityEventCache::GetEntityEvents(const uint64 EntityId) const
+const FEntityEventCache::FOwnerEventIndex* FEntityEventCache::FindOwnerIndex(const uint64 OwnerId) const
+{
+	if (OwnerId != 0)
+	{
+		if (const FOwnerEventIndex* Exact = OwnerIndices.Find(OwnerId))
+		{
+			return Exact;
+		}
+		// Pre-OwnerId traces emit OwnerId 0 for every event.
+		// Fall back to key 0 only when the cache contains untagged events exclusively.
+		if (OwnerIndices.Num() == 1)
+		{
+			return OwnerIndices.Find(0);
+		}
+		return nullptr;
+	}
+
+	return OwnerIndices.Find(0);
+}
+
+TConstArrayView<FEntityEventCache::FCachedEntityEventRecord> FEntityEventCache::GetEntityEvents(const uint64 EntityId, const uint64 OwnerId) const
 {
 	FReadScopeLock ReadLock(CacheLock);
-	if (const TArray<FCachedEntityEventRecord>* Events = EntityEvents.Find(EntityId))
+	if (OwnerId != 0)
 	{
-		return MakeArrayView(*Events);
+		if (const FOwnerEventIndex* OwnerIndex = FindOwnerIndex(OwnerId))
+		{
+			if (const TArray<FCachedEntityEventRecord>* Events = OwnerIndex->EntityEvents.Find(EntityId))
+			{
+				return MakeArrayView(*Events);
+			}
+		}
+		return {};
+	}
+
+	if (const FOwnerEventIndex* LegacyIndex = OwnerIndices.Find(0))
+	{
+		if (const TArray<FCachedEntityEventRecord>* Events = LegacyIndex->EntityEvents.Find(EntityId))
+		{
+			return MakeArrayView(*Events);
+		}
+	}
+	for (const TPair<uint64, FOwnerEventIndex>& Pair : OwnerIndices)
+	{
+		if (Pair.Key == 0)
+		{
+			continue;
+		}
+		if (const TArray<FCachedEntityEventRecord>* Events = Pair.Value.EntityEvents.Find(EntityId))
+		{
+			return MakeArrayView(*Events);
+		}
 	}
 	return {};
 }
 
-const TSet<uint64>* FEntityEventCache::GetEntitiesForArchetype(const uint64 ArchetypeId) const
+int32 FEntityEventCache::CountOwnersForEntity(const uint64 EntityId) const
 {
 	FReadScopeLock ReadLock(CacheLock);
-	return ArchetypeEntities.Find(ArchetypeId);
+	int32 MatchingOwnerCount = 0;
+	for (const TPair<uint64, FOwnerEventIndex>& Pair : OwnerIndices)
+	{
+		if (const TArray<FCachedEntityEventRecord>* Events = Pair.Value.EntityEvents.Find(EntityId))
+		{
+			if (!Events->IsEmpty())
+			{
+				++MatchingOwnerCount;
+			}
+		}
+	}
+	return MatchingOwnerCount;
+}
+
+const TSet<uint64>* FEntityEventCache::GetEntitiesForArchetype(const uint64 ArchetypeId, const uint64 OwnerId) const
+{
+	FReadScopeLock ReadLock(CacheLock);
+	if (const FOwnerEventIndex* OwnerIndex = FindOwnerIndex(OwnerId))
+	{
+		return OwnerIndex->ArchetypeEntities.Find(ArchetypeId);
+	}
+	return nullptr;
+}
+
+const TSet<uint64>& FEntityEventCache::GetActiveArchetypeIds(const uint64 OwnerId) const
+{
+	static const TSet<uint64> EmptySet;
+	FReadScopeLock ReadLock(CacheLock);
+	if (const FOwnerEventIndex* OwnerIndex = FindOwnerIndex(OwnerId))
+	{
+		return OwnerIndex->ActiveArchetypeIds;
+	}
+	return EmptySet;
+}
+
+bool FEntityEventCache::HasData() const
+{
+	FReadScopeLock ReadLock(CacheLock);
+	for (const TPair<uint64, FOwnerEventIndex>& Pair : OwnerIndices)
+	{
+		if (Pair.Value.EntityEvents.Num() > 0)
+		{
+			return true;
+		}
+	}
+	return false;
 }
 
 } // namespace UE::Mass::Trace

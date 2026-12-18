@@ -5,11 +5,18 @@
 #include "MassEntityHooks.h"
 #include "Mass/EntityUtils.h"
 #include "Mass/EntityManager.h"
+#include "Mass/EntityTrace.h"
 #include "MassEntitySubsystem.h"
 #include "Mass/TypeManager.h"
+#include "CoreGlobals.h"
 #include "Engine/EngineBaseTypes.h"
 #include "Engine/World.h"
 #include "Internationalization/Text.h"
+#include "ObjectTraceDefines.h"
+#include "ObjectTrace.h"
+#if OBJECT_TRACE_ENABLED && UE_MASS_TRACE_ENABLED
+#include "Trace/Trace.h"
+#endif // OBJECT_TRACE_ENABLED && UE_MASS_TRACE_ENABLED
 #include "UObject/Class.h"
 #if WITH_EDITOR
 #include "Editor.h"
@@ -149,6 +156,75 @@ namespace Private
 		return World ? ToString(World->GetNetMode()) : FString(TEXT("None"));
 	}
 #endif // WITH_MASSENTITY_DEBUG
+
+#if UE_MASS_TRACE_ENABLED
+	// Game-thread negative cache for ObjectChannel so -trace=default,mass (MassChannel on, ObjectChannel off)
+	// pays at most one EnumerateChannels scan per frame instead of one per entity event.
+	uint64 GLastObjectChannelDisabledFrame = MAX_uint64;
+
+	bool IsObjectTraceChannelEnabled()
+	{
+#if OBJECT_TRACE_ENABLED
+		if (GLastObjectChannelDisabledFrame == GFrameCounter)
+		{
+			return false;
+		}
+		bool bEnabled = false;
+		UE::Trace::EnumerateChannels(
+			[](const UE::Trace::FChannelInfo& Info, void* User) -> bool
+			{
+				if (Info.Name != nullptr
+					&& (FCStringAnsi::Stricmp(Info.Name, "Object") == 0
+						|| FCStringAnsi::Stricmp(Info.Name, "ObjectChannel") == 0))
+				{
+					*static_cast<bool*>(User) = Info.bIsEnabled;
+					return false;
+				}
+				return true;
+			}
+			, &bEnabled);
+		if (!bEnabled)
+		{
+			GLastObjectChannelDisabledFrame = GFrameCounter;
+		}
+		return bEnabled;
+#else
+		return false;
+#endif // OBJECT_TRACE_ENABLED
+	}
+
+	uint64 GetOwnerTraceId(const UObject* Owner, const bool bEmitTraceObject, bool& bOutDidEmitTraceObject, bool& bOutIsFilteredOut)
+	{
+		bOutDidEmitTraceObject = false;
+		bOutIsFilteredOut = false;
+#if OBJECT_TRACE_ENABLED
+		if (Owner != nullptr)
+		{
+			bOutIsFilteredOut = CANNOT_TRACE_OBJECT(Owner->GetWorld());
+			if (bEmitTraceObject && !bOutIsFilteredOut)
+			{
+				const bool bEmittedNow = FObjectTrace::OutputObject(Owner);
+				if (bEmittedNow)
+				{
+					GLastObjectChannelDisabledFrame = MAX_uint64;
+					bOutDidEmitTraceObject = true;
+				}
+				else
+				{
+					// OutputObject returns false both when tracing is suppressed and when Owner was already traced in this session.
+					// Stamp the generation when Owner is known to be recorded in ObjectTrace, and retry later if suppressed.
+					// @todo Expose a query on FObjectTrace (e.g. IsObjectTraced / IsTracingEnabledForObject) so this does not
+					// mirror OutputObject's CDO gating or fall back to EnumerateChannels.
+					bOutDidEmitTraceObject = !Owner->HasAnyFlags(RF_ClassDefaultObject)
+						&& IsObjectTraceChannelEnabled();
+				}
+			}
+			return FObjectTrace::GetObjectId(Owner);
+		}
+#endif // OBJECT_TRACE_ENABLED
+		return 0;
+	}
+#endif // UE_MASS_TRACE_ENABLED
 } // namespace Private
 
 void BindWorldUtilsHooks()
@@ -157,6 +233,9 @@ void BindWorldUtilsHooks()
 #if WITH_MASSENTITY_DEBUG
 	DebugGetOwnerNetModeDescriptionHook.store(&UE::Mass::Utils::Private::DebugGetOwnerNetModeDescription, std::memory_order_release);
 #endif // WITH_MASSENTITY_DEBUG
+#if UE_MASS_TRACE_ENABLED
+	UE::Mass::Trace::GetOwnerTraceIdHook.store(&UE::Mass::Utils::Private::GetOwnerTraceId, std::memory_order_release);
+#endif // UE_MASS_TRACE_ENABLED
 }
 
 void UnbindWorldUtilsHooks()
@@ -165,6 +244,9 @@ void UnbindWorldUtilsHooks()
 #if WITH_MASSENTITY_DEBUG
 	DebugGetOwnerNetModeDescriptionHook.store(nullptr, std::memory_order_release);
 #endif // WITH_MASSENTITY_DEBUG
+#if UE_MASS_TRACE_ENABLED
+	UE::Mass::Trace::GetOwnerTraceIdHook.store(nullptr, std::memory_order_release);
+#endif // UE_MASS_TRACE_ENABLED
 }
 
 } // namespace UE::Mass::Utils

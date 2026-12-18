@@ -14,4 +14,5 @@ class FMassRewindDebuggerRuntimeExtension final : public IRewindDebuggerRuntimeE
 protected:
 	virtual void RecordingStarted() override;
 	virtual void RecordingStopped() override;
+	virtual void Clear() override;
 };

@@ -444,6 +444,9 @@ void FMassArchetypeData::Initialize(const FMassEntityManager& EntityManager, con
 	DebugOwnerName = EntityManager.DebugGetName();
 	DebugElementStatsStartFrame = GFrameCounter;
 #endif // WITH_MASSENTITY_DEBUG
+#if UE_MASS_TRACE_ENABLED
+	TraceOwnerInfo = EntityManager.GetTraceOwnerInfo();
+#endif // UE_MASS_TRACE_ENABLED
 
 	CompositionBitSet = InCompositionBitSet;
 	CompositionSignature = CompositionBitSet.ComputeFoldedSignature();
@@ -484,6 +487,9 @@ void FMassArchetypeData::InitializeWithSimilar(const FMassEntityManager& EntityM
 	DebugOwnerName = EntityManager.DebugGetName();
 	DebugElementStatsStartFrame = GFrameCounter;
 #endif // WITH_MASSENTITY_DEBUG
+#if UE_MASS_TRACE_ENABLED
+	TraceOwnerInfo = EntityManager.GetTraceOwnerInfo();
+#endif // UE_MASS_TRACE_ENABLED
 
 	CompositionBitSet = MoveTemp(InCompositionBitSet);
 	CompositionSignature = CompositionBitSet.ComputeFoldedSignature();

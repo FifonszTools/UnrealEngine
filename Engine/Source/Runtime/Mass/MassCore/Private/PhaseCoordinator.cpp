@@ -1412,6 +1412,9 @@ void FPhaseCoordinator::Deinitialize()
 	// latch is process-wide - the flush must see a quiescent coordinator rather than carry the veto across the
 	// teardown.
 	CurrentPhaseIndex = INDEX_NONE;
+#if UE_MASS_TRACE_ENABLED
+	bCurrentPhaseTraced = false;
+#endif // UE_MASS_TRACE_ENABLED
 
 	// Before anything is torn down: the coordinator's own parked prune applies now that the index is cleared, and
 	// an unload event deferred at SafePoint has to replay while the arrays below still hold the GC-visible
@@ -1860,7 +1863,14 @@ void FPhaseCoordinator::OnPhaseStartInternal(FPhaseState& Phase, const int32 Pha
 
 	// trace by the phase's registered name - phase indices are not EMassProcessingPhase values once
 	// custom phases enter the picture
-	UE_TRACE_MASS_PHASE_BEGIN_NAMED(Phase.Name)
+#if UE_MASS_TRACE_ENABLED
+	// Latch trace state for this phase so begin/end stay paired if mass.TraceEditorWorlds flips or MassChannel turns on mid-phase.
+	bCurrentPhaseTraced = FMassTrace::ShouldTraceManager(GetEntityManagerRef());
+	if (bCurrentPhaseTraced)
+	{
+		UE_TRACE_MASS_PHASE_BEGIN_NAMED(Phase.Name)
+	}
+#endif // UE_MASS_TRACE_ENABLED
 
 	RebuildPhaseGraphIfNeeded(Phase, PhaseIndex);
 }
@@ -1981,7 +1991,13 @@ void FPhaseCoordinator::OnPhaseEndInternal(FPhaseState& Phase, const int32 Phase
 		, TEXT("%hs runs on the phase completion path, which has to stay on the game thread - check the thread ExecutePhase was given")
 		, __FUNCTION__);
 	ensure(CurrentPhaseIndex == PhaseIndex);
-	UE_TRACE_MASS_PHASE_END_NAMED(Phase.Name)
+#if UE_MASS_TRACE_ENABLED
+	if (bCurrentPhaseTraced)
+	{
+		bCurrentPhaseTraced = false;
+		UE_TRACE_MASS_PHASE_END_NAMED(Phase.Name)
+	}
+#endif // UE_MASS_TRACE_ENABLED
 
 	if (GetEntityManagerRef().Defer().HasPendingCommands())
 	{
@@ -1991,6 +2007,9 @@ void FPhaseCoordinator::OnPhaseEndInternal(FPhaseState& Phase, const int32 Phase
 	// CurrentPhaseIndex stays set across the flush above on purpose: command lambdas and observer processors run arbitrary game code,
 	// and an ExecutePhase call from any of it has to defer like every other mid-phase call rather than start a nested phase inside the flush
 	CurrentPhaseIndex = INDEX_NONE;
+#if UE_MASS_TRACE_ENABLED
+	bCurrentPhaseTraced = false;
+#endif // UE_MASS_TRACE_ENABLED
 
 	// the phase's after-set runs at every one of its boundaries, drained and chained executions included
 	// (members the reroute moves to follow-up tasks run later) - unlike the ad-hoc request drain below,

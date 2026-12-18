@@ -725,6 +725,12 @@ private:
 
 #if UE_MASS_TRACE_ENABLED
 	/**
+	 * Co-owned trace metadata from the owning FMassEntityManager (OwnerId, recording time, editor-world flag).
+	 * Shared pointer avoids dangling when externally retained handles outlive the manager.
+	 */
+	TSharedPtr<UE::Mass::Trace::FTraceOwnerInfo> TraceOwnerInfo;
+
+	/**
 	 * Trace-session generation at which this archetype was last emitted as a RegisterMassArchetype event.
 	 * Compared against the global UE::Mass::Trace::GRegistrationGeneration in FMassTrace::RegisterArchetype
 	 * to dedupe per-session registrations and guarantee every entity event that references this archetype
@@ -755,6 +761,11 @@ public:
 	FMassArchetypeCompositionDescriptor GetCompositionDescriptor() const;
 
 #if UE_MASS_TRACE_ENABLED
+	UE::Mass::Trace::FTraceOwnerInfo* GetTraceOwnerInfo() const
+	{
+		return TraceOwnerInfo.Get();
+	}
+
 	/**
 	 * Acquire-load of the per-session trace registration stamp. Paired with SetTraceRegistrationGeneration
 	 * so that any trace emit released before the matching store happens-before an observing acquire-load here.

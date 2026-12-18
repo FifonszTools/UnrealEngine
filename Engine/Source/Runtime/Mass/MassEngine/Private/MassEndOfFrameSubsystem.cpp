@@ -365,9 +365,16 @@ bool UMassEndOfFrameSubsystem::SendEndOfFrameUpdates()
 	LastPassFrame = GFrameCounter;
 
 	TRACE_CPUPROFILER_EVENT_SCOPE(UMassEndOfFrameSubsystem::SendEndOfFrameUpdates);
-#if OBJECT_TRACE_ENABLED
-	UE_TRACE_MASS_SET_RECORDING_TIME(FObjectTrace::GetWorldElapsedTime(World))
-#endif // OBJECT_TRACE_ENABLED
+#if OBJECT_TRACE_ENABLED && UE_MASS_TRACE_ENABLED
+	if (FMassTrace::IsManagerAllowedToTrace(*EntityManager))
+	{
+		UE_TRACE_MASS_SET_MANAGER_RECORDING_TIME(*EntityManager, FObjectTrace::GetWorldElapsedTime(World))
+		if (UE_TRACE_CHANNELEXPR_IS_ENABLED(MassChannel))
+		{
+			FMassTrace::PrewarmOwnerId(&EntityManager->GetTraceOwnerInfo().Get());
+		}
+	}
+#endif // OBJECT_TRACE_ENABLED && UE_MASS_TRACE_ENABLED
 
 	// A skipped stage flushes nothing, so the commands deferred since the previous pass (an entity removal in a paused world) land here, before the gate reads the entities.
 	if (EntityManager->Defer().HasPendingCommands())

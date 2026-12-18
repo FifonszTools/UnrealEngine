@@ -22,6 +22,7 @@
 #include "Mass/CommandBufferPool.h"
 #include "Mass/FragmentAccessDetection.h"
 #include "Mass/ModuleUnloadTypes.h"
+#include "Mass/EntityTrace.h"
 
 #include <type_traits>
 
@@ -1065,6 +1066,37 @@ public:
 	/** Releases the slack of every drained archetype, regardless of the archetype memory reclaim settings. */
 	UE_API FArchetypeReclaimResult ReclaimDrainedArchetypeSlack();
 
+#if UE_MASS_TRACE_ENABLED
+	/**
+	 * Marks whether this manager belongs to an editor-only context.
+	 * Applies to Editor/EditorPreview worlds and UMassEntityEditorSubsystem (gated behind mass.TraceEditorWorlds).
+	 */
+	UE_API void SetTraceIsEditorWorld(bool bInIsEditorWorld);
+
+	/** Returns whether this manager is marked as belonging to an editor-only context for tracing. */
+	UE_API bool IsEditorWorldForTrace() const;
+
+	/**
+	 * Sets an explicit OwnerId override for Mass trace events (primarily for tests or non-UObject owners).
+	 * Passing 0 clears the override and resumes resolving the ID from GetOwnerTraceIdHook.
+	 */
+	UE_API void SetTraceOwnerIdOverride(uint64 InOwnerId);
+
+	/**
+	 * Refreshes the cached trace OwnerId from GetOwnerTraceIdHook when no explicit override is set.
+	 * Pass bStampGeneration=false to prewarm the ID while deferring TRACE_OBJECT(Owner) until the first trace emit.
+	 */
+	UE_API void RefreshTraceOwnerId(bool bStampGeneration = true) const;
+
+	/** Resets this manager's cached recording time and clears any non-override OwnerId when bClearOwnerId is true. */
+	UE_API void ResetTraceSessionState(bool bClearOwnerId = false) const;
+
+	const TSharedRef<UE::Mass::Trace::FTraceOwnerInfo>& GetTraceOwnerInfo() const
+	{
+		return TraceOwnerInfo;
+	}
+#endif // UE_MASS_TRACE_ENABLED
+
 private:
 	/** Not for general use - call sites are limited to FMassEntityQuery's cache management (see the friend
 	 *  declaration). A stray call is expensive rather than merely wrong: with incremental graph invalidation
@@ -2023,6 +2055,10 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	FString DebugName;
 	EDebugFeatures EnabledDebugFeatures = EDebugFeatures::All;
 #endif // WITH_MASSENTITY_DEBUG
+
+#if UE_MASS_TRACE_ENABLED
+	TSharedRef<UE::Mass::Trace::FTraceOwnerInfo> TraceOwnerInfo;
+#endif // UE_MASS_TRACE_ENABLED
 
 	TWeakObjectPtr<UObject> Owner;
 

@@ -159,13 +159,19 @@ void FMassTraceProvider::AddArchetype(const FArchetypeInfo& ArchetypeInfo)
 	}
 }
 
-void FMassTraceProvider::BulkAddEntity(const double RecordingTime, const double ProfileTime, const TConstArrayView<uint64> Entities, const TConstArrayView<uint64> ArchetypeIDs)
+void FMassTraceProvider::BulkAddEntity(
+	const double RecordingTime
+	, const double ProfileTime
+	, const TConstArrayView<uint64> Entities
+	, const TConstArrayView<uint64> ArchetypeIDs
+	, const uint64 OwnerId)
 {
 	EditAccessCheck();
 
 	FEntityEventRecord Row;
 	Row.Time = RecordingTime;
 	Row.ProfileTime = ProfileTime;
+	Row.OwnerId = OwnerId;
 	Row.Operation = EEntityEventType::Created;
 
 	for (int32 Index = 0, End = Entities.Num(); Index < End; Index++)
@@ -178,13 +184,19 @@ void FMassTraceProvider::BulkAddEntity(const double RecordingTime, const double 
 	UpdateCounter++;
 }
 
-void FMassTraceProvider::BulkMoveEntity(const double RecordingTime, const double ProfileTime, const TConstArrayView<uint64> Entities, const TConstArrayView<uint64> ArchetypeIDs)
+void FMassTraceProvider::BulkMoveEntity(
+	const double RecordingTime
+	, const double ProfileTime
+	, const TConstArrayView<uint64> Entities
+	, const TConstArrayView<uint64> ArchetypeIDs
+	, const uint64 OwnerId)
 {
 	EditAccessCheck();
 
 	FEntityEventRecord Row;
 	Row.Time = RecordingTime;
 	Row.ProfileTime = ProfileTime;
+	Row.OwnerId = OwnerId;
 	Row.Operation = EEntityEventType::ArchetypeChange;
 
 	for (int32 Index = 0, End = Entities.Num(); Index < End; Index++)
@@ -197,13 +209,18 @@ void FMassTraceProvider::BulkMoveEntity(const double RecordingTime, const double
 	UpdateCounter++;
 }
 
-void FMassTraceProvider::BulkDestroyEntity(const double RecordingTime, const double ProfileTime, const TConstArrayView<uint64> Entities)
+void FMassTraceProvider::BulkDestroyEntity(
+	const double RecordingTime
+	, const double ProfileTime
+	, const TConstArrayView<uint64> Entities
+	, const uint64 OwnerId)
 {
 	EditAccessCheck();
 
 	FEntityEventRecord Row;
 	Row.Time = RecordingTime;
 	Row.ProfileTime = ProfileTime;
+	Row.OwnerId = OwnerId;
 	Row.Operation = EEntityEventType::Destroyed;
 	Row.ArchetypeID = 0;
 
@@ -442,7 +459,7 @@ FName GetProviderName()
 void SetupMassTraceAnalysis(TraceServices::IAnalysisSession& InSession)
 {
 	const TSharedPtr<FMassTraceProvider> MassProvider = MakeShared<FMassTraceProvider>(InSession);
-	InSession.AddProvider(GetProviderName(), MassProvider);
+	InSession.AddProvider(GetProviderName(), MassProvider, MassProvider);
 	InSession.AddAnalyzer(MakeShared<FMassTraceAnalyzer>(InSession, MassProvider.ToSharedRef()));
 }
 

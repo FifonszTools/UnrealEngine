@@ -11,6 +11,7 @@
 #include "Modules/ModuleManager.h"
 #include "PropertyEditorDelegates.h"
 #include "PropertyEditorModule.h"
+#include "Trace/MassEntitiesContainerTrack.h"
 #include "Trace/MassEntityTrack.h"
 #if WITH_UNREAL_DEVELOPER_TOOLS
 #include "Engine/World.h"
@@ -73,9 +74,16 @@ void FMassEntityEditorModule::StartupModule()
 #endif // WITH_UNREAL_DEVELOPER_TOOLS
 
 	// RewindDebugger integration
-	EntityTrackCreator = MakeUnique<Trace::FEntityTrackCreator>();
+	const TSharedRef<Trace::FEntityEventCache> SharedEntityCache = MakeShared<Trace::FEntityEventCache>();
+	EntityTrackCreator = MakeUnique<Trace::FEntityTrackCreator>(SharedEntityCache);
+	EntitiesTrackCreator = MakeUnique<Trace::FEntitiesContainerTrackCreator>(
+		FName("MassEntitySubsystem"), FName("MassEntities"), SharedEntityCache);
+	EditorEntitiesTrackCreator = MakeUnique<Trace::FEntitiesContainerTrackCreator>(
+		FName("MassEntityEditorSubsystem"), FName("MassEditorEntities"), SharedEntityCache);
 
 	IModularFeatures& ModularFeatures = IModularFeatures::Get();
+	ModularFeatures.RegisterModularFeature(RewindDebugger::IRewindDebuggerTrackCreator::ModularFeatureName, EntitiesTrackCreator.Get());
+	ModularFeatures.RegisterModularFeature(RewindDebugger::IRewindDebuggerTrackCreator::ModularFeatureName, EditorEntitiesTrackCreator.Get());
 	ModularFeatures.RegisterModularFeature(RewindDebugger::IRewindDebuggerTrackCreator::ModularFeatureName, EntityTrackCreator.Get());
 }
 
@@ -101,12 +109,25 @@ void FMassEntityEditorModule::ShutdownModule()
 		}
 	}
 
+	IModularFeatures& ModularFeatures = IModularFeatures::Get();
+
+	if (EntitiesTrackCreator.IsValid())
+	{
+		ModularFeatures.UnregisterModularFeature(RewindDebugger::IRewindDebuggerTrackCreator::ModularFeatureName, EntitiesTrackCreator.Get());
+	}
+
+	if (EditorEntitiesTrackCreator.IsValid())
+	{
+		ModularFeatures.UnregisterModularFeature(RewindDebugger::IRewindDebuggerTrackCreator::ModularFeatureName, EditorEntitiesTrackCreator.Get());
+	}
+
 	if (EntityTrackCreator.IsValid())
 	{
-		IModularFeatures& ModularFeatures = IModularFeatures::Get();
 		ModularFeatures.UnregisterModularFeature(RewindDebugger::IRewindDebuggerTrackCreator::ModularFeatureName, EntityTrackCreator.Get());
 	}
 
+	EntitiesTrackCreator.Reset();
+	EditorEntitiesTrackCreator.Reset();
 	EntityTrackCreator.Reset();
 
 	ProcessorClassCache.Reset();

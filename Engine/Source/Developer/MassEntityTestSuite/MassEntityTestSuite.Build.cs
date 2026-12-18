@@ -25,7 +25,12 @@ namespace UnrealBuildTool.Rules
 				}
 			);
 
-			PrivateDependencyModuleNames.Add("DeveloperSettings");
+			PrivateDependencyModuleNames.AddRange(
+				new string[] {
+					"DeveloperSettings",
+					"TraceLog",
+				}
+			);
 
 			if (Target.bBuildEditor || Target.bCompileAgainstEditor)
 			{

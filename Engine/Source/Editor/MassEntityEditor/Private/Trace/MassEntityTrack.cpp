@@ -4,7 +4,6 @@
 #include "MassEntityTrack.h"
 #include "Common/ProviderLock.h"
 #include "IRewindDebugger.h"
-#include "Mass/EntityHandle.h"
 #include "MassEntityEventCache.h"
 #include "SMassEntityDetailsView.h"
 #include "Trace/MassTraceTypes.h"
@@ -79,6 +78,11 @@ static FText BuildArchetypeTooltip(
 // FEntityTrackCreator
 //----------------------------------------------------------------------//
 
+FEntityTrackCreator::FEntityTrackCreator(TSharedRef<FEntityEventCache> InCache)
+	: Cache(MoveTemp(InCache))
+{
+}
+
 FName FEntityTrackCreator::GetTargetTypeNameInternal() const
 {
 	static const FName Name(TEXT("MassEntityHandle"));
@@ -98,11 +102,15 @@ void FEntityTrackCreator::GetTrackTypesInternal(TArray<RewindDebugger::FRewindDe
 
 TSharedPtr<RewindDebugger::FRewindDebuggerTrack> FEntityTrackCreator::CreateTrackInternal(const RewindDebugger::FObjectId& InObjectId) const
 {
-	const TSharedPtr<const TraceServices::IAnalysisSession> Session = IRewindDebugger::Instance()->GetAnalysisSessionAsShared();
-	if (Session.IsValid())
+	if (const IRewindDebugger* RewindDebugger = IRewindDebugger::Instance())
 	{
-		const IMassTraceProvider& Provider = ReadMassTraceProvider(*Session);
-		Cache->Update(Provider, Session.ToSharedRef());
+		if (const TSharedPtr<const TraceServices::IAnalysisSession> Session = RewindDebugger->GetAnalysisSessionAsShared())
+		{
+			if (const IMassTraceProvider* Provider = Session->ReadProvider<IMassTraceProvider>(GetProviderName()))
+			{
+				Cache->Update(*Provider, Session.ToSharedRef());
+			}
+		}
 	}
 
 	return MakeShared<FEntityTrack>(InObjectId.GetMainId(), Cache);
@@ -110,29 +118,35 @@ TSharedPtr<RewindDebugger::FRewindDebuggerTrack> FEntityTrackCreator::CreateTrac
 
 bool FEntityTrackCreator::HasDebugInfoInternal(const RewindDebugger::FObjectId& InObjectId) const
 {
-	const TSharedPtr<const TraceServices::IAnalysisSession> Session = IRewindDebugger::Instance()->GetAnalysisSessionAsShared();
+	const IRewindDebugger* RewindDebugger = IRewindDebugger::Instance();
+	const TSharedPtr<const TraceServices::IAnalysisSession> Session =
+		RewindDebugger != nullptr ? RewindDebugger->GetAnalysisSessionAsShared() : nullptr;
 	if (!Session.IsValid())
 	{
 		return false;
 	}
 
-	const IMassTraceProvider& Provider = ReadMassTraceProvider(*Session);
-	Cache->Update(Provider, Session.ToSharedRef());
+	const IMassTraceProvider* Provider = Session->ReadProvider<IMassTraceProvider>(GetProviderName());
+	if (Provider == nullptr)
+	{
+		return false;
+	}
+	Cache->Update(*Provider, Session.ToSharedRef());
 	return Cache->GetEntityEvents(InObjectId.GetMainId()).Num() > 0;
 }
 
 //----------------------------------------------------------------------//
 // FEntityTrack
 //----------------------------------------------------------------------//
-FEntityTrack::FEntityTrack(const uint64 InEntityId, TSharedRef<FEntityEventCache> InCache)
+FEntityTrack::FEntityTrack(const uint64 InEntityId, TSharedRef<FEntityEventCache> InCache, FText InDisplayName, const uint64 InOwnerId)
 	: EntityId(InEntityId)
+	, OwnerId(InOwnerId)
 	, Cache(MoveTemp(InCache))
 {
 	EventData = MakeShared<SEventTimelineView::FTimelineEventData>();
 	Icon = FSlateIcon("EditorStyle", "ClassIcon.Object");
 
-	const FMassEntityHandle EntityHandle(FMassEntityHandle::FromNumber(InEntityId));
-	DisplayName = LOCTEXT("EntityTrack", "Composition");
+	DisplayName = InDisplayName.IsEmpty() ? LOCTEXT("EntityTrack", "Composition") : MoveTemp(InDisplayName);
 }
 
 bool FEntityTrack::UpdateInternal()
@@ -153,7 +167,16 @@ bool FEntityTrack::UpdateInternal()
 		return false;
 	}
 
-	const IMassTraceProvider& Provider = ReadMassTraceProvider(*Session);
+	const IMassTraceProvider* ProviderPtr = Session->ReadProvider<IMassTraceProvider>(GetProviderName());
+	if (ProviderPtr == nullptr)
+	{
+		EventData->EventPoints.Reset();
+		EventData->EventWindows.Reset();
+		RebuildGate.Invalidate();
+		return false;
+	}
+
+	const IMassTraceProvider& Provider = *ProviderPtr;
 	Cache->Update(Provider, Session.ToSharedRef());
 
 	if (!RebuildGate.ShouldRebuild(Cache->GetVersion()))
@@ -164,7 +187,7 @@ bool FEntityTrack::UpdateInternal()
 	EventData->EventPoints.Reset();
 	EventData->EventWindows.Reset();
 
-	const TConstArrayView<FEntityEventCache::FCachedEntityEventRecord> Events = Cache->GetEntityEvents(EntityId);
+	const TConstArrayView<FEntityEventCache::FCachedEntityEventRecord> Events = Cache->GetEntityEvents(EntityId, OwnerId);
 	if (Events.Num() == 0)
 	{
 		return false;
@@ -259,9 +282,10 @@ TSharedPtr<SWidget> FEntityTrack::GetTimelineViewInternal()
 	return SNew(SEventTimelineView)
 		.ViewRange_Lambda([]()
 		{
-			return IRewindDebugger::Instance()->GetCurrentViewRange();
+			const IRewindDebugger* RewindDebugger = IRewindDebugger::Instance();
+			return RewindDebugger != nullptr ? RewindDebugger->GetCurrentViewRange() : TRange<double>(0.0, 0.0);
 		})
-		.EventData_Raw(this, &FEntityTrack::GetEventData);
+		.EventData(EventData);
 }
 
 TSharedPtr<SWidget> FEntityTrack::GetDetailsViewInternal()
@@ -270,14 +294,10 @@ TSharedPtr<SWidget> FEntityTrack::GetDetailsViewInternal()
 	{
 		SAssignNew(DetailsView, SMassEntityDetailsView)
 			.EntityId(EntityId)
+			.OwnerId(OwnerId)
 			.Cache(&Cache.Get());
 	}
 	return DetailsView;
-}
-
-TSharedPtr<SEventTimelineView::FTimelineEventData> FEntityTrack::GetEventData() const
-{
-	return EventData;
 }
 
 FSlateIcon FEntityTrack::GetIconInternal()
@@ -297,7 +317,7 @@ FText FEntityTrack::GetDisplayNameInternal() const
 
 bool FEntityTrack::HasDebugDataInternal() const
 {
-	return Cache->GetEntityEvents(EntityId).Num() > 0;
+	return Cache->GetEntityEvents(EntityId, OwnerId).Num() > 0;
 }
 
 FText FEntityTrack::GetStepCommandTooltipInternal(const RewindDebugger::EStepMode StepMode) const
@@ -318,7 +338,7 @@ FText FEntityTrack::GetStepCommandTooltipInternal(const RewindDebugger::EStepMod
 
 TOptional<double> FEntityTrack::GetStepFrameTimeInternal(const RewindDebugger::EStepMode StepMode, const FScrubTimeInformation& CurrentScrubTime) const
 {
-	const TConstArrayView<FEntityEventCache::FCachedEntityEventRecord> Events = Cache->GetEntityEvents(EntityId);
+	const TConstArrayView<FEntityEventCache::FCachedEntityEventRecord> Events = Cache->GetEntityEvents(EntityId, OwnerId);
 	if (Events.Num() == 0)
 	{
 		return {};

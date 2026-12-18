@@ -11,12 +11,11 @@
 
 struct FGraphNodeClassHelper;
 struct FGraphPanelNodeFactory;
-class FMassEntitiesTrackCreator;
-class FMassEntityTrackCreator;
 class IMassEntityEditor;
 class UWorld;
 namespace UE::Mass::Trace
 {
+class FEntitiesContainerTrackCreator;
 class FEntityTrackCreator;
 }
 
@@ -56,6 +55,8 @@ protected:
 	TSharedPtr<FExtensibilityManager> ToolBarExtensibilityManager;
 
 	//~ RewindDebugger integration
+	TUniquePtr<UE::Mass::Trace::FEntitiesContainerTrackCreator> EntitiesTrackCreator;
+	TUniquePtr<UE::Mass::Trace::FEntitiesContainerTrackCreator> EditorEntitiesTrackCreator;
 	TUniquePtr<UE::Mass::Trace::FEntityTrackCreator> EntityTrackCreator;
 
 	/** Name of the class whose details layout this module manages, cached at startup so shutdown can query the

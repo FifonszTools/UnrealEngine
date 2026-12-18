@@ -45,8 +45,13 @@ public:
 		bool bHasPrevious = false;
 	};
 
-	SLATE_BEGIN_ARGS(SMassEntityDetailsView) {}
+	SLATE_BEGIN_ARGS(SMassEntityDetailsView)
+		: _EntityId(0)
+		, _OwnerId(0)
+		, _Cache(nullptr)
+	{}
 		SLATE_ARGUMENT(uint64, EntityId)
+		SLATE_ARGUMENT(uint64, OwnerId)
 		SLATE_ARGUMENT(const UE::Mass::Trace::FEntityEventCache*, Cache)
 	SLATE_END_ARGS()
 
@@ -80,17 +85,20 @@ private:
 	void OnTraceStarted(FTraceAuxiliary::EConnectionType TraceType, const FString& TraceDestination);
 
 	uint64 EntityId = 0;
+	uint64 OwnerId = 0;
 	const UE::Mass::Trace::FEntityEventCache* Cache = nullptr;
 	double CurrentScrubTime = 0.0;
 	uint64 LastDisplayedArchetypeId = 0;
 	uint64 LastDisplayedPreviousArchetypeId = 0;
 	uint64 LastDisplayedArchetypeBeforeBatch = 0;
 	int32 LastDisplayedMergeCount = 0;
+	int32 LastDisplayedOwnerCount = 0;
 	TArray<uint64> LastBatchArchetypeIds;
 
 	TArray<TSharedPtr<FFragmentEntry>> FragmentEntries;
 	TSharedPtr<SListView<TSharedPtr<FFragmentEntry>>> ListView;
 	TSharedPtr<SHeaderRow> HeaderRow;
+	TSharedPtr<STextBlock> AmbiguousOwnerText;
 	TSharedPtr<STextBlock> MergeInfoText;
 
 	/**

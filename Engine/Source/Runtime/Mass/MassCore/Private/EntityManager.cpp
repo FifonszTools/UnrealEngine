@@ -293,11 +293,17 @@ FMassEntityManager::FMassEntityManager(UObject* InOwner)
 	, TypeManager(new UE::Mass::FTypeManager(*this))
 	, RelationManager(*this)
 	, DrainedArchetypes(MakeUnique<UE::Mass::Private::FDrainedArchetypeList>())
+#if UE_MASS_TRACE_ENABLED
+	, TraceOwnerInfo(MakeShared<UE::Mass::Trace::FTraceOwnerInfo>())
+#endif // UE_MASS_TRACE_ENABLED
 	, Owner(InOwner)
 {
 #if WITH_MASSENTITY_DEBUG
 	DebugName = InOwner ? (InOwner->GetName() + TEXT("_EntityManager")) : TEXT("Unset");
 #endif
+#if UE_MASS_TRACE_ENABLED
+	TraceOwnerInfo->SetOwner(InOwner);
+#endif // UE_MASS_TRACE_ENABLED
 }
 
 FMassEntityManager::~FMassEntityManager()
@@ -490,6 +496,13 @@ void FMassEntityManager::Initialize(const FMassEntityManagerStorageInitParams& I
 
 #if WITH_MASSENTITY_DEBUG
 	RequirementAccessDetector.Initialize();
+#if UE_MASS_TRACE_ENABLED
+	// Prewarm OwnerId without stamping the generation so the first game-thread trace emit calls TRACE_OBJECT(Owner).
+	if (FMassTrace::IsManagerAllowedToTrace(*this))
+	{
+		RefreshTraceOwnerId(/*bStampGeneration=*/false);
+	}
+#endif // UE_MASS_TRACE_ENABLED
 	FMassDebugger::RegisterEntityManager(*this);
 #endif // WITH_MASSENTITY_DEBUG
 
@@ -1223,7 +1236,7 @@ void FMassEntityManager::DestroyEntity(FMassEntityHandle Entity)
 		HandleArchetypeRemoval(*Archetype);
 	}
 
-	UE_TRACE_MASS_ENTITY_DESTROYED(Entity)
+	UE_TRACE_MASS_ENTITY_DESTROYED(Entity, *this)
 
 	InternalReleaseEntity(Entity);
 }
@@ -1286,7 +1299,7 @@ void FMassEntityManager::BatchDestroyEntityChunks(TConstArrayView<FMassArchetype
 			ArchetypeData.BatchDestroyEntityChunks(EntityCollection.GetRanges(), EntitiesRemoved);
 			HandleArchetypeRemoval(ArchetypeData);
 
-			UE_TRACE_MASS_ENTITIES_DESTROYED(EntitiesRemoved)
+			UE_TRACE_MASS_ENTITIES_DESTROYED(EntitiesRemoved, *this)
 
 			GetEntityStorageInterface().Release(EntitiesRemoved);
 		}
@@ -3626,6 +3639,45 @@ UE::Mass::FSparseElementsStorage& FMassEntityManager::DebugGetSparseElementsStor
 	return SparseElementsStorage;
 }
 #endif // WITH_MASSENTITY_DEBUG
+
+#if UE_MASS_TRACE_ENABLED
+void FMassEntityManager::SetTraceIsEditorWorld(const bool bInIsEditorWorld)
+{
+	TraceOwnerInfo->SetIsEditorWorld(bInIsEditorWorld);
+}
+
+bool FMassEntityManager::IsEditorWorldForTrace() const
+{
+	return TraceOwnerInfo->IsEditorWorld();
+}
+
+void FMassEntityManager::SetTraceOwnerIdOverride(const uint64 InOwnerId)
+{
+	TraceOwnerInfo->SetExplicitOwnerId(InOwnerId);
+}
+
+void FMassEntityManager::RefreshTraceOwnerId(const bool bStampGeneration) const
+{
+	if (!IsInGameThread() || TraceOwnerInfo->HasExplicitOwnerId())
+	{
+		return;
+	}
+	if (const UE::Mass::Trace::FGetOwnerTraceIdFn Hook = UE::Mass::Trace::GetOwnerTraceIdHook.load(std::memory_order_acquire))
+	{
+		const uint64 CurrentGeneration = FMassTrace::GetOwnerIdGeneration();
+		bool bDidEmitTraceObject = false;
+		bool bIsFilteredOut = false;
+		const uint64 ResolvedId = Hook(Owner.Get(), /*bEmitTraceObject=*/bStampGeneration, bDidEmitTraceObject, bIsFilteredOut);
+		TraceOwnerInfo->SetIsFilteredOut(bIsFilteredOut);
+		TraceOwnerInfo->StoreResolvedOwnerId(ResolvedId, bStampGeneration && bDidEmitTraceObject, CurrentGeneration);
+	}
+}
+
+void FMassEntityManager::ResetTraceSessionState(const bool bClearOwnerId) const
+{
+	TraceOwnerInfo->ResetSessionState(bClearOwnerId);
+}
+#endif // UE_MASS_TRACE_ENABLED
 
 #undef CHECK_SYNC_API
 #undef CHECK_SYNC_API_RETURN

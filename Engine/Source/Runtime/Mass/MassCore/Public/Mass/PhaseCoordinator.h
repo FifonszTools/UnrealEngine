@@ -13,6 +13,7 @@
 #include "Mass/Processor.h"
 #include "Mass/ProcessorDependencySolver.h"
 #include "Mass/ProcessingQueue.h"
+#include "Mass/EntityTrace.h"
 #include "Mass/ModuleUnloadTypes.h"
 #include "Mass/ObserverManager.h"
 
@@ -1092,6 +1093,9 @@ protected:
 	bool bIsPaused = false;
 	bool bIsPauseTogglePending = false;
 	bool bAnyCycleMarkers = false;
+#if UE_MASS_TRACE_ENABLED
+	bool bCurrentPhaseTraced = false;
+#endif // UE_MASS_TRACE_ENABLED
 };
 
 } // namespace UE::Mass
