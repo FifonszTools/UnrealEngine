@@ -60,9 +60,13 @@ namespace UE::Editor::SaveTagsTests
 
 		~FSaveTagsFixture()
 		{
-			for (const TPair<TSubclassOf<UObject>, TArray<FName>>& Registration : Registrations)
+			for (const TPair<TWeakObjectPtr<UClass>, TArray<FName>>& Registration : Registrations)
 			{
-				Subsystem->UnregisterAddSaveTags(Registration.Key, Registration.Value);
+				// A test can destroy a class it registered, and the subsystem drops that class's registrations itself
+				if (UClass* AssetClass = Registration.Key.Get())
+				{
+					Subsystem->UnregisterAddSaveTags(AssetClass, Registration.Value);
+				}
 			}
 
 			TArray<UPackage*> PackagesToUnload;
@@ -111,7 +115,7 @@ namespace UE::Editor::SaveTagsTests
 			const bool bRegistered = Subsystem->RegisterAddSaveTags(AssetClass, Tags, InDelegate);
 			if (bRegistered)
 			{
-				Registrations.Emplace(AssetClass, Tags);
+				Registrations.Emplace(AssetClass.Get(), Tags);
 			}
 			return bRegistered;
 		}
@@ -178,7 +182,7 @@ namespace UE::Editor::SaveTagsTests
 		TStrongObjectPtr<UEditorAssetSaveTagsTestCallback> Callback;
 		TArray<TStrongObjectPtr<UEditorAssetSaveTagsTestCallback>> ExtraCallbacks;
 		UEditorAssetSubsystem::FOnGetAddSaveTagsDynamic Delegate;
-		TArray<TPair<TSubclassOf<UObject>, TArray<FName>>> Registrations;
+		TArray<TPair<TWeakObjectPtr<UClass>, TArray<FName>>> Registrations;
 		TArray<FString> PackageNames;
 	};
 
