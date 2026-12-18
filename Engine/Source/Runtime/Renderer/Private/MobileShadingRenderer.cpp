@@ -1480,7 +1480,9 @@ void FMobileSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSceneRenderU
 			Settings.EnableFeedback(false);
 		}
 
-		VirtualTextureUpdater = FVirtualTextureSystem::Get().BeginUpdate(GraphBuilder, FeatureLevel, this, Settings);
+		FVirtualTextureSystem& VirtualTextureSystem = FVirtualTextureSystem::Get();
+		VirtualTextureSystem.SyncRegistry(GraphBuilder, this, Settings);
+		VirtualTextureUpdater = VirtualTextureSystem.LaunchUpdate(GraphBuilder, FeatureLevel, Settings);
 		VirtualTextureFeedbackBegin(GraphBuilder, Views, SceneTexturesConfig.Extent);
 	}
 
