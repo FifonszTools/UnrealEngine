@@ -3106,7 +3106,7 @@ void SNavigableContentView::BeginNewItem(UE::Editor::ContentBrowser::FNewItemReq
 		if (ShownRows && ShownRows->GetRows().Contains(Row))
 		{
 			TableViewer->ScrollIntoView(Row);
-			return --ListedTicksLeft > 0;
+			return --ListedTicksLeft > 0; //-V547 The mutable lambda keeps its count between ticks
 		}
 		return IsSearchingOrSorting() || --TicksLeft > 0;
 	}));
