@@ -6167,7 +6167,10 @@ void PredictsHooks::ClientOnServerCutOff(FVersePredictsNode ClientNode)
 	if (Client->CircuitBreaker.Trip())
 	{
 #if WITH_ENGINE
-		bCountsForConnection = GVersePredictsModule->ClientClaimServerCutOff(Conn, Reason);
+		if (GVersePredictsModule)
+		{
+			bCountsForConnection = GVersePredictsModule->ClientClaimServerCutOff(Conn, Reason);
+		}
 #endif
 		if (bCountsForConnection)
 		{
