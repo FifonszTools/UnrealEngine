@@ -531,7 +531,7 @@ namespace UE::InstanceDataObjectFixupTool::Placeholders::Private
 			AffectedCount,
 			FText::FromString(PlaceholderClass->GetName()));
 
-		if (FMessageDialog::Open(EAppMsgType::YesNo, Message,
+		if (FMessageDialog::Open(EAppMsgType::YesNo, EAppReturnType::Yes, Message,
 				LOCTEXT("DeletePlaceholdersTitle", "Delete Placeholders")) != EAppReturnType::Yes)
 		{
 			return;
@@ -811,7 +811,7 @@ namespace UE::InstanceDataObjectFixupTool::Placeholders::Private
 			FText::FromString(PlaceholderClass->GetName()),
 			FText::FromString(PickedClass->GetDisplayNameText().ToString()));		
 
-		if (FMessageDialog::Open(EAppMsgType::YesNo, Message,
+		if (FMessageDialog::Open(EAppMsgType::YesNo, EAppReturnType::Yes, Message,
 				LOCTEXT("ReplacePlaceholdersTitle", "Replace Placeholders")) != EAppReturnType::Yes)
 		{
 			return;
