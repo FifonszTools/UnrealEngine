@@ -5,7 +5,6 @@
 
 #include "CoreMinimal.h"
 #include "RHIDefinitions.h"
-#include "RHIFeatureLevel.h"
 #include "StaticMeshRenderData.h"
 
 #define UE_API ENGINE_API
@@ -37,7 +36,7 @@ namespace UE::StaticMesh
 		static void SerializeInlineDataRepresentations(FStaticMeshRenderData& RenderData, FArchive& Ar, UStaticMesh* Owner);
 
 		/** Initializes the render resources, on the game thread: makes the vertex factories on first use and inits them with the LODs. */
-		static UE_API void InitResources(FStaticMeshRenderData& RenderData, ERHIFeatureLevel::Type InFeatureLevel, UStaticMesh* Owner);
+		static UE_API void InitResources(FStaticMeshRenderData& RenderData, UStaticMesh* Owner);
 
 		/** Releases the render resources. The vertex factories are released, not freed, so render thread readers never see them change. */
 		static UE_API void ReleaseResources(FStaticMeshRenderData& RenderData);
@@ -73,10 +72,10 @@ namespace UE::StaticMesh
 		static UE_API bool HasNaniteFallbackMesh(const FStaticMeshRenderData& RenderData, EShaderPlatform ShaderPlatform, const FStaticMeshRenderDataBuildData* BuildData);
 #endif
 
-		/** Initializes the ray tracing proxy's render resources and, when it has LODs of its own, makes and inits their vertex factories. */
+		/** Initializes the ray tracing proxy's buffers and geometry. */
 		static void InitResources(FStaticMeshRayTracingProxy& RayTracingProxy, UStaticMesh* Owner, FStaticMeshRenderData* RenderData);
 
-		/** Releases the ray tracing proxy's render resources and vertex factories. */
+		/** Releases the ray tracing proxy's buffers and geometry after its vertex factories. */
 		static void ReleaseResources(FStaticMeshRayTracingProxy& RayTracingProxy);
 
 		/** Serializes the ray tracing proxy. A load frees the vertex factories a reused proxy made for its previous LODs. */

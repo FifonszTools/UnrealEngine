@@ -894,7 +894,7 @@ bool FStaticMeshRenderResourcesTest::RunTest(const FString& Parameters)
 	RenderResources->ReleaseRenderResources(*RenderData);
 	FlushRenderingCommands();
 	UTEST_FALSE(TEXT("ReleaseRenderResources: the render data isn't initialized"), RenderData->IsInitialized());
-	RenderResources->InitRenderResources(*RenderData, GMaxRHIFeatureLevel);
+	RenderResources->InitRenderResources(*RenderData);
 	FlushRenderingCommands();
 	UTEST_TRUE(TEXT("InitRenderResources: the render data is initialized"), RenderData->IsInitialized());
 	UTEST_TRUE(TEXT("InitRenderResources: vertex factories"), UE::StaticMesh::GetLODVertexFactories(*RenderData).Num() > 0);
@@ -902,10 +902,11 @@ bool FStaticMeshRenderResourcesTest::RunTest(const FString& Parameters)
 	// FreeVertexFactories, on released render data
 	RenderResources->ReleaseRenderResources(*RenderData);
 	FlushRenderingCommands();
+	UTEST_TRUE(TEXT("Release keeps the factory array alive for render thread readers"), UE::StaticMesh::GetLODVertexFactories(*RenderData).Num() > 0);
 	RenderResources->FreeVertexFactories(*RenderData);
 	UTEST_EQUAL(TEXT("FreeVertexFactories: none"), UE::StaticMesh::GetLODVertexFactories(*RenderData).Num(), 0);
 	// The mesh still counts its resources as initialized and releases them when it is destroyed
-	RenderResources->InitRenderResources(*RenderData, GMaxRHIFeatureLevel);
+	RenderResources->InitRenderResources(*RenderData);
 	FlushRenderingCommands();
 	UTEST_TRUE(TEXT("InitRenderResources after FreeVertexFactories: the vertex factories are made again"), UE::StaticMesh::GetLODVertexFactories(*RenderData).Num() > 0);
 

@@ -13,12 +13,12 @@
 #include "MeshCardBuild.h"
 #include "MeshCardRepresentation.h"
 #include "Misc/ConfigAccessTracking.h"
-#include "NaniteVertexFactory.h"
 #include "PSOPrecache.h"
 #include "RayTracingGeometryManagerInterface.h"
 #include "Rendering/NaniteResources.h"
 #include "RenderUtils.h"
 #include "StaticMeshBuild/StaticMeshDerivedDataKey.h"
+#include "StaticMeshEngineRenderResources.h"
 #include "StaticMeshNaniteData.h"
 #include "StaticMeshPrivateConstants.h"
 #include "StaticMeshResources.h"
@@ -287,43 +287,14 @@ void UE::StaticMesh::FRenderDataEngine::InitResources(FStaticMeshRayTracingProxy
 	FStaticMeshRayTracingProxy
 ------------------------------------------------------------------------------*/
 
-namespace UE::StaticMesh::Private
-{
-	/**
-	 * The vertex factories of NumLODs LODs, made on first use: one per LOD, set up for the runtime feature level and not yet initialized.
-	 * Game thread, from InitResources, before any render command that reads them.
-	 */
-	static TArray<FStaticMeshVertexFactories>& FindOrAddVertexFactories(TArray<FStaticMeshVertexFactories>*& VertexFactories, int32 NumLODs)
-	{
-		if (!VertexFactories)
-		{
-			VertexFactories = new TArray<FStaticMeshVertexFactories>();
-			VertexFactories->Reserve(NumLODs);
-			for (int32 LODIndex = 0; LODIndex < NumLODs; ++LODIndex)
-			{
-				VertexFactories->Emplace(GetRuntimeSwitchedFeatureLevel());
-			}
-		}
-		checkf(VertexFactories->Num() == NumLODs, TEXT("The vertex factories were made for %d LODs, but there are %d: the LODs changed without FreeLODResources."), VertexFactories->Num(), NumLODs);
-		return *VertexFactories;
-	}
-}
-
 void UE::StaticMesh::FRenderDataEngine::InitResources(FStaticMeshRayTracingProxy& RayTracingProxy, UStaticMesh* Owner, FStaticMeshRenderData* RenderData)
 {
-	TArray<FStaticMeshVertexFactories>* OwnVertexFactories = RayTracingProxy.bUsingRenderingLODs ? nullptr : &UE::StaticMesh::Private::FindOrAddVertexFactories(RayTracingProxy.LODVertexFactories, RayTracingProxy.LODs.Num());
-
 	for (int32 LODIndex = 0; LODIndex < RayTracingProxy.LODs.Num(); ++LODIndex)
 	{
 		// Skip LODs that have their render data stripped
 		if (RayTracingProxy.LODs[LODIndex].VertexBuffers->StaticMeshVertexBuffer.GetNumVertices() > 0)
 		{
 			InitResources(RayTracingProxy.LODs[LODIndex], Owner, LODIndex, RenderData);
-
-			if (OwnVertexFactories)
-			{
-				(*OwnVertexFactories)[LODIndex].InitResources(*RayTracingProxy.LODs[LODIndex].VertexBuffers, LODIndex, UStaticMesh::GetVertexFactoryInitParams(Owner));
-			}
 		}
 	}
 }
@@ -335,11 +306,6 @@ void UE::StaticMesh::FRenderDataEngine::ReleaseResources(FStaticMeshRayTracingPr
 		if (RayTracingProxy.LODs[LODIndex].VertexBuffers->StaticMeshVertexBuffer.GetNumVertices() > 0)
 		{
 			RayTracingProxy.LODs[LODIndex].ReleaseResources();
-
-			if (RayTracingProxy.LODVertexFactories)
-			{
-				(*RayTracingProxy.LODVertexFactories)[LODIndex].ReleaseResources();
-			}
 		}
 	}
 }
@@ -439,23 +405,6 @@ void UE::StaticMesh::FRenderDataEngine::ResetNaniteData(FStaticMeshRenderData& R
 	RenderData.NaniteData = MakeUnique<FStaticMeshNaniteData>();
 }
 #endif
-
-void UE::StaticMesh::FRenderDataEngine::FreeVertexFactories(FStaticMeshRenderData& RenderData)
-{
-	delete RenderData.LODVertexFactories;
-	RenderData.LODVertexFactories = nullptr;
-
-	if (RenderData.RayTracingProxy)
-	{
-		FreeVertexFactories(*RenderData.RayTracingProxy);
-	}
-}
-
-void UE::StaticMesh::FRenderDataEngine::FreeVertexFactories(FStaticMeshRayTracingProxy& RayTracingProxy)
-{
-	delete RayTracingProxy.LODVertexFactories;
-	RayTracingProxy.LODVertexFactories = nullptr;
-}
 
 #if WITH_EDITOR
 bool UE::StaticMesh::FRenderDataEngine::KeepsCardRepresentationData(const ITargetPlatform* TargetPlatform)
@@ -854,7 +803,7 @@ void UE::StaticMesh::FRenderDataEngine::Serialize(FStaticMeshRenderData& RenderD
 	}
 }
 
-void UE::StaticMesh::FRenderDataEngine::InitResources(FStaticMeshRenderData& RenderData, ERHIFeatureLevel::Type InFeatureLevel, UStaticMesh* Owner)
+void UE::StaticMesh::FRenderDataEngine::InitResources(FStaticMeshRenderData& RenderData, UStaticMesh* Owner)
 {
 	// TODO: This check is disabled because in some cases we end up calling InitResources(...) on already initialized RenderData
 	// due to an issue with PostEditUndo + async builds (UE-365996)
@@ -892,9 +841,6 @@ void UE::StaticMesh::FRenderDataEngine::InitResources(FStaticMeshRenderData& Ren
 	}
 #endif // RHI_RAYTRACING
 
-	// No LODs, no vertex factories: AllocateLODResources only ensures the pointer is null
-	TArray<FStaticMeshVertexFactories>* VertexFactories = RenderData.LODResources.Num() > 0 ? &UE::StaticMesh::Private::FindOrAddVertexFactories(RenderData.LODVertexFactories, RenderData.LODResources.Num()) : nullptr;
-
 	for (int32 LODIndex = 0; LODIndex < RenderData.LODResources.Num(); ++LODIndex)
 	{
 		// Skip LODs that have their render data stripped
@@ -912,29 +858,15 @@ void UE::StaticMesh::FRenderDataEngine::InitResources(FStaticMeshRenderData& Ren
 			LODParams.RayTracingGeometryGroupHandle = &RenderData.RayTracingGeometryGroupHandle;
 #endif
 			RenderData.LODResources[LODIndex].InitResources(LODParams);
-			(*VertexFactories)[LODIndex].InitResources(RenderData.LODResources[LODIndex].VertexBuffers, LODIndex, UStaticMesh::GetVertexFactoryInitParams(Owner));
 		}
 	}
 
-	check(RenderData.NaniteData.IsValid());
-#if WITH_EDITOR
-	// The streaming pages may be in the derived data cache, under the key the build data of this render data keeps.
-	const FStaticMeshRenderDataBuildData* BuildData = Owner ? Owner->GetPartial<FStaticMeshBuildEvents>().FindBuildData(RenderData) : nullptr;
-	if (BuildData)
-	{
-		BuildData->InitNaniteResources(RenderData.NaniteData->Resources, Owner);
-	}
-	else
-	{
-		Nanite::InitResources(RenderData.NaniteData->Resources, Owner);
-	}
-#else
-	Nanite::InitResources(RenderData.NaniteData->Resources, Owner);
-#endif
+	FStaticMeshRenderResources::InitVertexFactoriesAndNanite(RenderData, Owner);
 
 	if (RenderData.RayTracingProxy != nullptr)
 	{
 		InitResources(*RenderData.RayTracingProxy, Owner, &RenderData);
+		FStaticMeshRenderResources::InitVertexFactories(*RenderData.RayTracingProxy, Owner);
 	}
 
 	ENQUEUE_RENDER_COMMAND(CmdSetStaticMeshReadyForStreaming)(
@@ -951,6 +883,7 @@ void UE::StaticMesh::FRenderDataEngine::ReleaseResources(FStaticMeshRenderData& 
 
 	RenderData.bIsInitialized = false;
 
+	FStaticMeshRenderResources::ReleaseVertexFactories(RenderData);
 	if (RenderData.RayTracingProxy != nullptr)
 	{
 		ReleaseResources(*RenderData.RayTracingProxy);
@@ -961,10 +894,6 @@ void UE::StaticMesh::FRenderDataEngine::ReleaseResources(FStaticMeshRenderData& 
 		if (RenderData.LODResources[LODIndex].VertexBuffers.StaticMeshVertexBuffer.GetNumVertices() > 0)
 		{
 			RenderData.LODResources[LODIndex].ReleaseResources();
-			if (RenderData.LODVertexFactories)
-			{
-				(*RenderData.LODVertexFactories)[LODIndex].ReleaseResources();
-			}
 		}
 	}
 
@@ -983,8 +912,7 @@ void UE::StaticMesh::FRenderDataEngine::ReleaseResources(FStaticMeshRenderData& 
 	}
 #endif
 
-	check(RenderData.NaniteData.IsValid());
-	Nanite::ReleaseResources(RenderData.NaniteData->Resources);
+	FStaticMeshRenderResources::ReleaseNaniteResources(RenderData);
 }
 
 #if WITH_EDITOR

@@ -34,7 +34,6 @@ class FSpeedTreeWind;
 class FStaticMeshLODGroup;
 class FStaticMeshLODSettings;
 class FStaticMeshRenderData;
-struct FStaticMeshVertexFactoryInitParams;
 class FStripDataFlags;
 class UAssetUserData;
 class UMaterialInterface;
@@ -1497,9 +1496,6 @@ private:
 	/** Unique ID for tracking/caching this mesh during distributed lighting. Serialize writes it in every build; only the editor keeps it. */
 	FGuid LightingGuid;
 #endif
-
-	/** The values this mesh's vertex factories are set up with, read when its render data inits them. The mesh must not be null. */
-	static FStaticMeshVertexFactoryInitParams GetVertexFactoryInitParams(const UStaticMesh* StaticMesh);
 
 public:
 #if WITH_EDITORONLY_DATA

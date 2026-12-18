@@ -28,8 +28,17 @@ struct FStaticMeshRenderResources : public IStaticMeshRenderResources
 
 	//~ Begin IStaticMeshRenderResources Interface
 	virtual void SerializeRenderData(FStaticMeshRenderData& RenderData, FArchive& Ar, bool bCooked) override;
-	virtual void InitRenderResources(FStaticMeshRenderData& RenderData, ERHIFeatureLevel::Type FeatureLevel) override;
+	virtual void InitRenderResources(FStaticMeshRenderData& RenderData) override;
 	virtual void ReleaseRenderResources(FStaticMeshRenderData& RenderData) override;
 	virtual void FreeVertexFactories(FStaticMeshRenderData& RenderData) override;
+	virtual void FreeVertexFactories(FStaticMeshRayTracingProxy& RayTracingProxy) override;
 	//~ End IStaticMeshRenderResources Interface
+
+	/** Called after the corresponding LOD buffers are initialized. */
+	static void InitVertexFactoriesAndNanite(FStaticMeshRenderData& RenderData, UStaticMesh* Owner);
+	static void InitVertexFactories(FStaticMeshRayTracingProxy& RayTracingProxy, UStaticMesh* Owner);
+
+	/** Release every factory before the buffers it references. Keep the arrays for render thread readers. */
+	static void ReleaseVertexFactories(FStaticMeshRenderData& RenderData);
+	static void ReleaseNaniteResources(FStaticMeshRenderData& RenderData);
 };

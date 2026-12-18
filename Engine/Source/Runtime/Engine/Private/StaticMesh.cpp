@@ -286,20 +286,6 @@ void FStaticMeshAsyncBuildWorker::MarkAsCanceled()
 
 #endif // #if WITH_EDITOR
 
-
-FStaticMeshVertexFactoryInitParams UStaticMesh::GetVertexFactoryInitParams(const UStaticMesh* StaticMesh)
-{
-	check(StaticMesh != nullptr);
-
-	FStaticMeshVertexFactoryInitParams InitParams;
-	InitParams.LightMapCoordinateIndex = (uint32)StaticMesh->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex();
-#if WITH_EDITORONLY_DATA
-	InitParams.bIsCoarseProxy = StaticMesh->IsNaniteEnabled() && StaticMesh->GetNaniteSettings().FallbackPercentTriangles < 1.0f;
-#endif
-	return InitParams;
-}
-
-
 void UStaticMesh::RequestUpdateCachedRenderState() const
 {
 #if RHI_RAYTRACING
@@ -574,8 +560,7 @@ void UStaticMesh::InitResources()
 		// TODO : Update RenderData->CurrentFirstLODIdx based on whether IStreamingManager::Get().IsRenderAssetStreamingEnabled(EStreamableRenderAssetType::StaticMesh).
 		// TODO : This will require to refactor code in FStaticMeshLODResources::Serialize() and UE::StaticMesh::CacheRenderData() around bBuffersInlined (in cooked).
 
-		UWorld* World = GetWorld();
-		GetRenderResources().InitRenderResources(*RenderDataLocal, World ? World->GetFeatureLevel() : ERHIFeatureLevel::Num);
+		GetRenderResources().InitRenderResources(*RenderDataLocal);
 		CachedSRRState.bHasPendingInitHint = true;
 	}
 

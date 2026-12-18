@@ -352,7 +352,7 @@ bool FNaniteResourcesStreamingManagerEditorInfoTest::RunTest(const FString& Para
 		EditorData.DDCKey = UE::DerivedData::FCacheKeyProxy(Key);
 		EditorData.DDCRawHash = RawHash;
 
-		UE::StaticMesh::FRenderDataEngine::InitResources(RenderData, GMaxRHIFeatureLevel, Owner);
+		UE::StaticMesh::FRenderDataEngine::InitResources(RenderData, Owner);
 		FlushRenderingCommands();
 		ON_SCOPE_EXIT { ReleaseIfRegistered(NaniteData.Resources); };
 		const uint32 RuntimeResourceID = NaniteData.Resources.RuntimeResourceID;
@@ -378,7 +378,7 @@ bool FNaniteResourcesStreamingManagerEditorInfoTest::RunTest(const FString& Para
 		const UE::DerivedData::FCacheKey RebuiltKey = MakeTestCacheKey();
 		EditorData.DDCKey = UE::DerivedData::FCacheKeyProxy(RebuiltKey);
 		EditorData.DDCRawHash = RebuiltKey.Hash;
-		UE::StaticMesh::FRenderDataEngine::InitResources(RenderData, GMaxRHIFeatureLevel, Owner);
+		UE::StaticMesh::FRenderDataEngine::InitResources(RenderData, Owner);
 		FlushRenderingCommands();
 		const FEditorInfoSnapshot Reregistered = ReadEditorInfo(NaniteData.Resources.RuntimeResourceID);
 		UTEST_TRUE(TEXT("Registering again uses the current cache state"), Reregistered.bFound && Reregistered.Key == RebuiltKey && Reregistered.RawHash == RebuiltKey.Hash);
@@ -390,7 +390,7 @@ bool FNaniteResourcesStreamingManagerEditorInfoTest::RunTest(const FString& Para
 		FStaticMeshNaniteData& NaniteData = *RenderData.NaniteData;
 		FillTestResources(NaniteData.Resources);
 
-		UE::StaticMesh::FRenderDataEngine::InitResources(RenderData, GMaxRHIFeatureLevel, Owner);
+		UE::StaticMesh::FRenderDataEngine::InitResources(RenderData, Owner);
 		FlushRenderingCommands();
 		ON_SCOPE_EXIT { ReleaseIfRegistered(NaniteData.Resources); };
 		const FEditorInfoSnapshot Added = ReadEditorInfo(NaniteData.Resources.RuntimeResourceID);

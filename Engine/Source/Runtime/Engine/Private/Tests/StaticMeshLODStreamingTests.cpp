@@ -10,7 +10,12 @@
 #include "Interfaces/ITargetPlatform.h"
 #include "Interfaces/ITargetPlatformManagerModule.h"
 #include "Misc/ScopeExit.h"
+#include "RenderingThread.h"
+#include "StaticMeshCompiler.h"
+#include "StaticMeshEngineRenderResources.h"
 #include "StaticMeshLODGroup.h"
+#include "StaticMeshRenderData.h"
+#include "StaticMeshVertexFactories.h"
 #include "UObject/Package.h"
 
 /**
@@ -83,6 +88,99 @@ bool FStaticMeshEnableLODStreamingTest::RunTest(const FString& Parameters)
 	}
 	UTEST_EQUAL(TEXT("r.MeshStreaming gets its value back"), MeshStreaming->GetInt(), SavedMeshStreaming);
 	UTEST_EQUAL(TEXT("r.MeshStreaming gets its priority back"), uint32(MeshStreaming->GetFlags() & ECVF_SetByMask), uint32(SavedSetBy));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FStaticMeshProxyVertexFactoriesTest, "System.Engine.StaticMesh.ProxyVertexFactories",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FStaticMeshProxyVertexFactoriesTest::RunTest(const FString& Parameters)
+{
+	UStaticMesh* Mesh = NewObject<UStaticMesh>(GetTransientPackage(), NAME_None, RF_Transient);
+	IStaticMeshRenderResources* Resources = Cast<IStaticMeshRenderResources>(Mesh);
+	UTEST_NOT_NULL(TEXT("The mesh has render resources"), Resources);
+
+	FStaticMeshRenderData RenderData;
+	RenderData.RayTracingProxy = new FStaticMeshRayTracingProxy;
+	FStaticMeshRayTracingProxy& Proxy = *RenderData.RayTracingProxy;
+	ON_SCOPE_EXIT { Resources->FreeVertexFactories(RenderData); };
+
+	// A stripped LOD has no vertices, so it requires no RHI initialization.
+	FStaticMeshRayTracingProxyLOD* LOD = new FStaticMeshRayTracingProxyLOD;
+	LOD->VertexBuffers = new FStaticMeshVertexBuffers;
+	Proxy.LODs.Add(LOD);
+	Proxy.bUsingRenderingLODs = true;
+	FStaticMeshRenderResources::InitVertexFactories(Proxy, Mesh);
+	UTEST_NULL(TEXT("Shared LODs use the mesh's vertex factories"), Proxy.LODVertexFactories);
+
+	Proxy.bUsingRenderingLODs = false;
+	FStaticMeshRenderResources::InitVertexFactories(Proxy, Mesh);
+	UTEST_NOT_NULL(TEXT("A proxy with its own LODs has a factory array"), Proxy.LODVertexFactories);
+	UTEST_EQUAL(TEXT("A stripped LOD still has a slot"), Proxy.LODVertexFactories->Num(), 1);
+	FStaticMeshRenderResources::ReleaseVertexFactories(RenderData);
+	UTEST_NOT_NULL(TEXT("Release preserves the proxy's array"), Proxy.LODVertexFactories);
+
+	// A load can replace the proxy's LODs without replacing the mesh's render data.
+	Resources->FreeVertexFactories(Proxy);
+	UTEST_NULL(TEXT("The proxy's vertex factories are freed independently"), Proxy.LODVertexFactories);
+	Resources->FreeVertexFactories(Proxy);
+	UTEST_NULL(TEXT("A repeated free leaves the proxy empty"), Proxy.LODVertexFactories);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FStaticMeshProxyVertexFactoryReleaseTest, "System.Engine.StaticMesh.ProxyVertexFactoryRelease",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FStaticMeshProxyVertexFactoryReleaseTest::RunTest(const FString& Parameters)
+{
+	UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+	UTEST_NOT_NULL(TEXT("The engine cube loads"), Cube);
+	FStaticMeshCompilingManager::Get().FinishCompilation({ Cube });
+	if (!Cube->AreRenderingResourcesInitialized())
+	{
+		AddInfo(TEXT("Skipped: the cube has no initialized rendering resources."));
+		return true;
+	}
+	FStaticMeshRenderData* CubeData = Cube->GetRenderData();
+	UTEST_NOT_NULL(TEXT("The cube has render data"), CubeData);
+	UTEST_TRUE(TEXT("The cube has a non-stripped LOD"), CubeData->LODResources.Num() > 0 && CubeData->LODResources[0].VertexBuffers.StaticMeshVertexBuffer.GetNumVertices() > 0);
+	IStaticMeshRenderResources* Resources = Cast<IStaticMeshRenderResources>(Cube);
+	UTEST_NOT_NULL(TEXT("The cube has render resources"), Resources);
+
+	// Borrow the cube's initialized buffers. The proxy owns only its factories.
+	FStaticMeshRenderData RenderData;
+	RenderData.RayTracingProxy = new FStaticMeshRayTracingProxy;
+	FStaticMeshRayTracingProxy& Proxy = *RenderData.RayTracingProxy;
+	FStaticMeshRayTracingProxyLOD* LOD = new FStaticMeshRayTracingProxyLOD;
+	LOD->bOwnsBuffers = false;
+	LOD->VertexBuffers = &CubeData->LODResources[0].VertexBuffers;
+	Proxy.LODs.Add(LOD);
+
+	FStaticMeshRenderResources::InitVertexFactories(Proxy, Cube);
+	FlushRenderingCommands();
+	UTEST_NOT_NULL(TEXT("The proxy owns a factory array"), Proxy.LODVertexFactories);
+	if (!TestTrue(TEXT("The proxy has a factory set"), !Proxy.LODVertexFactories->IsEmpty()))
+	{
+		Resources->FreeVertexFactories(RenderData);
+		return false;
+	}
+	FStaticMeshVertexFactories& Factories = (*Proxy.LODVertexFactories)[0];
+	TestTrue(TEXT("The vertex factory initializes"), Factories.VertexFactory.IsInitialized());
+	TestTrue(TEXT("The override factory initializes"), Factories.VertexFactoryOverrideColorVertexBuffer.IsInitialized());
+
+	FStaticMeshRenderResources::ReleaseVertexFactories(RenderData);
+	FlushRenderingCommands();
+	UTEST_NOT_NULL(TEXT("The array survives release"), Proxy.LODVertexFactories);
+	TestFalse(TEXT("The vertex factory releases"), Factories.VertexFactory.IsInitialized());
+	TestFalse(TEXT("The override factory releases"), Factories.VertexFactoryOverrideColorVertexBuffer.IsInitialized());
+	if (Factories.VertexFactory.IsInitialized() || Factories.VertexFactoryOverrideColorVertexBuffer.IsInitialized())
+	{
+		// Keep a failed release assertion from destroying live render resources.
+		Factories.ReleaseResources();
+		FlushRenderingCommands();
+	}
+	Resources->FreeVertexFactories(RenderData);
+	UTEST_NULL(TEXT("Freeing the render data frees its proxy's array"), Proxy.LODVertexFactories);
 	return true;
 }
 

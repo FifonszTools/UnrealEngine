@@ -4,7 +4,6 @@
 #pragma once
 
 #include "CoreTypes.h"
-#include "RHIFeatureLevel.h"
 #include "UObject/Interface.h"
 #include "UObject/ObjectMacros.h"
 
@@ -12,6 +11,7 @@
 
 class FArchive;
 class FStaticMeshRenderData;
+struct FStaticMeshRayTracingProxy;
 
 UINTERFACE(MinimalAPI, meta=(CannotImplementInterfaceInBlueprint))
 class UStaticMeshRenderResources : public UInterface
@@ -34,11 +34,14 @@ public:
 	virtual void SerializeRenderData(FStaticMeshRenderData& RenderData, FArchive& Ar, bool bCooked) = 0;
 
 	/** Initializes the render data's render resources on the game thread, making its vertex factories on first use. */
-	virtual void InitRenderResources(FStaticMeshRenderData& RenderData, ERHIFeatureLevel::Type FeatureLevel) = 0;
+	virtual void InitRenderResources(FStaticMeshRenderData& RenderData) = 0;
 
 	/** Releases the render data's render resources. Its vertex factories are released, not freed. */
 	virtual void ReleaseRenderResources(FStaticMeshRenderData& RenderData) = 0;
 
 	/** Frees the vertex factories of the render data and of its ray tracing proxy, once the render data is released. */
 	virtual void FreeVertexFactories(FStaticMeshRenderData& RenderData) = 0;
+
+	/** Frees a released proxy's own vertex factories before replacing its LODs. */
+	virtual void FreeVertexFactories(FStaticMeshRayTracingProxy& RayTracingProxy) = 0;
 };
