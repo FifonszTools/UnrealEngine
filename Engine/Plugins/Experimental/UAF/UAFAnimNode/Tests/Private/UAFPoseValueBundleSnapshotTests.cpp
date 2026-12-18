@@ -300,3 +300,43 @@ TEST_CASE("FPoseValueBundleSnapshot.GetNamedSet_DistinguishesSetsInOneSchema", "
 	CHECK(UpperBodySnapshot.GetNamedSet() == &Fixture.Evaluator->GetActiveNamedSet());
 	CHECK(EverythingSnapshot.GetNamedSet() != UpperBodySnapshot.GetNamedSet());
 }
+
+TEST_CASE("FPoseValueBundleSnapshot.Load_ReportsEmptyForAnotherNamedSetInOneSchema", "[UAF][UAFAnimNode][unit][MustPass]")
+{
+	using namespace UE::UAF;
+	using namespace UE::UAF::Tests;
+
+	// FPoseValueBundleStack allocates from the thread's MemStack, which requires a live mark.
+	FMemMark MemMark(FMemStack::Get());
+
+	FPoseValueBundleSnapshotFixture Fixture;
+	REQUIRE(Fixture.Setup());
+	REQUIRE(Fixture.AddUpperBodySet());
+
+	// Store a pose in the everything set.
+	FPoseValueBundleSnapshot EverythingSnapshot;
+	{
+		FUAFStorePoseAnimOp StoreOp;
+		StoreOp.SetPoseSnapshot(&EverythingSnapshot);
+		PushIdentityPose(*Fixture.Evaluator);
+		StoreOp.EvaluateValues(*Fixture.Evaluator);
+	}
+
+	const FPoseValueBundle* StoredPose = EverythingSnapshot.GetPose(Fixture.GetCurrentSchema());
+	REQUIRE(StoredPose != nullptr);
+	REQUIRE(!StoredPose->IsEmpty());
+
+	// Switch to UpperBody, which shares the schema with the everything set.
+	// Loading the everything snapshot must treat it as missing and push an empty pose for UpperBody.
+	REQUIRE(Fixture.Evaluator->PushEvaluationContext(TEXT("UpperBody")));
+	{
+		FUAFLoadPoseAnimOp LoadOp;
+		LoadOp.SetPoseSnapshot(&EverythingSnapshot);
+		LoadOp.EvaluateValues(*Fixture.Evaluator);
+	}
+
+	REQUIRE(Fixture.Evaluator->GetEvaluationStack().Num() == 1);
+	const FPoseValueBundleCoWRef Loaded = Fixture.Evaluator->GetEvaluationStack().Pop();
+	CHECK(Loaded.Get().IsEmpty());
+	CHECK(&Loaded.Get().GetNamedSet() == &Fixture.Evaluator->GetActiveNamedSet());
+}

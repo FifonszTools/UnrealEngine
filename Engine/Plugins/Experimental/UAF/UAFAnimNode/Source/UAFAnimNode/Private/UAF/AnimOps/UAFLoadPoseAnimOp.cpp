@@ -20,9 +20,11 @@ namespace UE::UAF
 		// GetPose reports empty itself if we were captured against a schema other than the one we're currently evaluating with.
 		TNonNullPtr<const UUAFAttributeSchema> CurrentSchema = AnimOpEvaluationContext.GetNamedSet().GetAttributeSchema();
 		const FPoseValueBundle* Pose = PoseSnapshot ? PoseSnapshot->GetPose(CurrentSchema) : nullptr;
+		// Named sets of one schema share that schema but not their shape, so a snapshot of another named set counts as missing too.
+		const bool bIsSnapshotUsable = Pose != nullptr && &Pose->GetNamedSet() == &AnimOpEvaluationContext.GetNamedSet();
 
 		// Empty bundles should never be Immutable so only push Immutable pose if we are non-empty
-		if (Pose && !Pose->IsEmpty())
+		if (bIsSnapshotUsable && !Pose->IsEmpty())
 		{
 			Evaluator.GetEvaluationStack().Push(FPoseValueBundleCoWRef::MakeImmutable(Pose));
 		}
