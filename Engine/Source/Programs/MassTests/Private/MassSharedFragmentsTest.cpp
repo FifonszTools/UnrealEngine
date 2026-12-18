@@ -4,6 +4,8 @@
 #include "MassEntityLLTFixture.h"
 #include "MassArchetypeData.h"
 #include "Mass/ArchetypeTypes.h"
+#include "Mass/EntityQuery.h"
+#include "Mass/ExecutionContext.h"
 #include "Mass/ObserverNotificationTypes.h"
 #include "StructUtils/StructUtilsTypes.h"
 #include "Algo/RandomShuffle.h"
@@ -587,6 +589,62 @@ TEST_CASE_METHOD(FMassLLTSharedFragmentFixture, "Mass::SharedFragments::BatchCre
 	CHECK(SharedFragment.GetScriptStruct() == FTestConstSharedFragment_Int::StaticStruct());
 	INFO("SharedFragment's value for entity type B should match the expected value");
 	CHECK(SharedFragment.Get<const FTestConstSharedFragment_Int>().Value == TestIntValueB);
+}
+
+TEST_CASE_METHOD(FMassLLTEntityFixture, "Mass::SharedFragments::CreateEntityFromFragmentList", "[Mass][SharedFragments]")
+{
+	REQUIRE(EntityManager);
+	constexpr int32 SharedIntValue = 17;
+	constexpr int32 ConstSharedIntValue = 29;
+
+	FMassArchetypeSharedFragmentValues SharedValues;
+	SharedValues.Add(EntityManager->GetOrCreateSharedFragment(FTestSharedFragment_Int(SharedIntValue)));
+	SharedValues.Add(EntityManager->GetOrCreateConstSharedFragment(FTestConstSharedFragment_Int(ConstSharedIntValue)));
+	SharedValues.Sort();
+
+	const FMassEntityHandle Entity = EntityManager->CreateEntity({ FInstancedStruct::Make(FTestFragment_Int()) }, SharedValues);
+	{
+		INFO("The entity is expected to be created");
+		// GetArchetypeComposition asserts (DO_CHECK) on the invalid handle GetArchetypeForEntity returns for an entity that was not built
+		REQUIRE(EntityManager->IsEntityBuilt(Entity));
+	}
+
+	const FMassArchetypeCompositionDescriptor Composition = EntityManager->GetArchetypeComposition(EntityManager->GetArchetypeForEntity(Entity));
+	{
+		INFO("The entity's archetype is expected to contain the given shared fragment type");
+		CHECK(Composition.Contains<FTestSharedFragment_Int>());
+	}
+	{
+		INFO("The entity's archetype is expected to contain the given const shared fragment type");
+		CHECK(Composition.Contains<FTestConstSharedFragment_Int>());
+	}
+
+	FMassEntityQuery Query(EntityManager.ToSharedRef());
+	Query.AddRequirement<FTestFragment_Int>(EMassFragmentAccess::ReadOnly);
+	Query.AddSharedRequirement<FTestSharedFragment_Int>(EMassFragmentAccess::ReadOnly);
+	Query.AddConstSharedRequirement<FTestConstSharedFragment_Int>();
+	int32 NumVisited = 0;
+	int32 VisitedSharedIntValue = 0;
+	int32 VisitedConstSharedIntValue = 0;
+	FMassExecutionContext ExecContext(*EntityManager.Get());
+	Query.ForEachEntityChunk(ExecContext, [&NumVisited, &VisitedSharedIntValue, &VisitedConstSharedIntValue](FMassExecutionContext& Context)
+		{
+			NumVisited += Context.GetNumEntities();
+			VisitedSharedIntValue = Context.GetSharedFragment<FTestSharedFragment_Int>().Value;
+			VisitedConstSharedIntValue = Context.GetConstSharedFragment<FTestConstSharedFragment_Int>().Value;
+		});
+	{
+		INFO("A query requiring the shared fragments is expected to visit the entity");
+		CHECK(NumVisited == 1);
+	}
+	{
+		INFO("The visited shared fragment is expected to hold the given value");
+		CHECK(VisitedSharedIntValue == SharedIntValue);
+	}
+	{
+		INFO("The visited const shared fragment is expected to hold the given value");
+		CHECK(VisitedConstSharedIntValue == ConstSharedIntValue);
+	}
 }
 
 TEST_CASE_METHOD(FMassLLTSharedFragmentFixture, "Mass::ConstSharedFragments::AddToEntity", "[Mass][SharedFragments]")

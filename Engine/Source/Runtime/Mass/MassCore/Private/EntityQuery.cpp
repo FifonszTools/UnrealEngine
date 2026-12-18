@@ -289,10 +289,20 @@ void FMassEntityQuery::CacheArchetypes()
 void FMassEntityQuery::ForEachEntityChunkInCollections(TConstArrayView<FMassArchetypeEntityCollection> EntityCollections
 	, FMassExecutionContext& ExecutionContext, const FMassExecuteFunction& ExecuteFunction)
 {
+	if (EntityCollections.IsEmpty())
+	{
+		return;
+	}
+
+	// a flush between two collections could move or destroy the entities a later collection lists, leaving it stale
+	const bool bFlushDeferredCommands = ExecutionContext.ShouldFlushDeferredCommands();
+	ExecutionContext.SetFlushDeferredCommands(false);
 	for (const FMassArchetypeEntityCollection& EntityCollection : EntityCollections)
 	{
 		ForEachEntityChunk(EntityCollection, ExecutionContext, ExecuteFunction);
 	}
+	ExecutionContext.SetFlushDeferredCommands(bFlushDeferredCommands);
+	ExecutionContext.FlushDeferred();
 }
 
 void FMassEntityQuery::ForEachEntityChunk(const FMassArchetypeEntityCollection& EntityCollection, FMassExecutionContext& ExecutionContext
@@ -596,15 +606,33 @@ void FMassEntityQuery::ParallelForEachEntityChunkInCollection(TConstArrayView<FM
 		return;
 	}
 
+	// every job runs this query: a stale archetype cache would be rebuilt by several jobs at once
+	if (!FMassFragmentRequirements::IsEmpty())
+	{
+		CacheArchetypes();
+		if (!CheckValidity())
+		{
+			// the cache of a query with invalid requirements stays stale
+			ForEachEntityChunkInCollections(EntityCollections, ExecutionContext, ExecuteFunction);
+			return;
+		}
+	}
+
 	// the copies below inherit no provider, so they can only defer into a buffer that already exists
 	ExecutionContext.MaterializeDeferredCommandBufferIfNeeded();
 
 	ParallelFor(EntityCollections.Num(), [this, &ExecutionContext, &ExecuteFunction, &EntityCollections, Flags](const int32 JobIndex)
 	{
 		FMassExecutionContext LocalExecutionContext = ExecutionContext;
+		// the copies share one command buffer: a job flushing it would race the jobs still appending to it
+		LocalExecutionContext.SetFlushDeferredCommands(false);
 		LocalExecutionContext.SetEntityCollection(EntityCollections[JobIndex]);
 		ParallelForEachEntityChunk(LocalExecutionContext, ExecuteFunction, Flags);
 	});
+	if (!EntityCollections.IsEmpty())
+	{
+		ExecutionContext.FlushDeferred();
+	}
 }
 
 void FMassEntityQuery::ParallelForEachEntityChunk(FMassExecutionContext& ExecutionContext
@@ -839,9 +867,11 @@ int32 FMassEntityQuery::GetNumMatchingEntities(TConstArrayView<FMassArchetypeEnt
 	{
 		if (DoesArchetypeMatchRequirements(EntityCollection.GetArchetype()))
 		{
+			const FMassArchetypeData& ArchetypeData = FMassArchetypeHelper::ArchetypeDataFromHandleChecked(EntityCollection.GetArchetype());
 			for (const FMassArchetypeEntityCollection::FArchetypeEntityRange& EntityRange : EntityCollection.GetRanges())
 			{
-				TotalEntities += EntityRange.Length;
+				const int32 RangeLength = ArchetypeData.TryResolveRangeLength(EntityRange, __FUNCTION__);
+				TotalEntities += RangeLength != INDEX_NONE ? RangeLength : 0;
 			}
 		}
 	}

@@ -4,6 +4,7 @@
 #include "MassEntityLLTFixture.h"
 #include "MassEntityLLTProcessors.h"
 #include "MassEntityLLTTypes.h"
+#include "Mass/CommandBuffer.h"
 #include "Mass/EntityManager.h"
 #include "Mass/ProcessingContext.h"
 #include "Mass/Executor.h"
@@ -1108,6 +1109,182 @@ TEST_CASE_METHOD(FMassLLTEntityFixture, "Mass::Query::ClearRequirements", "[Mass
 		});
 	INFO("Every entity matching the requirements added after clearing is expected to be visited");
 	CHECK(NumVisited == EntityCount);
+}
+
+TEST_CASE_METHOD(FMassLLTEntityFixture, "Mass::Query::CollectionCountWholeChunks", "[Mass][Query]")
+{
+	REQUIRE(EntityManager);
+	constexpr int32 NumIntsEntities = 5;
+	constexpr int32 NumFloatsEntities = 3;
+	TArray<FMassEntityHandle> IntsEntities;
+	TArray<FMassEntityHandle> FloatsEntities;
+	EntityManager->BatchCreateEntities(IntsArchetype, NumIntsEntities, IntsEntities);
+	EntityManager->BatchCreateEntities(FloatsArchetype, NumFloatsEntities, FloatsEntities);
+
+	FMassEntityQuery Query(EntityManager.ToSharedRef());
+	Query.AddRequirement<FTestFragment_Int>(EMassFragmentAccess::ReadOnly);
+
+	const FMassArchetypeEntityCollection ListedCollection(IntsArchetype, MakeArrayView(IntsEntities.GetData(), 2)
+		, FMassArchetypeEntityCollection::NoDuplicates);
+	{
+		INFO("A collection listing entities is expected to count the listed entities");
+		CHECK(Query.GetNumMatchingEntities(MakeArrayView(&ListedCollection, 1)) == 2);
+	}
+
+	const TArray<FMassArchetypeEntityCollection> WholeArchetypeCollections = Query.CreateMatchingEntitiesCollection();
+	{
+		INFO("Collections made from the matching archetypes are expected to count every matching entity");
+		CHECK(Query.GetNumMatchingEntities(WholeArchetypeCollections) == NumIntsEntities);
+	}
+	{
+		INFO("Collections made from the matching archetypes are expected to count what the query counts");
+		CHECK(Query.GetNumMatchingEntities(WholeArchetypeCollections) == Query.GetNumMatchingEntities());
+	}
+}
+
+TEST_CASE_METHOD(FMassLLTEntityFixture, "Mass::Query::CollectionsFlushOnce", "[Mass][Query]")
+{
+	REQUIRE(EntityManager);
+	constexpr int32 NumEntitiesPerArchetype = 3;
+	TArray<FMassEntityHandle> Entities;
+	EntityManager->BatchCreateEntities(IntsArchetype, NumEntitiesPerArchetype, Entities);
+	EntityManager->BatchCreateEntities(FloatsIntsArchetype, NumEntitiesPerArchetype, Entities);
+
+	TArray<FMassArchetypeEntityCollection> Collections;
+	UE::Mass::Utils::CreateEntityCollections(*EntityManager.Get(), Entities, FMassArchetypeEntityCollection::NoDuplicates, Collections);
+	{
+		INFO("The entities are expected to make one collection per archetype");
+		CHECK(Collections.Num() == 2);
+	}
+
+	FMassEntityQuery Query(EntityManager.ToSharedRef());
+	Query.AddRequirement<FTestFragment_Int>(EMassFragmentAccess::ReadOnly);
+
+	const TSharedPtr<FMassCommandBuffer> CommandBuffer = MakeShared<FMassCommandBuffer>();
+	FMassExecutionContext ExecContext(*EntityManager.Get());
+	ExecContext.SetDeferredCommandBuffer(CommandBuffer);
+	{
+		INFO("The context is expected to flush");
+		CHECK(ExecContext.ShouldFlushDeferredCommands());
+	}
+
+	TArray<FMassEntityHandle> FirstVisited;
+	int32 NumCalls = 0;
+	bool bLaterCallSawCommand = false;
+	Query.ForEachEntityChunkInCollections(Collections, ExecContext
+		, [this, &FirstVisited, &NumCalls, &bLaterCallSawCommand](FMassExecutionContext& Context)
+		{
+			if (NumCalls++ == 0)
+			{
+				FirstVisited.Append(Context.GetEntities());
+				Context.Defer().AddTag<FTestTag_A>(FirstVisited);
+				return;
+			}
+			for (const FMassEntityHandle Entity : FirstVisited)
+			{
+				bLaterCallSawCommand |= EntityManager->GetArchetypeComposition(EntityManager->GetArchetypeForEntity(Entity)).Contains<FTestTag_A>();
+			}
+		});
+
+	bool bFlushedOnReturn = true;
+	for (const FMassEntityHandle Entity : FirstVisited)
+	{
+		bFlushedOnReturn &= EntityManager->GetArchetypeComposition(EntityManager->GetArchetypeForEntity(Entity)).Contains<FTestTag_A>();
+	}
+	// commands the call left pending must not reach the buffer's destructor
+	CommandBuffer->CancelCommands();
+
+	{
+		INFO("Each collection is expected to be visited as one chunk");
+		CHECK(NumCalls == 2);
+	}
+	{
+		INFO("The first chunk is expected to hold one archetype's entities");
+		CHECK(FirstVisited.Num() == NumEntitiesPerArchetype);
+	}
+	{
+		INFO("A command deferred for one collection is not expected to be applied before a later collection runs");
+		CHECK_FALSE(bLaterCallSawCommand);
+	}
+	{
+		INFO("The deferred commands are expected to be flushed when the call returns");
+		CHECK(bFlushedOnReturn);
+	}
+	{
+		INFO("The context is expected to flush again after the call");
+		CHECK(ExecContext.ShouldFlushDeferredCommands());
+	}
+}
+
+TEST_CASE_METHOD(FMassLLTEntityFixture, "Mass::Query::ParallelCollectionsFlushOnce", "[Mass][Query]")
+{
+	REQUIRE(EntityManager);
+	constexpr int32 NumEntitiesPerArchetype = 3;
+	TArray<FMassEntityHandle> Entities;
+	EntityManager->BatchCreateEntities(IntsArchetype, NumEntitiesPerArchetype, Entities);
+	EntityManager->BatchCreateEntities(FloatsIntsArchetype, NumEntitiesPerArchetype, Entities);
+
+	TArray<FMassArchetypeEntityCollection> Collections;
+	UE::Mass::Utils::CreateEntityCollections(*EntityManager.Get(), Entities, FMassArchetypeEntityCollection::NoDuplicates, Collections);
+	{
+		INFO("The entities are expected to make one collection per archetype");
+		CHECK(Collections.Num() == 2);
+	}
+
+	FMassEntityQuery Query(EntityManager.ToSharedRef());
+	Query.AddRequirement<FTestFragment_Int>(EMassFragmentAccess::ReadOnly);
+
+	const TSharedPtr<FMassCommandBuffer> CommandBuffer = MakeShared<FMassCommandBuffer>();
+	FMassExecutionContext ExecContext(*EntityManager.Get());
+	ExecContext.SetDeferredCommandBuffer(CommandBuffer);
+	{
+		INFO("The context is expected to flush");
+		CHECK(ExecContext.ShouldFlushDeferredCommands());
+	}
+
+	FCriticalSection VisitedLock;
+	TArray<FMassEntityHandle> Visited;
+	bool bCallSawCommand = false;
+	bool bRanOnCopies = true;
+	Query.ParallelForEachEntityChunkInCollection(Collections, ExecContext
+		, [this, &ExecContext, &VisitedLock, &Visited, &bCallSawCommand, &bRanOnCopies](FMassExecutionContext& Context)
+		{
+			FScopeLock Lock(&VisitedLock);
+			bRanOnCopies &= &Context != &ExecContext;
+			for (const FMassEntityHandle Entity : Visited)
+			{
+				bCallSawCommand |= EntityManager->GetArchetypeComposition(EntityManager->GetArchetypeForEntity(Entity)).Contains<FTestTag_A>();
+			}
+			Visited.Append(Context.GetEntities());
+			Context.Defer().AddTag<FTestTag_A>(Context.GetEntities());
+		}, FMassEntityQuery::EParallelExecutionFlags::Force);
+
+	bool bFlushedOnReturn = true;
+	for (const FMassEntityHandle Entity : Visited)
+	{
+		bFlushedOnReturn &= EntityManager->GetArchetypeComposition(EntityManager->GetArchetypeForEntity(Entity)).Contains<FTestTag_A>();
+	}
+	// commands the call left pending must not reach the buffer's destructor
+	CommandBuffer->CancelCommands();
+
+	Visited.Sort();
+	Entities.Sort();
+	{
+		INFO("The callbacks are expected to run on copies of the context, as the parallel route makes them");
+		CHECK(bRanOnCopies);
+	}
+	{
+		INFO("Every entity is expected to be visited once");
+		CHECK(Visited == Entities);
+	}
+	{
+		INFO("A command deferred by an earlier callback is not expected to be applied when a later one starts");
+		CHECK_FALSE(bCallSawCommand);
+	}
+	{
+		INFO("The deferred commands are expected to be flushed when the call returns");
+		CHECK(bFlushedOnReturn);
+	}
 }
 
 } // namespace UE::Mass::LLT

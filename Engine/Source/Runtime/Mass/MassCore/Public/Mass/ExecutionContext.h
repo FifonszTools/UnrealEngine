@@ -444,6 +444,12 @@ public:
 	 *  immediate commands flushing */
 	void SetFlushDeferredCommands(const bool bNewFlushDeferredCommands);
 
+	/** @return whether FlushDeferred flushes the commands collected in DeferredCommandBuffer. */
+	bool ShouldFlushDeferredCommands() const
+	{
+		return bFlushDeferredCommands;
+	}
+
 	/**
 	 * Note that processor code must never call this function on the execution context passed into
 	 * UMassProcessor::Execute, nor keep a reference to that context's command buffer past Execute's return. The

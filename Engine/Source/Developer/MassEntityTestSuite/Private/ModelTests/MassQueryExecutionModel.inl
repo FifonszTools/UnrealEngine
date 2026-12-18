@@ -91,15 +91,16 @@ constexpr bool bEngineAppliesChunkFilterToCollections = true;
 constexpr bool bEngineCountsIgnoreFilters = true;
 /**
  * GetNumMatchingEntities(collections) is documented as the number of entities the query would process for the collections.
- * The engine counts no entity of a range that stands for a whole chunk, which is every range of a collection made from an archetype.
+ * The engine counts every entity of a range that stands for a whole chunk, which is every range of a collection made from an archetype.
+ * Set to true, the model expects such a range to count no entity.
  */
-constexpr bool bEngineCollectionCountSkipsWholeChunks = true;
+constexpr bool bEngineCollectionCountSkipsWholeChunks = false;
 /**
- * ForEachEntityChunkInCollections and a context that flushes: the engine flushes the deferred commands after each collection,
- * so a later collection of the call runs over entities the commands of an earlier one have moved or destroyed.
- * The call has no documentation: this pins a departure from the rule above that a deferred command does not change what the run visits.
+ * ForEachEntityChunkInCollections and a context that flushes: the engine flushes the deferred commands once, after the last collection,
+ * as the rule above says of a deferred command.
+ * Set to true, the model expects a flush after each collection, so that a later collection runs over entities the commands of an earlier one changed.
  */
-constexpr bool bEngineFlushesBetweenCollections = true;
+constexpr bool bEngineFlushesBetweenCollections = false;
 
 enum class EElementKind : uint8
 {
@@ -1027,9 +1028,18 @@ struct FQueryExecutionModel
 					NumNonMatchingOfOwnRanges += bMatches ? 0 : 1;
 				}
 			}
+			// a variant can leave Out.WholeCompositions empty to change what the run visits, which must not change the count
+			TArray<FElementMask> CountedWholeCompositions;
+			for (const int32 Id : Step.WholeArchetypeIds)
+			{
+				if (const FEntity* Entity = Entities.Find(Id))
+				{
+					CountedWholeCompositions.AddUnique(Entity->Composition);
+				}
+			}
 			for (const TPair<int32, FEntity>& Pair : Entities)
 			{
-				NumMatchingOfWholeChunks += (Out.WholeCompositions.Contains(Pair.Value.Composition) && DoesMatch(Pair.Value.Composition, Query))
+				NumMatchingOfWholeChunks += (CountedWholeCompositions.Contains(Pair.Value.Composition) && DoesMatch(Pair.Value.Composition, Query))
 					? 1 : 0;
 			}
 			Out.CollectionCount = NumMatchingOfOwnRanges + (bEngineCollectionCountSkipsWholeChunks ? 0 : NumMatchingOfWholeChunks)

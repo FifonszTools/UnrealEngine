@@ -4,6 +4,8 @@
 #include "AITestsCommon.h"
 #include "Mass/EntityManager.h"
 #include "Mass/ArchetypeCompositionTypes.h"
+#include "Mass/EntityQuery.h"
+#include "Mass/ExecutionContext.h"
 #include "MassEntityTestTypes.h"
 #include "MassArchetypeData.h"
 #include "Mass/ArchetypeTypes.h"
@@ -517,6 +519,50 @@ using FSharedFragment_BatchCreateEntitesWithNonConstSharedFragment = FSharedFrag
 IMPLEMENT_AI_INSTANT_TEST(FSharedFragment_BatchCreateEntitesWithNonConstSharedFragment, "System.Mass.SharedFragments.BatchCreateEntities");
 using FSharedFragment_BatchCreateEntitesWithConstSharedFragment = FSharedFragment_BatchCreateEntitesWithSharedFragment<FConstSharedStruct, FTestConstSharedFragment_Int>;
 IMPLEMENT_AI_INSTANT_TEST(FSharedFragment_BatchCreateEntitesWithConstSharedFragment, "System.Mass.SharedFragments.BatchCreateEntitiesConst");
+
+struct FSharedFragment_CreateEntityFromFragmentList : FEntityTestBase
+{
+	virtual bool InstantTest() override
+	{
+		CA_ASSUME(EntityManager);
+		constexpr int32 SharedIntValue = 17;
+		constexpr int32 ConstSharedIntValue = 29;
+
+		FMassArchetypeSharedFragmentValues SharedValues;
+		SharedValues.Add(EntityManager->GetOrCreateSharedFragment(FTestSharedFragment_Int(SharedIntValue)));
+		SharedValues.Add(EntityManager->GetOrCreateConstSharedFragment(FTestConstSharedFragment_Int(ConstSharedIntValue)));
+		SharedValues.Sort();
+
+		const FMassEntityHandle Entity = EntityManager->CreateEntity({ FInstancedStruct::Make(FTestFragment_Int()) }, SharedValues);
+		AITEST_TRUE("The entity is expected to be created", EntityManager->IsEntityBuilt(Entity));
+
+		const FMassArchetypeCompositionDescriptor Composition = EntityManager->GetArchetypeComposition(EntityManager->GetArchetypeForEntity(Entity));
+		AITEST_TRUE("The entity's archetype is expected to contain the given shared fragment type", Composition.Contains<FTestSharedFragment_Int>());
+		AITEST_TRUE("The entity's archetype is expected to contain the given const shared fragment type"
+			, Composition.Contains<FTestConstSharedFragment_Int>());
+
+		FMassEntityQuery Query(EntityManager.ToSharedRef());
+		Query.AddRequirement<FTestFragment_Int>(EMassFragmentAccess::ReadOnly);
+		Query.AddSharedRequirement<FTestSharedFragment_Int>(EMassFragmentAccess::ReadOnly);
+		Query.AddConstSharedRequirement<FTestConstSharedFragment_Int>();
+		int32 NumVisited = 0;
+		int32 VisitedSharedIntValue = 0;
+		int32 VisitedConstSharedIntValue = 0;
+		FMassExecutionContext ExecContext(*EntityManager.Get());
+		Query.ForEachEntityChunk(ExecContext, [&NumVisited, &VisitedSharedIntValue, &VisitedConstSharedIntValue](FMassExecutionContext& Context)
+			{
+				NumVisited += Context.GetNumEntities();
+				VisitedSharedIntValue = Context.GetSharedFragment<FTestSharedFragment_Int>().Value;
+				VisitedConstSharedIntValue = Context.GetConstSharedFragment<FTestConstSharedFragment_Int>().Value;
+			});
+		AITEST_EQUAL("A query requiring the shared fragments is expected to visit the entity", NumVisited, 1);
+		AITEST_EQUAL("The visited shared fragment is expected to hold the given value", VisitedSharedIntValue, SharedIntValue);
+		AITEST_EQUAL("The visited const shared fragment is expected to hold the given value", VisitedConstSharedIntValue, ConstSharedIntValue);
+
+		return true;
+	}
+};
+IMPLEMENT_AI_INSTANT_TEST(FSharedFragment_CreateEntityFromFragmentList, "System.Mass.SharedFragments.CreateEntityFromFragmentList");
 
 
 struct FConstSharedFragment_AddToEntity : FEntityTestBase

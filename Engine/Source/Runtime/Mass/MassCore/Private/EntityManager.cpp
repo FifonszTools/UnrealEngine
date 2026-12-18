@@ -903,8 +903,11 @@ FMassEntityHandle FMassEntityManager::CreateEntity(TConstArrayView<FInstancedStr
 	CHECK_SYNC_API_RETURN(return {});
 	check(FragmentInstanceList.Num() > 0);
 
-	const FMassArchetypeHandle& ArchetypeHandle = CreateArchetype(FMassArchetypeCompositionDescriptor(FragmentInstanceList,
-		FMassTagBitSet(), FMassChunkFragmentBitSet(), FMassSharedFragmentBitSet(), FMassConstSharedFragmentBitSet()), CreationParams);
+	FMassArchetypeCompositionDescriptor Composition(FragmentInstanceList, FMassTagBitSet(), FMassChunkFragmentBitSet(), FMassSharedFragmentBitSet()
+		, FMassConstSharedFragmentBitSet());
+	Composition.SetAllSharedElements(SharedFragmentValues.GetBitSet());
+
+	const FMassArchetypeHandle& ArchetypeHandle = CreateArchetype(Composition, CreationParams);
 	check(ArchetypeHandle.IsValid());
 
 	const FMassEntityHandle Entity = ReserveEntity();

@@ -111,10 +111,22 @@ public:
 	UE_API void ParallelForEachEntityChunk(FMassExecutionContext& ExecutionContext
 		, const FMassExecuteFunction& ExecuteFunction, const EParallelExecutionFlags Flags = EParallelExecutionFlags::Default);
 
+	/**
+	 * Processes the collections serially, in order.
+	 * When ExecutionContext is set to flush, its deferred commands are flushed once, after the last collection,
+	 * so a command deferred through it for one collection does not move or destroy the entities a later collection lists.
+	 * Given at least one collection the flush happens whether or not any of them could be processed.
+	 * ExecuteFunction must not change whether ExecutionContext flushes.
+	 */
 	UE_API void ForEachEntityChunkInCollections(TConstArrayView<FMassArchetypeEntityCollection> EntityCollections
 		, FMassExecutionContext& ExecutionContext, const FMassExecuteFunction& ExecuteFunction);
 
-	/** Processes the collections in parallel, or serially for a query that writes a shared fragment. */
+	/**
+	 * Processes the collections in parallel, each job handing ExecuteFunction its own copy of ExecutionContext.
+	 * Calls ForEachEntityChunkInCollections instead, which hands ExecuteFunction ExecutionContext itself, when parallel execution is disabled
+	 * and Flags do not force it, when the query writes a shared fragment, or when the query's requirements are not valid.
+	 * Either way ExecutionContext's deferred commands are flushed as ForEachEntityChunkInCollections flushes them: once, after every collection.
+	 */
 	UE_API void ParallelForEachEntityChunkInCollection(TConstArrayView<FMassArchetypeEntityCollection> EntityCollections
 		, FMassExecutionContext& ExecutionContext, const FMassExecuteFunction& ExecuteFunction
 		, const EParallelExecutionFlags Flags = EParallelExecutionFlags::Default);
@@ -193,6 +205,8 @@ public:
 	/**
 	 * Sums the entity range lengths for each collection in EntityCollections, where the collection's
 	 * archetype matches the query's requirements.
+	 * A range that stands for the rest of its chunk counts the entities the chunk holds now.
+	 * A range its chunk no longer holds counts no entities; builds with DO_ENSURE report it with an ensure.
 	 * @return the number of entities this given query would process if called "now" for EntityCollections
 	 */
 	UE_API int32 GetNumMatchingEntities(TConstArrayView<FMassArchetypeEntityCollection> EntityCollections);

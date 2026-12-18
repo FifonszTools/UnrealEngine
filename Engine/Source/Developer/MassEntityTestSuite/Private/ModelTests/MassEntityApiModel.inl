@@ -100,10 +100,11 @@ constexpr bool bEngineInitializerRunsOnPresentFragment = true;
 /**
  * CreateEntity from fragment instances is documented to associate the shared fragment values given with the entity,
  * as BuildEntity from fragment instances does by putting their types in the entity's archetype.
- * The engine puts the entity in the archetype of the fragments alone, in a chunk that carries the values:
+ * The engine puts the shared fragment types in the entity's archetype too.
+ * Set to true, the model expects the archetype of the fragments alone, in a chunk that carries the values:
  * the entity's composition does not name the shared fragments, and reading them through the entity returns the values.
  */
-constexpr bool bEngineCreateFromInstancesDropsSharedTypes = true;
+constexpr bool bEngineCreateFromInstancesDropsSharedTypes = false;
 /**
  * SwapTagsForEntity is documented to remove the first tag and add the second,
  * so an entity that lacks a tag has it after a swap of that tag for itself.
@@ -112,7 +113,7 @@ constexpr bool bEngineCreateFromInstancesDropsSharedTypes = true;
 constexpr bool bEngineSwapOfOneTagDoesNothing = true;
 /**
  * Whether the steps give shared fragment values to CreateEntity from fragment instances.
- * While the engine does what bEngineCreateFromInstancesDropsSharedTypes says,
+ * With bEngineCreateFromInstancesDropsSharedTypes set to true,
  * that call fails the checkfSlow of DoesMatchComposition in FMassArchetypeData::AddEntityInternal where DO_GUARD_SLOW is set.
  */
 #if DO_GUARD_SLOW
@@ -1613,7 +1614,8 @@ private:
 		case EOp::BatchAddFragmentInstances:
 			RollSharedValues(Step, 15);
 			Step.Elements = MakeSubset(AllFragments, 55) | MakeSubset(AllTags, 25);
-			PickWithoutValueTypes(Step);
+			// half the batches go to entities that hold a listed fragment, whose value the batch then overwrites
+			PickWithoutValueTypes(Step, Roll(50) ? FEntityApiModel::Normalize(Step).Elements & AllFragments : 0);
 			break;
 		case EOp::BatchAddShared:
 			RollSharedValues(Step, 40);
@@ -1676,13 +1678,17 @@ private:
 		return Step;
 	}
 
-	/** Picks entities that have none of the shared fragment types Step gives values for. */
-	void PickWithoutValueTypes(FStep& Step)
+	/**
+	 * Picks entities that have none of the shared fragment types Step gives values for.
+	 * @param HeldAnyOf When not 0, only entities that have at least one of these elements are picked.
+	 */
+	void PickWithoutValueTypes(FStep& Step, const FElementMask HeldAnyOf = 0)
 	{
 		const FElementMask ValueTypes = FEntityApiModel::GetValueTypes(FEntityApiModel::Normalize(Step));
-		PickIds(Step, MaxBatchSize, [ValueTypes](const FEntity& Entity)
+		PickIds(Step, MaxBatchSize, [ValueTypes, HeldAnyOf](const FEntity& Entity)
 			{
-				return Entity.State == EEntityState::Built && !Entity.bHiddenSharedValues && (Entity.Composition & ValueTypes) == 0;
+				return Entity.State == EEntityState::Built && !Entity.bHiddenSharedValues && (Entity.Composition & ValueTypes) == 0
+					&& (HeldAnyOf == 0 || (Entity.Composition & HeldAnyOf) != 0);
 			});
 	}
 

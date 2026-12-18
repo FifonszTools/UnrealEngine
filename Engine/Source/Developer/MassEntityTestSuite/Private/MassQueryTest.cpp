@@ -3,6 +3,7 @@
 
 #include "AITestsCommon.h"
 #include "Engine/World.h"
+#include "Mass/CommandBuffer.h"
 #include "Mass/EntityManager.h"
 #include "Mass/ProcessingContext.h"
 #include "MassEntityTestTypes.h"
@@ -1208,6 +1209,193 @@ struct FQueryTest_ClearRequirements : FEntityTestBase
 	}
 };
 IMPLEMENT_AI_INSTANT_TEST(FQueryTest_ClearRequirements, "System.Mass.Query.ClearRequirements");
+
+struct FQueryTest_CollectionCountWholeChunks : FEntityTestBase
+{
+	virtual bool InstantTest() override
+	{
+		CA_ASSUME(EntityManager);
+		constexpr int32 NumIntsEntities = 5;
+		constexpr int32 NumFloatsEntities = 3;
+		TArray<FMassEntityHandle> IntsEntities;
+		TArray<FMassEntityHandle> FloatsEntities;
+		EntityManager->BatchCreateEntities(IntsArchetype, NumIntsEntities, IntsEntities);
+		EntityManager->BatchCreateEntities(FloatsArchetype, NumFloatsEntities, FloatsEntities);
+
+		FMassEntityQuery Query(EntityManager.ToSharedRef());
+		Query.AddRequirement<FTestFragment_Int>(EMassFragmentAccess::ReadOnly);
+
+		const FMassArchetypeEntityCollection ListedCollection(IntsArchetype, MakeArrayView(IntsEntities.GetData(), 2)
+			, FMassArchetypeEntityCollection::NoDuplicates);
+		AITEST_EQUAL("A collection listing entities is expected to count the listed entities"
+			, Query.GetNumMatchingEntities(MakeArrayView(&ListedCollection, 1)), 2);
+
+		const TArray<FMassArchetypeEntityCollection> WholeArchetypeCollections = Query.CreateMatchingEntitiesCollection();
+		AITEST_EQUAL("Collections made from the matching archetypes are expected to count every matching entity"
+			, Query.GetNumMatchingEntities(WholeArchetypeCollections), NumIntsEntities);
+		AITEST_EQUAL("Collections made from the matching archetypes are expected to count what the query counts"
+			, Query.GetNumMatchingEntities(WholeArchetypeCollections), Query.GetNumMatchingEntities());
+
+		return true;
+	}
+};
+IMPLEMENT_AI_INSTANT_TEST(FQueryTest_CollectionCountWholeChunks, "System.Mass.Query.CollectionCountWholeChunks");
+
+struct FQueryTest_CollectionsFlushOnce : FEntityTestBase
+{
+	virtual bool InstantTest() override
+	{
+		CA_ASSUME(EntityManager);
+		constexpr int32 NumEntitiesPerArchetype = 3;
+		TArray<FMassEntityHandle> Entities;
+		EntityManager->BatchCreateEntities(IntsArchetype, NumEntitiesPerArchetype, Entities);
+		EntityManager->BatchCreateEntities(FloatsIntsArchetype, NumEntitiesPerArchetype, Entities);
+
+		TArray<FMassArchetypeEntityCollection> Collections;
+		UE::Mass::Utils::CreateEntityCollections(*EntityManager.Get(), Entities, FMassArchetypeEntityCollection::NoDuplicates, Collections);
+		AITEST_EQUAL("The entities are expected to make one collection per archetype", Collections.Num(), 2);
+
+		FMassEntityQuery Query(EntityManager.ToSharedRef());
+		Query.AddRequirement<FTestFragment_Int>(EMassFragmentAccess::ReadOnly);
+
+		const TSharedPtr<FMassCommandBuffer> CommandBuffer = MakeShared<FMassCommandBuffer>();
+		FMassExecutionContext ExecContext(*EntityManager.Get());
+		ExecContext.SetDeferredCommandBuffer(CommandBuffer);
+		AITEST_TRUE("The context is expected to flush", ExecContext.ShouldFlushDeferredCommands());
+
+		TArray<FMassEntityHandle> FirstVisited;
+		int32 NumCalls = 0;
+		bool bLaterCallSawCommand = false;
+		Query.ForEachEntityChunkInCollections(Collections, ExecContext
+			, [this, &FirstVisited, &NumCalls, &bLaterCallSawCommand](FMassExecutionContext& Context)
+			{
+				if (NumCalls++ == 0)
+				{
+					FirstVisited.Append(Context.GetEntities());
+					Context.Defer().AddTag<FTestTag_A>(FirstVisited);
+					return;
+				}
+				for (const FMassEntityHandle Entity : FirstVisited)
+				{
+					bLaterCallSawCommand |= EntityManager->GetArchetypeComposition(EntityManager->GetArchetypeForEntity(Entity))
+						.Contains<FTestTag_A>();
+				}
+			});
+
+		bool bFlushedOnReturn = true;
+		for (const FMassEntityHandle Entity : FirstVisited)
+		{
+			bFlushedOnReturn &= EntityManager->GetArchetypeComposition(EntityManager->GetArchetypeForEntity(Entity)).Contains<FTestTag_A>();
+		}
+		// commands the call left pending must not reach the buffer's destructor
+		CommandBuffer->CancelCommands();
+
+		AITEST_EQUAL("Each collection is expected to be visited as one chunk", NumCalls, 2);
+		AITEST_EQUAL("The first chunk is expected to hold one archetype's entities", FirstVisited.Num(), NumEntitiesPerArchetype);
+		AITEST_FALSE("A command deferred for one collection is not expected to be applied before a later collection runs", bLaterCallSawCommand);
+		AITEST_TRUE("The deferred commands are expected to be flushed when the call returns", bFlushedOnReturn);
+		AITEST_TRUE("The context is expected to flush again after the call", ExecContext.ShouldFlushDeferredCommands());
+
+		return true;
+	}
+};
+IMPLEMENT_AI_INSTANT_TEST(FQueryTest_CollectionsFlushOnce, "System.Mass.Query.CollectionsFlushOnce");
+
+struct FQueryTest_ParallelCollectionsFlushOnce : FEntityTestBase
+{
+	virtual bool InstantTest() override
+	{
+		CA_ASSUME(EntityManager);
+		constexpr int32 NumEntitiesPerArchetype = 3;
+		TArray<FMassEntityHandle> Entities;
+		EntityManager->BatchCreateEntities(IntsArchetype, NumEntitiesPerArchetype, Entities);
+		EntityManager->BatchCreateEntities(FloatsIntsArchetype, NumEntitiesPerArchetype, Entities);
+
+		TArray<FMassArchetypeEntityCollection> Collections;
+		UE::Mass::Utils::CreateEntityCollections(*EntityManager.Get(), Entities, FMassArchetypeEntityCollection::NoDuplicates, Collections);
+		AITEST_EQUAL("The entities are expected to make one collection per archetype", Collections.Num(), 2);
+
+		FMassEntityQuery Query(EntityManager.ToSharedRef());
+		Query.AddRequirement<FTestFragment_Int>(EMassFragmentAccess::ReadOnly);
+
+		const TSharedPtr<FMassCommandBuffer> CommandBuffer = MakeShared<FMassCommandBuffer>();
+		FMassExecutionContext ExecContext(*EntityManager.Get());
+		ExecContext.SetDeferredCommandBuffer(CommandBuffer);
+		AITEST_TRUE("The context is expected to flush", ExecContext.ShouldFlushDeferredCommands());
+
+		FCriticalSection VisitedLock;
+		TArray<FMassEntityHandle> Visited;
+		bool bCallSawCommand = false;
+		bool bRanOnCopies = true;
+		Query.ParallelForEachEntityChunkInCollection(Collections, ExecContext
+			, [this, &ExecContext, &VisitedLock, &Visited, &bCallSawCommand, &bRanOnCopies](FMassExecutionContext& Context)
+			{
+				FScopeLock Lock(&VisitedLock);
+				bRanOnCopies &= &Context != &ExecContext;
+				for (const FMassEntityHandle Entity : Visited)
+				{
+					bCallSawCommand |= EntityManager->GetArchetypeComposition(EntityManager->GetArchetypeForEntity(Entity))
+						.Contains<FTestTag_A>();
+				}
+				Visited.Append(Context.GetEntities());
+				Context.Defer().AddTag<FTestTag_A>(Context.GetEntities());
+			}, FMassEntityQuery::EParallelExecutionFlags::Force);
+
+		bool bFlushedOnReturn = true;
+		for (const FMassEntityHandle Entity : Visited)
+		{
+			bFlushedOnReturn &= EntityManager->GetArchetypeComposition(EntityManager->GetArchetypeForEntity(Entity)).Contains<FTestTag_A>();
+		}
+		// commands the call left pending must not reach the buffer's destructor
+		CommandBuffer->CancelCommands();
+
+		Visited.Sort();
+		Entities.Sort();
+		AITEST_TRUE("The callbacks are expected to run on copies of the context, as the parallel route makes them", bRanOnCopies);
+		AITEST_TRUE("Every entity is expected to be visited once", Visited == Entities);
+		AITEST_FALSE("A command deferred by an earlier callback is not expected to be applied when a later one starts", bCallSawCommand);
+		AITEST_TRUE("The deferred commands are expected to be flushed when the call returns", bFlushedOnReturn);
+
+		return true;
+	}
+};
+IMPLEMENT_AI_INSTANT_TEST(FQueryTest_ParallelCollectionsFlushOnce, "System.Mass.Query.ParallelCollectionsFlushOnce");
+
+// no Catch2 port: the engine logs an error for the invalid requirements, which that suite cannot declare as expected
+struct FQueryTest_ParallelCollectionsInvalidRequirements : FEntityTestBase
+{
+	virtual bool InstantTest() override
+	{
+		CA_ASSUME(EntityManager);
+		TArray<FMassEntityHandle> Entities;
+		EntityManager->BatchCreateEntities(IntsArchetype, 3, Entities);
+
+		TArray<FMassArchetypeEntityCollection> Collections;
+		UE::Mass::Utils::CreateEntityCollections(*EntityManager.Get(), Entities, FMassArchetypeEntityCollection::NoDuplicates, Collections);
+		AITEST_EQUAL("The entities are expected to make one collection", Collections.Num(), 1);
+		EntityManager->BatchAddSparseElementToEntities(Collections, FTestFragment_SparseInt::StaticStruct());
+
+		FMassEntityQuery Query(EntityManager.ToSharedRef());
+		Query.AddSparseRequirement<FTestFragment_SparseInt>();
+
+		FMassExecutionContext ExecContext(*EntityManager.Get());
+		int32 NumCalls = 0;
+		bool bRanOnCallersContext = true;
+		GetTestRunner().AddExpectedError(TEXT("requirements not valid"), EAutomationExpectedErrorFlags::Contains, 1);
+		Query.ParallelForEachEntityChunkInCollection(Collections, ExecContext
+			, [&ExecContext, &NumCalls, &bRanOnCallersContext](FMassExecutionContext& Context)
+			{
+				++NumCalls;
+				bRanOnCallersContext &= &Context == &ExecContext;
+			}, FMassEntityQuery::EParallelExecutionFlags::Force);
+
+		AITEST_EQUAL("The collection is expected to be visited as one chunk", NumCalls, 1);
+		AITEST_TRUE("A query with invalid requirements is expected to run on the caller's context, as the serial route does", bRanOnCallersContext);
+
+		return true;
+	}
+};
+IMPLEMENT_AI_INSTANT_TEST(FQueryTest_ParallelCollectionsInvalidRequirements, "System.Mass.Query.ParallelCollectionsInvalidRequirements");
 
 } // FMassQueryTest
 
