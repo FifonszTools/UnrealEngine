@@ -3545,13 +3545,21 @@ public:
 			return FrozenRight;
 		});
 		FRegisterIndex MeltedLeft = Emitter.AllocateRegister(Location);
+		FOpEmitter::FLabel EndLabel = Emitter.AllocateLabel();
+		// If the live target no longer exists, the lookup fails, so stop the binding.
+		// For example, the target is `M[K]` and K was removed from M.
+		// This matches the intended semantics, where the binding holds the target's ref and re-inserting K
+		// doesn't reconnect it.
+		// TODO: One exception: if K is removed and re-inserted before the source changes, the binding
+		// writes into the new entry, since we look up the target again each time.
+		auto GetContext = PushFailureContext(Location, EndLabel);
 		CompileGet(MeltedLeft);
+		PopFailureContext(Location, GetContext, EndLabel);
 		FRegisterIndex FrozenLeft = Emitter.AllocateRegister(Location);
 		Emitter.Freeze(Location, FrozenLeft, MeltedLeft);
 		FOpEmitter::FLabel ElseLabel = Emitter.AllocateLabel();
 		auto OldContext = PushFailureContext(Location, ElseLabel);
 		Emitter.UnifyNonComparable(Location, FrozenLeft, AsValueOperand(FrozenRight));
-		FOpEmitter::FLabel EndLabel = Emitter.AllocateLabel();
 		PopFailureContext(Location, OldContext, EndLabel, Emitter.NoRegister());
 		Emitter.Jump(Location, BeginLabel);
 		Emitter.BindLabel(ElseLabel);

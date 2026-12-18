@@ -9423,7 +9423,6 @@ AUTORTFM_DISABLE static void RunVerseTestScriptCmd(int32 ArgC, TCHAR* ArgV[])
     Verse::CVarEnableVerseUnions->Set(true, ECVF_SetByCommandline);
     Verse::CVarEnableReactiveProgramming->Set(true, ECVF_SetByCommandline);
 #endif
-        Verse::CVarEnableMapRemoval->Set(true, ECVF_SetByCommandline);
 
     static constexpr char AutoRTFMRuntimeText[] = "-autortfm-runtime=";
     const uLang::CUTF8String* AutoRTFMRuntimeOption = CmdLine._Switches.FindByPredicate(

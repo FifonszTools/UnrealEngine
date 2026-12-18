@@ -375,7 +375,6 @@ AUTORTFM_DISABLE int GuardedMain(int argc, char* argv[])
         Verse::CVarEnableVerseUnions->Set(true, ECVF_SetByCommandline);
         Verse::CVarEnableReactiveProgramming->Set(true, ECVF_SetByCommandline);
 #endif
-        Verse::CVarEnableMapRemoval->Set(true, ECVF_SetByCommandline);
 
         static constexpr char AutoRTFMRuntimeText[] = "-autortfm-runtime=";
         const uLang::CUTF8String* AutoRTFMRuntimeOption = uLang::CommandLine::Get()._Switches.FindByPredicate(
