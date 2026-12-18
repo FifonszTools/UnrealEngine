@@ -21,6 +21,8 @@
 #include "ImageCore.h"
 #include "ImageUtils.h"
 #include "LegacyScreenPercentageDriver.h"
+#include "LightSceneInfo.h"
+#include "Lights/LightSceneProxy.h"
 #include "Misc/App.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/CommandLine.h"
@@ -46,6 +48,30 @@
 
 namespace UE::Renderer::Tests
 {
+
+FLightSceneInfo* FindLightSceneInfo(const FScene& Scene, const FLightComponentId LightComponentId)
+{
+	FLightSceneInfo* Found = nullptr;
+	for (const FLightSceneInfoCompact& Compact : Scene.LightSceneData.LightSceneInfoCompact.GetReadView())
+	{
+		if (Compact.LightSceneInfo->Proxy->GetLightComponentId() == LightComponentId)
+		{
+			checkf(!Found, TEXT("The scene holds two lights for one component"));
+			Found = Compact.LightSceneInfo;
+		}
+	}
+	return Found;
+}
+
+int32 NumSceneLights(const FScene& Scene)
+{
+	int32 Num = 0;
+	for (const FLightSceneInfoCompact& Compact : Scene.LightSceneData.LightSceneInfoCompact.GetReadView())
+	{
+		++Num;
+	}
+	return Num;
+}
 
 bool CanRunSceneSystemTests(FAutomationTestBase& Test)
 {

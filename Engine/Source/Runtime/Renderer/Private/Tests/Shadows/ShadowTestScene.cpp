@@ -10,13 +10,13 @@
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "LightSceneInfo.h"
-#include "Lights/LightSceneProxy.h"
 #include "PrimitiveSceneInfo.h"
 #include "RenderGraphBuilder.h"
 #include "RenderingThread.h"
 #include "ScenePrivate.h"
 #include "StateStream/StateStreamGameInterface.h"
 #include "StaticMeshCompiler.h"
+#include "Tests/SceneSystemTestUtils.h"
 #include "UObject/Package.h"
 
 namespace UE::Shadow::Test
@@ -125,7 +125,7 @@ namespace UE::Shadow::Test
 
 	FLightSceneInfo* FShadowTestScene::FindLightSceneInfo(const ULightComponent& Component) const
 	{
-		return Component.SceneProxy ? Component.SceneProxy->GetLightSceneInfo() : nullptr;
+		return UE::Renderer::Tests::FindLightSceneInfo(*Scene, Component.GetLightComponentId());
 	}
 }
 

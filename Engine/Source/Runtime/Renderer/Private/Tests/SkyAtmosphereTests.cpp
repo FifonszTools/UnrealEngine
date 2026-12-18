@@ -1577,11 +1577,11 @@ bool FSkyAtmosphereSunStatePerLightTest::RunTest(const FString& Parameters)
 	const auto ReadSun = [&World](const UDirectionalLightComponent& Light)
 	{
 		FSunRead Read;
-		const FLightSceneProxy* Proxy = Light.SceneProxy;
-		World.ReadRenderThread([&Read, Proxy](FScene&)
+		World.ReadRenderThread([&Read, LightComponentId = Light.GetLightComponentId()](FScene& Scene)
 		{
-			if (Proxy)
+			if (const FLightSceneInfo* Info = FindLightSceneInfo(Scene, LightComponentId))
 			{
+				const FLightSceneProxy* Proxy = Info->Proxy;
 				Read.Transmittance = Proxy->GetAtmosphereTransmittanceTowardSun();
 				Read.DiscLuminance = Proxy->GetOuterSpaceLuminance();
 				const float SunSolidAngle = 2.0f * PI * (1.0f - FMath::Cos(Proxy->GetSunLightHalfApexAngleRadian()));

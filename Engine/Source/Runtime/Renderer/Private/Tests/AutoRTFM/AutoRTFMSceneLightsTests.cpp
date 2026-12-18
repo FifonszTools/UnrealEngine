@@ -8,13 +8,13 @@
 #include "AutoRTFM/Testing.h"
 #include "Components/PointLightComponent.h"
 #include "Engine/World.h"
-#include "Lights/LightSceneProxy.h"
 #include "Misc/ScopedCVar.h"
 #include "RenderGraphBuilder.h"
 #include "RenderingThread.h"
 #include "RHI.h"
 #include "ScenePrivate.h"
 #include "StateStream/StateStreamGameInterface.h"
+#include "Tests/SceneSystemTestUtils.h"
 #include "UObject/Package.h"
 
 // A light reaches the renderer through its light state stream entity: registering the component creates the entity
@@ -91,6 +91,7 @@ TEST_CASE_NAMED(FAutoRTFMSceneLightsTests, "AutoRTFM.Scene.Lights", "[EngineFilt
 		if (bHasStateStream)
 		{
 			UpdateScene(Scene);
+			CHECK(UE::Renderer::Tests::NumSceneLights(*Scene) == 0);
 		}
 		CHECK(!World->Scene->HasAnyLights());
 		Cleanup(World, Scene);
@@ -111,7 +112,6 @@ TEST_CASE_NAMED(FAutoRTFMSceneLightsTests, "AutoRTFM.Scene.Lights", "[EngineFilt
 	const bool bLightRenders = bHasStateStream && Light->ShouldRender();
 	// The entity's index is reserved now (published at commit) and the proxy built: an abort removes the entity and the rollback frees the proxy.
 	CHECK(Light->GetStateStreamHandle().IsHandleValid() == bLightRenders);
-	CHECK((Light->SceneProxy != nullptr) == bLightRenders);
 	// The scene counts the light as it registers, at commit from within a transaction.
 	CHECK(Scene->HasAnyLights() == (bLightRenders && !AutoRTFM::IsClosed()));
 
@@ -121,7 +121,6 @@ TEST_CASE_NAMED(FAutoRTFMSceneLightsTests, "AutoRTFM.Scene.Lights", "[EngineFilt
 	CHECK(RemovedLight->GetStateStreamHandle().IsHandleValid() == bLightRenders);
 	RemovedLight->UnregisterComponent();
 	CHECK(!RemovedLight->GetStateStreamHandle().IsHandleValid());
-	CHECK(RemovedLight->SceneProxy == nullptr);
 
 	// Removed and added again within the transaction: the release lets go of the entity at once, so the new registration gets its own.
 	UPointLightComponent* const RecreatedLight = NewObject<UPointLightComponent>(GetTransientPackage());
@@ -129,7 +128,6 @@ TEST_CASE_NAMED(FAutoRTFMSceneLightsTests, "AutoRTFM.Scene.Lights", "[EngineFilt
 	RecreatedLight->UnregisterComponent();
 	RecreatedLight->RegisterComponentWithWorld(World);
 	CHECK(RecreatedLight->GetStateStreamHandle().IsHandleValid() == bLightRenders);
-	CHECK((RecreatedLight->SceneProxy != nullptr) == bLightRenders);
 
 	UE_AUTORTFM_ONCOMMIT(World, Scene, Light, RecreatedLight, bHasStateStream, bLightRenders)
 	{
@@ -142,12 +140,14 @@ TEST_CASE_NAMED(FAutoRTFMSceneLightsTests, "AutoRTFM.Scene.Lights", "[EngineFilt
 		if (bHasStateStream)
 		{
 			FlushRenderingCommands();
-			CHECK(!(Light->SceneProxy && Light->SceneProxy->GetLightSceneInfo()));
-			CHECK(!(RecreatedLight->SceneProxy && RecreatedLight->SceneProxy->GetLightSceneInfo()));
+			CHECK(!UE::Renderer::Tests::FindLightSceneInfo(*Scene, Light->GetLightComponentId()));
+			CHECK(!UE::Renderer::Tests::FindLightSceneInfo(*Scene, RecreatedLight->GetLightComponentId()));
 			UpdateScene(Scene);
 			CHECK(World->Scene->HasAnyLights() == bLightRenders);
-			CHECK((Light->SceneProxy && Light->SceneProxy->GetLightSceneInfo()) == bLightRenders);
-			CHECK((RecreatedLight->SceneProxy && RecreatedLight->SceneProxy->GetLightSceneInfo()) == bLightRenders);
+			CHECK((UE::Renderer::Tests::FindLightSceneInfo(*Scene, Light->GetLightComponentId()) != nullptr) == bLightRenders);
+			CHECK((UE::Renderer::Tests::FindLightSceneInfo(*Scene, RecreatedLight->GetLightComponentId()) != nullptr) == bLightRenders);
+			// Exactly one scene light per committed registration: none for the removed light or the recreated light's released entity.
+			CHECK(UE::Renderer::Tests::NumSceneLights(*Scene) == (bLightRenders ? 2 : 0));
 		}
 
 		Light->UnregisterComponent();
@@ -155,6 +155,7 @@ TEST_CASE_NAMED(FAutoRTFMSceneLightsTests, "AutoRTFM.Scene.Lights", "[EngineFilt
 		if (bHasStateStream)
 		{
 			UpdateScene(Scene);
+			CHECK(UE::Renderer::Tests::NumSceneLights(*Scene) == 0);
 		}
 		CHECK(!World->Scene->HasAnyLights());
 		Cleanup(World, Scene);

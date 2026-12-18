@@ -137,12 +137,36 @@ struct FLightWorld
 		return Light;
 	}
 
-	/** True when the renderer has added the light: it has a scene info with a light id whose compact data points back at it. */
+	/** The light the renderer has added for the component, or null, looked up on the render thread after the commands queued so far. */
+	FLightSceneInfo* FindLightSceneInfo(const ULightComponent& Light) const
+	{
+		FLightSceneInfo* LightSceneInfo = nullptr;
+		ENQUEUE_RENDER_COMMAND(FindLightSceneInfo)([&LightSceneInfo, RenderScene = Scene, LightComponentId = Light.GetLightComponentId()](FRHICommandListImmediate&)
+		{
+			LightSceneInfo = UE::Renderer::Tests::FindLightSceneInfo(*RenderScene, LightComponentId);
+		});
+		FlushRenderingCommands();
+		return LightSceneInfo;
+	}
+
+	FLightSceneProxy* FindProxy(const ULightComponent& Light) const
+	{
+		const FLightSceneInfo* LightSceneInfo = FindLightSceneInfo(Light);
+		return LightSceneInfo ? LightSceneInfo->Proxy : nullptr;
+	}
+
+	/** True when the renderer has added the light: it has a scene info with a light id whose compact data and proxy point back at it. */
 	bool IsLightAdded(const ULightComponent& Light) const
 	{
-		const FLightSceneInfo* LightSceneInfo = Light.SceneProxy ? Light.SceneProxy->GetLightSceneInfo() : nullptr;
-		return LightSceneInfo && LightSceneInfo->Id.IsValid() && LightSceneInfo->bVisible
+		const FLightSceneInfo* LightSceneInfo = FindLightSceneInfo(Light);
+		return LightSceneInfo && LightSceneInfo->Id.IsValid() && LightSceneInfo->bVisible && LightSceneInfo->Proxy->GetLightSceneInfo() == LightSceneInfo
 			&& Scene->LightSceneData.LightSceneInfoCompact[LightSceneInfo->Id].LightSceneInfo == LightSceneInfo;
+	}
+
+	SceneData::FLightId GetLightId(const ULightComponent& Light) const
+	{
+		const FLightSceneInfo* LightSceneInfo = FindLightSceneInfo(Light);
+		return LightSceneInfo ? LightSceneInfo->Id : SceneData::FLightId();
 	}
 
 	TStrongObjectPtr<UWorld> World;
@@ -168,14 +192,14 @@ bool FLightStateStreamComponentLifecycleTest::RunTest(const FString& Parameters)
 	Light->RegisterComponentWithWorld(LightWorld.World.Get());
 
 	UTEST_TRUE(TEXT("Registering creates the light's entity"), Light->GetStateStreamHandle().IsHandleValid());
-	UTEST_NOT_NULL(TEXT("Registering builds the proxy"), Light->SceneProxy);
 	TestFalse(TEXT("Nothing is added before the renderer consumes the entity"), LightWorld.IsLightAdded(*Light));
 	TestTrue(TEXT("The scene counts the light as it registers"), LightWorld.Scene->HasAnyLights());
 
 	LightWorld.UpdateScene();
 	UTEST_TRUE(TEXT("The scene update adds the light"), LightWorld.IsLightAdded(*Light));
 	TestTrue(TEXT("The scene counts it"), LightWorld.Scene->HasAnyLights());
-	FLightSceneProxy* Proxy = Light->SceneProxy;
+	FLightSceneProxy* Proxy = LightWorld.FindProxy(*Light);
+	UTEST_NOT_NULL(TEXT("The light has a proxy"), Proxy);
 	TestTrue(TEXT("The light is added at its transform"), FVector(Proxy->GetPosition()).Equals(FVector(10.0, 20.0, 30.0)));
 	TestTrue(TEXT("The light is added with its colour"), Proxy->GetColor().Equals(Light->GetColoredLightBrightness()));
 
@@ -183,7 +207,7 @@ bool FLightStateStreamComponentLifecycleTest::RunTest(const FString& Parameters)
 	Light->SetIntensity(1234.0f);
 	Light->SetAttenuationRadius(777.0f);
 	LightWorld.UpdateScene();
-	TestEqual(TEXT("The light keeps its proxy through in-place updates"), Light->SceneProxy, Proxy);
+	UTEST_EQUAL(TEXT("The light keeps its proxy through in-place updates"), LightWorld.FindProxy(*Light), Proxy);
 	TestTrue(TEXT("A move reaches the proxy"), FVector(Proxy->GetPosition()).Equals(FVector(100.0, 200.0, 300.0)));
 	TestTrue(TEXT("An intensity change reaches the proxy"), Proxy->GetColor().Equals(Light->GetColoredLightBrightness()));
 	TestEqual(TEXT("A radius change reaches the proxy"), Proxy->GetRadius(), 777.0f);
@@ -209,9 +233,9 @@ bool FLightStateStreamComponentLifecycleTest::RunTest(const FString& Parameters)
 
 	Light->UnregisterComponent();
 	TestFalse(TEXT("Unregistering releases the entity"), Light->GetStateStreamHandle().IsHandleValid());
-	TestNull(TEXT("Unregistering hands the proxy to the renderer"), Light->SceneProxy);
 	LightWorld.UpdateScene();
 	TestFalse(TEXT("The scene update removes the light"), LightWorld.Scene->HasAnyLights());
+	TestNull(TEXT("The scene has no scene info for the light"), LightWorld.FindLightSceneInfo(*Light));
 	return true;
 }
 
@@ -254,7 +278,7 @@ bool FLightStateStreamShadowHistoryTest::RunTest(const FString& Parameters)
 	Removed->RegisterComponentWithWorld(LightWorld.World.Get());
 	LightWorld.UpdateScene();
 	UTEST_TRUE(TEXT("The scene update adds the light"), LightWorld.IsLightAdded(*Removed));
-	const SceneData::FLightId RemovedId = Removed->SceneProxy->GetLightSceneInfo()->Id;
+	const SceneData::FLightId RemovedId = LightWorld.GetLightId(*Removed);
 	const FShadowSceneExtension& ShadowSceneExtension = LightWorld.Scene->GetExtension<FShadowSceneExtension>();
 	FPersistentShadowHistory& RemovedHistory = ShadowSceneExtension.GetPersistentShadowHistory(RemovedId);
 	RemovedHistory.Prev.Add(FPersistentShadowStateKey{ .ProjectionId = 0 }, FPersistentShadowState());
@@ -266,7 +290,7 @@ bool FLightStateStreamShadowHistoryTest::RunTest(const FString& Parameters)
 	Added->RegisterComponentWithWorld(LightWorld.World.Get());
 	LightWorld.UpdateScene();
 	UTEST_TRUE(TEXT("The scene update adds the new light"), LightWorld.IsLightAdded(*Added));
-	const SceneData::FLightId AddedId = Added->SceneProxy->GetLightSceneInfo()->Id;
+	const SceneData::FLightId AddedId = LightWorld.GetLightId(*Added);
 	UTEST_EQUAL(TEXT("The new light reuses the removed light's id"), AddedId, RemovedId);
 	const FPersistentShadowHistory& AddedHistory = ShadowSceneExtension.GetPersistentShadowHistory(AddedId);
 	TestEqual(TEXT("The reused id has no previous shadow history"), AddedHistory.Prev.Num(), 0);
@@ -295,10 +319,10 @@ bool FLightStateStreamLightFunctionAtlasIndexTest::RunTest(const FString& Parame
 		bool bProxyHasSlot = false;
 		uint32 ShaderIndex = 0xFF;
 	};
-	const auto ReadAtlasIndex = [](const UPointLightComponent& Light)
+	const auto ReadAtlasIndex = [&LightWorld](const UPointLightComponent& Light)
 	{
 		FAtlasRead Read;
-		const FLightSceneProxy* Proxy = Light.SceneProxy;
+		const FLightSceneProxy* Proxy = LightWorld.FindProxy(Light);
 		ENQUEUE_RENDER_COMMAND(ReadLightFunctionAtlasIndex)([&Read, Proxy](FRHICommandListImmediate&)
 		{
 			Read.ProxyIndex = Proxy->GetLightFunctionAtlasLightIndex();
@@ -317,7 +341,8 @@ bool FLightStateStreamLightFunctionAtlasIndexTest::RunTest(const FString& Parame
 	UTEST_TRUE(TEXT("The scene update adds the light"), LightWorld.IsLightAdded(*Removed));
 
 	// What a scene renderer's atlas update writes.
-	const FLightSceneInfo* RemovedInfo = Removed->SceneProxy->GetLightSceneInfo();
+	const FLightSceneInfo* RemovedInfo = LightWorld.FindLightSceneInfo(*Removed);
+	UTEST_NOT_NULL(TEXT("The light has a scene info"), RemovedInfo);
 	const SceneData::FLightId RemovedId = RemovedInfo->Id;
 	ENQUEUE_RENDER_COMMAND(SetLightFunctionAtlasIndex)([RemovedInfo](FRHICommandListImmediate&)
 	{
@@ -334,7 +359,7 @@ bool FLightStateStreamLightFunctionAtlasIndexTest::RunTest(const FString& Parame
 	Added->RegisterComponentWithWorld(LightWorld.World.Get());
 	LightWorld.UpdateScene();
 	UTEST_TRUE(TEXT("The scene update adds the new light"), LightWorld.IsLightAdded(*Added));
-	UTEST_EQUAL(TEXT("The new light reuses the removed light's id"), Added->SceneProxy->GetLightSceneInfo()->Id, RemovedId);
+	UTEST_EQUAL(TEXT("The new light reuses the removed light's id"), LightWorld.GetLightId(*Added), RemovedId);
 	const FAtlasRead Reused = ReadAtlasIndex(*Added);
 	TestEqual(TEXT("The reused id has no atlas slot"), Reused.ProxyIndex, uint8(0));
 	TestFalse(TEXT("The reused id reports no atlas slot"), Reused.bProxyHasSlot);
@@ -375,20 +400,31 @@ bool FLightStateStreamLightFunctionAtlasRenderTest::RunTest(const FString& Param
 	};
 	const auto ReadAtlasIndex = [&World](const UPointLightComponent& Light)
 	{
-		uint8 Index = 0xFF;
-		const FLightSceneProxy* Proxy = Light.SceneProxy;
-		World.ReadRenderThread([&Index, Proxy](FScene&)
+		uint8 Index = 0;
+		World.ReadRenderThread([&Index, LightComponentId = Light.GetLightComponentId()](FScene& Scene)
 		{
-			Index = Proxy ? Proxy->GetLightFunctionAtlasLightIndex() : 0xFF;
+			const FLightSceneInfo* LightSceneInfo = FindLightSceneInfo(Scene, LightComponentId);
+			Index = LightSceneInfo ? LightSceneInfo->Proxy->GetLightFunctionAtlasLightIndex() : 0;
 		});
 		return Index;
+	};
+	const auto ReadLightId = [&World](const UPointLightComponent& Light)
+	{
+		SceneData::FLightId LightId;
+		World.ReadRenderThread([&LightId, LightComponentId = Light.GetLightComponentId()](FScene& Scene)
+		{
+			const FLightSceneInfo* LightSceneInfo = FindLightSceneInfo(Scene, LightComponentId);
+			LightId = LightSceneInfo ? LightSceneInfo->Id : SceneData::FLightId();
+		});
+		return LightId;
 	};
 
 	UPointLightComponent* Removed = SpawnLightFunctionLight();
 	UTEST_NOT_NULL(TEXT("The light spawns"), Removed);
 	World.FinishCompilation();
 	World.UpdateScene();
-	UTEST_NOT_NULL(TEXT("The light has a proxy"), Removed->SceneProxy);
+	const SceneData::FLightId RemovedId = ReadLightId(*Removed);
+	UTEST_TRUE(TEXT("The scene update adds the light"), RemovedId.IsValid());
 	TestEqual(TEXT("Before a render the light has no atlas slot"), ReadAtlasIndex(*Removed), uint8(0));
 
 	FFrameCaptureSettings Settings;
@@ -401,13 +437,11 @@ bool FLightStateStreamLightFunctionAtlasRenderTest::RunTest(const FString& Param
 	Capture.Capture();
 	UTEST_NOT_EQUAL(TEXT("The render gives the light function light an atlas slot"), ReadAtlasIndex(*Removed), uint8(0));
 
-	const SceneData::FLightId RemovedId = Removed->SceneProxy->GetLightSceneInfo()->Id;
 	World.GetWorld()->DestroyActor(Removed->GetOwner());
 	UPointLightComponent* Added = SpawnLightFunctionLight();
 	UTEST_NOT_NULL(TEXT("The new light spawns"), Added);
 	World.UpdateScene();
-	UTEST_NOT_NULL(TEXT("The new light has a proxy"), Added->SceneProxy);
-	UTEST_EQUAL(TEXT("The new light reuses the removed light's id"), Added->SceneProxy->GetLightSceneInfo()->Id, RemovedId);
+	UTEST_EQUAL(TEXT("The new light reuses the removed light's id"), ReadLightId(*Added), RemovedId);
 	TestEqual(TEXT("Before a render the reused id has no atlas slot"), ReadAtlasIndex(*Added), uint8(0));
 	return true;
 }
@@ -428,7 +462,7 @@ bool FLightStateStreamDirectionalTest::RunTest(const FString& Parameters)
 	Light->RegisterComponentWithWorld(LightWorld.World.Get());
 	LightWorld.UpdateScene();
 	UTEST_TRUE(TEXT("The scene update adds the light"), LightWorld.IsLightAdded(*Light));
-	const FDirectionalLightSceneProxy* Proxy = static_cast<const FDirectionalLightSceneProxy*>(Light->SceneProxy);
+	const FDirectionalLightSceneProxy* Proxy = static_cast<const FDirectionalLightSceneProxy*>(LightWorld.FindProxy(*Light));
 
 	// Each setter publishes the five fields together, so one setter leaves the other four as constructed.
 	Light->SetLightSourceAngle(2.5f);
@@ -439,7 +473,7 @@ bool FLightStateStreamDirectionalTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("The light shaft direction reaches the proxy normalized"), Proxy->LightShaftOverrideDirection.Equals(FVector(0.0, 0.0, 1.0)));
 
 	// Coronado's CSM capture view rides the light's entity.
-	const SceneData::FLightId LightId = Light->SceneProxy->GetLightSceneInfo()->Id;
+	const SceneData::FLightId LightId = LightWorld.GetLightId(*Light);
 	const FShadowSceneExtension& CSMSceneExtension = LightWorld.Scene->GetExtension<FShadowSceneExtension>();
 	FShadowDepthCaptureView View;
 	View.WorldToView = FMatrix::Identity;
@@ -483,7 +517,7 @@ bool FLightStateStreamRemovedLightIdReuseTest::RunTest(const FString& Parameters
 	RemovedLight->RegisterComponentWithWorld(LightWorld.World.Get());
 	LightWorld.UpdateScene();
 	UTEST_TRUE(TEXT("The scene update adds the light"), LightWorld.IsLightAdded(*RemovedLight));
-	const SceneData::FLightId RemovedLightId = RemovedLight->SceneProxy->GetLightSceneInfo()->Id;
+	const SceneData::FLightId RemovedLightId = LightWorld.GetLightId(*RemovedLight);
 
 	FShadowDepthCaptureView View;
 	View.WorldToView = FMatrix::Identity;
@@ -505,7 +539,7 @@ bool FLightStateStreamRemovedLightIdReuseTest::RunTest(const FString& Parameters
 	AddedLight->RegisterComponentWithWorld(LightWorld.World.Get());
 	LightWorld.UpdateScene();
 	UTEST_TRUE(TEXT("The scene update adds the new light"), LightWorld.IsLightAdded(*AddedLight));
-	UTEST_TRUE(TEXT("The new light reuses the removed light's id"), AddedLight->SceneProxy->GetLightSceneInfo()->Id == RemovedLightId);
+	UTEST_TRUE(TEXT("The new light reuses the removed light's id"), LightWorld.GetLightId(*AddedLight) == RemovedLightId);
 	TestNull(TEXT("The new light does not inherit the removed light's capture view"), ShadowSceneExtension.GetCapturedView(RemovedLightId));
 
 	AddedLight->UnregisterComponent();
@@ -536,7 +570,7 @@ bool FLightStateStreamSeveralRemovedTest::RunTest(const FString& Parameters)
 	for (int32 Index = 0; Index < 3; ++Index)
 	{
 		UTEST_TRUE(TEXT("The scene update adds the light"), LightWorld.IsLightAdded(*Lights[Index]));
-		LightIds[Index] = Lights[Index]->SceneProxy->GetLightSceneInfo()->Id;
+		LightIds[Index] = LightWorld.GetLightId(*Lights[Index]);
 	}
 
 	// RemoveSceneLights walks the deleted marks: the first and last lights leave together, the middle one stays.
@@ -547,7 +581,7 @@ bool FLightStateStreamSeveralRemovedTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("The first light's id is freed"), LightSceneData.IsValidIndex(LightIds[0]));
 	TestFalse(TEXT("The last light's id is freed"), LightSceneData.IsValidIndex(LightIds[2]));
 	TestTrue(TEXT("The middle light stays"), LightWorld.IsLightAdded(*Lights[1]));
-	TestTrue(TEXT("The middle light keeps its id"), Lights[1]->SceneProxy->GetLightSceneInfo()->Id == LightIds[1]);
+	TestTrue(TEXT("The middle light keeps its id"), LightWorld.GetLightId(*Lights[1]) == LightIds[1]);
 	return true;
 }
 
@@ -567,20 +601,21 @@ bool FLightStateStreamLightFunctionQualityTest::RunTest(const FString& Parameter
 	Light->RegisterComponentWithWorld(LightWorld.World.Get());
 	LightWorld.UpdateScene();
 	UTEST_TRUE(TEXT("The scene update adds the light"), LightWorld.IsLightAdded(*Light));
-	const FLightSceneProxy* Proxy = Light->SceneProxy;
+	const FLightSceneProxy* Proxy = LightWorld.FindProxy(*Light);
 
 	// The in-place update must apply the same quality gate as the proxy constructor.
 	UMaterial* LightFunction = UMaterial::GetDefaultMaterial(MD_LightFunction);
 	Light->SetLightFunctionMaterial(LightFunction);
 	LightWorld.UpdateScene();
-	UTEST_EQUAL(TEXT("The light function updates in place"), static_cast<const FLightSceneProxy*>(Light->SceneProxy), Proxy);
-	TestNull(TEXT("A below-High light takes no light function in place"), Light->SceneProxy->GetLightFunctionMaterial());
+	UTEST_EQUAL(TEXT("The light function updates in place"), static_cast<const FLightSceneProxy*>(LightWorld.FindProxy(*Light)), Proxy);
+	TestNull(TEXT("A below-High light takes no light function in place"), Proxy->GetLightFunctionMaterial());
 
 	// The quality change recreates the proxy, which takes the light function the component kept.
 	Light->SetLightRenderingQuality(ELightRenderingQuality::High);
 	LightWorld.UpdateScene();
 	UTEST_TRUE(TEXT("The recreated light is added"), LightWorld.IsLightAdded(*Light));
-	TestEqual(TEXT("A High light takes the light function"), Light->SceneProxy->GetLightFunctionMaterial(), static_cast<const FMaterialRenderProxy*>(LightFunction->GetRenderProxy()));
+	const FMaterialRenderProxy* LightFunctionProxy = LightFunction->GetRenderProxy();
+	TestEqual(TEXT("A High light takes the light function"), LightWorld.FindProxy(*Light)->GetLightFunctionMaterial(), LightFunctionProxy);
 	return true;
 }
 
@@ -608,7 +643,7 @@ bool FLightStateStreamTextureHandlesTest::RunTest(const FString& Parameters)
 	LightWorld.UpdateScene();
 	UTEST_TRUE(TEXT("The scene update adds the light"), LightWorld.IsLightAdded(*Light));
 
-	const FRectLightSceneProxy* RectProxy = static_cast<const FRectLightSceneProxy*>(Light->SceneProxy);
+	const FRectLightSceneProxy* RectProxy = static_cast<const FRectLightSceneProxy*>(LightWorld.FindProxy(*Light));
 	TestTrue(TEXT("The rect proxy has a source texture"), RectProxy->HasSourceTexture());
 	TestEqual(TEXT("The source handle resolves to the component's texture"), RectProxy->SourceTextureHandle.ResolveTexture(), static_cast<const UTexture*>(SourceTexture));
 	TestEqual(TEXT("The IES handle resolves to the component's profile"), RectProxy->GetIESTextureHandle().ResolveTexture(), static_cast<const UTextureLightProfile*>(IESTexture));
@@ -617,8 +652,8 @@ bool FLightStateStreamTextureHandlesTest::RunTest(const FString& Parameters)
 	Light->SetLightRenderingQuality(ELightRenderingQuality::Medium);
 	LightWorld.UpdateScene();
 	UTEST_TRUE(TEXT("The recreated light is added"), LightWorld.IsLightAdded(*Light));
-	TestFalse(TEXT("A below-High light has no IES profile"), Light->SceneProxy->GetIESTextureHandle().IsValid());
-	RectProxy = static_cast<const FRectLightSceneProxy*>(Light->SceneProxy);
+	RectProxy = static_cast<const FRectLightSceneProxy*>(LightWorld.FindProxy(*Light));
+	TestFalse(TEXT("A below-High light has no IES profile"), RectProxy->GetIESTextureHandle().IsValid());
 	TestEqual(TEXT("A below-High rect light keeps its source texture"), RectProxy->SourceTextureHandle.ResolveTexture(), static_cast<const UTexture*>(SourceTexture));
 	return true;
 }
@@ -710,14 +745,8 @@ bool FLightStateStreamHiddenStationaryLightTest::RunTest(const FString& Paramete
 
 	TestFalse(TEXT("The hidden light takes no scene light entity"), Light->GetStateStreamHandle().IsHandleValid());
 	UTEST_TRUE(TEXT("The hidden light takes the depth map entity"), Light->HasInvisibleLightStateStreamHandle());
-	TestNull(TEXT("The hidden light has no proxy"), Light->SceneProxy);
 	LightWorld.UpdateScene();
-	int32 NumSceneLights = 0;
-	for (const FLightSceneInfoCompact& LightSceneInfoCompact : LightWorld.Scene->LightSceneData.LightSceneInfoCompact.GetReadView())
-	{
-		++NumSceneLights;
-	}
-	TestEqual(TEXT("The hidden light is not in the scene"), NumSceneLights, 0);
+	TestEqual(TEXT("The hidden light is not in the scene"), UE::Renderer::Tests::NumSceneLights(*LightWorld.Scene), 0);
 	TestTrue(TEXT("The hidden light's depth map is initialized"), Light->StaticShadowDepthMap.IsInitialized());
 
 	// GPU Lightmass points the map at its preview build data, then recreates every render state as it frees that data.

@@ -42,8 +42,8 @@ namespace UE::Shadow::Test
 				FLightSceneInfo* LightSceneInfo = TestScene.FindLightSceneInfo(*Light);
 				if (!LightSceneInfo)
 				{
-					Errors.Add(FString::Printf(TEXT("%s: %s has no light scene info (render state %d, proxy %d, affects world %d, visible %d)."), Stage, *Light->GetName(),
-						Light->IsRenderStateCreated(), Light->SceneProxy != nullptr, Light->bAffectsWorld, Light->ShouldRender()));
+					Errors.Add(FString::Printf(TEXT("%s: %s has no light scene info (render state %d, entity %d, affects world %d, visible %d)."), Stage, *Light->GetName(),
+						Light->IsRenderStateCreated(), Light->HasStateStreamHandle(), Light->bAffectsWorld, Light->ShouldRender()));
 					continue;
 				}
 

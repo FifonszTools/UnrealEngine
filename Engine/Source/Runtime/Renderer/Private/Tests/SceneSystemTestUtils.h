@@ -10,6 +10,7 @@
 #include "Containers/Array.h"
 #include "Containers/UnrealString.h"
 #include "Engine/EngineTypes.h"
+#include "LightComponentId.h"
 #include "Math/Color.h"
 #include "Math/IntPoint.h"
 #include "Math/Rotator.h"
@@ -22,6 +23,7 @@
 #include "UObject/StrongObjectPtr.h"
 
 class FAutomationTestBase;
+class FLightSceneInfo;
 class FScene;
 class FTextureRenderTargetResource;
 class UTextureRenderTarget2D;
@@ -33,6 +35,12 @@ namespace UE::Renderer::Tests
 
 /** False, after reporting the skip, without a real RHI that can render. */
 bool CanRunSceneSystemTests(FAutomationTestBase& Test);
+
+/** The light the scene has added for the component, or null. Render thread, or the game thread after FlushRenderingCommands. */
+FLightSceneInfo* FindLightSceneInfo(const FScene& Scene, FLightComponentId LightComponentId);
+
+/** Same threads as FindLightSceneInfo. */
+int32 NumSceneLights(const FScene& Scene);
 
 /** The scene renderer leaves a view family target in RTV; FRenderTarget readbacks expect SRVMask. Call after rendering into Resource. */
 void RestoreRenderTargetReadAccess(FTextureRenderTargetResource* Resource);

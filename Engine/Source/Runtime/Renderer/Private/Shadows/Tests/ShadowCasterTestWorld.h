@@ -5,7 +5,7 @@
 
 #include "CoreMinimal.h"
 
-#if !UE_BUILD_SHIPPING
+#if WITH_DEV_AUTOMATION_TESTS
 
 #include "Components/DirectionalLightComponent.h"
 #include "Components/PointLightComponent.h"
@@ -16,7 +16,6 @@
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "LightSceneInfo.h"
-#include "Lights/LightSceneProxy.h"
 #include "Math/RandomStream.h"
 #include "Misc/App.h"
 #include "PrimitiveOctreeExtension.h"
@@ -28,6 +27,7 @@
 #include "StateStream/StateStreamGameInterface.h"
 #include "StateStream/StateStreamPrimitiveUtils.h"
 #include "StaticMeshResources.h"
+#include "Tests/SceneSystemTestUtils.h"
 #include "UObject/Package.h"
 #include "UObject/StrongObjectPtr.h"
 #if WITH_EDITOR
@@ -390,7 +390,7 @@ public:
 
 	FLightSceneInfo* GetDirectionalLightSceneInfo(int32 Index) const
 	{
-		return DirectionalLights[Index].IsValid() && DirectionalLights[Index]->SceneProxy ? DirectionalLights[Index]->SceneProxy->GetLightSceneInfo() : nullptr;
+		return DirectionalLights[Index].IsValid() ? UE::Renderer::Tests::FindLightSceneInfo(*Scene, DirectionalLights[Index]->GetLightComponentId()) : nullptr;
 	}
 
 	/** Processes all pending primitive and light changes; returns the render-thread time of the scene update, including pair maintenance. */
@@ -427,7 +427,7 @@ public:
 
 	FLightSceneInfo* GetLightSceneInfo(int32 Index) const
 	{
-		return Lights[Index].IsValid() && Lights[Index]->SceneProxy ? Lights[Index]->SceneProxy->GetLightSceneInfo() : nullptr;
+		return Lights[Index].IsValid() ? UE::Renderer::Tests::FindLightSceneInfo(*Scene, Lights[Index]->GetLightComponentId()) : nullptr;
 	}
 
 	TStrongObjectPtr<UWorld> World;
@@ -490,4 +490,4 @@ private:
 
 }
 
-#endif // !UE_BUILD_SHIPPING
+#endif // WITH_DEV_AUTOMATION_TESTS
