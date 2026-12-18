@@ -52,6 +52,16 @@ namespace UE::RigMapper::CrossRig::Tests::MappingProposalCommit
 
 		FRigMapperWsFeature Gain(FString::Printf(TEXT("Gain_%s"), *InOutput));
 		Gain.Inputs.Add(InInput, InGain);
+		if (InGain > 1.0)
+		{
+			Gain.Range.bHasUpperBound = true;
+			Gain.Range.UpperBound = InGain;
+		}
+		else if (InGain < -1.0)
+		{
+			Gain.Range.bHasLowerBound = true;
+			Gain.Range.LowerBound = InGain;
+		}
 		Definition->Features.WeightedSums.Add(Gain);
 		Definition->Outputs.Add(InOutput, Gain.Name);
 
