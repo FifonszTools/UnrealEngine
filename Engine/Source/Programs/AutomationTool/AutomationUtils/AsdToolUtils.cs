@@ -675,13 +675,77 @@ namespace AutomationTool
 			{
 				throw new AutomationException("CompilePsdbs requires a cook platform.");
 			}
+			DirectoryReference sodbDir = sodbDirOverride ?? GetSodbDir(projectFile);
+			DirectoryReference outputDir = outputDirOverride ?? GetPsdbDir(projectFile);
+			return RunCompilePsdbs(sodbDir, outputDir, projectFile.GetFileNameWithoutAnyExtensions(), exeFilename,
+				buildVersion, profile, traceFile, pluginDirOverride, projectProfileFile, existingManifest, ddcFetchOnly,
+				psdbDelivery, existingManifestDir, libraryAssignmentFile);
+		}
 
+		/// <summary>
+		/// Sets up the compile jobs for the SODBs in a directory and compiles the PSDBs into an output directory,
+		/// for jobs that compile SODBs they did not generate (no project in the workspace). The application
+		/// identity comes from the SODBs, or from the baseline manifest when a SODB is unchanged, so no name or
+		/// exe filename is passed.
+		/// </summary>
+		/// <param name="sodbDir">SODB input directory with the build's ASDBuild.json (see the project overload).</param>
+		/// <param name="outputDir">PSDB output directory.</param>
+		/// <param name="buildVersion">Source build identity recorded in the PSDBs.</param>
+		/// <param name="profile">Compile profile to run, from the central file or projectProfileFile. Required.</param>
+		/// <param name="traceFile">Insights trace to write, or null for no trace.</param>
+		/// <param name="pluginDirOverride">ASD compiler plugin store directory, when not the AutoSDK one.</param>
+		/// <param name="projectProfileFile">Optional project compile profile file adding names to the central file.</param>
+		/// <param name="existingManifest">Single SODB: baseline setup selects groups and plans the publication against.</param>
+		/// <param name="ddcFetchOnly">Fetch cached PSOs from DDC but never put compiled ones.</param>
+		/// <param name="psdbDelivery">PSDB payload delivery (File or BPT), or null for the baseline's, else File.</param>
+		/// <param name="existingManifestDir">Per library: baselines in the published layout (DownloadLibraryManifests).</param>
+		/// <param name="libraryAssignmentFile">Per library: the shader library assignment the SODBs were generated
+		/// with, or null to use the copy in the SODB directory, if there is one.</param>
+		public static DirectoryReference CompilePsdbs(
+			DirectoryReference sodbDir,
+			DirectoryReference outputDir,
+			string buildVersion,
+			string profile,
+			FileReference traceFile = null,
+			DirectoryReference pluginDirOverride = null,
+			FileReference projectProfileFile = null,
+			FileReference existingManifest = null,
+			bool ddcFetchOnly = false,
+			string psdbDelivery = null,
+			DirectoryReference existingManifestDir = null,
+			FileReference libraryAssignmentFile = null)
+		{
+			if (sodbDir == null || outputDir == null)
+			{
+				throw new AutomationException("CompilePsdbs requires a SODB directory and an output directory.");
+			}
+			return RunCompilePsdbs(sodbDir, outputDir, appName: null, exeFilename: null, buildVersion, profile,
+				traceFile, pluginDirOverride, projectProfileFile, existingManifest, ddcFetchOnly, psdbDelivery,
+				existingManifestDir, libraryAssignmentFile);
+		}
+
+		// appName and exeFilename go to setupcompilejobs only when given; ASDTool reads the identity from the SODB.
+		static DirectoryReference RunCompilePsdbs(
+			DirectoryReference sodbDir,
+			DirectoryReference outputDir,
+			string appName,
+			string exeFilename,
+			string buildVersion,
+			string profile,
+			FileReference traceFile,
+			DirectoryReference pluginDirOverride,
+			FileReference projectProfileFile,
+			FileReference existingManifest,
+			bool ddcFetchOnly,
+			string psdbDelivery,
+			DirectoryReference existingManifestDir,
+			FileReference libraryAssignmentFile)
+		{
 			// Resolve the profile first so a bad name or file fails before ASDTool runs.
 			FileReference profileFile = ResolveCompileProfileFile(profile, projectProfileFile);
 
 			// The build info GenerateSodbAsync wrote beside the SODBs decides the mode; setupcompilejobs rejects a baseline
 			// of the other form.
-			DirectoryReference sodbDir = sodbDirOverride ?? GetSodbDir(projectFile);
 			bool perLibrary = AsdBuildInfo.Read(AsdBuildInfo.GetFile(sodbDir)).PerLibrary;
 			if (!perLibrary && libraryAssignmentFile != null)
 			{
@@ -691,7 +755,6 @@ namespace AutomationTool
 			{
 				libraryAssignmentFile = GetSodbLibraryAssignmentFile(sodbDir);
 			}
-			DirectoryReference outputDir = outputDirOverride ?? GetPsdbDir(projectFile);
 			DirectoryReference pluginDir = pluginDirOverride ?? GetDefaultPluginDir();
 
 			FileReference jobListFile = FileReference.Combine(outputDir, "compile_jobs.json");
@@ -704,10 +767,16 @@ namespace AutomationTool
 				$"-OutputDir=\"{outputDir}\"",
 				$"-PluginDir=\"{pluginDir}\"",
 				$"-CompileProfileFile=\"{profileFile}\"",
-				$"-Name={projectFile.GetFileNameWithoutAnyExtensions()}",
-				$"-ExeFilename={exeFilename}",
 				$"-Profile=\"{profile}\"",
 			};
+			if (!string.IsNullOrEmpty(appName))
+			{
+				setupArgs.Add($"-Name={appName}");
+			}
+			if (!string.IsNullOrEmpty(exeFilename))
+			{
+				setupArgs.Add($"-ExeFilename={exeFilename}");
+			}
 			if (existingManifest != null)
 			{
 				setupArgs.Add($"-ExistingManifest=\"{existingManifest}\"");
@@ -805,6 +874,39 @@ namespace AutomationTool
 			{
 				throw new AutomationException("UploadPsdbs requires a project file.");
 			}
+			DirectoryReference inputDir = inputDirOverride ?? GetPsdbDir(projectFile);
+			UploadPsdbs(inputDir, bucket, uploadPath, region, credentialsFile, credentialsProfile, existingManifest,
+				perLibrary, existingManifestDir);
+		}
+
+		/// <summary>
+		/// Uploads the compiled PSDBs and their manifest in a directory to S3, for jobs that compiled SODBs they did
+		/// not generate (no project in the workspace).
+		/// </summary>
+		/// <param name="inputDir">PSDB directory CompilePsdbs wrote, holding compile_jobs.json.</param>
+		/// <param name="bucket">Destination S3 bucket.</param>
+		/// <param name="uploadPath">Destination S3 key prefix.</param>
+		/// <param name="region">AWS region of the bucket.</param>
+		/// <param name="credentialsFile">AWS credentials file.</param>
+		/// <param name="credentialsProfile">AWS credentials profile.</param>
+		/// <param name="existingManifest">Single SODB: the exact baseline setup used; the plan is applied against it.</param>
+		/// <param name="perLibrary">AsdBuildInfo.PerLibrary of the build; see the project overload.</param>
+		/// <param name="existingManifestDir">Per library: the baselines setup used (CompilePsdbs).</param>
+		public static void UploadPsdbs(
+			DirectoryReference inputDir,
+			string bucket,
+			string uploadPath,
+			string region,
+			string credentialsFile,
+			string credentialsProfile,
+			FileReference existingManifest = null,
+			bool perLibrary = false,
+			DirectoryReference existingManifestDir = null)
+		{
+			if (inputDir == null)
+			{
+				throw new AutomationException("UploadPsdbs requires an input directory.");
+			}
 			if (string.IsNullOrEmpty(bucket) || string.IsNullOrEmpty(region) || string.IsNullOrEmpty(uploadPath))
 			{
 				throw new AutomationException("UploadPsdbs requires a bucket, a region, and an upload path.");
@@ -814,7 +916,6 @@ namespace AutomationTool
 				throw new AutomationException("UploadPsdbs requires AWS credentials: a credentials file and a credentials profile.");
 			}
 
-			DirectoryReference inputDir = inputDirOverride ?? GetPsdbDir(projectFile);
 			// A mismatch would publish a layout the client's ASD.ini does not describe.
 			List<string> libraryDirs = ReadJobListLibraryDirs(FileReference.Combine(inputDir, "compile_jobs.json"));
 			if (perLibrary != (libraryDirs.Count > 0))
