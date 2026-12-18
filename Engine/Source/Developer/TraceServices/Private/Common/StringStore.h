@@ -5,10 +5,10 @@
 
 #include "CoreTypes.h"
 
-#include "Containers/Array.h"
+#include "Async/Mutex.h"
 #include "Containers/Map.h"
 #include "Containers/StringView.h"
-#include "HAL/CriticalSection.h"
+#include "TraceServices/Containers/Allocators.h"
 #include "TraceServices/Containers/SlabAllocator.h"
 
 namespace TraceServices
@@ -27,17 +27,43 @@ public:
 	virtual const TCHAR* Store(const FStringView& String) override;
 
 private:
-	enum
+	static constexpr uint32 ShardBits = 4;
+	static constexpr uint32 NumShards = 1 << ShardBits;
+	static constexpr uint64 BlockSize = (4 << 20) / NumShards;
+
+	struct FKey
 	{
-		BlockSize = 4 << 20
+		explicit FKey(const FStringView& String);
+
+		bool operator==(const FKey&) const = default;
+
+		friend uint32 GetTypeHash(const FKey& Key)
+		{
+			return Key.Hash;
+		}
+
+		// The high bits, because the TMultiMap of a shard buckets on the low bits.
+		uint32 GetShardIndex() const
+		{
+			return Hash >> (32 - ShardBits);
+		}
+
+		uint32 Hash;
+		int32 Len;
 	};
-	mutable FCriticalSection Cs;
+
+	struct alignas(PLATFORM_CACHE_LINE_SIZE) FShard
+	{
+		mutable UE::FMutex Mutex;
+		TMultiMap<FKey, const TCHAR*> StoredStrings;
+		TCHAR* BufferPtr = nullptr;
+		uint64 BufferLeft = 0;
+	};
+
+	static const TCHAR* FindInShard(const FShard& Shard, const FKey& Key, const FStringView& String);
+
 	FSlabAllocator& Allocator;
-	TMultiMap<uint32, const TCHAR*> StoredStrings;
-	mutable TArray<const TCHAR*> FindStoredStrings;
-	TCHAR* BufferPtr = nullptr;
-	uint64 BufferLeft = 0;
-	uint64 BlockCount = 0;
+	FShard Shards[NumShards];
 };
 
 } // namespace TraceServices

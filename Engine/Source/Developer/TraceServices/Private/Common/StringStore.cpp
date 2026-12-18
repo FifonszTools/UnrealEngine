@@ -2,7 +2,11 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "Common/StringStore.h"
-#include "Misc/ScopeLock.h"
+
+#include "Async/UniqueLock.h"
+#include "Hash/xxhash.h"
+#include "HAL/UnrealMemory.h"
+#include "Math/UnrealMathUtility.h"
 
 namespace TraceServices
 {
@@ -16,6 +20,24 @@ FStringStore::~FStringStore()
 {
 }
 
+FStringStore::FKey::FKey(const FStringView& String)
+	: Hash(GetTypeHash(FXxHash64::HashBuffer(String.GetData(), String.Len() * sizeof(TCHAR))))
+	, Len(String.Len())
+{
+}
+
+const TCHAR* FStringStore::FindInShard(const FShard& Shard, const FKey& Key, const FStringView& String)
+{
+	for (TMultiMap<FKey, const TCHAR*>::TConstKeyIterator It = Shard.StoredStrings.CreateConstKeyIterator(Key); It; ++It)
+	{
+		if (FMemory::Memcmp(It.Value(), String.GetData(), Key.Len * sizeof(TCHAR)) == 0)
+		{
+			return It.Value();
+		}
+	}
+	return nullptr;
+}
+
 const TCHAR* FStringStore::Find(const TCHAR* String) const
 {
 	return Find(FStringView(String));
@@ -23,21 +45,10 @@ const TCHAR* FStringStore::Find(const TCHAR* String) const
 
 const TCHAR* FStringStore::Find(const FStringView& String) const
 {
-	FScopeLock _(&Cs);
-
-	uint32 Hash = GetTypeHash(String);
-
-	FindStoredStrings.Reset();
-	StoredStrings.MultiFind(Hash, FindStoredStrings);
-	for (const TCHAR* FoundStoredString : FindStoredStrings)
-	{
-		if (!String.Compare(FStringView(FoundStoredString)))
-		{
-			return FoundStoredString;
-		}
-	}
-
-	return nullptr;
+	const FKey Key(String);
+	const FShard& Shard = Shards[Key.GetShardIndex()];
+	UE::TUniqueLock Lock(Shard.Mutex);
+	return FindInShard(Shard, Key, String);
 }
 
 const TCHAR* FStringStore::Store(const TCHAR* String)
@@ -47,34 +58,29 @@ const TCHAR* FStringStore::Store(const TCHAR* String)
 
 const TCHAR* FStringStore::Store(const FStringView& String)
 {
-	FScopeLock _(&Cs);
+	const FKey Key(String);
+	FShard& Shard = Shards[Key.GetShardIndex()];
+	UE::TUniqueLock Lock(Shard.Mutex);
 
-	uint32 Hash = GetTypeHash(String);
-
-	FindStoredStrings.Reset();
-	StoredStrings.MultiFind(Hash, FindStoredStrings);
-	for (const TCHAR* FoundStoredString : FindStoredStrings)
+	if (const TCHAR* Found = FindInShard(Shard, Key, String))
 	{
-		if (!String.Compare(FStringView(FoundStoredString)))
-		{
-			return FoundStoredString;
-		}
+		return Found;
 	}
 
-	int32 StringLength = String.Len() + 1;
-	if (BufferLeft < StringLength)
+	const uint64 StringLength = uint64(Key.Len) + 1;
+	if (Shard.BufferLeft < StringLength)
 	{
-		BufferPtr = reinterpret_cast<TCHAR*>(Allocator.Allocate(BlockSize * sizeof(TCHAR)));
-		++BlockCount;
-		BufferLeft = BlockSize;
+		const uint64 AllocationLength = FMath::Max(BlockSize, StringLength);
+		Shard.BufferPtr = static_cast<TCHAR*>(Allocator.Allocate(AllocationLength * sizeof(TCHAR)));
+		Shard.BufferLeft = AllocationLength;
 	}
-	const TCHAR* Stored = BufferPtr;
-	memcpy(BufferPtr, String.GetData(), (StringLength - 1) * sizeof(TCHAR));
-	BufferPtr[StringLength - 1] = TEXT('\0');
-	BufferLeft -= StringLength;
-	BufferPtr += StringLength;
+	TCHAR* Stored = Shard.BufferPtr;
+	FMemory::Memcpy(Stored, String.GetData(), Key.Len * sizeof(TCHAR));
+	Stored[Key.Len] = TEXT('\0');
+	Shard.BufferLeft -= StringLength;
+	Shard.BufferPtr += StringLength;
 
-	StoredStrings.Add(Hash, Stored);
+	Shard.StoredStrings.Add(Key, Stored);
 
 	return Stored;
 }
