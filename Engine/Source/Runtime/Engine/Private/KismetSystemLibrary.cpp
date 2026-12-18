@@ -1380,6 +1380,12 @@ FSoftObjectPath UKismetSystemLibrary::Conv_SoftObjRefToSoftObjPath(TSoftObjectPt
 
 FTopLevelAssetPath UKismetSystemLibrary::MakeTopLevelAssetPath(const FString& FullPathOrPackageName, const FString& AssetName)
 {
+	// No path at all makes the null path, as it does for MakeSoftObjectPath
+	if (FullPathOrPackageName.IsEmpty() && AssetName.IsEmpty())
+	{
+		return FTopLevelAssetPath();
+	}
+
 	if (!FullPathOrPackageName.StartsWith(TEXT("/")))
 	{
 		FFormatNamedArguments Args;

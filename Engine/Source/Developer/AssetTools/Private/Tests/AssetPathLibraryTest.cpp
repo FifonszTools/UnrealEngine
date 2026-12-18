@@ -21,6 +21,7 @@
 #include "HAL/FileManager.h"
 #include "IAssetTools.h"
 #include "Interfaces/IPluginManager.h"
+#include "Kismet/KismetSystemLibrary.h"
 #include "Misc/Guid.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
@@ -151,6 +152,28 @@ void FAssetPathLibrarySpec::Define()
 		{
 			TestEqual(TEXT("Package path"), UAssetPathLibrary::ResolveAssetPath(TEXT("/Temp/AssetPathLibraryTest/Lamp")),
 				FTopLevelAssetPath(TEXT("/Temp/AssetPathLibraryTest/Lamp.Lamp")));
+		});
+	});
+
+	Describe("A null path made by a script", [this]()
+	{
+		It("Is made from no path at all, for an asset path as for an object path, and raises nothing", [this]()
+		{
+			FScopedScriptExceptionCapture Capture;
+			FScopedScriptExceptionCapture::CallWithinScriptContext([this]()
+				{
+					TestTrue(TEXT("Asset path"), UKismetSystemLibrary::MakeTopLevelAssetPath(FString(), FString()).IsNull());
+					TestTrue(TEXT("Object path"), UKismetSystemLibrary::MakeSoftObjectPath(FString()).IsNull());
+				});
+			TestTrue(TEXT("No script error"), Capture.GetCapturedMessage().IsEmpty());
+		});
+
+		It("Still reports an asset name with no package as a runtime error", [this]()
+		{
+			// The make function logs a runtime error: its message, its script call stack or both come out as errors,
+			// depending on whether the same message was logged before
+			AddExpectedError(TEXT("not valid for MakeTopLevelAssetPath|Script call stack"), EAutomationExpectedErrorFlags::Contains, 0);
+			TestTrue(TEXT("Asset path"), UKismetSystemLibrary::MakeTopLevelAssetPath(FString(), TEXT("Cube")).IsNull());
 		});
 	});
 
