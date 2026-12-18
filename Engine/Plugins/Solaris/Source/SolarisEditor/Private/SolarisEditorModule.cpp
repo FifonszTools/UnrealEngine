@@ -623,7 +623,7 @@ public:
 	bool bHasEpicDeveloperPermission = false;
 
 	// Whether bVKRestrictiveMode is enabled, and things like user permission checks should be enforced
-	bool bVKRestrictiveModeEnabled = true;
+	bool bVKRestrictiveModeEnabled = false;
 
 	FAutoConsoleCommand ForceLinkCommand;
 

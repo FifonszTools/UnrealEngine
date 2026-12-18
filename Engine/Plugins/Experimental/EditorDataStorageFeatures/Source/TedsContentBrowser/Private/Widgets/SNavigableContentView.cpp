@@ -8,6 +8,8 @@
 #include "QueryStack/FolderRowsNode.h"
 #include "QueryStack/RowSearchNode.h"
 #include "ContentBrowserItemWidgets.h"
+#include "ContentBrowserNewItem.h"
+#include "Elements/Columns/TypedElementLabelColumns.h"
 #include "ContentBrowserTileViewWidget.h"
 #include "ContentSourceFavorites.h"
 #include "ContentSourceSearch.h"
@@ -60,6 +62,7 @@
 #include "Styling/StyleColors.h"
 #include "Templates/UnrealTemplate.h"
 #include "Textures/SlateIcon.h"
+#include "SPositiveActionButton.h"
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SComboButton.h"
@@ -67,6 +70,8 @@
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SSplitter.h"
 #include "Styling/SlateStyleRegistry.h"
+#include "ToolMenu.h"
+#include "ToolMenus.h"
 #include "Widgets/Layout/SSpacer.h"
 #include "Widgets/Notifications/SProgressBar.h"
 #include "Widgets/SBoxPanel.h"
@@ -398,6 +403,7 @@ SNavigableContentView::~SNavigableContentView()
 	using namespace UE::Editor::DataStorage;
 	if (GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName) == Storage)
 	{
+		RemoveNewItemRow(/*bUpdatesRows=*/ false);
 		SaveSessionState();
 		if (FavoriteObserver != InvalidQueryHandle)
 		{
@@ -2560,6 +2566,8 @@ void SNavigableContentView::ApplyHeaderSorts(const TSharedRef<UE::Editor::DataSt
 
 void SNavigableContentView::UpdateShownRows()
 {
+	using namespace UE::Editor::DataStorage;
+
 	ShownRows = MakeTableViewerQueryStack();
 }
 
@@ -2809,6 +2817,16 @@ TSharedRef<UE::Editor::DataStorage::QueryStack::IRowNode> SNavigableContentView:
 		Rows = MakeShared<TedsContentBrowser::Private::FChangedRowsNode>(Rows, FSimpleDelegate());
 		AddSearchNode(Rows);
 	}
+	// The new item goes past the search, and sorts by its default name with the other rows, as the old Content Browser places a new asset
+	if (Storage->IsRowAvailable(NewItemRow))
+	{
+		FRowHandleArray NewItemArray;
+		NewItemArray.Add(NewItemRow);
+		TSharedRef<QueryStack::FRowArrayNode> NewItemNode = MakeShared<QueryStack::FRowArrayNode>(MoveTemp(NewItemArray));
+		NewItemNode->MarkDirty();
+		const TSharedPtr<QueryStack::IRowNode> Parents[] = { NewItemNode, Rows };
+		Rows = MakeShared<QueryStack::FRowMergeNode>(Parents, QueryStack::FRowMergeNode::EMergeApproach::Append);
+	}
 	// The query gives its rows a new revision on each update, and a new revision starts the sort again, so a sort which takes more
 	// than one update would never end. The sort runs again only when the rows change, or when OnContentSourceItemsChanged names a
 	// shown row
@@ -2900,7 +2918,44 @@ TSharedPtr<SWidget> SNavigableContentView::MakeItemContextMenu(TConstArrayView<U
 {
 	using namespace TedsContentBrowser::Private;
 
+	if (SelectedRows.IsEmpty())
+	{
+		return MakeAddNewMenu();
+	}
+	if (SelectedRows.Contains(NewItemRow))
+	{
+		return nullptr;
+	}
+
+	// One folder adds new items in it, as the folder menu of the Content Browser
+	if (SelectedRows.Num() == 1 && IsNavigableRow(SelectedRows[0]))
+	{
+		if (UToolMenu* Menu = GenerateAddNewMenu({ SelectedRows[0] }))
+		{
+			FToolMenuSection ItemSection;
+			ItemSection.InitSection("ItemEntries", FText::GetEmpty(), FToolMenuInsert());
+			// A legacy section builds its own sections
+			ItemSection.Construct.NewToolMenuDelegateLegacy = FNewToolMenuDelegateLegacy::CreateLambda(
+				[WeakView = TWeakPtr<const SNavigableContentView>(SharedThis(this)), Rows = TArray<UE::Editor::DataStorage::RowHandle>(SelectedRows)](FMenuBuilder& MenuBuilder, UToolMenu*)
+				{
+					if (const TSharedPtr<const SNavigableContentView> View = WeakView.Pin())
+					{
+						View->FillItemEntries(MenuBuilder, Rows);
+					}
+				});
+			// A generated menu keeps the order of its sections
+			Menu->Sections.Insert(MoveTemp(ItemSection), 0);
+			return UToolMenus::Get()->GenerateWidget(Menu);
+		}
+	}
 	FMenuBuilder MenuBuilder(/*bInShouldCloseWindowAfterMenuSelection=*/ true, /*InCommandList=*/ nullptr);
+	return FillItemEntries(MenuBuilder, SelectedRows) ? MenuBuilder.MakeWidget() : TSharedPtr<SWidget>();
+}
+
+bool SNavigableContentView::FillItemEntries(FMenuBuilder& MenuBuilder, TConstArrayView<UE::Editor::DataStorage::RowHandle> SelectedRows) const
+{
+	using namespace TedsContentBrowser::Private;
+
 	bool bHasEntry = ContentSource->FillItemContextMenu(MenuBuilder, SelectedRows);
 	const TArray<FString> PathKeys = GetFavoritePathKeys(SelectedRows);
 	if (CanBeFavorites(SelectedRows))
@@ -2943,7 +2998,148 @@ TSharedPtr<SWidget> SNavigableContentView::MakeItemContextMenu(TConstArrayView<U
 		AddPaletteMenuEntries(MenuBuilder, SelectedRows);
 		bHasEntry = true;
 	}
-	return bHasEntry ? MenuBuilder.MakeWidget() : TSharedPtr<SWidget>();
+	return bHasEntry;
+}
+
+TSharedPtr<SWidget> SNavigableContentView::MakeAddNewMenu() const
+{
+	UToolMenu* Menu = GenerateAddNewMenu(GetCurrentFolders());
+	return Menu ? UToolMenus::Get()->GenerateWidget(Menu) : TSharedPtr<SWidget>();
+}
+
+UToolMenu* SNavigableContentView::GenerateAddNewMenu(TArray<UE::Editor::DataStorage::RowHandle> Folders) const
+{
+	using namespace UE::Editor::ContentBrowser;
+
+	const FName MenuName = ContentSource->GetAddNewMenuName();
+	UToolMenus* ToolMenus = UToolMenus::TryGet();
+	// Without a folder, the new item would show nowhere
+	if (Folders.IsEmpty() || MenuName.IsNone() || !ToolMenus || !ToolMenus->IsMenuRegistered(MenuName))
+	{
+		return nullptr;
+	}
+
+	UContentSourceAddNewMenuContext* Context = NewObject<UContentSourceAddNewMenuContext>();
+	const UE::Editor::DataStorage::RowHandle TargetFolder = Folders[0];
+	Context->CurrentFolders = MoveTemp(Folders);
+	Context->BeginNewItem = [WeakView = TWeakPtr<SNavigableContentView>(ConstCastSharedRef<SNavigableContentView>(SharedThis(this))), TargetFolder](FNewItemRequest Request)
+	{
+		const TSharedPtr<SNavigableContentView> View = WeakView.Pin();
+		if (!View)
+		{
+			return;
+		}
+		// The content source writes in the folder of the menu, so the item shows nowhere else
+		if (!View->Storage->IsRowAvailable(TargetFolder))
+		{
+			return;
+		}
+		const TArray<UE::Editor::DataStorage::RowHandle>& CurrentFolders = View->GetCurrentFolders();
+		if (CurrentFolders.IsEmpty() || CurrentFolders[0] != TargetFolder)
+		{
+			View->NavigateTo(TargetFolder);
+		}
+		View->BeginNewItem(MoveTemp(Request));
+	};
+
+	UToolMenu* Menu = ToolMenus->GenerateMenu(MenuName, FToolMenuContext(Context));
+	const bool bHasEntry = Menu && Algo::AnyOf(Menu->Sections, [](const FToolMenuSection& Section)
+	{
+		return !Section.Blocks.IsEmpty();
+	});
+	return bHasEntry ? Menu : nullptr;
+}
+
+void SNavigableContentView::BeginNewItem(UE::Editor::ContentBrowser::FNewItemRequest Request)
+{
+	using namespace UE::Editor::DataStorage;
+	using TedsContentBrowser::Private::FNewItem;
+
+	RemoveNewItemRow(/*bUpdatesRows=*/ false);
+	const TableHandle Table = Storage->FindTable(UContentBrowserNewItemFactory::TableName);
+	if (Table == InvalidTableHandle || !TableViewer)
+	{
+		return;
+	}
+
+	const TSharedRef<FNewItem> Item = MakeShared<FNewItem>();
+	Item->DefaultName = Request.DefaultName;
+	Item->CurrentName = Request.DefaultName;
+	Item->Icon = Request.Icon;
+	Item->VerifyName = MoveTemp(Request.VerifyName);
+	// The row goes before Create, so the view is back to its rows when the content source lists the created item
+	Item->Commit = [WeakView = TWeakPtr<SNavigableContentView>(SharedThis(this)), Create = MoveTemp(Request.Create)](const FString& Name)
+	{
+		if (const TSharedPtr<SNavigableContentView> View = WeakView.Pin())
+		{
+			View->RemoveNewItemRow(/*bUpdatesRows=*/ true);
+		}
+		if (Create)
+		{
+			Create(Name);
+		}
+	};
+	Item->Cancel = [WeakView = TWeakPtr<SNavigableContentView>(SharedThis(this))]()
+	{
+		if (const TSharedPtr<SNavigableContentView> View = WeakView.Pin())
+		{
+			View->RemoveNewItemRow(/*bUpdatesRows=*/ true);
+		}
+	};
+
+	NewItemRow = Storage->AddRow(Table);
+	NewItemFolderKey = CurrentFolders.IsEmpty() ? FString() : GetItemPathKey(CurrentFolders[0]);
+	Storage->AddColumn(NewItemRow, FTypedElementLabelColumn{ .Label = Item->DefaultName });
+	Storage->AddColumn(NewItemRow, FContentBrowserNewItemColumn{ .Item = Item });
+	// A selected row would keep its details open while the name box has the focus, so a pending selection goes too
+	SelectRowsOnNextTick({});
+	TableViewer->ClearSelection();
+	UpdateShownRowsKeepingSelection(/*bHoldsLastRows=*/ true);
+	// The deferred scroll of the table viewer reaches only a selected row, so the view scrolls once the row is listed, past a search
+	// A few more ticks after, as the table viewer reads the rows on its own tick
+	FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateSPLambda(this, [this, Row = NewItemRow, TicksLeft = 30, ListedTicksLeft = 3](float) mutable
+	{
+		if (Row != NewItemRow || !TableViewer)
+		{
+			return false;
+		}
+		if (ShownRows && ShownRows->GetRows().Contains(Row))
+		{
+			TableViewer->ScrollIntoView(Row);
+			return --ListedTicksLeft > 0;
+		}
+		return IsSearchingOrSorting() || --TicksLeft > 0;
+	}));
+}
+
+UE::Editor::DataStorage::RowHandle SNavigableContentView::GetNewItemRow() const
+{
+	return Storage->IsRowAvailable(NewItemRow) ? NewItemRow : UE::Editor::DataStorage::InvalidRowHandle;
+}
+
+void SNavigableContentView::RemoveNewItemRow(bool bUpdatesRows)
+{
+	using namespace UE::Editor::DataStorage;
+
+	if (NewItemRow == InvalidRowHandle)
+	{
+		return;
+	}
+	const RowHandle Row = NewItemRow;
+	NewItemRow = InvalidRowHandle;
+	if (Storage->IsRowAvailable(Row))
+	{
+		// The name box loses its focus when it goes, which must not create the item
+		if (FContentBrowserNewItemColumn* Column = Storage->GetColumn<FContentBrowserNewItemColumn>(Row); Column && Column->Item)
+		{
+			Column->Item->bIsDone = true;
+		}
+		Storage->RemoveRow(Row);
+	}
+	if (bUpdatesRows)
+	{
+		UpdateShownRowsKeepingSelection(/*bHoldsLastRows=*/ true);
+	}
 }
 
 void SNavigableContentView::AddPaletteMenuEntries(FMenuBuilder& MenuBuilder, TConstArrayView<UE::Editor::DataStorage::RowHandle> SelectedRows) const
@@ -3419,6 +3615,33 @@ TSharedRef<SWidget> SNavigableContentView::MakeContentPanel()
 	if (bHasToolbar)
 	{
 		TSharedRef<SHorizontalBox> Toolbar = SNew(SHorizontalBox);
+		// The Add button of SContentBrowser, which a content source has no access to: SContentBrowser shows it with the Project
+		// content source only
+		const FName AddNewMenuName = ContentSource->GetAddNewMenuName();
+		if (bShowsNavigation && !AddNewMenuName.IsNone() && UToolMenus::Get()->IsMenuRegistered(AddNewMenuName))
+		{
+			Toolbar->AddSlot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				.Padding(0.f, 0.f, 8.f, 0.f)
+				[
+					SNew(SPositiveActionButton)
+					.Icon(FAppStyle::Get().GetBrush("Icons.Plus"))
+					.Text(LOCTEXT("AddButton", "Add"))
+					.ToolTipText(LOCTEXT("AddButtonToolTip", "Create new content in the current folder."))
+					.OnGetMenuContent_Lambda([this]() -> TSharedRef<SWidget>
+					{
+						if (const TSharedPtr<SWidget> Menu = MakeAddNewMenu())
+						{
+							return Menu.ToSharedRef();
+						}
+						FMenuBuilder EmptyMenu(/*bInShouldCloseWindowAfterMenuSelection=*/ true, /*InCommandList=*/ nullptr);
+						EmptyMenu.AddMenuEntry(LOCTEXT("NothingToAdd", "Nothing to add here"), FText::GetEmpty(), FSlateIcon(),
+							FUIAction(FExecuteAction(), FCanExecuteAction::CreateLambda([]() { return false; })));
+						return EmptyMenu.MakeWidget();
+					})
+				];
+		}
 		if (bShowsNavigation)
 		{
 			// The Back and Forward buttons of SContentBrowser, left of the navigation bar
@@ -4198,6 +4421,11 @@ void SNavigableContentView::SaveSelectionInHistory()
 
 void SNavigableContentView::UpdateViewsForCurrentPath()
 {
+	// The new item would be created in the last folder. A refresh which replaces the folder row keeps it
+	if (CurrentFolders.IsEmpty() || GetItemPathKey(CurrentFolders[0]) != NewItemFolderKey)
+	{
+		RemoveNewItemRow(/*bUpdatesRows=*/ false);
+	}
 	if (TableViewer)
 	{
 		UpdateShownRows();
