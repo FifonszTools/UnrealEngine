@@ -5,7 +5,7 @@
 
 #include "CoreTypes.h"
 
-#if WITH_AUTOMATION_WORKER && WITH_EDITOR
+#if WITH_DEV_AUTOMATION_TESTS && WITH_AUTOMATION_WORKER && WITH_EDITOR
 
 #include "UObject/NameTypes.h"
 #include "UObject/SoftObjectPath.h"
@@ -25,4 +25,4 @@ bool DamagePayloadIn(FName InPackageName, const FSoftObjectPath& InEntityPath, c
 
 } // namespace UE::EntityMetaData::Tests::Utils
 
-#endif // WITH_AUTOMATION_WORKER && WITH_EDITOR
+#endif // WITH_DEV_AUTOMATION_TESTS && WITH_AUTOMATION_WORKER && WITH_EDITOR

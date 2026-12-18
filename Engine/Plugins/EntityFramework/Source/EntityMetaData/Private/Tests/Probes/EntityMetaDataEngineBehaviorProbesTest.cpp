@@ -2,7 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 #include "Misc/AutomationTest.h"
 
-#if WITH_AUTOMATION_WORKER && WITH_EDITOR
+#if WITH_DEV_AUTOMATION_TESTS && WITH_AUTOMATION_WORKER && WITH_EDITOR
 
 #include "Assets/AssetTypes.h"
 #include "Assets/VerseMaterialReflection.h"
@@ -1915,4 +1915,4 @@ bool FEntityMetaDataSlotRenameProbeTest::RunTest(const FString& Parameters)
 	return bPassed;
 }
 
-#endif // WITH_AUTOMATION_WORKER && WITH_EDITOR
+#endif // WITH_DEV_AUTOMATION_TESTS && WITH_AUTOMATION_WORKER && WITH_EDITOR

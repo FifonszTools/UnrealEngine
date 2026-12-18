@@ -5,7 +5,7 @@
 
 #include "CoreMinimal.h"
 
-#if WITH_AUTOMATION_WORKER && WITH_EDITOR
+#if WITH_DEV_AUTOMATION_TESTS && WITH_AUTOMATION_WORKER && WITH_EDITOR
 
 #include "Tests/EntityMetaDataTestContentFolder.h"
 #include "UObject/OverriddenPropertySet.h"
@@ -152,4 +152,4 @@ extern const TCHAR* const GymInlineMapName;
 
 } // namespace UE::EntityMetaData::Tests::Content
 
-#endif // WITH_AUTOMATION_WORKER && WITH_EDITOR
+#endif // WITH_DEV_AUTOMATION_TESTS && WITH_AUTOMATION_WORKER && WITH_EDITOR

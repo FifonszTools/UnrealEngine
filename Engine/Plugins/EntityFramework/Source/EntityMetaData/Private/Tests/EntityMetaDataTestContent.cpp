@@ -4,7 +4,7 @@
 #include "Tests/EntityMetaDataTestContent.h"
 #include "Tests/EntityMetaDataTestContentGym.h"
 
-#if WITH_AUTOMATION_WORKER && WITH_EDITOR
+#if WITH_DEV_AUTOMATION_TESTS && WITH_AUTOMATION_WORKER && WITH_EDITOR
 
 #include "AssetRegistry/AssetData.h"
 #include "Assets/AssetTypes.h"
@@ -1678,4 +1678,4 @@ bool FEntityMetaDataTestMaterialTest::RunTest(const FString& Parameters)
 	return true;
 }
 
-#endif // WITH_AUTOMATION_WORKER && WITH_EDITOR
+#endif // WITH_DEV_AUTOMATION_TESTS && WITH_AUTOMATION_WORKER && WITH_EDITOR

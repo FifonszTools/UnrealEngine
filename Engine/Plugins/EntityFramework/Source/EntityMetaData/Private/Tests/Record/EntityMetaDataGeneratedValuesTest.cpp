@@ -4,7 +4,7 @@
 #include "Misc/AutomationTest.h"
 #include "UObject/UE5MainStreamObjectVersion.h"
 
-#if WITH_AUTOMATION_WORKER && WITH_EDITOR
+#if WITH_DEV_AUTOMATION_TESTS && WITH_AUTOMATION_WORKER && WITH_EDITOR
 
 #include "Assets/AssetTypes.h"
 #include "Editor.h"
@@ -2218,4 +2218,4 @@ bool FEntityMetaDataGeneratedValuesFieldSavedEmptyTest::RunTest(const FString& P
 	return true;
 }
 
-#endif // WITH_AUTOMATION_WORKER && WITH_EDITOR
+#endif // WITH_DEV_AUTOMATION_TESTS && WITH_AUTOMATION_WORKER && WITH_EDITOR

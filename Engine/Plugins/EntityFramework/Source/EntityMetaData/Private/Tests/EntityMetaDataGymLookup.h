@@ -5,7 +5,7 @@
 
 #include "CoreMinimal.h"
 
-#if WITH_AUTOMATION_WORKER && WITH_EDITOR
+#if WITH_DEV_AUTOMATION_TESTS && WITH_AUTOMATION_WORKER && WITH_EDITOR
 
 #include "Containers/ArrayView.h"
 #include "Containers/UnrealString.h"
@@ -84,4 +84,4 @@ bool PathEndsWithBaseNames(const FString& InObjectPath, TConstArrayView<FName> I
 
 } // namespace UE::EntityMetaData::Tests::GymLookup
 
-#endif // WITH_AUTOMATION_WORKER && WITH_EDITOR
+#endif // WITH_DEV_AUTOMATION_TESTS && WITH_AUTOMATION_WORKER && WITH_EDITOR

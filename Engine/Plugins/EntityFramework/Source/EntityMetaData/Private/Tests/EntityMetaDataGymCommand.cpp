@@ -3,7 +3,7 @@
 
 #include "CoreMinimal.h"
 
-#if WITH_AUTOMATION_WORKER && WITH_EDITOR
+#if WITH_DEV_AUTOMATION_TESTS && WITH_AUTOMATION_WORKER && WITH_EDITOR
 
 #include "AssetRegistry/IAssetRegistry.h"
 #include "Containers/Ticker.h"
@@ -337,4 +337,4 @@ static FAutoConsoleCommand CmdBuildGym(
 
 } // namespace UE::EntityMetaData::Tests::GymCommand
 
-#endif // WITH_AUTOMATION_WORKER && WITH_EDITOR
+#endif // WITH_DEV_AUTOMATION_TESTS && WITH_AUTOMATION_WORKER && WITH_EDITOR

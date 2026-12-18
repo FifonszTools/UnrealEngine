@@ -5,7 +5,7 @@
 
 #include "Misc/Build.h"
 
-#if WITH_AUTOMATION_WORKER && WITH_EDITOR
+#if WITH_DEV_AUTOMATION_TESTS && WITH_AUTOMATION_WORKER && WITH_EDITOR
 
 #include "Tests/EntityMetaDataTestUtils.h"
 #include "EntityMetaDataTestHooksPrivate.h"
@@ -286,4 +286,4 @@ inline int32 CheckRemovalPlaceholderArchetypePaths(FAutomationTestBase& InTest, 
 
 } // namespace UE::EntityMetaData::Tests::Utils
 
-#endif // WITH_AUTOMATION_WORKER && WITH_EDITOR
+#endif // WITH_DEV_AUTOMATION_TESTS && WITH_AUTOMATION_WORKER && WITH_EDITOR

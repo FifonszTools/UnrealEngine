@@ -5,7 +5,7 @@
 
 #include "Misc/Build.h"
 
-#if WITH_AUTOMATION_WORKER && WITH_EDITOR
+#if WITH_DEV_AUTOMATION_TESTS && WITH_AUTOMATION_WORKER && WITH_EDITOR
 
 #include "Algo/StableSort.h"
 #include "Assets/AssetTypes.h"
@@ -1387,4 +1387,4 @@ inline FComboObserved ExpectCombo(const FComboCase& InCase, const FComboObserved
 
 } // namespace UE::EntityMetaData::Tests::CombinationMatrix
 
-#endif // WITH_AUTOMATION_WORKER && WITH_EDITOR
+#endif // WITH_DEV_AUTOMATION_TESTS && WITH_AUTOMATION_WORKER && WITH_EDITOR

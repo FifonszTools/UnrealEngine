@@ -5,7 +5,7 @@
 
 #include "Misc/Build.h"
 
-#if WITH_AUTOMATION_WORKER && WITH_EDITOR
+#if WITH_DEV_AUTOMATION_TESTS && WITH_AUTOMATION_WORKER && WITH_EDITOR
 
 #include "Containers/StringConv.h"
 #include "Serialization/MemoryReader.h"
@@ -441,4 +441,4 @@ inline void RegisterSwitchableMapping()
 
 } // namespace UE::EntityMetaData::Tests::GeneratedUtils
 
-#endif // WITH_AUTOMATION_WORKER && WITH_EDITOR
+#endif // WITH_DEV_AUTOMATION_TESTS && WITH_AUTOMATION_WORKER && WITH_EDITOR

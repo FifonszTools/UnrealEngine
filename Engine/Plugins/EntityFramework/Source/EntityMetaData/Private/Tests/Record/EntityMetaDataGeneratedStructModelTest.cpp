@@ -3,7 +3,7 @@
 
 #include "Misc/AutomationTest.h"
 
-#if WITH_AUTOMATION_WORKER && WITH_EDITOR
+#if WITH_DEV_AUTOMATION_TESTS && WITH_AUTOMATION_WORKER && WITH_EDITOR
 
 #include "MetaData/GeneratedStructs/EntityMetaDataGeneratedStructs.h"
 #include "Tests/EntityMetaDataTestUtils.h"
@@ -1160,4 +1160,4 @@ bool FEntityMetaDataGeneratedStructThreeLevelTest::RunTest(const FString& Parame
 	return true;
 }
 
-#endif // WITH_AUTOMATION_WORKER && WITH_EDITOR
+#endif // WITH_DEV_AUTOMATION_TESTS && WITH_AUTOMATION_WORKER && WITH_EDITOR

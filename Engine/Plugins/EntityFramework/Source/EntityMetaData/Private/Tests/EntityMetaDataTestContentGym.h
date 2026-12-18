@@ -5,7 +5,7 @@
 
 #include "CoreMinimal.h"
 
-#if WITH_AUTOMATION_WORKER && WITH_EDITOR
+#if WITH_DEV_AUTOMATION_TESTS && WITH_AUTOMATION_WORKER && WITH_EDITOR
 
 #include "Entity.h"
 #include "Misc/AutomationTest.h"
@@ -83,4 +83,4 @@ verse::entity* PlaceInstance(TNotNull<UClass*> InPrefabClass, const TCHAR* InNam
 
 } // namespace UE::EntityMetaData::Tests::Content::Gym
 
-#endif // WITH_AUTOMATION_WORKER && WITH_EDITOR
+#endif // WITH_DEV_AUTOMATION_TESTS && WITH_AUTOMATION_WORKER && WITH_EDITOR

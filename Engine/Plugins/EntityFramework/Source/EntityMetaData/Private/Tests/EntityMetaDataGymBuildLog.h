@@ -5,7 +5,7 @@
 
 #include "CoreMinimal.h"
 
-#if WITH_AUTOMATION_WORKER && WITH_EDITOR
+#if WITH_DEV_AUTOMATION_TESTS && WITH_AUTOMATION_WORKER && WITH_EDITOR
 
 #include "EntityMetaDataLog.h"
 #include "HAL/IConsoleManager.h"
@@ -92,4 +92,4 @@ inline bool IsSettingOn(const TCHAR* InName)
 
 } // namespace UE::EntityMetaData::Tests::GymCommand
 
-#endif // WITH_AUTOMATION_WORKER && WITH_EDITOR
+#endif // WITH_DEV_AUTOMATION_TESTS && WITH_AUTOMATION_WORKER && WITH_EDITOR

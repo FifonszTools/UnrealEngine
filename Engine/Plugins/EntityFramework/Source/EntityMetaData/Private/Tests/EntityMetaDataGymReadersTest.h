@@ -5,7 +5,7 @@
 
 #include "Misc/AutomationTest.h"
 
-#if WITH_AUTOMATION_WORKER && WITH_EDITOR
+#if WITH_DEV_AUTOMATION_TESTS && WITH_AUTOMATION_WORKER && WITH_EDITOR
 
 namespace UE::EntityMetaData::Tests::GymReaders
 {
@@ -73,4 +73,4 @@ public:
 	bool CheckReadWithoutLoading(const FGym& Gym);
 };
 
-#endif // WITH_AUTOMATION_WORKER && WITH_EDITOR
+#endif // WITH_DEV_AUTOMATION_TESTS && WITH_AUTOMATION_WORKER && WITH_EDITOR

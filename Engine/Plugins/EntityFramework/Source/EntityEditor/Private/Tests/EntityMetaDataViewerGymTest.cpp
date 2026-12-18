@@ -4,7 +4,7 @@
 #include "Misc/AutomationTest.h"
 
 // The gym this test builds (UE::EntityMetaData::Tests::Content::PrepareGym) is compiled only with the automation worker
-#if WITH_AUTOMATION_WORKER && WITH_EDITOR
+#if WITH_DEV_AUTOMATION_TESTS && WITH_AUTOMATION_WORKER && WITH_EDITOR
 
 #include "Containers/Ticker.h"
 #include "Editor.h"
@@ -668,4 +668,4 @@ namespace UE::EntityMetaData::Tests::ViewerGym
 	}
 }
 
-#endif // WITH_AUTOMATION_WORKER && WITH_EDITOR
+#endif // WITH_DEV_AUTOMATION_TESTS && WITH_AUTOMATION_WORKER && WITH_EDITOR

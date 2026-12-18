@@ -3,7 +3,7 @@
 #include "Tests/EntityMetaDataGymReadersTest.h"
 #include "Misc/AutomationTest.h"
 
-#if WITH_AUTOMATION_WORKER && WITH_EDITOR
+#if WITH_DEV_AUTOMATION_TESTS && WITH_AUTOMATION_WORKER && WITH_EDITOR
 
 #include "HAL/PlatformTime.h"
 #include "Tests/EntityMetaDataTestContent.h"
@@ -1915,4 +1915,4 @@ bool FEntityMetaDataGymReadersTestBase::CheckPackageTables(const FGym& Gym)
 	return true;
 }
 
-#endif // WITH_AUTOMATION_WORKER && WITH_EDITOR
+#endif // WITH_DEV_AUTOMATION_TESTS && WITH_AUTOMATION_WORKER && WITH_EDITOR
