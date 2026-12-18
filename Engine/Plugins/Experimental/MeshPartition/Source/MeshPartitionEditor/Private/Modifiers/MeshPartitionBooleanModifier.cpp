@@ -555,7 +555,7 @@ namespace MegaMeshBooleanLocals
 			&& FillSmallHoles(CombinedMesh, MeshBooleanOp.CreatedBoundaryEdges) == 0;
 
 		MeshTransforms::ApplyTransformInverse(CombinedMesh, InTransform, true);
-		EditableMesh = CombinedMesh;
+		EditableMesh = MoveTemp(CombinedMesh);
 
 		if (!BooleanSuccess && !bAllHolesFilled)
 		{
