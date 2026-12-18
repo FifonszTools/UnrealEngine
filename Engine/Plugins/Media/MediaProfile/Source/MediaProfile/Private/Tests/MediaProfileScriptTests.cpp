@@ -14,9 +14,12 @@
 #include "MediaOutput.h"
 #include "MediaPlayer.h"
 #include "MediaSource.h"
+#include "Misc/PackageName.h"
 #include "Misc/ScopeExit.h"
+#include "Profile/IMediaProfileManager.h"
 #include "Profile/MediaProfile.h"
 #include "Profile/MediaProfilePlaybackManager.h"
+#include "Profile/MediaProfileSettings.h"
 #include "Templates/Function.h"
 #include "UObject/Package.h"
 #include "UObject/StrongObjectPtr.h"
@@ -346,6 +349,64 @@ bool FMediaProfileScriptListsTest::RunTest(const FString& Parameters)
 	}
 	RaisedErrors = CaptureRaisedErrors([&Profile]() { Profile->AddMediaOutputWithUndo(nullptr); });
 	TestTrue(TEXT("Adding an output to a full profile raises"), RaisedErrors.Contains(TEXT("the most it can have")));
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMediaProfileMakeCurrentTest, "Plugins.MediaProfile.MakeCurrent", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMediaProfileMakeCurrentTest::RunTest(const FString& Parameters)
+{
+	// The default media proxies are content of the MediaFrameworkUtilities plugin, and a play session keeps the project's proxies.
+	if (!FPackageName::MountPointExists(TEXT("/MediaFrameworkUtilities/")) || GEditor == nullptr || GEditor->IsPlaySessionInProgress())
+	{
+		AddInfo(TEXT("Skipped: the MediaFrameworkUtilities plugin is not enabled, or a play session is in progress."));
+		return true;
+	}
+
+	IMediaProfileManager& Manager = IMediaProfileManager::Get();
+	UMediaProfileSettings* Settings = GetMutableDefault<UMediaProfileSettings>();
+	const TStrongObjectPtr<UMediaProfile> PreviousProfile(Manager.GetCurrentMediaProfile());
+	ON_SCOPE_EXIT
+	{
+		Manager.SetCurrentMediaProfile(nullptr);
+		// The test changes the proxies in memory only, so the project's file still has the ones to put back.
+		Settings->ReloadConfig();
+		Manager.SetCurrentMediaProfile(PreviousProfile.Get());
+	};
+
+	Manager.SetCurrentMediaProfile(nullptr);
+	constexpr bool bSilent = true;
+	Settings->FillDefaultMediaSourceProxies(1, bSilent);
+	Settings->FillDefaultMediaOutputProxies(1, bSilent);
+
+	const TStrongObjectPtr<UMediaProfile> LargerProfile(NewObject<UMediaProfile>());
+	for (int32 Index = 0; Index < 3; ++Index)
+	{
+		LargerProfile->AddMediaSource(NewObject<UFileMediaSource>(LargerProfile.Get()));
+	}
+	for (int32 Index = 0; Index < 2; ++Index)
+	{
+		LargerProfile->AddMediaOutput(NewObject<UFileMediaOutput>(LargerProfile.Get()));
+	}
+
+	Manager.SetCurrentMediaProfile(LargerProfile.Get());
+	TestTrue(TEXT("The profile is the current one"), Manager.GetCurrentMediaProfile() == LargerProfile.Get());
+	TestEqual(TEXT("A profile with more sources than the project had proxies keeps them"), LargerProfile->NumMediaSources(), 3);
+	TestEqual(TEXT("And its outputs"), LargerProfile->NumMediaOutputs(), 2);
+	TestEqual(TEXT("The source proxies took the profile's number"), Manager.GetAllMediaSourceProxy().Num(), 3);
+	TestEqual(TEXT("The output proxies took the profile's number"), Manager.GetAllMediaOutputProxy().Num(), 2);
+	TestEqual(TEXT("The settings hold the same source proxies"), Settings->LoadMediaSourceProxies().Num(), 3);
+	TestEqual(TEXT("The settings hold the same output proxies"), Settings->LoadMediaOutputProxies().Num(), 2);
+
+	const TStrongObjectPtr<UMediaProfile> EmptyProfile(NewObject<UMediaProfile>());
+	Manager.SetCurrentMediaProfile(EmptyProfile.Get());
+	TestEqual(TEXT("A profile with fewer sources than the project had proxies gets no empty slot"), EmptyProfile->NumMediaSources(), 0);
+	TestEqual(TEXT("Nor for outputs"), EmptyProfile->NumMediaOutputs(), 0);
+	TestEqual(TEXT("The source proxies followed"), Manager.GetAllMediaSourceProxy().Num(), 0);
+	TestEqual(TEXT("The output proxies followed"), Manager.GetAllMediaOutputProxy().Num(), 0);
+	TestEqual(TEXT("The profile that was the current one keeps its sources"), LargerProfile->NumMediaSources(), 3);
+	TestEqual(TEXT("The profile that was the current one keeps its outputs"), LargerProfile->NumMediaOutputs(), 2);
 
 	return true;
 }

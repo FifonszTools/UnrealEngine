@@ -35,6 +35,13 @@ public:
 private:
 #if WITH_EDITOR
 	void OnMediaProxiesChanged();
+
+	/**
+	 * Gives the project's media proxies the numbers of media sources and media outputs of a media profile that is about
+	 * to be applied, since applying a profile cuts it to the number of proxies. Only in the editor, outside a play
+	 * session: a play session and a commandlet take the project's proxies as a game does.
+	 */
+	void MatchMediaProxiesToMediaProfile(const UMediaProfile& InMediaProfile);
 #endif
 
 	TArray<TObjectPtr<UProxyMediaSource>> MediaSourceProxies;
