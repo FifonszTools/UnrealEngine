@@ -27,7 +27,7 @@ public:
 
 	/** State to replicate on the other side. */
 	UPROPERTY()
-	uint8 State;
+	uint8 State = 0;
 };
 
 /**
