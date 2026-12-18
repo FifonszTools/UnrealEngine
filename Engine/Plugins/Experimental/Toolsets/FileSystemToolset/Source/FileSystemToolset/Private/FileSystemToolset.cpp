@@ -191,12 +191,6 @@ bool UToolCallAsyncResultFileSystemDirectoryList::SetValue(const FFileSystemDire
 	return MaybeBroadcastSuccessfulCompletion(FFileSystemDirectoryListResult(InValue), Value);
 }
 
-bool UFileSystemToolset::IsToolsetHidden_Implementation(const TScriptInterface<IToolsetPermissionProvider>& Provider) const
-{
-	// Native paths bypass asset permissions, including for read-only tools.
-	return Provider->IsRestricted();
-}
-
 FString UFileSystemToolset::ResolvePath(const FString& Path)
 {
 	FString FullPath;

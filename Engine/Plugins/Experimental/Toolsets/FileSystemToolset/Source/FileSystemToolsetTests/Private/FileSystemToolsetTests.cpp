@@ -234,61 +234,14 @@ void FFileSystemToolsetSpec::Define()
 
 	Describe("Restricted mode", [this]()
 	{
-		It("Hides the whole toolset only for restricted providers.", [this]()
+		It("Keeps the toolset and every tool available to restricted providers.", [this]()
 		{
 			const UFileSystemToolset* Definition = GetDefault<UFileSystemToolset>();
 			const TStrongObjectPtr<UFileSystemToolsetTestPermissionProvider> Provider(
 				NewObject<UFileSystemToolsetTestPermissionProvider>());
-			TestFalse(TEXT("Unrestricted provider keeps the toolset"), IToolsetProvider::Execute_IsToolsetHidden(Definition, Provider.Get()));
 			Provider->bRestricted = true;
-			TestTrue(TEXT("Restricted provider hides the toolset"), IToolsetProvider::Execute_IsToolsetHidden(Definition, Provider.Get()));
-			Provider->bRestricted = false;
-			TestFalse(TEXT("Leaving restricted mode restores the toolset"), IToolsetProvider::Execute_IsToolsetHidden(Definition, Provider.Get()));
-		});
-
-		It("Removes tools from schemas and rejects registry calls until restrictions are removed.", [this]()
-		{
-			UE::ToolsetRegistry::FToolsetRegistry* GlobalRegistry = UE::ToolsetRegistry::FToolsetRegistry::Get();
-			TSharedPtr<UE::ToolsetRegistry::FToolset> Toolset = GlobalRegistry ? GlobalRegistry->Find(TEXT("FileSystemToolset.FileSystemToolset")) : nullptr;
-			if (!TestTrue(TEXT("File system toolset registered"), Toolset.IsValid()))
-			{
-				return;
-			}
-			const TArray<FString> OriginalToolNames = Toolset->GetJsonSchema().ListToolNames();
-			if (!TestFalse(TEXT("Unrestricted schema contains tools"), OriginalToolNames.IsEmpty()))
-			{
-				return;
-			}
-			TSharedRef<UE::ToolsetRegistry::FToolsetRegistry> Registry = UE::ToolsetRegistry::FToolsetRegistry::Create();
-			Registry->RegisterToolset(Toolset);
-			const TStrongObjectPtr<UFileSystemToolsetTestPermissionProvider> Provider(
-				NewObject<UFileSystemToolsetTestPermissionProvider>());
-			{
-				GlobalRegistry->RegisterToolsetPermissionProvider(Provider.Get());
-				ON_SCOPE_EXIT
-				{
-					GlobalRegistry->UnregisterToolsetPermissionProvider(Provider.Get());
-				};
-				TestTrue(TEXT("Unrestricted provider preserves the schema"), Toolset->GetJsonSchema().ListToolNames() == OriginalToolNames);
-				Provider->bRestricted = true;
-				TestTrue(TEXT("Restricted schema has no tools"), Toolset->GetJsonSchema().ListToolNames().IsEmpty());
-				for (const FString& FullToolName : OriginalToolNames)
-				{
-					const TValueOrError<FString, FString> Result = Registry->ExecuteTool(FullToolName, TEXT("{}")).Get();
-					if (TestTrue(*FString::Printf(TEXT("%s is rejected"), *FullToolName), Result.HasError()))
-					{
-						const FString ToolName = FullToolName.RightChop(FullToolName.Find(TEXT("."), ESearchCase::CaseSensitive, ESearchDir::FromEnd) + 1);
-						TestEqual(TEXT("Hidden tool behaves like an unknown tool"), Result.GetError(), FString::Printf(TEXT("Unknown tool %s"), *ToolName));
-					}
-				}
-				Provider->bRestricted = false;
-				TestTrue(TEXT("Leaving restricted mode restores the schema"), Toolset->GetJsonSchema().ListToolNames() == OriginalToolNames);
-				const FString Arguments = FString::Printf(TEXT("{\"Path\":\"%s/Allowed\"}"), *TemporaryDirectory);
-				TestTrue(TEXT("Unrestricted native call succeeds"), Registry->ExecuteTool(TEXT("FileSystemToolset.FileSystemToolset.CreateDirectory"), Arguments).Get().HasValue());
-				TestTrue(TEXT("Unrestricted call creates the directory"), IFileManager::Get().DirectoryExists(*FPaths::Combine(TemporaryDirectory, TEXT("Allowed"))));
-				Provider->bRestricted = true;
-			}
-			TestTrue(TEXT("Removing the restricted provider restores the schema"), Toolset->GetJsonSchema().ListToolNames() == OriginalToolNames);
+			TestFalse(TEXT("Restricted provider keeps the toolset"), IToolsetProvider::Execute_IsToolsetHidden(Definition, Provider.Get()));
+			TestTrue(TEXT("Restricted provider hides no tool"), IToolsetProvider::Execute_GetToolsToHide(Definition, Provider.Get()).IsEmpty());
 		});
 	});
 

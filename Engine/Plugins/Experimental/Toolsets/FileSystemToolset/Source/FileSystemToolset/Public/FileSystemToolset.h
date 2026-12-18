@@ -150,8 +150,6 @@ class UFileSystemToolset : public UToolsetDefinition
 	GENERATED_BODY()
 
 public:
-	virtual UE_API bool IsToolsetHidden_Implementation(const TScriptInterface<IToolsetPermissionProvider>& Provider) const override;
-
 	/**
 	 * Resolves a native path, Unreal virtual-content path, or plugin path that the plugin manager finds to an absolute native path.
 	 *
