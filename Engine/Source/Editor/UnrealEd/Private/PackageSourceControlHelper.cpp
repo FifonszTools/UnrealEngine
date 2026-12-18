@@ -132,6 +132,12 @@ bool FPackageSourceControlHelper::Delete(const TArray<FString>& PackageNames, bo
 				FilesToDeleteFromSCC.Add(Filename);
 			}
 		}
+		else if (!SourceControlState->IsCurrent())
+		{
+			// Perforce can report older synced revisions as untracked after deletion at head; do not silently delete them locally.
+			FPackageSourceControlHelperLog::Error(bErrorsAsWarnings, FString::Printf(TEXT("File %s (not at head revision), will not delete"), *Filename));
+			bSuccess = false;
+		}
 		else
 		{
 			FilesToDeleteFromDisk.Add(Filename);
