@@ -346,7 +346,6 @@ BEGIN_SHADER_PARAMETER_STRUCT(FMobileRenderPassParameters,)
 	SHADER_PARAMETER_RDG_TEXTURE_SRV(Texture2D<float4>, HalfResLocalFogVolumeViewSRV)
 	SHADER_PARAMETER_RDG_TEXTURE_SRV(Texture2D<float>, HalfResLocalFogVolumeDepthSRV)
 	SHADER_PARAMETER_RDG_TEXTURE(Texture2D, BentNormalAOTexture)
-	SHADER_PARAMETER_STRUCT_INCLUDE(FMobileAmbientLightingVolumeBakedTintsParameters, AmbientLightingVolumeBakedTints) // Ambient lighting volume tints baked for the directional light pass when inlined sky lighting, a dummy texture otherwise.
 	SHADER_PARAMETER_RDG_UNIFORM_BUFFER(LightFunctionAtlas::FLightFunctionAtlasGlobalParameters, LightFunctionAtlas)
 	RDG_TEXTURE_ACCESS(ColorGradingLUT, ERHIAccess::SRVGraphics)
 	RENDER_TARGET_BINDING_SLOTS()
@@ -370,7 +369,6 @@ BEGIN_SHADER_PARAMETER_STRUCT(FMobileDeferredLightingPassParameters,)
 	SHADER_PARAMETER_STRUCT_INCLUDE(FViewShaderParameters, View)
 	SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneUniformParameters, Scene)
 	SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FMobileBasePassUniformParameters, MobileBasePass)
-	SHADER_PARAMETER_STRUCT_INCLUDE(FMobileAmbientLightingVolumeBakedTintsParameters, AmbientLightingVolumeBakedTints)
 	SHADER_PARAMETER_RDG_TEXTURE(Texture2D, BentNormalAOTexture)
 	SHADER_PARAMETER_RDG_UNIFORM_BUFFER(LightFunctionAtlas::FLightFunctionAtlasGlobalParameters, LightFunctionAtlas)
 	RDG_TEXTURE_ACCESS(LumenDiffuseIndirect, ERHIAccess::SRVGraphics)
@@ -429,7 +427,6 @@ struct FMobileDeferredPassSetup
 	TRDGUniformBufferBinding<FSceneUniformParameters> Scene;
 	TRDGUniformBufferBinding<FMobileBasePassUniformParameters> MobileBasePass;
 	TRDGUniformBufferRef<LightFunctionAtlas::FLightFunctionAtlasGlobalParameters> LightFunctionAtlas;
-	FMobileAmbientLightingVolumeBakedTintsParameters AmbientLightingVolumeBakedTints;
 	FRDGTextureRef BentNormalAOTexture = nullptr;
 	FMobileLumenGI LumenGI;
 	FRenderTargetBindingSlots RenderTargets;
@@ -2871,37 +2868,6 @@ FRenderTargetBindingSlots FMobileSceneRenderer::InitRenderTargetBindings_Deferre
 	return BasePassRenderTargets;
 }
 
-// Mobile deferred optimisation for low end platforms: ALVs tints are baked for the directional light pass when it inlines the sky lighting only.
-// Leaves OutBakedTintsTextures empty when the pass was not added if not needed, otherwise holds one texture per view.
-static void RenderMobileDeferredAmbientLightingVolumeBakedTints(
-	FRDGBuilder& GraphBuilder,
-	const FScene& Scene,
-	TArrayView<FViewInfo> Views,
-	const FRenderViewContextArray& RenderViews,
-	const FSceneTextures& SceneTextures,
-	TArray<FRDGTextureRef>& OutBakedTintsTextures)
-{
-	const bool bHasDynamicSkyLight = Scene.GetExtension<FReflectionEnvironmentSceneExtension>().HasDynamicSkyLight();
-	if (bHasDynamicSkyLight)
-	{
-		bool bAnyViewWithDynamicSkyLight = false;
-		for (int32 RenderViewIndex = 0; RenderViewIndex < RenderViews.Num(); ++RenderViewIndex)
-		{
-			const FViewInfo& View = *RenderViews[RenderViewIndex].ViewInfo;
-
-			bAnyViewWithDynamicSkyLight |= View.Family->EngineShowFlags.As<FLightingShowFlags>().SkyLighting;
-		}
-		if (!bAnyViewWithDynamicSkyLight)
-		{
-			return;
-		}
-	}
-
-	const FViewInfo* MainView = Views.Num() > 0 ? &Views[0] : nullptr;
-	const bool bIsMobileMultiView = SceneTextures.Config.bRequireMultiView || (MainView && MainView->Aspects.IsMobileMultiViewEnabled());
-	RenderMobileAmbientLightingVolumeBakedTints(GraphBuilder, Views, SceneTextures.Depth.Resolve, bIsMobileMultiView, OutBakedTintsTextures);
-}
-
 void FMobileSceneRenderer::RenderDeferredSinglePass(FRDGBuilder& GraphBuilder, FSceneTextures& SceneTextures, const FSortedLightSetSceneInfo& SortedLightSet, FMobileBasePassTextures& BasePassTextures, FInstanceCullingManager& InstanceCullingManager)
 {
 	bool bUsingPixelLocalStorage = UsingPixelLocalStorage(ShaderPlatform);
@@ -2923,12 +2889,6 @@ void FMobileSceneRenderer::RenderDeferredSinglePass(FRDGBuilder& GraphBuilder, F
 	}
 
 	bool bRenderDeferredLighting = ViewFamily.EngineShowFlags.As<FLightingShowFlags>().Lighting && ViewFamily.EngineShowFlags.As<FLightingShowFlags>().DeferredLighting;
-
-	TArray<FRDGTextureRef> AmbientLightingVolumeBakedTintsTextures;
-	if (bRenderDeferredLighting && bIsFullDepthPrepassEnabled)
-	{
-		RenderMobileDeferredAmbientLightingVolumeBakedTints(GraphBuilder, *Scene, Views, RenderViews, SceneTextures, AmbientLightingVolumeBakedTintsTextures);
-	}
 
 	for (FRenderViewContext& ViewContext : RenderViews)
 	{
@@ -2976,7 +2936,6 @@ void FMobileSceneRenderer::RenderDeferredSinglePass(FRDGBuilder& GraphBuilder, F
 		PassParameters->LocalFogVolumeTileDataBuffer = View.LocalFogVolumeViewData.GPUTileDataBufferSRV;
 		PassParameters->HalfResLocalFogVolumeViewSRV = View.LocalFogVolumeViewData.HalfResLocalFogVolumeViewSRV;
 		PassParameters->HalfResLocalFogVolumeDepthSRV = View.LocalFogVolumeViewData.HalfResLocalFogVolumeDepthSRV;
-		PassParameters->AmbientLightingVolumeBakedTints = GetMobileAmbientLightingVolumeBakedTintsParameters(GraphBuilder, AmbientLightingVolumeBakedTintsTextures.IsEmpty() ? nullptr : AmbientLightingVolumeBakedTintsTextures[ViewContext.ViewIndex]);
 		PassParameters->LightFunctionAtlas = LightFunctionAtlasRenderer.GetLightFunctionAtlas().GetLightFunctionAtlasGlobalParameters(GraphBuilder, View.LightFunctionAtlasViewData.GetViewIndex());
 		PassParameters->RenderTargets = BasePassRenderTargets;
 		PassParameters->RenderTargets.SubpassHint = ESubpassHint::DeferredShadingSubpass;
@@ -3027,7 +2986,7 @@ void FMobileSceneRenderer::RenderDeferredSinglePass(FRDGBuilder& GraphBuilder, F
 				RHICmdList.NextSubpass();
 				if (bRenderDeferredLighting)
 				{
-					MobileDeferredShadingPass(RHICmdList, ViewContext.ViewIndex, Views.Num(), View, *Scene, SortedLightSet, VisibleLightInfos, MobileSSRQuality, FrameConfiguration->bUsesShadowMask, PassParameters->LightFunctionAtlas.GetUniformBuffer(), PassParameters->AmbientLightingVolumeBakedTints);
+					MobileDeferredShadingPass(RHICmdList, ViewContext.ViewIndex, Views.Num(), View, *Scene, SortedLightSet, VisibleLightInfos, MobileSSRQuality, FrameConfiguration->bUsesShadowMask, PassParameters->LightFunctionAtlas.GetUniformBuffer());
 				}
 
 				if (bUsingPixelLocalStorage)
@@ -3433,11 +3392,6 @@ void FMobileSceneRenderer::RenderDeferredMultiPass(FRDGBuilder& GraphBuilder, FS
 	}
 
 	const bool bRenderDeferredLighting = ViewFamily.EngineShowFlags.As<FLightingShowFlags>().Lighting && ViewFamily.EngineShowFlags.As<FLightingShowFlags>().DeferredLighting;
-	TArray<FRDGTextureRef> AmbientLightingVolumeBakedTintsTextures;
-	if (bRenderDeferredLighting)
-	{
-		RenderMobileDeferredAmbientLightingVolumeBakedTints(GraphBuilder, *Scene, Views, RenderViews, SceneTextures, AmbientLightingVolumeBakedTintsTextures);
-	}
 
 	// Lighting and translucency
 	uint32 ViewIndex = 0;
@@ -3468,7 +3422,6 @@ void FMobileSceneRenderer::RenderDeferredMultiPass(FRDGBuilder& GraphBuilder, FS
 		MutablePassSetup->MobileBasePass = GraphBuilder.CreateUniformBuffer(BasePassParameters);
 
 		MutablePassSetup->LightFunctionAtlas = LightFunctionAtlasRenderer.GetLightFunctionAtlas().GetLightFunctionAtlasGlobalParameters(GraphBuilder, View.LightFunctionAtlasViewData.GetViewIndex());
-		MutablePassSetup->AmbientLightingVolumeBakedTints = GetMobileAmbientLightingVolumeBakedTintsParameters(GraphBuilder, AmbientLightingVolumeBakedTintsTextures.IsEmpty() ? nullptr : AmbientLightingVolumeBakedTintsTextures[ViewContext.ViewIndex]);
 		MutablePassSetup->BentNormalAOTexture = DynamicBentNormalAOTexture;
 		MutablePassSetup->LumenGI = LumenGIPerView[ViewContext.ViewIndex];
 		MutablePassSetup->RenderTargets = MakeMobileDeferredShadingRenderTargets(BasePassRenderTargets);
@@ -3489,7 +3442,6 @@ void FMobileSceneRenderer::RenderDeferredMultiPass(FRDGBuilder& GraphBuilder, FS
 					PassParameters->View = PassSetup.View;
 					PassParameters->Scene = PassSetup.Scene;
 					PassParameters->MobileBasePass = PassSetup.MobileBasePass;
-					PassParameters->AmbientLightingVolumeBakedTints = PassSetup.AmbientLightingVolumeBakedTints;
 					PassParameters->BentNormalAOTexture = PassSetup.BentNormalAOTexture;
 					PassParameters->LightFunctionAtlas = PassSetup.LightFunctionAtlas;
 					PassParameters->LumenDiffuseIndirect = PassSetup.LumenGI.DiffuseIndirect;
@@ -3504,7 +3456,7 @@ void FMobileSceneRenderer::RenderDeferredMultiPass(FRDGBuilder& GraphBuilder, FS
 						[this, PassParameters, ViewContext, MobileSSRQuality, LumenGI, &SortedLightSet](FRHICommandList& RHICmdList)
 						{
 							FViewInfo& View = *ViewContext.ViewInfo;
-							MobileDeferredShadingPass(RHICmdList, ViewContext.ViewIndex, Views.Num(), View, *Scene, SortedLightSet, VisibleLightInfos, MobileSSRQuality, FrameConfiguration->bUsesShadowMask, PassParameters->LightFunctionAtlas.GetUniformBuffer(), PassParameters->AmbientLightingVolumeBakedTints, PassParameters->BentNormalAOTexture, LumenGI);
+							MobileDeferredShadingPass(RHICmdList, ViewContext.ViewIndex, Views.Num(), View, *Scene, SortedLightSet, VisibleLightInfos, MobileSSRQuality, FrameConfiguration->bUsesShadowMask, PassParameters->LightFunctionAtlas.GetUniformBuffer(), PassParameters->BentNormalAOTexture, LumenGI);
 						});
 				}
 			}

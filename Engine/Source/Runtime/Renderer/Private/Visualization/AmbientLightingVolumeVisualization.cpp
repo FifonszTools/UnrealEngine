@@ -271,7 +271,6 @@ namespace UE::Renderer::AmbientLightingVolume
 			Data.InstanceCount = View.AmbientLightingVolumeViewData.GPUInstanceCount;
 			Data.MaxVoxelInstanceCount = GetAmbientLightingVolumeWorldCullingMaxVoxelInstanceCount(View.GetShaderPlatform());
 			Data.bFixedVolumesPerVoxel = GetAmbientLightingVolumeFixedVolumesPerVoxel(View.GetShaderPlatform()) > 0;
-			Data.bBakedTints = Data.InstanceCount > 0 && AmbientLightingVolumeUsesMobileBakedTints(View.GetShaderPlatform(), View.Aspects.IsMobileMultiViewEnabled());
 
 			// Without submitted volumes there's nothing to classify, but the data still tells why.
 			FScreenPassTexture Classification;
@@ -443,8 +442,8 @@ namespace UE::Renderer::AmbientLightingVolume::ViewModes
 				Canvas.DrawShadowedString(50.0, 70.0, TEXT("Visible Instance Count"), GEngine->GetLargeFont(), FLinearColor::White);
 				Canvas.DrawShadowedString(220.0, 70.0, *Text, GEngine->GetLargeFont(), FLinearColor::White);
 
-				const FString ModeText = FString::Printf(TEXT("Up to %u volume(s) per voxel%s%s"), Data.MaxVoxelInstanceCount,
-					Data.bFixedVolumesPerVoxel ? TEXT(" (hardcoded)") : TEXT(""), Data.bBakedTints ? TEXT(" (baked texture)") : TEXT(""));
+				const FString ModeText = FString::Printf(TEXT("Up to %u volume(s) per voxel%s"), Data.MaxVoxelInstanceCount,
+					Data.bFixedVolumesPerVoxel ? TEXT(" (hardcoded)") : TEXT(""));
 				Canvas.DrawShadowedString(50.0, 90.0, *ModeText, GEngine->GetLargeFont(), Data.bFixedVolumesPerVoxel ? FLinearColor::Yellow : FLinearColor::White);
 
 				const FLinearColor Orange(1.0f, 0.5f, 0.0f);

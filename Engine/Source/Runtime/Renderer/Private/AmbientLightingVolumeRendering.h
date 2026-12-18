@@ -116,20 +116,22 @@ struct FAmbientLightingVolumeViewData
 bool ProjectSupportsAmbientLightingVolumes(FStaticShaderPlatform Platform);
 bool PlatformSupportsAmbientLightingVolumesOnLumen(FStaticShaderPlatform Platform);
 bool PlatformSupportsDiffuseFromCapture(FStaticShaderPlatform Platform);
-uint32 GetAmbientLightingVolumeFixedVolumesPerVoxel(FStaticShaderPlatform Platform);
+
 bool ShouldRenderAmbientLightingVolume(const FScene* Scene, const FSceneViewFamily& SceneViewFamily);
 
 // r.AmbientLightingVolume.MaxInstanceCount, clamped to what the GPU instance data can hold.
 uint32 GetAmbientLightingVolumeMaxInstanceCount();
 
-// The capacity of a world culling voxel.
+// r.AmbientLightingVolume.WorldCullingMaxVoxelInstanceCount, the capacity of a world culling voxel as selected at runtime.
+// Clamped to ALV_MAX_INSTANCE_COUNT (64) and overridden by r.AmbientLightingVolume.FixedVolumesPerVoxel it is set.
 uint32 GetAmbientLightingVolumeWorldCullingMaxVoxelInstanceCount(FStaticShaderPlatform Platform);
+
+// r.AmbientLightingVolume.FixedVolumesPerVoxel, the capacity of a world culling voxel as fixed at cook time.
+// Clamped to ALV_COMPACT_LAYOUT_MAX_VOLUMES_PER_VOXEL (2). 0 when the capacity is choosable at runtime.
+uint32 GetAmbientLightingVolumeFixedVolumesPerVoxel(FStaticShaderPlatform Platform);
 
 // Whether the world culling voxels use the compact layout, which stores the instance indices directly instead of a count followed by a list.
 bool AmbientLightingVolumeUsesCompactLayout(FStaticShaderPlatform Platform);
-
-// Whether mobile deferred lighting reads ALVs from the texture baked by RenderMobileAmbientLightingVolumeBakedTints() instead of sampling world culling directly.
-bool AmbientLightingVolumeUsesMobileBakedTints(FStaticShaderPlatform Platform, bool bMobileMultiView);
 
 // Fills UniformParameters with no instance and dummy culling resources, for passes embedding the struct in their own uniform buffer when the view has no ambient lighting volume data.
 void SetDummyAmbientLightingVolumeUniformParameters(FRDGBuilder& GraphBuilder, FAmbientLightingVolumeUniformParameters& UniformParameters);
@@ -143,25 +145,3 @@ void InitAmbientLightingVolumesForViews(
 	TArray<FViewInfo>& Views,
 	const FSceneViewFamily& SceneViewFamily,
 	FRDGBuilder& GraphBuilder);
-
-/**
- * Mobile deferred only. Bakes the ambient lighting volume diffuse and specular tints of each view into its own texture,
- * sized to the view rect, so the lighting passes only fetch it instead of evaluating the volumes per pixel.
- * OutBakedTintsTextures is indexed like Views, and left empty when nothing is baked.
- */
-void RenderMobileAmbientLightingVolumeBakedTints(
-	FRDGBuilder& GraphBuilder,
-	TArrayView<FViewInfo> Views,
-	FRDGTextureRef SceneDepthTexture,
-	bool bIsMobileMultiView,
-	TArray<FRDGTextureRef>& OutBakedTintsTextures);
-
-// Mobile deferred only. Baked ambient lighting volume tints per pixel bound to the directional light shader.
-BEGIN_SHADER_PARAMETER_STRUCT(FMobileAmbientLightingVolumeBakedTintsParameters, )
-	// Baked by RenderMobileAmbientLightingVolumeBakedTints(), see PackALVSample().
-	SHADER_PARAMETER_RDG_TEXTURE_SRV(Texture2D<uint2>, AmbientLightingVolumeBakedTintsTexture)
-	SHADER_PARAMETER(uint32, AmbientLightingVolumeBakedTintsEnabled)
-END_SHADER_PARAMETER_STRUCT()
-
-// Sets up the parameters from a view's texture baked by RenderMobileAmbientLightingVolumeBakedTints(), binding a dummy texture with Enabled = 0 when not produced.
-FMobileAmbientLightingVolumeBakedTintsParameters GetMobileAmbientLightingVolumeBakedTintsParameters(FRDGBuilder& GraphBuilder, FRDGTextureRef BakedTintsTexture);

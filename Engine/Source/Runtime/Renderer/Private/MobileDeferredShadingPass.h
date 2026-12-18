@@ -15,7 +15,6 @@ class FScene;
 class FViewInfo;
 struct FRenderTargetBindingSlots;
 struct FSortedLightSetSceneInfo;
-class FMobileAmbientLightingVolumeBakedTintsParameters;
 
 extern int32 GMobileUseClusteredDeferredShading;
 
@@ -39,6 +38,5 @@ void MobileDeferredShadingPass(
 	EMobileSSRQuality MobileSSRQuality,
 	bool bUsesShadowMask,
 	TRDGUniformBufferRef<LightFunctionAtlas::FLightFunctionAtlasGlobalParameters> LightFunctionAtlasUniformBuffer,
-	const FMobileAmbientLightingVolumeBakedTintsParameters& AmbientLightingVolumeBakedTints,
 	FRDGTextureRef DynamicBentNormalAOTexture = nullptr,
 	const FMobileLumenGI& LumenGI = FMobileLumenGI());

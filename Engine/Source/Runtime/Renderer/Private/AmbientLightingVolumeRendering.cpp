@@ -8,7 +8,6 @@
 #include "ReflectionEnvironmentSceneExtension.h"
 #include "RendererUtils.h"
 #include "ScreenPass.h"
-#include "PixelShaderUtils.h"
 #include "AmbientLightingVolumeSceneProxy.h"
 #include "Components/AmbientLightingVolumeComponent.h"
 #include "StateStream/AmbientLightingVolumeStateStream.h"
@@ -57,7 +56,7 @@ static TAutoConsoleVariable<int32> CVarAmbientLightingVolumeWorldCullingVertical
 static TAutoConsoleVariable<int32> CVarAmbientLightingVolumeWorldCullingMaxVoxelInstanceCount(
 	TEXT("r.AmbientLightingVolume.WorldCullingMaxVoxelInstanceCount"), 8,
 	TEXT("Maximum number of ambient lighting volumes to store per world culling voxel after culling. The remaining ones are dropped based on distance and priority. Hard capped to ALV_MAX_INSTANCE_COUNT (64).\n")
-	TEXT("With 1 or 2, world culling and shaders select the compact layout at runtime, the same layouts r.AmbientLightingVolume.FixedVolumesPerVoxel compiles in, and the mobile deferred baked tints pass is skipped.\n")
+	TEXT("With 1 or 2, world culling and shaders select the compact layout at runtime, the same layouts r.AmbientLightingVolume.FixedVolumesPerVoxel compiles in.\n")
 	TEXT("Larger values build a per voxel list. Ignored when r.AmbientLightingVolume.FixedVolumesPerVoxel is set."),
 	ECVF_RenderThreadSafe);
 
@@ -72,7 +71,7 @@ static TAutoConsoleVariable<int32> CVarAmbientLightingVolumeFixedVolumesPerVoxel
 	TEXT(" 0: off, r.AmbientLightingVolume.WorldCullingMaxVoxelInstanceCount selects the compact or list layout at runtime (default)\n")
 	TEXT(" 1: keep the highest priority volume. Overlapping volumes don't blend, so partial overlaps can show voxel sized seams.\n")
 	TEXT(" 2: keep the two highest priority volumes. Seams only show where three or more volumes overlap.\n")
-	TEXT("Both 1 and 2 override r.AmbientLightingVolume.WorldCullingMaxVoxelInstanceCount, compile out the other layouts and disable the mobile deferred baked tints pass.\n")
+	TEXT("Both 1 and 2 override r.AmbientLightingVolume.WorldCullingMaxVoxelInstanceCount and compile out the other layouts.\n")
 	TEXT("Set it per platform in Engine.ini. Shaders are recompiled when it changes."),
 	ECVF_ReadOnly | ECVF_RenderThreadSafe);
 
@@ -117,11 +116,6 @@ uint32 GetAmbientLightingVolumeWorldCullingMaxVoxelInstanceCount(FStaticShaderPl
 bool AmbientLightingVolumeUsesCompactLayout(FStaticShaderPlatform Platform)
 {
 	return GetAmbientLightingVolumeWorldCullingMaxVoxelInstanceCount(Platform) <= ALV_COMPACT_LAYOUT_MAX_VOLUMES_PER_VOXEL;
-}
-
-bool AmbientLightingVolumeUsesMobileBakedTints(FStaticShaderPlatform Platform, bool bMobileMultiView)
-{
-	return IsMobilePlatform(Platform) && IsMobileDeferredShadingEnabled(Platform) && !bMobileMultiView && !AmbientLightingVolumeUsesCompactLayout(Platform);
 }
 
 
@@ -1013,109 +1007,3 @@ void InitAmbientLightingVolumesForViews(
 		SetDummyAmbientLightingVolumeForViews(GraphBuilder, Views);
 	}
 }
-
-
-/*=============================================================================
-	Ambient lighting volume mobile deferred tints baking
-=============================================================================*/
-
-// Writes every pixel of the view rect, see AmbientLightingVolumeMobileBake.usf.
-class FAmbientLightingVolumeMobileBakeTintsPS : public FGlobalShader
-{
-	DECLARE_GLOBAL_SHADER(FAmbientLightingVolumeMobileBakeTintsPS);
-	SHADER_USE_PARAMETER_STRUCT(FAmbientLightingVolumeMobileBakeTintsPS, FGlobalShader);
-
-public:
-	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
-		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
-		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FAmbientLightingVolumeUniformParameters, ALV)
-		SHADER_PARAMETER_RDG_TEXTURE(Texture2D, SceneDepthTexture)
-		RENDER_TARGET_BINDING_SLOTS()
-	END_SHADER_PARAMETER_STRUCT()
-
-	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
-	{
-		return IsMobilePlatform(Parameters.Platform)
-			&& IsMobileDeferredShadingEnabled(Parameters.Platform)
-			&& ProjectSupportsAmbientLightingVolumes(Parameters.Platform)
-			&& GetAmbientLightingVolumeFixedVolumesPerVoxel(Parameters.Platform) == 0;	// The lighting passes sample the compact layout directly, so nothing is baked.
-	}
-
-	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
-	{
-		FGlobalShader::ModifyCompilationEnvironment(Parameters, OutEnvironment);
-		OutEnvironment.SetRenderTargetOutputFormat(0, PF_R32G32_UINT);
-	}
-};
-IMPLEMENT_GLOBAL_SHADER(FAmbientLightingVolumeMobileBakeTintsPS, "/Engine/Private/AmbientLightingVolumes/AmbientLightingVolumeMobileBake.usf", "AmbientLightingVolumeMobileBakeTintsPS", SF_Pixel);
-
-void RenderMobileAmbientLightingVolumeBakedTints(
-	FRDGBuilder& GraphBuilder,
-	TArrayView<FViewInfo> Views,
-	FRDGTextureRef SceneDepthTexture,
-	bool bIsMobileMultiView,
-	TArray<FRDGTextureRef>& OutBakedTintsTextures)
-{
-	OutBakedTintsTextures.Reset();
-
-	if (bIsMobileMultiView || SceneDepthTexture == nullptr)
-	{
-		return;
-	}
-
-	// Only add the pass when at least one view has visible volumes (InitAmbientLightingVolumesForViews already accounts for the project and runtime toggles).
-	bool bAnyViewBakesVolumes = false;
-	for (const FViewInfo& View : Views)
-	{
-		bAnyViewBakesVolumes |= View.AmbientLightingVolumeViewData.GPUInstanceCount > 0 && AmbientLightingVolumeUsesMobileBakedTints(View.GetShaderPlatform(), bIsMobileMultiView);
-	}
-	if (!bAnyViewBakesVolumes)
-	{
-		return;
-	}
-
-	RDG_EVENT_SCOPE_STAT(GraphBuilder, AmbientLightingVolumes, "AmbientLightingVolumes.MobileBakeTints");
-
-	// Views without volumes still write their view rect: with the dummy culling data they output the default tints, which is what the lighting expects.
-	for (FViewInfo& View : Views)
-	{
-		RDG_GPU_MASK_SCOPE(GraphBuilder, View.GPUMask);
-
-		// Diffuse tint in R and specular tint in G, both packed as FP11-11-10 (see PackALVSample).
-		// One texture per view sized to its view rect, so split screen views together cost about as much as a single full screen view.
-		FRDGTextureRef BakedTintsTexture = GraphBuilder.CreateTexture(
-			FRDGTextureDesc::Create2D(View.ViewRect.Size(), PF_R32G32_UINT, FClearValueBinding::None, TexCreate_ShaderResource | TexCreate_RenderTargetable),
-			TEXT("AmbientLightingVolume.MobileBakedTints"));
-		OutBakedTintsTextures.Add(BakedTintsTexture);
-
-		FAmbientLightingVolumeMobileBakeTintsPS::FParameters* PassParameters = GraphBuilder.AllocParameters<FAmbientLightingVolumeMobileBakeTintsPS::FParameters>();
-		PassParameters->View				= View.ViewUniformBuffer;
-		PassParameters->ALV					= View.AmbientLightingVolumeViewData.UniformBuffer;
-		PassParameters->SceneDepthTexture	= SceneDepthTexture;
-		PassParameters->RenderTargets[0]	= FRenderTargetBinding(BakedTintsTexture, ERenderTargetLoadAction::ENoAction);
-		// TODO: this could also leverage depth bounds test to skip far pixel before the pixel shader is even executed.
-
-		// The shader offsets texels by the view rect min to find their scene pixel.
-		const FIntRect BakedTintsRect(FIntPoint::ZeroValue, View.ViewRect.Size());
-
-		TShaderMapRef<FAmbientLightingVolumeMobileBakeTintsPS> PixelShader(View.ShaderMap);
-		FPixelShaderUtils::AddFullscreenPass(GraphBuilder, View.ShaderMap, RDG_EVENT_NAME("AmbientLightingVolume.MobileBakeTints"), PixelShader, PassParameters, BakedTintsRect);
-	}
-}
-
-FMobileAmbientLightingVolumeBakedTintsParameters GetMobileAmbientLightingVolumeBakedTintsParameters(FRDGBuilder& GraphBuilder, FRDGTextureRef BakedTintsTexture)
-{
-	FMobileAmbientLightingVolumeBakedTintsParameters Parameters;
-	if (HasBeenProduced(BakedTintsTexture))
-	{
-		Parameters.AmbientLightingVolumeBakedTintsTexture = GraphBuilder.CreateSRV(FRDGTextureSRVDesc(BakedTintsTexture));
-		Parameters.AmbientLightingVolumeBakedTintsEnabled = 1;
-	}
-	else
-	{
-		Parameters.AmbientLightingVolumeBakedTintsTexture = GraphBuilder.CreateSRV(FRDGTextureSRVDesc(GSystemTextures.GetDefaultTexture2D(GraphBuilder, PF_R32G32_UINT, 0u)));
-		Parameters.AmbientLightingVolumeBakedTintsEnabled = 0;
-	}
-	return Parameters;
-}
-

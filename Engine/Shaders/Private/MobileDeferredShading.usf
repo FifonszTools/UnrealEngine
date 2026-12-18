@@ -109,6 +109,10 @@ float LumenAmbientOcclusionIntensity;
 #define MOBILE_LOCAL_LIGHT_SHADOW_MASK 0
 #endif
 
+// The DirectionalLight and ReflectionEnvironmentSkyLighting passes only set ENABLE_AMBIENT_LIGHTING_VOLUME=1 when the view has ALVs to apply.
+// Mobile multi-view never applies ALVs.
+#define MOBILE_DEFERRED_APPLY_AMBIENT_LIGHTING_VOLUMES (PROJECT_SUPPORTS_AMBIENTLIGHTINGVOLUME && !MOBILE_MULTI_VIEW && ENABLE_AMBIENT_LIGHTING_VOLUME)
+
 // Local light shadows filtered in this shader use SHADOW_QUALITY 2 or 3: 1x1 or 3x3 PCF for spot lights, 1 or 5 comparison taps for point lights
 #if SUPPORT_POINTLIGHTS_SHADOW && !MOBILE_LOCAL_LIGHT_SHADOW_MASK
 #define NO_TRANSLUCENCY_AVAILABLE
@@ -119,9 +123,6 @@ float3 PointLightDepthBias;
 float2 PointLightShadowSharpenAndFadeFraction;
 #endif
 
-// Only the DirectionalLight pass with ENABLE_AMBIENT_LIGHTING_VOLUME=1 and the ReflectionEnvironmentSkyLighting pass apply ALVs.
-// Mobile multi-view skips the tints bake, so it never applies ALVs, even when the volumes could be sampled per pixel.
-#define MOBILE_DEFERRED_APPLY_AMBIENT_LIGHTING_VOLUMES (PROJECT_SUPPORTS_AMBIENTLIGHTINGVOLUME && !MOBILE_MULTI_VIEW && (MOBILE_REFLECTION_ENVIRONMENT_AND_SKY_PASS || ENABLE_AMBIENT_LIGHTING_VOLUME))
 
 
 float4x4 TranslatedWorldToLight;
@@ -200,12 +201,6 @@ half3 SkyLightDiffuseMobile(FGBufferData GBuffer, half3 DiffuseColor, half3 V, i
 	return Lighting;
 }
 
-#if MOBILE_DEFERRED_APPLY_AMBIENT_LIGHTING_VOLUMES
-// Bound as SRV, so GL RHI assigns a point sampler to it
-Texture2D<uint2> AmbientLightingVolumeBakedTintsTexture;
-uint AmbientLightingVolumeBakedTintsEnabled;
-#endif
-
 #if PROJECT_SUPPORTS_AMBIENTLIGHTINGVOLUME && PROJECT_AMBIENTLIGHTINGVOLUME_FIXED_VOLUMES_PER_VOXEL && ENABLE_AMBIENT_LIGHTING_VOLUME
 // Pixels whose view ray misses the ALV world culling grid have no ALV coverage: skip the volume lookup (translated world has the camera at the origin).
 bool ViewRayIntersectsALVGrid(float3 RayDirection)
@@ -234,34 +229,13 @@ void ReflectionEnvironmentSkyLighting(
 	half3 SpecularTint = half3(1.0, 1.0, 1.0);
 	half3 DiffuseTint = half3(1.0, 1.0, 1.0);
 #if MOBILE_DEFERRED_APPLY_AMBIENT_LIGHTING_VOLUMES
-	// For ALV_COMPACT_LAYOUT_MAX_VOLUMES_PER_VOXEL or fewer ALVs per voxel, we evaluate ALVs directly in the lighting pass.
-	// For more ALVs per voxel, tints are baked into a texture in an earlier pass.
-	const uint MaxVolumesPerVoxel = GetAmbientLightingVolumeWorldCullingMaxVoxelInstanceCount();
-	const bool bBakedTints = MaxVolumesPerVoxel > ALV_COMPACT_LAYOUT_MAX_VOLUMES_PER_VOXEL;
-
-	// The DirectionalLight pass only sets ENABLE_AMBIENT_LIGHTING_VOLUME=1 when there is something to apply, so this test compiles out there.
-	// The ReflectionEnvironmentSkyLighting pass leaves it at 0, so it tests whether the tints were baked or, with the compact layout, whether the view has volumes.
-	const bool bViewHasALVs = ENABLE_AMBIENT_LIGHTING_VOLUME || (bBakedTints ? AmbientLightingVolumeBakedTintsEnabled != 0 : ALVInstcount > 0);
-
 	// The grid ray test assumes a perspective camera at the translated world origin, so orthographic views skip it.
 	const bool bViewRayMayHitALVs = IsOrthoProjection(ResolvedView) || ViewRayIntersectsALVGrid(CameraVector);
 
 	BRANCH
-	if (bViewHasALVs && bViewRayMayHitALVs)
+	if (bViewRayMayHitALVs)
 	{
-		FALVSample ALVSample;
-		BRANCH
-		if (bBakedTints)
-		{
-			// The baked tints texture is allocated per view and sized to its view rect.
-			const int2 Texel = int2(SvPosition.xy) - int2(View.ViewRectMin.xy);
-			ALVSample = UnpackALVSample(AmbientLightingVolumeBakedTintsTexture.Load(int3(Texel, 0)));
-		}
-		else
-		{
-			ALVSample = SampleAmbientLightingVolumesFromCompactVoxel(TranslatedWorldPosition);
-		}
-
+		const FALVSample ALVSample = SampleAmbientLightingVolumesFromWorld(TranslatedWorldPosition);
 		SpecularTint = ALVSample.SpecularTint;
 		DiffuseTint = ALVSample.DiffuseTint;
 	}

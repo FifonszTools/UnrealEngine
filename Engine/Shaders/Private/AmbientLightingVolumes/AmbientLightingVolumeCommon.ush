@@ -146,20 +146,6 @@ FALVSample GetDefaultALVSample()
 	return Sample;
 }
 
-// Packing of FALVSample data per pixel into an R32G32_UINT texture. Used by the mobile deferred renderer.
-uint2 PackALVSample(FALVSample In)
-{
-	return uint2(PackR11G11B10F(max(In.DiffuseTint, 0.0f)), PackR11G11B10F(max(In.SpecularTint, 0.0f)));
-}
-
-FALVSample UnpackALVSample(uint2 In)
-{
-	FALVSample Sample;
-	Sample.DiffuseTint = UnpackR11G11B10F(In.x);
-	Sample.SpecularTint = UnpackR11G11B10F(In.y);
-	return Sample;
-}
-
 // Returns the coverage of a single ALV instance at TranslatedWorldPosition (0 outside the volume, ramping to 1 over SoftTransitionDistance).
 // Bypassing the shared GetAmbientLightingVolumeBoxFalloff/GetAmbientLightingVolumeSphereFalloff until we can revisit optimization of those functions.
 float GetAmbientLightingVolumeCoverage(FAmbientLightingVolumeGPUInstanceData ALVData, float3 TranslatedWorldPosition)
@@ -335,7 +321,6 @@ FALVSample SampleAmbientLightingVolumesFromVoxelList(float3 TranslatedWorldPosit
 }
 
 // Position-based ALV instances sampling using a spatial acceleration structure.
-// Used by every pass sampling ambient lighting volumes, except the mobile deferred lighting passes which read the baked tints when world culling uses the list layout.
 // DebugALVCount: returns -1 when outside the culling volume, otherwise returns the count of ambient light volumes.
 FALVSample SampleAmbientLightingVolumesFromWorld(float3 TranslatedWorldPosition, inout int DebugALVCount)
 {
@@ -343,6 +328,16 @@ FALVSample SampleAmbientLightingVolumesFromWorld(float3 TranslatedWorldPosition,
 	BRANCH
 	if (MaxVolumesPerVoxel <= ALV_COMPACT_LAYOUT_MAX_VOLUMES_PER_VOXEL)
 	{
+		// The low-end FixedVolumesPerVoxel path skips the early out since per pixel work is guaranteed to be cheap.
+#if PROJECT_AMBIENTLIGHTINGVOLUME_FIXED_VOLUMES_PER_VOXEL == 0
+		const bool bInsideALVGrid = IsInsideALVWorldCullingVolume(TranslatedWorldPosition);
+		BRANCH
+		if (!bInsideALVGrid || ALVWorldCullingDataTex[GetALVWorldCullingDataTexel(GetClampedALVWorldCullingVoxelPos(TranslatedWorldPosition), 0)] == 0)
+		{
+			DebugALVCount = bInsideALVGrid ? 0 : -1;
+			return GetDefaultALVSample();
+		}
+#endif
 		return SampleAmbientLightingVolumesFromCompactVoxel(TranslatedWorldPosition, DebugALVCount);
 	}
 	return SampleAmbientLightingVolumesFromVoxelList(TranslatedWorldPosition, DebugALVCount);
