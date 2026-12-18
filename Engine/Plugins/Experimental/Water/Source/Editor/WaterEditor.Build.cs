@@ -26,6 +26,8 @@ public class WaterEditor : ModuleRules
 				"PropertyEditor",
 				"Landscape",
 				"LandscapeEditorUtilities",
+				"MaterialBuild",
+				"RHI",
 				"EditorFramework",
 				"EditorSubsystem",
 				"ComponentVisualizers",
