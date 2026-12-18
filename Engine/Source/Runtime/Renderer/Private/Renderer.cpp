@@ -41,7 +41,7 @@
 #include "VT/VirtualTextureSystem.h"
 #include "PostProcess/PostProcessRenderInputs.h"
 #include "PostProcess/TemporalAA.h"
-#include "CanvasRender.h"
+#include "CanvasRenderContext.h"
 #include "RendererOnScreenNotification.h"
 #include "Nanite/NaniteRayTracing.h"
 #include "Lumen/Lumen.h"
