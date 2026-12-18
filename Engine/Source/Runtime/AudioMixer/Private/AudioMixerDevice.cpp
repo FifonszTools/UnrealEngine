@@ -412,7 +412,7 @@ namespace Audio
 
 		const FString Indent = FCString::Spc(InIdent*3);
 		InOutput.Logf(TEXT("%sName=%s,Instance=0x%p,Id=%u"),
-			*Indent, *InRoot->GetName(), InRoot, InRoot->GetId());
+			*Indent, *GetNameSafe(InRoot->GetOwningSubmixObject()), InRoot, InRoot->GetId());
 
 		// Go downwards.
 		const TMap<uint32, FChildSubmixInfo>& Children = InRoot->GetChildren();
@@ -609,8 +609,7 @@ namespace Audio
 #if UE_AUDIO_PROFILERTRACE_ENABLED
 	void FMixerDevice::OnTraceStarted(FTraceAuxiliary::EConnectionType TraceType, const FString& TraceDestination)
 	{
-		SendSubmixesAlivePing();
-		SendMainSubmixAlivePingMessage();
+		bSendAlivePingsOnNextRender.store(true, std::memory_order_relaxed);
 	}
 
 	void FMixerDevice::OnTraceStopped(FTraceAuxiliary::EConnectionType TraceType, const FString& TraceDestination)
@@ -716,7 +715,7 @@ namespace Audio
 
 		UE_TRACE_LOG(Audio, MainSubmixAlivePing, AudioMixerChannel)
 			<< MainSubmixAlivePing.DeviceId(DeviceID)
-			<< MainSubmixAlivePing.SubmixId(GetTypeHash(MainSubmixPtr->GetPathName()))
+			<< MainSubmixAlivePing.SubmixId(MainSubmixPtr->GetTraceId())
 			<< MainSubmixAlivePing.Timestamp(FPlatformTime::Cycles64());
 	}
 
@@ -746,7 +745,7 @@ namespace Audio
 
 		UE_TRACE_LOG(Audio, MainSubmixTruePeakMaxValue, AudioMixerChannel)
 			<< MainSubmixTruePeakMaxValue.DeviceId(DeviceID)
-			<< MainSubmixTruePeakMaxValue.SubmixId(GetTypeHash(MainSubmixPtr->GetPathName()))
+			<< MainSubmixTruePeakMaxValue.SubmixId(MainSubmixPtr->GetTraceId())
 			<< MainSubmixTruePeakMaxValue.Timestamp(FPlatformTime::Cycles64())
 			<< MainSubmixTruePeakMaxValue.TruePeakMaxValueDb(MainSubmixTruePeakMaxValueDb);
 	}
@@ -789,7 +788,7 @@ namespace Audio
 
 			UE_TRACE_LOG(Audio, MainSubmixLKFSValues, AudioMixerChannel)
 				<< MainSubmixLKFSValues.DeviceId(DeviceID)
-				<< MainSubmixLKFSValues.SubmixId(GetTypeHash(MainSubmixPtr->GetPathName()))
+				<< MainSubmixLKFSValues.SubmixId(MainSubmixPtr->GetTraceId())
 				<< MainSubmixLKFSValues.Timestamp(FPlatformTime::Cycles64())
 				<< MainSubmixLKFSValues.LongTermLoudness(LatestLKFSResult.GatedLoudness)
 				<< MainSubmixLKFSValues.ShortTermLoudness(LatestLKFSResult.ShortTermLoudness)
@@ -808,9 +807,9 @@ namespace Audio
 			{
 				UE_TRACE_LOG(Audio, SubmixAlivePing, AudioChannel)
 					<< SubmixAlivePing.DeviceId(DeviceID)
-					<< SubmixAlivePing.SubmixId(GetTypeHash(InSubmix->GetPathName()))
+					<< SubmixAlivePing.SubmixId(InSubmix->GetTraceId())
 					<< SubmixAlivePing.Timestamp(FPlatformTime::Cycles64())
-					<< SubmixAlivePing.Name(*InSubmix->GetPathName())
+					<< SubmixAlivePing.Name(*InSubmix->RenderSubmixPathName)
 					<< SubmixAlivePing.NumChannels(InSubmix->NumChannels)
 					<< SubmixAlivePing.IsMainSubmix(InSubmix == GetMainSubmix());
 			};
@@ -840,7 +839,8 @@ namespace Audio
 	{
 		SubmixesAlivePingTimeSec += AudioClockDelta;
 
-		if (SubmixesAlivePingTimeSec > SubmixesAlivePingWaitTimeSec)
+		const bool bSendAlivePingsNow = bSendAlivePingsOnNextRender.exchange(false, std::memory_order_relaxed);
+		if (bSendAlivePingsNow || SubmixesAlivePingTimeSec > SubmixesAlivePingWaitTimeSec)
 		{
 			SendSubmixesAlivePing();
 			SendMainSubmixAlivePingMessage();
@@ -865,12 +865,12 @@ namespace Audio
 				
 				// If this submix has no parent, send the Audio Device as the receiver ID and mark as a final stage of the chain
 				const bool bIsFinalStage = !OutputSubmix.IsValid();
-				const uint32 ReceiverID = bIsFinalStage ? DeviceID : GetTypeHash(OutputSubmix->GetPathName());
+				const uint32 ReceiverID = bIsFinalStage ? DeviceID : OutputSubmix->GetTraceId();
 				
 				UE_TRACE_LOG(Audio, SubmixToSubmixSend, AudioMixerChannel)
 					<< SubmixToSubmixSend.DeviceId(DeviceID)
 					<< SubmixToSubmixSend.Timestamp(FPlatformTime::Cycles64())
-					<< SubmixToSubmixSend.SenderID(GetTypeHash(InSubmix->GetPathName()))
+					<< SubmixToSubmixSend.SenderID(InSubmix->GetTraceId())
 					<< SubmixToSubmixSend.ReceiverID(ReceiverID)
 					<< SubmixToSubmixSend.SendLevel(InSubmix->CurrentOutputVolume)
 					<< SubmixToSubmixSend.IsFinalStage(bIsFinalStage);
@@ -897,7 +897,7 @@ namespace Audio
 				UE_TRACE_LOG(Audio, SubmixToBusSend, AudioMixerChannel)
 					<< SubmixToBusSend.DeviceId(DeviceID)
 					<< SubmixToBusSend.Timestamp(FPlatformTime::Cycles64())
-					<< SubmixToBusSend.SenderID(GetTypeHash(InSubmix->GetPathName()))
+					<< SubmixToBusSend.SenderID(InSubmix->GetTraceId())
 					<< SubmixToBusSend.ReceiverIDs(ReceiverIDs.GetData(), ReceiverIDs.Num())
 					<< SubmixToBusSend.SendLevels(SendLevels.GetData(), SendLevels.Num());
 			};

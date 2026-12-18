@@ -611,7 +611,7 @@ namespace Audio
 			const FMixerSubmixPtr SubmixPtr = SubmixSend.Submix.Pin();
 			if (SubmixPtr.IsValid())
 			{
-				SendReceiverIDs.Add(GetTypeHash(SubmixPtr->GetPathName()));
+				SendReceiverIDs.Add(SubmixPtr->GetTraceId());
 				SendLevels.Add(SubmixSend.SendLevel);
 			}
 		}

@@ -304,7 +304,7 @@ namespace Audio
 		{
 			UE_TRACE_LOG(Audio, SubmixUnloaded, AudioChannel)
 				<< SubmixUnloaded.DeviceId(MixerDevice->DeviceID)
-				<< SubmixUnloaded.SubmixId(GetTypeHash(OwningSubmixObject->GetPathName()))
+				<< SubmixUnloaded.SubmixId(GetTypeHash(SubmixPathName))
 				<< SubmixUnloaded.Timestamp(FPlatformTime::Cycles64());
 		}
 #endif // UE_AUDIO_PROFILERTRACE_ENABLED
@@ -315,15 +315,16 @@ namespace Audio
 		check(IsInAudioThread());
 		if (InSoundSubmix != nullptr)
 		{
-			SubmixName = InSoundSubmix->GetName();
-
-#if UE_AUDIO_PROFILERTRACE_ENABLED
-			SubmixPathName = InSoundSubmix->GetPathName();
-#endif // UE_AUDIO_PROFILERTRACE_ENABLED
+			// A re-init keeps the same owner, which may have been renamed since the last init.
+			if (OwningSubmixObject.IsValid() && OwningSubmixObject == InSoundSubmix)
+			{
+				UpdateNames(*InSoundSubmix);
+			}
 
 			// This is a first init and needs to be synchronous
 			if (!OwningSubmixObject.IsValid())
 			{
+				InitNames(*InSoundSubmix);
 				OwningSubmixObject = InSoundSubmix;
 				InitInternal();
 			}
@@ -352,12 +353,66 @@ namespace Audio
 		{
 			UE_TRACE_LOG(Audio, SubmixLoaded, AudioChannel)
 				<< SubmixLoaded.DeviceId(MixerDevice->DeviceID)
-				<< SubmixLoaded.SubmixId(GetTypeHash(OwningSubmixObject->GetPathName()))
+				<< SubmixLoaded.SubmixId(GetTypeHash(SubmixPathName))
 				<< SubmixLoaded.Timestamp(FPlatformTime::Cycles64())
-				<< SubmixLoaded.Name(*OwningSubmixObject->GetPathName())
+				<< SubmixLoaded.Name(*SubmixPathName)
 				<< SubmixLoaded.NumChannels(NumChannels)
 				<< SubmixLoaded.IsMainSubmix(InSoundSubmix == &MixerDevice->GetMainSubmixObject());
 		}
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
+	}
+
+	void FMixerSubmix::InitNames(const USoundSubmixBase& InSoundSubmix)
+	{
+		SubmixName = InSoundSubmix.GetName();
+		RenderSubmixName = SubmixName;
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+		SubmixPathName = InSoundSubmix.GetPathName();
+		RenderSubmixPathName = SubmixPathName;
+		TraceId.store(GetTypeHash(SubmixPathName), std::memory_order_relaxed);
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
+	}
+
+	void FMixerSubmix::UpdateNames(const USoundSubmixBase& InSoundSubmix)
+	{
+		FString NewName = InSoundSubmix.GetName();
+		bool bNamesChanged = !NewName.Equals(SubmixName, ESearchCase::CaseSensitive);
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+		FString NewPathName = InSoundSubmix.GetPathName();
+		bNamesChanged |= !NewPathName.Equals(SubmixPathName, ESearchCase::CaseSensitive);
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
+
+		if (!bNamesChanged)
+		{
+			return;
+		}
+
+		// The render thread reads its own copies, so it receives the new names through the command queue.
+		SubmixName = NewName;
+		SubmixCommand([this, InNewName = MoveTemp(NewName)]() mutable
+		{
+			RenderSubmixName = MoveTemp(InNewName);
+		});
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+		SubmixPathName = NewPathName;
+		SubmixCommand([this, InNewPathName = MoveTemp(NewPathName)]() mutable
+		{
+			// Unloading here orders the event after every render thread message sent with the old id.
+			const bool bChannelEnabled = UE_TRACE_CHANNELEXPR_IS_ENABLED(AudioChannel);
+			if (bChannelEnabled)
+			{
+				UE_TRACE_LOG(Audio, SubmixUnloaded, AudioChannel)
+					<< SubmixUnloaded.DeviceId(MixerDevice->DeviceID)
+					<< SubmixUnloaded.SubmixId(GetTraceId())
+					<< SubmixUnloaded.Timestamp(FPlatformTime::Cycles64());
+			}
+
+			TraceId.store(GetTypeHash(InNewPathName), std::memory_order_relaxed);
+			RenderSubmixPathName = MoveTemp(InNewPathName);
+		});
 #endif // UE_AUDIO_PROFILERTRACE_ENABLED
 	}
 
@@ -380,11 +435,11 @@ namespace Audio
 			DryLevelMod.Init(MixerDevice->DeviceID, FName("Volume"), false /* bInIsBuffered */, true /* bInValueLinear */);
 
 #if UE_AUDIO_PROFILERTRACE_ENABLED
-			const uint32 SubmixTraceId = GetTypeHash(SubmixPathName);
+			const uint32 SubmixTraceId = GetTraceId();
 
-			VolumeMod.SetTraceOwnerInfo(EModulationDestinationOwnerType::Submix, SubmixTraceId, SubmixPathName, TEXT("Volume"));
-			WetLevelMod.SetTraceOwnerInfo(EModulationDestinationOwnerType::Submix, SubmixTraceId, SubmixPathName, TEXT("WetLevel"));
-			DryLevelMod.SetTraceOwnerInfo(EModulationDestinationOwnerType::Submix, SubmixTraceId, SubmixPathName, TEXT("DryLevel"));
+			VolumeMod.SetTraceOwnerInfo(EModulationDestinationOwnerType::Submix, SubmixTraceId, RenderSubmixPathName, TEXT("Volume"));
+			WetLevelMod.SetTraceOwnerInfo(EModulationDestinationOwnerType::Submix, SubmixTraceId, RenderSubmixPathName, TEXT("WetLevel"));
+			DryLevelMod.SetTraceOwnerInfo(EModulationDestinationOwnerType::Submix, SubmixTraceId, RenderSubmixPathName, TEXT("DryLevel"));
 #endif // UE_AUDIO_PROFILERTRACE_ENABLED
 		}
 
@@ -1429,7 +1484,7 @@ namespace Audio
 
 					UE_TRACE_LOG(Audio, SubmixEnvelopeValues, AudioMixerChannel)
 						<< SubmixEnvelopeValues.DeviceId(MixerDevice->DeviceID)
-						<< SubmixEnvelopeValues.SubmixId(GetTypeHash(OwningSubmixObject->GetPathName()))
+						<< SubmixEnvelopeValues.SubmixId(GetTraceId())
 						<< SubmixEnvelopeValues.Timestamp(FPlatformTime::Cycles64())
 						<< SubmixEnvelopeValues.EnvelopeValues(SilentEnvelopeValues.GetData(), NumChannels);
 				}
@@ -1440,7 +1495,7 @@ namespace Audio
 					MixerSourceIds.Num(),
 					(float)(MixerDevice->GetAudioClock() - SilenceTimeStartSeconds),
 					AutoDisableTime,
-					*SubmixName);
+					*RenderSubmixName);
 			}
 
 			// Even though we're silent, broadcast the buffer to any listeners (will be a silent buffer)
@@ -1455,7 +1510,7 @@ namespace Audio
 		if (bIsCurrentlyDisabled)
 		{
 			bIsCurrentlyDisabled = false;
-			UE_CLOGF(LogSubmixEnablementCVar == 1, LogAudioMixer, Verbose, "Submix Re-Enabled: %ls", *SubmixName);
+			UE_CLOGF(LogSubmixEnablementCVar == 1, LogAudioMixer, Verbose, "Submix Re-Enabled: %ls", *RenderSubmixName);
 		}
 
 		// Mix all submix audio into this submix's input scratch buffer
@@ -1476,7 +1531,7 @@ namespace Audio
 					ChildSubmix->ProcessAudio(InputBuffer);
 
 					// Check the buffer after processing to catch any bad values.
-					AUDIO_CHECK_BUFFER_NAMED_MSG(InputBuffer, TEXT("Submix Chidren"), TEXT("Submix: %s"), *ChildSubmix->GetName());
+					AUDIO_CHECK_BUFFER_NAMED_MSG(InputBuffer, TEXT("Submix Chidren"), TEXT("Submix: %s"), *ChildSubmix->RenderSubmixName);
 				}
 				else
 				{
@@ -1509,7 +1564,7 @@ namespace Audio
 				MixerDevice->GetSourceManager()->MixOutputBuffers(SourceId, NumChannels, SendLevel, SubmixSendStage, GetId(), FilterScratchBuffer, InputBuffer);
 
 				// Check the buffer after each voice mix to catch any bad values.
-				AUDIO_CHECK_BUFFER_NAMED_MSG(InputBuffer, TEXT("Submix SourceMix"), TEXT("Submix: %s"), *GetName());
+				AUDIO_CHECK_BUFFER_NAMED_MSG(InputBuffer, TEXT("Submix SourceMix"), TEXT("Submix: %s"), *RenderSubmixName);
 			}
 		}
 
@@ -1521,7 +1576,7 @@ namespace Audio
 
 			UE_TRACE_LOG(Audio, SubmixHasInputActivity, AudioChannel)
 				<< SubmixHasInputActivity.DeviceId(MixerDevice->DeviceID)
-				<< SubmixHasInputActivity.SubmixId(GetTypeHash(OwningSubmixObject->GetPathName()))
+				<< SubmixHasInputActivity.SubmixId(GetTraceId())
 				<< SubmixHasInputActivity.Timestamp(FPlatformTime::Cycles64())
 				<< SubmixHasInputActivity.HasInputActivity(bHasInputActivity);
 		}
@@ -1821,7 +1876,7 @@ namespace Audio
 		{
 			UE_TRACE_LOG(Audio, SubmixHasActivity, AudioChannel)
 				<< SubmixHasActivity.DeviceId(MixerDevice->DeviceID)
-				<< SubmixHasActivity.SubmixId(GetTypeHash(OwningSubmixObject->GetPathName()))
+				<< SubmixHasActivity.SubmixId(GetTraceId())
 				<< SubmixHasActivity.Timestamp(FPlatformTime::Cycles64())
 				<< SubmixHasActivity.HasActivity(!bIsNowSilent);
 		}
@@ -1949,7 +2004,7 @@ namespace Audio
 			if (SubmixEffect->ProcessAudio(InputData, OutputData))
 			{
 				AUDIO_CHECK_BUFFER_NAMED_MSG(*OutputData.AudioBuffer,TEXT("Submix Effects"), TEXT("FxPreset=%s, Submix=%s"), 
-					*GetNameSafe(SubmixEffect->GetPreset()), *GetName());
+					*GetNameSafe(SubmixEffect->GetPreset()), *RenderSubmixName);
 				
 				// Mix in the dry signal directly
 				const float DryLevel = SubmixEffect->GetDryLevel();
@@ -2488,7 +2543,7 @@ namespace Audio
 			{
 				UE_TRACE_LOG(Audio, SubmixEnvelopeFollowerEnabled, AudioMixerChannel)
 					<< SubmixEnvelopeFollowerEnabled.DeviceId(MixerDevice->DeviceID)
-					<< SubmixEnvelopeFollowerEnabled.SubmixId(GetTypeHash(OwningSubmixObject->GetPathName()))
+					<< SubmixEnvelopeFollowerEnabled.SubmixId(GetTraceId())
 					<< SubmixEnvelopeFollowerEnabled.Timestamp(FPlatformTime::Cycles64())
 					<< SubmixEnvelopeFollowerEnabled.EnvelopeFollowerEnabled(true);
 			}
@@ -2515,7 +2570,7 @@ namespace Audio
 			{
 				UE_TRACE_LOG(Audio, SubmixEnvelopeFollowerEnabled, AudioMixerChannel)
 				<< SubmixEnvelopeFollowerEnabled.DeviceId(MixerDevice->DeviceID)
-				<< SubmixEnvelopeFollowerEnabled.SubmixId(GetTypeHash(OwningSubmixObject->GetPathName()))
+				<< SubmixEnvelopeFollowerEnabled.SubmixId(GetTraceId())
 				<< SubmixEnvelopeFollowerEnabled.Timestamp(FPlatformTime::Cycles64())
 				<< SubmixEnvelopeFollowerEnabled.EnvelopeFollowerEnabled(false);
 			}
@@ -2890,7 +2945,7 @@ namespace Audio
 
 		UE_TRACE_LOG(Audio, SubmixEnvelopeValues, AudioMixerChannel)
 			<< SubmixEnvelopeValues.DeviceId(MixerDevice->DeviceID)
-			<< SubmixEnvelopeValues.SubmixId(GetTypeHash(OwningSubmixObject->GetPathName()))
+			<< SubmixEnvelopeValues.SubmixId(GetTraceId())
 			<< SubmixEnvelopeValues.Timestamp(FPlatformTime::Cycles64())
 			<< SubmixEnvelopeValues.EnvelopeValues(ScaledEnvelopeValues, InNumChannels);
 	}
