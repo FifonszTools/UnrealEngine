@@ -186,6 +186,62 @@ TMap<FString, FString> UConsoleSubsystem::SearchConsoleCommands(const FString& N
 	return Results;
 }
 
+TArray<FConsoleVariableListEntry> UConsoleSubsystem::ListConsoleVariables(const FString& Prefix)
+{
+	TArray<FConsoleVariableListEntry> Entries;
+
+	// Runs under the console manager's lock, so it must not call back into IConsoleManager.
+	const auto OnConsoleObject = [&Entries](const TCHAR* Name, IConsoleObject* Object)
+	{
+		// FindConsoleVariable hides ECVF_CreatedFromIni placeholders too, so GetCVarValue could not read them.
+		if (Object == nullptr || !Object->IsEnabled() || Object->TestFlags(ECVF_CreatedFromIni))
+		{
+			return;
+		}
+		const IConsoleVariable* Variable = Object->AsVariable();
+		if (Variable == nullptr)
+		{
+			return;
+		}
+		FConsoleVariableListEntry& Entry = Entries.AddDefaulted_GetRef();
+		Entry.Name = Name;
+		Entry.Help = Variable->GetHelp();
+		Entry.Value = Variable->GetString();
+		Entry.ValueType = GetValueType(*Variable);
+		Entry.bReadOnly = Variable->TestFlags(ECVF_ReadOnly);
+		Entry.bCheat = Variable->TestFlags(ECVF_Cheat);
+		Entry.SetBy = GetConsoleVariableSetByName(Variable->GetFlags());
+	};
+	IConsoleManager::Get().ForEachConsoleObjectThatStartsWith(FConsoleObjectVisitor::CreateLambda(OnConsoleObject), *Prefix);
+
+	Entries.Sort([](const FConsoleVariableListEntry& A, const FConsoleVariableListEntry& B)
+	{
+		return A.Name < B.Name;
+	});
+	return Entries;
+}
+
+EConsoleVariableValueType UConsoleSubsystem::GetValueType(const IConsoleVariable& Variable)
+{
+	if (Variable.IsVariableBool())
+	{
+		return EConsoleVariableValueType::Bool;
+	}
+	if (Variable.IsVariableInt())
+	{
+		return EConsoleVariableValueType::Int;
+	}
+	if (Variable.IsVariableFloat())
+	{
+		return EConsoleVariableValueType::Float;
+	}
+	if (Variable.IsVariableString())
+	{
+		return EConsoleVariableValueType::String;
+	}
+	return EConsoleVariableValueType::Other;
+}
+
 FString UConsoleSubsystem::GetCVarValue(const FString& Name)
 {
 	IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(*Name);

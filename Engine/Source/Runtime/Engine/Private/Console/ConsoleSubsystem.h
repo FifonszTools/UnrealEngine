@@ -16,6 +16,57 @@
 
 class FJsonObject;
 class IConsoleObject;
+class IConsoleVariable;
+
+/** Value type of a console variable. */
+UENUM(BlueprintType)
+enum class EConsoleVariableValueType : uint8
+{
+	Bool,
+	Int,
+	Float,
+	/** Also covers FName variables. */
+	String,
+	/** A type the console manager does not report, e.g. a bit-flag variable such as ShowFlag.* (value "0", "1" or "2"). */
+	Other,
+};
+
+/** One console variable as listed by UConsoleSubsystem::ListConsoleVariables. */
+USTRUCT(BlueprintType)
+struct FConsoleVariableListEntry
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "ConsoleSubsystem")
+	FString Name;
+
+	/** Empty when the variable has no help or the build strips help text. */
+	UPROPERTY(BlueprintReadOnly, Category = "ConsoleSubsystem")
+	FString Help;
+
+	/** Current value as text, in the form the console accepts (e.g. "true", "1.5"). */
+	UPROPERTY(BlueprintReadOnly, Category = "ConsoleSubsystem")
+	FString Value;
+
+	UPROPERTY(BlueprintReadOnly, Category = "ConsoleSubsystem")
+	EConsoleVariableValueType ValueType = EConsoleVariableValueType::Other;
+
+	/** The console and SetCVarValue cannot change it; C++ and ini files still can. */
+	UPROPERTY(BlueprintReadOnly, Category = "ConsoleSubsystem")
+	bool bReadOnly = false;
+
+	/** Builds that disable cheat variables (Shipping, and Test with ALLOW_CHEAT_CVARS_IN_TEST 0) neither list nor change it. */
+	UPROPERTY(BlueprintReadOnly, Category = "ConsoleSubsystem")
+	bool bCheat = false;
+
+	/**
+	 * Who set the current value, by the engine's name for it, e.g. "Constructor", "ProjectSetting", "DeviceProfile",
+	 * "Commandline", "Code" or "Console". The sources are ranked (ENUMERATE_SET_BY in IConsoleManager.h), and a set
+	 * from a lower-ranked source than this one is ignored.
+	 */
+	UPROPERTY(BlueprintReadOnly, Category = "ConsoleSubsystem")
+	FString SetBy;
+};
 
 /**
  * Drive engine console operations: read and write console variables (CVars), enumerate exec commands, dispatch exec commands.
@@ -42,13 +93,22 @@ public:
 	UFUNCTION(meta = (AIRuntimeCallable, AIAccessMode = "Read"), Category = "ConsoleSubsystem")
 	TMap<FString, FString> SearchConsoleCommands(const FString& Name);
 
+	/**
+	 * Lists the console variables whose name starts with Prefix (case-insensitive), sorted by name.
+	 * Console commands, unregistered variables, and values an ini file set before the variable was registered are not listed.
+	 * @param Prefix Name prefix, e.g. "r.Shadow." An empty prefix lists every variable (thousands in an editor).
+	 * @return The matching variables. Empty when none match.
+	 */
+	UFUNCTION(meta = (PythonCallable), Category = "ConsoleSubsystem")
+	TArray<FConsoleVariableListEntry> ListConsoleVariables(const FString& Prefix);
+
 	/*
 	 * Reads the current value of a console variable as its canonical string
 	 * representation (e.g. "true"/"false" for bools, "1.5" for floats).
 	 * @param Name The name of the console variable.
 	 * @return The current value as a string.
 	 */
-	UFUNCTION(meta = (AIRuntimeCallable, AIAccessMode = "Read"), Category = "ConsoleSubsystem")
+	UFUNCTION(meta = (AIRuntimeCallable, AIAccessMode = "Read", PythonCallable, ScriptName = "GetConsoleVariableValue"), Category = "ConsoleSubsystem")
 	FString GetCVarValue(const FString& Name);
 
 	/*
@@ -57,7 +117,7 @@ public:
 	 * @param Name The name of the console variable.
 	 * @param Value The new value as a string.
 	 */
-	UFUNCTION(meta = (AIRuntimeCallable, AIAccessMode = "Write"), Category = "ConsoleSubsystem")
+	UFUNCTION(meta = (AIRuntimeCallable, AIAccessMode = "Write", PythonCallable, ScriptName = "SetConsoleVariableValue"), Category = "ConsoleSubsystem")
 	void SetCVarValue(const FString& Name, const FString& Value);
 
 	/*
@@ -84,6 +144,7 @@ public:
 
 private:
 	static TSharedPtr<FJsonObject> CVarToJson(IConsoleObject* CVar);
+	static EConsoleVariableValueType GetValueType(const IConsoleVariable& Variable);
 
 	TOptional<UE::Toolset::FToolsetRegistration> ToolsetRegistration;
 };

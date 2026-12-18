@@ -80,6 +80,37 @@ namespace
 		FString CVarName;
 		TAutoConsoleVariable<CVarTypeT> CVar;
 	};
+
+	// Registers a variable for one test and deletes it afterwards. TAutoConsoleVariable would leave it unregistered
+	// with its value and set-by kept, so a rerun in the same session would not start from the constructor.
+	struct FScopedListedCVar
+	{
+		template<typename ValueT>
+		FScopedListedCVar(const TCHAR* InName, ValueT DefaultValue, uint32 Flags = ECVF_Default)
+			: Name(InName)
+			, Variable(IConsoleManager::Get().RegisterConsoleVariable(InName, DefaultValue, TEXT("A listed cvar."), Flags))
+		{
+		}
+
+		~FScopedListedCVar()
+		{
+			IConsoleManager::Get().UnregisterConsoleObject(*Name, /*bKeepState=*/false);
+		}
+
+		FScopedListedCVar(const FScopedListedCVar&) = delete;
+		FScopedListedCVar& operator=(const FScopedListedCVar&) = delete;
+
+		FString Name;
+		IConsoleVariable* Variable;
+	};
+
+	const FConsoleVariableListEntry* FindListedEntry(const TArray<FConsoleVariableListEntry>& Entries, const FString& Name)
+	{
+		return Entries.FindByPredicate([&Name](const FConsoleVariableListEntry& Entry)
+		{
+			return Entry.Name == Name;
+		});
+	}
 }
 
 BEGIN_DEFINE_SPEC(FConsoleSubsystemSpec, "AIAssistant.Toolsets.ConsoleSubsystem",
@@ -178,6 +209,202 @@ void FConsoleSubsystemSpec::Define()
 		TestTrue("CVar", CVarJsonData.IsValid());
 		TestEqual("CVar", CVarJsonData->Values.Num(), 0);
 	});
+
+	It(TEXT("ListConsoleVariables lists variables with their name, help, value and type, sorted by name"), [this]()
+	{
+		FScopedListedCVar StringVar(TEXT("toolset.list.type.String"), TEXT("hello"));
+		FScopedListedCVar IntVar(TEXT("toolset.list.type.Int"), 42);
+		FScopedListedCVar FloatVar(TEXT("toolset.list.type.Float"), 1.5f);
+		FScopedListedCVar BoolVar(TEXT("toolset.list.type.Bool"), true);
+
+		const TArray<FConsoleVariableListEntry> Entries = Console().ListConsoleVariables(TEXT("toolset.list.type."));
+		if (Entries.Num() != 4)
+		{
+			AddError(FString::Printf(TEXT("Expected 4 entries, got %d"), Entries.Num()));
+			return;
+		}
+
+		const FString ExpectedNames[] = { BoolVar.Name, FloatVar.Name, IntVar.Name, StringVar.Name };
+		const TCHAR* ExpectedValues[] = { TEXT("true"), TEXT("1.5"), TEXT("42"), TEXT("hello") };
+		const EConsoleVariableValueType ExpectedTypes[] = {
+			EConsoleVariableValueType::Bool, EConsoleVariableValueType::Float, EConsoleVariableValueType::Int, EConsoleVariableValueType::String };
+		for (int32 Index = 0; Index < Entries.Num(); ++Index)
+		{
+			const FConsoleVariableListEntry& Entry = Entries[Index];
+			TestEqual(TEXT("Name (sorted)"), Entry.Name, ExpectedNames[Index]);
+#if UE_WITH_CVAR_HELP_TEXT
+			TestEqual(Entry.Name + TEXT(" help"), Entry.Help, FString(TEXT("A listed cvar.")));
+#endif
+			TestEqual(Entry.Name + TEXT(" value"), Entry.Value, FString(ExpectedValues[Index]));
+			TestTrue(Entry.Name + TEXT(" type"), Entry.ValueType == ExpectedTypes[Index]);
+			TestFalse(Entry.Name + TEXT(" read-only"), Entry.bReadOnly);
+			TestFalse(Entry.Name + TEXT(" cheat"), Entry.bCheat);
+			TestEqual(Entry.Name + TEXT(" set by"), Entry.SetBy, FString(TEXT("Constructor")));
+		}
+	});
+
+	It(TEXT("ListConsoleVariables reports read-only and cheat variables"), [this]()
+	{
+		FScopedListedCVar ReadOnlyVar(TEXT("toolset.list.flags.ReadOnly"), 7, ECVF_ReadOnly);
+		FScopedListedCVar CheatVar(TEXT("toolset.list.flags.Cheat"), 7, ECVF_Cheat);
+		FScopedListedCVar PlainVar(TEXT("toolset.list.flags.Plain"), 7);
+
+		const TArray<FConsoleVariableListEntry> Entries = Console().ListConsoleVariables(TEXT("toolset.list.flags."));
+
+		const FConsoleVariableListEntry* ReadOnlyEntry = FindListedEntry(Entries, ReadOnlyVar.Name);
+		if (ReadOnlyEntry == nullptr)
+		{
+			AddError(TEXT("The read-only variable is not listed"));
+			return;
+		}
+		TestTrue(TEXT("Read-only variable is read-only"), ReadOnlyEntry->bReadOnly);
+		TestFalse(TEXT("Read-only variable is not a cheat"), ReadOnlyEntry->bCheat);
+
+		const FConsoleVariableListEntry* PlainEntry = FindListedEntry(Entries, PlainVar.Name);
+		if (PlainEntry == nullptr)
+		{
+			AddError(TEXT("The plain variable is not listed"));
+			return;
+		}
+		TestFalse(TEXT("Plain variable is not read-only"), PlainEntry->bReadOnly);
+		TestFalse(TEXT("Plain variable is not a cheat"), PlainEntry->bCheat);
+
+		const FConsoleVariableListEntry* CheatEntry = FindListedEntry(Entries, CheatVar.Name);
+#if DISABLE_CHEAT_CVARS
+		TestNull(TEXT("Cheat variables are hidden in this build"), CheatEntry);
+#else
+		if (CheatEntry == nullptr)
+		{
+			AddError(TEXT("The cheat variable is not listed"));
+			return;
+		}
+		TestTrue(TEXT("Cheat variable is a cheat"), CheatEntry->bCheat);
+		TestFalse(TEXT("Cheat variable is not read-only"), CheatEntry->bReadOnly);
+#endif
+	});
+
+	It(TEXT("ListConsoleVariables reports who set the current value"), [this]()
+	{
+		FScopedListedCVar Var(TEXT("toolset.list.setby.Var"), 1);
+		if (Var.Variable == nullptr)
+		{
+			AddError(TEXT("Could not register the test variable"));
+			return;
+		}
+
+		Var.Variable->Set(TEXT("2"), ECVF_SetByCode);
+		TArray<FConsoleVariableListEntry> Entries = Console().ListConsoleVariables(Var.Name);
+		if (Entries.Num() != 1)
+		{
+			AddError(FString::Printf(TEXT("Expected 1 entry after the code set, got %d"), Entries.Num()));
+			return;
+		}
+		TestEqual(TEXT("Set by code"), Entries[0].SetBy, FString(TEXT("Code")));
+		TestEqual(TEXT("Value set by code"), Entries[0].Value, FString(TEXT("2")));
+
+		Console().SetCVarValue(Var.Name, TEXT("3"));
+		Entries = Console().ListConsoleVariables(Var.Name);
+		if (Entries.Num() != 1)
+		{
+			AddError(FString::Printf(TEXT("Expected 1 entry after the console set, got %d"), Entries.Num()));
+			return;
+		}
+		TestEqual(TEXT("Set by console"), Entries[0].SetBy, FString(TEXT("Console")));
+		TestEqual(TEXT("Value set by console"), Entries[0].Value, FString(TEXT("3")));
+	});
+
+	It(TEXT("ListConsoleVariables returns an empty list for an unknown prefix"), [this]()
+	{
+		TArray<FConsoleVariableListEntry> Entries;
+		FScopedScriptExceptionCapture Handler;
+		Handler.CallWithinScriptContext([&Entries]
+		{
+			Entries = Console().ListConsoleVariables(TEXT("toolset.list.DoesNotExist."));
+		});
+		TestTrue(TEXT("No script error"), Handler.GetCapturedMessage().IsEmpty());
+		TestEqual(TEXT("Entries"), Entries.Num(), 0);
+	});
+
+	It(TEXT("ListConsoleVariables matches the prefix case-insensitively and skips other names, commands and unregistered variables"), [this]()
+	{
+		FScopedListedCVar Inside(TEXT("toolset.list.match.Inside"), 1);
+		FScopedListedCVar Outside(TEXT("toolset.list.matchOutside"), 1);
+		FScopedListedCVar Unregistered(TEXT("toolset.list.match.Unregistered"), 1);
+		IConsoleManager& ConsoleManager = IConsoleManager::Get();
+		// Keeps the object with ECVF_Unregistered set, as unloading a module does; the fixture deletes it.
+		ConsoleManager.UnregisterConsoleObject(*Unregistered.Name, /*bKeepState=*/true);
+		IConsoleCommand* Command = ConsoleManager.RegisterConsoleCommand(TEXT("toolset.list.match.Command"), TEXT("A listed command."));
+
+		const TArray<FConsoleVariableListEntry> Entries = Console().ListConsoleVariables(TEXT("TOOLSET.LIST.MATCH."));
+		ConsoleManager.UnregisterConsoleObject(Command, /*bKeepState=*/false);
+
+		if (Entries.Num() != 1)
+		{
+			AddError(FString::Printf(TEXT("Expected only %s, got %d entries"), *Inside.Name, Entries.Num()));
+			return;
+		}
+		TestEqual(TEXT("Listed name"), Entries[0].Name, Inside.Name);
+	});
+
+	It(TEXT("ListConsoleVariables reports a bit-flag variable as Other"), [this]()
+	{
+		const FString CVarName(TEXT("toolset.list.bit.Flag"));
+		static uint8 Force0Mask[1] = { 0 };
+		static uint8 Force1Mask[1] = { 0 };
+		IConsoleManager& ConsoleManager = IConsoleManager::Get();
+		IConsoleVariable* CVar = ConsoleManager.RegisterConsoleVariableBitRef(*CVarName, TEXT("MyFlag"), 0, Force0Mask, Force1Mask, TEXT("Test"));
+
+		const TArray<FConsoleVariableListEntry> Entries = Console().ListConsoleVariables(CVarName);
+		ConsoleManager.UnregisterConsoleObject(CVar, /*bKeepState=*/false);
+
+		if (Entries.Num() != 1)
+		{
+			AddError(FString::Printf(TEXT("Expected 1 entry, got %d"), Entries.Num()));
+			return;
+		}
+		TestTrue(TEXT("Type"), Entries[0].ValueType == EConsoleVariableValueType::Other);
+		TestEqual(TEXT("Value (not forced)"), Entries[0].Value, FString(TEXT("2")));
+	});
+
+#if WITH_METADATA
+	It(TEXT("ListConsoleVariables, GetCVarValue and SetCVarValue are Python callable and not Blueprint callable"), [this]()
+	{
+		for (const TCHAR* FunctionName : { TEXT("ListConsoleVariables"), TEXT("GetCVarValue"), TEXT("SetCVarValue") })
+		{
+			const UFunction* Function = UConsoleSubsystem::StaticClass()->FindFunctionByName(FunctionName);
+			if (Function == nullptr)
+			{
+				AddError(FString::Printf(TEXT("%s not found"), FunctionName));
+				continue;
+			}
+			TestTrue(FString::Printf(TEXT("%s is Python callable"), FunctionName), Function->HasMetaData(TEXT("PythonCallable")));
+			TestFalse(FString::Printf(TEXT("%s is not Blueprint callable"), FunctionName), Function->HasAnyFunctionFlags(FUNC_BlueprintCallable));
+		}
+	});
+
+	It(TEXT("GetCVarValue and SetCVarValue have Python names that match ListConsoleVariables"), [this]()
+	{
+		// Python splits "CVar" into "c_var", so without a ScriptName they would be get_c_var_value and set_c_var_value.
+		struct FExpectedScriptName
+		{
+			const TCHAR* FunctionName;
+			const TCHAR* ScriptName;
+		};
+		const FExpectedScriptName ExpectedScriptNames[] = {
+			{ TEXT("GetCVarValue"), TEXT("GetConsoleVariableValue") },
+			{ TEXT("SetCVarValue"), TEXT("SetConsoleVariableValue") } };
+		for (const FExpectedScriptName& Expected : ExpectedScriptNames)
+		{
+			const UFunction* Function = UConsoleSubsystem::StaticClass()->FindFunctionByName(Expected.FunctionName);
+			if (Function == nullptr)
+			{
+				AddError(FString::Printf(TEXT("%s not found"), Expected.FunctionName));
+				continue;
+			}
+			TestEqual(FString::Printf(TEXT("%s script name"), Expected.FunctionName), Function->GetMetaData(TEXT("ScriptName")), FString(Expected.ScriptName));
+		}
+	});
+#endif
 
 	It(TEXT("GetCVarValue returns the value of a bool cvar"), [this]()
 	{
