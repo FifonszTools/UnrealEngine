@@ -3,13 +3,16 @@
 using AutomationScripts;
 using AutomationTool;
 using EpicGames.Core;
+using EpicGames.ParallelZip;
 using Microsoft.Extensions.Logging;
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -1219,46 +1222,115 @@ public class AndroidPlatform : Platform
 		return FileLimit;
 	}
 
-	private bool CreateOBBFile(DeploymentContext SC, string OutputFilename, List<FileReference> FilesForObb)
+	private static int GetObbAlignment(ConfigHierarchy EngineIni)
 	{
-		Logger.LogInformation("Creating {OutputFilename} from {Arg1}", OutputFilename, SC.StageDirectory);
+		if (!EngineIni.GetString("MemoryMappedFiles", "Alignment", out string Value))
+		{
+			return 16;
+		}
+		if (!ConfigHierarchy.TryParse(Value, out int Alignment) || Alignment < 1 || Alignment > ParallelZipWriter.MaxStoredEntryAlignment)
+		{
+			throw new AutomationException(ExitCode.Error_AndroidOBBError, "Invalid [MemoryMappedFiles] Alignment '{0}' for Android OBBs. Expected a value between 1 and {1} bytes.", Value, ParallelZipWriter.MaxStoredEntryAlignment);
+		}
+		return Alignment;
+	}
+
+	private static bool IsObbAligned(string Filename, int Alignment)
+	{
 		try
 		{
-			using ZipArchive ObbFile = ZipFile.Open(OutputFilename, ZipArchiveMode.Create);
-			ObbFile.Comment = $"{"1",10}";
-			int ObbFileCount = 0;
+			using FileStream Stream = File.OpenRead(Filename);
+			using ZipArchive Obb = new ZipArchive(Stream, ZipArchiveMode.Read);
+			Span<byte> Header = stackalloc byte[30];
+			Int64 Offset = 0;
+			foreach (ZipArchiveEntry Entry in Obb.Entries)
+			{
+				// UAT writes stored entries in directory order without data descriptors.
+				Stream.Position = Offset;
+				Stream.ReadExactly(Header);
+				if (BinaryPrimitives.ReadUInt32LittleEndian(Header) != 0x04034b50 || BinaryPrimitives.ReadUInt16LittleEndian(Header[8..]) != 0)
+				{
+					return false;
+				}
+				Int64 DataOffset = Stream.Position + BinaryPrimitives.ReadUInt16LittleEndian(Header[26..]) + BinaryPrimitives.ReadUInt16LittleEndian(Header[28..]);
+				if (DataOffset % Alignment != 0 || Entry.Length > Stream.Length - DataOffset)
+				{
+					return false;
+				}
+				Offset = DataOffset + Entry.Length;
+			}
+			return Obb.Comment.Length == ObbVersionLength;
+		}
+		catch (Exception Ex) when (Ex is InvalidDataException or EndOfStreamException)
+		{
+			return false;
+		}
+	}
 
+	private void CreateOBBFile(DeploymentContext SC, string OutputFilename, List<FileReference> FilesForObb, int Alignment, Int64 SizeLimit)
+	{
+		Logger.LogInformation("Creating {OutputFilename} from {Arg1}", OutputFilename, SC.StageDirectory);
+		FileReference TempFile = new FileReference(OutputFilename + "." + Path.GetRandomFileName());
+		try
+		{
+			List<ParallelZipEntry> Entries = new List<ParallelZipEntry>(FilesForObb.Count);
 			foreach (FileReference FileRef in FilesForObb)
 			{
 				string RelativePath = FileRef.MakeRelativeTo(SC.StageDirectory).Replace("\\", "/");
-				ObbFile.CreateEntryFromFile_CrossPlatform(FileRef.FullName, RelativePath, CompressionLevel.NoCompression);
-				ObbFileCount += 1;
-				Logger.LogInformation("[{Count}/{Total}] Adding {File} to OBB", ObbFileCount, FilesForObb.Count, RelativePath);
+				Entries.Add(new ParallelZipEntry(FileRef, RelativePath, CompressionLevel: CompressionLevel.NoCompression));
+				Logger.LogInformation("[{Count}/{Total}] Adding {File} to OBB", Entries.Count, FilesForObb.Count, RelativePath);
+			}
+
+			ParallelZipOptions Options = new ParallelZipOptions(MaxWorkers: 4, StoredEntryAlignment: Alignment);
+			ParallelZipStats Stats = ParallelZipWriter.CreateAsync(TempFile, Entries, Options).GetAwaiter().GetResult();
+			Int64 FinalSize = Stats.CompressedSize + ObbVersionLength;
+			if (FinalSize > SizeLimit)
+			{
+				throw new AutomationException(ExitCode.Error_AndroidOBBError, "Stage Failed. OBB {0} is {1} bytes and exceeds the limit of {2} bytes.", OutputFilename, FinalSize, SizeLimit);
+			}
+			SetObbStoreVersion(TempFile.FullName, "1", 0);
+			File.Move(TempFile.FullName, OutputFilename);
+		}
+		catch (Exception Ex) when (Ex is not AutomationException)
+		{
+			throw new AutomationException(ExitCode.Error_AndroidOBBError, Ex, "Failed to create OBB {0}. {1}", OutputFilename, Ex.Message);
+		}
+		finally
+		{
+			if (FileReference.Exists(TempFile))
+			{
+				DeleteFile_NoExceptions(TempFile.FullName);
 			}
 		}
-		catch (Exception)
-		{
-			return false;
-		}
-		return true;
 	}
 
-	private bool UpdateObbStoreVersion(string Filename)
+	private const int ObbVersionLength = 10;
+
+	// UAT creates the ZIP without a comment, then reserves a fixed-width version before generating OBBData.java.
+	private static void SetObbStoreVersion(string Filename, string Version, int ExistingCommentLength)
 	{
-		string Version = Path.GetFileNameWithoutExtension(Filename).Split('.')[1];
-
-		try
+		using FileStream Archive = File.Open(Filename, FileMode.Open, FileAccess.ReadWrite);
+		Span<byte> EndRecord = stackalloc byte[22];
+		Archive.Seek(-EndRecord.Length - ExistingCommentLength, SeekOrigin.End);
+		Archive.ReadExactly(EndRecord);
+		if (BinaryPrimitives.ReadUInt32LittleEndian(EndRecord) != 0x06054b50 || BinaryPrimitives.ReadUInt16LittleEndian(EndRecord[20..]) != ExistingCommentLength || Version.Length > ObbVersionLength)
 		{
-			using ZipArchive ObbFile = ZipFile.Open(Filename, ZipArchiveMode.Update);
-			// Add the store version from the filename as a comment
-			ObbFile.Comment = $"{Version,10}";
+			throw new AutomationException(ExitCode.Error_AndroidOBBError, "Invalid OBB version or ZIP end record in {0}", Filename);
 		}
-		catch (Exception)
+		if (ExistingCommentLength == 0)
 		{
-			return false;
+			Archive.Seek(-2, SeekOrigin.Current);
+			BinaryPrimitives.WriteUInt16LittleEndian(EndRecord[20..], ObbVersionLength);
+			Archive.Write(EndRecord[20..]);
 		}
-		return true;
+		Archive.Write(Encoding.ASCII.GetBytes(Version.PadLeft(ObbVersionLength)));
 	}
+
+	private static void UpdateObbStoreVersion(string Filename)
+	{
+		SetObbStoreVersion(Filename, Path.GetFileNameWithoutExtension(Filename).Split('.')[1], ObbVersionLength);
+	}
+
 	private class OverflowFileInfo
 	{
 		public OverflowFileInfo(List<FileReference> InFilesForOverflow, Int64 InOverflowObbSize)
@@ -1345,19 +1417,20 @@ public class AndroidPlatform : Platform
 				FilesForObb.AddRange(ObbFileFilter.ApplyToDirectory(new DirectoryReference(ProjectStageDirectoryPath), true));
 			}
 
+			int ObbAlignment = GetObbAlignment(EngineIni);
 			bool OBBNeedsUpdate = false;
 
 			if (File.Exists(LocalObbName))
 			{ 
-				System.DateTime OBBTimeStamp = File.GetLastWriteTimeUtc(LocalObbName);
-				foreach (FileReference FileToObb in FilesForObb)
+				OBBNeedsUpdate = !IsObbAligned(LocalObbName, ObbAlignment) || (File.Exists(LocalPatchName) && !IsObbAligned(LocalPatchName, ObbAlignment));
+				for (int Index = 1; !OBBNeedsUpdate && File.Exists(string.Format(LocalOverflowNameTemplate, Index)); ++Index)
 				{
-					System.DateTime FileTimeStamp = File.GetLastWriteTimeUtc(FileToObb.FullName);
-					if (FileTimeStamp > OBBTimeStamp)
-					{
-						OBBNeedsUpdate = true;
-						break;
-					}
+					OBBNeedsUpdate = !IsObbAligned(string.Format(LocalOverflowNameTemplate, Index), ObbAlignment);
+				}
+				if (!OBBNeedsUpdate)
+				{
+					System.DateTime OBBTimeStamp = File.GetLastWriteTimeUtc(LocalObbName);
+					OBBNeedsUpdate = FilesForObb.Any(FileToObb => File.GetLastWriteTimeUtc(FileToObb.FullName) > OBBTimeStamp);
 				}
 			}
 			else
@@ -1405,8 +1478,9 @@ public class AndroidPlatform : Platform
 					FilesToObb = new List<FileReference>();
 
 					// Collect the filesize and place into Obb or Patch list
-					Int64 StagingDirLength = SC.StageDirectory.FullName.Length;
-					Int64 MinimumObbSize = 22 + 10;		// EOCD with comment (store version)
+					int StagingDirLength = SC.StageDirectory.FullName.Length;
+					int MaxAlignmentPadding = ParallelZipWriter.GetMaxAlignmentPadding(ObbAlignment);
+					Int64 MinimumObbSize = 22 + ObbVersionLength;		// EOCD with comment (store version)
 					Int64 MainObbSize = MinimumObbSize;
 					Int64 PatchObbSize = MinimumObbSize;
 
@@ -1414,9 +1488,9 @@ public class AndroidPlatform : Platform
 					{
 						FileInfo LocalFileInfo = new FileInfo(FileRef.FullName);
 						Int64 LocalFileLength = LocalFileInfo.Length;
-						Int64 FilenameLength = FileRef.FullName.Length - StagingDirLength - 1;
+						Int64 FilenameLength = Encoding.UTF8.GetByteCount(FileRef.FullName.AsSpan(StagingDirLength + 1));
 
-						Int64 LocalOverhead = (30 + FilenameLength + 36);       // local file descriptor
+						Int64 LocalOverhead = 30 + FilenameLength + 36 + MaxAlignmentPadding;       // local header and alignment field
 						Int64 GlobalOverhead = (46 + FilenameLength + 36);      // central directory cost
 						Int64 FileRequirements = LocalFileLength + LocalOverhead + GlobalOverhead;
 
@@ -1478,36 +1552,33 @@ public class AndroidPlatform : Platform
 					}
 				}
 
-				// Now create the main OBB as a ZIP archive.
-				if (!CreateOBBFile(SC, LocalObbName, FilesToObb))
+				List<(string Filename, List<FileReference> Files)> Archives = new();
+				if (FilesToPatch.Count > 0)
 				{
-					Logger.LogInformation("{Text}", "Failed to build OBB: " + LocalObbName);
-					throw new AutomationException(ExitCode.Error_AndroidOBBError, "Stage Failed. Could not build OBB {0}. The file may be too big to fit in an OBB ({1} limit)", LocalObbName, LimitString);
+					Archives.Add((LocalPatchName, FilesToPatch));
 				}
-
-				// Now create the patch OBB as a ZIP archive if required.
-				if (FilesToPatch.Count() > 0)
-				{
-					if (!CreateOBBFile(SC, LocalPatchName, FilesToPatch))
-					{
-						Logger.LogInformation("{Text}", "Failed to build OBB: " + LocalPatchName);
-						throw new AutomationException(ExitCode.Error_AndroidOBBError, "Stage Failed. Could not build OBB {0}. The file may be too big to fit in an OBB ({1} limit)", LocalPatchName, LimitString);
-					}
-				}
-
 				OverflowIndex = 1;
 				foreach (OverflowFileInfo OverflowRef in OverflowInfos)
 				{
-					if (OverflowRef.FilesForOverflow.Count() > 0)
+					Archives.Add((string.Format(LocalOverflowNameTemplate, OverflowIndex++), OverflowRef.FilesForOverflow));
+				}
+
+				// Publish the main OBB last. Its timestamp marks the whole set as up to date.
+				Archives.Add((LocalObbName, FilesToObb));
+				try
+				{
+					foreach (var Archive in Archives)
 					{
-						string LocalOverflowName = string.Format(LocalOverflowNameTemplate, OverflowIndex);
-						if (!CreateOBBFile(SC, LocalOverflowName, OverflowRef.FilesForOverflow))
-						{
-							Logger.LogInformation("{Text}", "Failed to build OBB: " + LocalOverflowName);
-							throw new AutomationException(ExitCode.Error_AndroidOBBError, "Stage Failed. Could not build OBB {0}. The file may be too big to fit in an OBB ({1} limit)", LocalOverflowName, LimitString);
-						}
+						CreateOBBFile(SC, Archive.Filename, Archive.Files, ObbAlignment, OBBSizeAllowed);
 					}
-					OverflowIndex++;
+				}
+				catch
+				{
+					foreach (var Archive in Archives)
+					{
+						DeleteFile_NoExceptions(Archive.Filename);
+					}
+					throw;
 				}
 			}
 

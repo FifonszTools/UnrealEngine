@@ -23,6 +23,8 @@ internal static class ZipFormat
 	public const int Zip64EndOfCentralDirectoryLocatorSize = 20;
 
 	public const ushort Zip64ExtraFieldTag = 0x0001;
+	public const ushort AlignmentExtraFieldTag = 0xD935; // Android APK alignment field
+	public const int AlignmentExtraFieldSize = ExtraFieldHeaderSize + sizeof(ushort);
 
 	/// <summary>
 	/// An extra field starts with its two byte tag and two byte payload length.
@@ -42,7 +44,7 @@ internal static class ZipFormat
 	public const int Zip64CentralExtraMaxSize = ExtraFieldHeaderSize + (3 * sizeof(ulong));
 
 	/// <summary>
-	/// Largest a local file header can be, with the longest name the format can express and a zip64 extra field.
+	/// Largest local header before alignment, with the longest possible name and a zip64 extra field.
 	/// </summary>
 	public const int MaxLocalHeaderSize = LocalFileHeaderSize + UInt16.MaxValue + Zip64LocalExtraSize;
 	public const ushort MethodStore = 0;

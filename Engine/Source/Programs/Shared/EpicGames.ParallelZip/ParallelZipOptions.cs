@@ -22,7 +22,9 @@ namespace EpicGames.ParallelZip;
 /// over a 35GB archive found depths of two and four no faster than one while costing proportionately more memory, so
 /// raise this only if the stats report the writer stalling.
 /// </param>
+/// <param name="StoredEntryAlignment">Byte alignment of uncompressed entry data. One leaves the local headers unpadded.</param>
 public sealed record ParallelZipOptions(
 	int MaxWorkers = 0,
 	int ChunkSize = 4 * 1024 * 1024,
-	int QueueDepth = 1);
+	int QueueDepth = 1,
+	int StoredEntryAlignment = 1);

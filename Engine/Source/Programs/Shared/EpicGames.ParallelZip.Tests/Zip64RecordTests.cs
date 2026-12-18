@@ -79,7 +79,8 @@ public class Zip64RecordTests
 		plan.Crc = 0x12345678;
 		plan.CompressedSize = CompressedSize;
 
-		byte[] header = await WriteLocalHeaderAsync(plan, patch: true);
+		byte[] header = await WriteLocalHeaderAsync(plan, patch: true, alignment: 16);
+		Assert.AreEqual(0, header.Length % 16);
 
 		Assert.AreEqual(0x12345678u, BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(14)), "CRC");
 		Assert.AreEqual(UInt32.MaxValue, BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(18)), "Compressed size stays saturated");
@@ -88,6 +89,7 @@ public class Zip64RecordTests
 		Span<byte> extra = header.AsSpan(ZipFormat.LocalFileHeaderSize + plan.NameBytes.Length);
 		Assert.AreEqual((ulong)Length, BinaryPrimitives.ReadUInt64LittleEndian(extra[4..]), "Uncompressed size");
 		Assert.AreEqual((ulong)CompressedSize, BinaryPrimitives.ReadUInt64LittleEndian(extra[12..]), "Compressed size");
+		Assert.AreEqual(ZipFormat.AlignmentExtraFieldTag, BinaryPrimitives.ReadUInt16LittleEndian(extra[ZipFormat.Zip64LocalExtraSize..]));
 	}
 
 	/// <summary>
@@ -321,17 +323,17 @@ public class Zip64RecordTests
 	/// <summary>
 	/// Writes one local header to a scratch file and hands back its bytes, optionally after the size patch.
 	/// </summary>
-	private static async Task<byte[]> WriteLocalHeaderAsync(ZipEntryPlan plan, bool patch = false)
+	private static async Task<byte[]> WriteLocalHeaderAsync(ZipEntryPlan plan, bool patch = false, int alignment = 1)
 	{
 		FileReference file = new(Path.Combine(Path.GetTempPath(), $"Zip64RecordTests-{Guid.NewGuid():N}.bin"));
 		try
 		{
-			byte[] scratch = new byte[ZipFormat.MaxLocalHeaderSize];
+			byte[] scratch = new byte[ZipFormat.MaxLocalHeaderSize + ParallelZipWriter.GetMaxAlignmentPadding(alignment)];
 
 			using (SafeFileHandle handle = File.OpenHandle(file.FullName, FileMode.Create, FileAccess.Write, FileShare.None, FileOptions.None))
 			{
 				await using ZipOutputBuffer output = new(handle);
-				await ParallelZipWriter.WriteLocalHeaderAsync(output, plan, scratch, CancellationToken.None);
+				await ParallelZipWriter.WriteLocalHeaderAsync(output, plan, scratch, alignment, CancellationToken.None);
 				if (patch)
 				{
 					await ParallelZipWriter.PatchLocalHeaderAsync(output, plan, new byte[2 * sizeof(ulong)], CancellationToken.None);

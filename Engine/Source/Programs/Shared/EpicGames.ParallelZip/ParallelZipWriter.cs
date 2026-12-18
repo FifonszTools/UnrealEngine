@@ -53,6 +53,12 @@ public static class ParallelZipWriter
 	/// </summary>
 	private const int MaxPatchSize = 2 * sizeof(ulong);
 
+	/// <summary>Largest stored entry alignment whose padding always fits in the local extra field beside a zip64 extra field.</summary>
+	public const int MaxStoredEntryAlignment = UInt16.MaxValue - ZipFormat.Zip64LocalExtraSize - ZipFormat.AlignmentExtraFieldSize + 1;
+
+	/// <summary>Maximum extra bytes per stored entry, including the alignment field itself.</summary>
+	public static int GetMaxAlignmentPadding(int alignment) => alignment > 1 ? ZipFormat.AlignmentExtraFieldSize + alignment - 1 : 0;
+
 	/// <summary>
 	/// Writes a zip archive containing the given entries.
 	/// </summary>
@@ -79,6 +85,8 @@ public static class ParallelZipWriter
 
 		ArgumentOutOfRangeException.ThrowIfNegative(options.MaxWorkers, "options.MaxWorkers");
 		ArgumentOutOfRangeException.ThrowIfLessThan(options.QueueDepth, 1, "options.QueueDepth");
+		ArgumentOutOfRangeException.ThrowIfLessThan(options.StoredEntryAlignment, 1, "options.StoredEntryAlignment");
+		ArgumentOutOfRangeException.ThrowIfGreaterThan(options.StoredEntryAlignment, MaxStoredEntryAlignment,"options.StoredEntryAlignment");
 
 		int chunkSize = options.ChunkSize;
 		int requestedWorkers = options.MaxWorkers > 0 ? options.MaxWorkers : Environment.ProcessorCount;
@@ -117,7 +125,7 @@ public static class ParallelZipWriter
 			using SafeFileHandle output = File.OpenHandle(outputFile.FullName, FileMode.Create, FileAccess.Write, FileShare.None, FileOptions.Asynchronous);
 
 			pipeline.Start();
-			compressedSize = await WriteArchiveAsync(output, plans, pipeline, cancellationToken);
+			compressedSize = await WriteArchiveAsync(output, plans, pipeline, options.StoredEntryAlignment, cancellationToken);
 		}
 		catch
 		{
@@ -215,18 +223,18 @@ public static class ParallelZipWriter
 		}
 	}
 
-	private static async Task<long> WriteArchiveAsync(SafeFileHandle output, ZipEntryPlan[] plans, ZipCompressionPipeline pipeline, CancellationToken cancellationToken)
+	private static async Task<long> WriteArchiveAsync(SafeFileHandle output, ZipEntryPlan[] plans, ZipCompressionPipeline pipeline, int storedEntryAlignment, CancellationToken cancellationToken)
 	{
 		await using ZipOutputBuffer buffer = new(output);
 
 		// Sized for the largest header the format can express, so every entry reuses it and none has to allocate.
-		byte[] header = new byte[ZipFormat.MaxLocalHeaderSize];
+		byte[] header = new byte[ZipFormat.MaxLocalHeaderSize + GetMaxAlignmentPadding(storedEntryAlignment)];
 		byte[] patch = new byte[MaxPatchSize];
 
 		foreach (ZipEntryPlan plan in plans)
 		{
 			plan.LocalHeaderOffset = buffer.Position;
-			await WriteLocalHeaderAsync(buffer, plan, header, cancellationToken);
+			await WriteLocalHeaderAsync(buffer, plan, header, plan.Method == ZipFormat.MethodStore ? storedEntryAlignment : 1, cancellationToken);
 
 			uint crc = 0;
 			long compressedSize = 0;
@@ -265,10 +273,24 @@ public static class ParallelZipWriter
 		return buffer.Position;
 	}
 
-	internal static async ValueTask WriteLocalHeaderAsync(ZipOutputBuffer output, ZipEntryPlan plan, byte[] scratch, CancellationToken cancellationToken)
+	internal static async ValueTask WriteLocalHeaderAsync(ZipOutputBuffer output, ZipEntryPlan plan, byte[] scratch, int alignment, CancellationToken cancellationToken)
 	{
 		int extraLength = plan.Zip64Local ? ZipFormat.Zip64LocalExtraSize : 0;
 		int totalLength = ZipFormat.LocalFileHeaderSize + plan.NameBytes.Length + extraLength;
+		long dataOffset = output.Position + totalLength;
+		int alignmentLength = 0;
+		if (alignment > 1 && dataOffset % alignment != 0)
+		{
+			// The alignment field follows any ZIP64 sizes so their patch offsets stay fixed.
+			alignmentLength = ZipFormat.AlignmentExtraFieldSize;
+			alignmentLength += (int)((alignment - (dataOffset + alignmentLength) % alignment) % alignment);
+			extraLength += alignmentLength;
+			if (extraLength > UInt16.MaxValue)
+			{
+				throw new InvalidDataException($"Cannot align '{plan.File}' to {alignment} bytes within the ZIP extra field limit.");
+			}
+			totalLength += alignmentLength;
+		}
 		Span<byte> span = scratch.AsSpan(0, totalLength);
 
 		BinaryPrimitives.WriteUInt32LittleEndian(span, ZipFormat.LocalFileHeaderSignature);
@@ -295,6 +317,15 @@ public static class ParallelZipWriter
 			BinaryPrimitives.WriteUInt16LittleEndian(extra[2..], ZipFormat.Zip64LocalExtraSize - ZipFormat.ExtraFieldHeaderSize);
 			BinaryPrimitives.WriteUInt64LittleEndian(extra[ZipFormat.ExtraFieldHeaderSize..], (ulong)plan.Length);
 			BinaryPrimitives.WriteUInt64LittleEndian(extra[(ZipFormat.ExtraFieldHeaderSize + sizeof(ulong))..], 0);
+		}
+
+		if (alignmentLength > 0)
+		{
+			Span<byte> field = span[^alignmentLength..];
+			BinaryPrimitives.WriteUInt16LittleEndian(field, ZipFormat.AlignmentExtraFieldTag);
+			BinaryPrimitives.WriteUInt16LittleEndian(field[2..], (ushort)(alignmentLength - ZipFormat.ExtraFieldHeaderSize));
+			BinaryPrimitives.WriteUInt16LittleEndian(field[4..], (ushort)alignment);
+			field[ZipFormat.AlignmentExtraFieldSize..].Clear();
 		}
 
 		await output.WriteAsync(scratch.AsMemory(0, totalLength), cancellationToken);

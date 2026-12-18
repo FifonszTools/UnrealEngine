@@ -1480,12 +1480,13 @@ class FAndroidMappedFileHandle final : public IMappedFileHandle
 	inline static SIZE_T FileMappingAlignment = FPlatformMemory::GetConstants().PageSize;
 
 public:
-	FAndroidMappedFileHandle(FAndroidUniqueFd InFileHandle, int64 FileSize, const FString& InFilename)
+	FAndroidMappedFileHandle(FAndroidUniqueFd InFileHandle, int64 FileSize, const FString& InFilename, TOptional<int64> InArchiveOffset = {})
 		: IMappedFileHandle(FileSize)
 		, MappedPtr(nullptr)
 		, Filename(InFilename)
 		, NumOutstandingRegions(0)
 		, FileHandle(MoveTemp(InFileHandle))
+		, ArchiveOffset(InArchiveOffset)
 	{
 	}
 
@@ -1507,18 +1508,20 @@ public:
 	virtual IMappedFileRegion* MapRegion(int64 Offset = 0, int64 BytesToMap = MAX_int64, FFileMappingFlags Flags = EMappedFileFlags::ENone) override
 	{
 		const int64 CurrentFileSize = GetCurrentFileSize();
-		check(Offset < CurrentFileSize); // don't map zero bytes and don't map off the end of the file
+		check(Offset >= 0 && Offset < CurrentFileSize); // don't map zero bytes and don't map off the end of the file
 		BytesToMap = FMath::Min<int64>(BytesToMap, CurrentFileSize - Offset);
 		check(BytesToMap > 0); // don't map zero bytes
 
-		const int64 AlignedOffset = AlignDown(Offset, FileMappingAlignment);
-		//File mapping can extend beyond file size. It's OK, kernel will just fill any leftover page data with zeros
-		const int64 AlignedSize = Align(BytesToMap + Offset - AlignedOffset, FileMappingAlignment);
+		const int64 PhysicalOffset = ArchiveOffset.Get(0) + Offset;
+		const int64 AlignedOffset = AlignDown(PhysicalOffset, FileMappingAlignment);
+		const int64 Delta = PhysicalOffset - AlignedOffset;
+		const int64 AlignedSize = Align(BytesToMap + Delta, FileMappingAlignment);
 
 		int Protection = PROT_READ;
 		int InternalFlags = (EnumHasAnyFlags(Flags.Flags, EMappedFileFlags::EPreloadHint)) ? MAP_POPULATE : 0;
 		if (EnumHasAnyFlags(Flags.Flags, EMappedFileFlags::EFileWritable))
 		{
+			check(!ArchiveOffset.IsSet());
 			Protection |= PROT_WRITE;
 			InternalFlags |= MAP_SHARED;
 		}
@@ -1538,7 +1541,7 @@ public:
 		}
 
 		// create a mapping for this range
-		const uint8* MapPtr = AlignedMapPtr + Offset - AlignedOffset;
+		const uint8* MapPtr = AlignedMapPtr + Delta;
 		FAndroidMappedFileRegion* Result = new FAndroidMappedFileRegion(MapPtr, AlignedMapPtr, BytesToMap, AlignedSize, this);
 		NumOutstandingRegions.fetch_add(1, std::memory_order_relaxed);
 		return Result;
@@ -1562,9 +1565,15 @@ private:
 	FString Filename;
 	std::atomic<int32> NumOutstandingRegions;
 	FAndroidUniqueFd FileHandle;
+	TOptional<int64> ArchiveOffset;
 
 	int64 GetCurrentFileSize() const
 	{
+		if (ArchiveOffset.IsSet())
+		{
+			return GetFileSize();
+		}
+
 		struct stat FileInfo;
 		FileInfo.st_size = -1;
 		const int StatResult = fstat(FileHandle.Get(), &FileInfo);
@@ -1889,6 +1898,22 @@ public:
 		if (!Handle.IsValid())
 		{
 			const int ErrNo = errno;
+			if (!GOBBinAPK && !EnumHasAnyFlags(OpenOptions, EOpenMappedFlags::OpenForWrite) && IsResource(AssetPath) && !IsLocal(NormalizedFilename))
+			{
+				const TSharedPtr<FFileHandleAndroid>& Entry = ZipResource.GetEntry(AssetPath).File;
+				if (!Entry)
+				{
+					return MakeError(FString::Printf(TEXT("Cannot map archive directory '%s'"), *AssetPath), EISDIR);
+				}
+
+				FAndroidUniqueFd ArchiveHandle{ fcntl(Entry->File->Handle.Get(), F_DUPFD_CLOEXEC, 0) };
+				if (!ArchiveHandle.IsValid())
+				{
+					const int DupErrNo = errno;
+					return MakeError(FString::Printf(TEXT("Failed to duplicate archive descriptor for '%s'"), *AssetPath), DupErrNo);
+				}
+				return OpenMappedArchiveEntry(AssetPath, MoveTemp(ArchiveHandle), Entry->Start, Entry->Length, MaximumSize);
+			}
 			FString ErrorStr = FString::Printf(TEXT("FAndroidPlatformFile::OpenMappedEx('%s', Flags=0x%08X) failed: errno=%d (%s)"), *NormalizedFilename, Flags, ErrNo, UTF8_TO_TCHAR(strerror(ErrNo)));
 #if LOG_ANDROID_FILE
 			FPlatformMisc::LowLevelOutputDebugString(*ErrorStr);
@@ -3009,6 +3034,23 @@ private:
 	bool IsLocal(const FString & LocalPath)
 	{
 		return !LocalPath.IsEmpty() && access(TCHAR_TO_UTF8(*LocalPath), F_OK) == 0;
+	}
+
+	static FOpenMappedResult OpenMappedArchiveEntry(const FString& AssetPath, FAndroidUniqueFd Handle, int64 Start, int64 Length, int64 MaximumSize)
+	{
+		struct stat FileInfo;
+		if (fstat(Handle.Get(), &FileInfo) == -1)
+		{
+			const int ErrNo = errno;
+			return MakeError(FString::Printf(TEXT("Failed to stat archive descriptor for '%s'"), *AssetPath), ErrNo);
+		}
+		if (Start < 0 || Length <= 0 || Start > FileInfo.st_size || Length > FileInfo.st_size - Start)
+		{
+			return MakeError(FString::Printf(TEXT("Invalid archive entry range for '%s'"), *AssetPath));
+		}
+
+		const int64 Size = MaximumSize > 0 ? FMath::Min(MaximumSize, Length) : Length;
+		return MakeValue(new FAndroidMappedFileHandle(MoveTemp(Handle), Size, AssetPath, Start));
 	}
 
 	bool IsAsset(const FString & AssetPath)

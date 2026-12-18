@@ -175,6 +175,50 @@ public class ParallelZipWriterTests
 	}
 
 	[TestMethod]
+	[DataRow(1)]
+	[DataRow(4)]
+	[DataRow(16)]
+	[DataRow(16384)]
+	[DataRow(32768)]
+	public async Task AlignsStoredEntryDataAsync(int alignment)
+	{
+		FileReference file = WriteSourceFile("Stored.bin", 17, 21);
+		List<ParallelZipEntry> entries =
+		[
+			new(file, "a", CompressionLevel: CompressionLevel.NoCompression),
+			new(file, "Compressed.txt"),
+			new(file, "Dir/你好.bin", CompressionLevel: CompressionLevel.NoCompression),
+		];
+		await ParallelZipWriter.CreateAsync(_zipFile, entries, new ParallelZipOptions(StoredEntryAlignment: alignment));
+		await AssertArchiveMatchesSourcesAsync(entries);
+
+		byte[] archive = await FileReference.ReadAllBytesAsync(_zipFile);
+		int offset = 0;
+		foreach (ParallelZipEntry entry in entries)
+		{
+			Assert.AreEqual(ZipFormat.LocalFileHeaderSignature, BitConverter.ToUInt32(archive, offset));
+			int extraLength = BitConverter.ToUInt16(archive, offset + 28);
+			int dataOffset = offset + ZipFormat.LocalFileHeaderSize + Encoding.UTF8.GetByteCount(entry.Name) + extraLength;
+			if (entry.CompressionLevel == CompressionLevel.NoCompression && alignment > 1)
+			{
+				Assert.AreEqual(0, dataOffset % alignment);
+				if (extraLength > 0)
+				{
+					ReadOnlySpan<byte> field = archive.AsSpan(dataOffset - extraLength, extraLength);
+					Assert.AreEqual(0xD935, BinaryPrimitives.ReadUInt16LittleEndian(field));
+					Assert.AreEqual(extraLength - 4, BinaryPrimitives.ReadUInt16LittleEndian(field[2..]));
+					Assert.AreEqual(alignment, BinaryPrimitives.ReadUInt16LittleEndian(field[4..]));
+				}
+			}
+			else
+			{
+				Assert.AreEqual(0, extraLength);
+			}
+			offset = dataOffset + BitConverter.ToInt32(archive, offset + 18);
+		}
+	}
+
+	[TestMethod]
 	public async Task ExternalAttributesArePreservedAsync()
 	{
 		FileReference file = WriteSourceFile("Tool.sh", 512, 31);
