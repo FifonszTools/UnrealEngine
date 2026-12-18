@@ -8,6 +8,7 @@
 #include "Chaos/Convex.h"
 #include "Chaos/GJK.h"
 #include "Chaos/ImplicitObject.h"
+#include "Chaos/ImplicitObjectScaled.h"
 #include "Chaos/Sphere.h"
 #include "Dataflow/DataflowNodeFactory.h"
 #include "Engine/EngineTypes.h"
@@ -48,7 +49,6 @@ namespace UE::Chaos::RigidAsset::Private
 		FOverlapShape& Shape = Body.Shapes.AddDefaulted_GetRef();
 		Shape.Geometry = MoveTemp(Geometry);
 		Shape.Transform = ElemTransform * BoneTransform;
-		Shape.Transform.RemoveScaling();
 		Shape.Bounds = Shape.Geometry->CalculateTransformedBounds(Shape.Transform);
 		Body.Bounds.GrowToInclude(Shape.Bounds);
 	}
@@ -61,28 +61,36 @@ namespace UE::Chaos::RigidAsset::Private
 		Body.BoneName = BodySetup.BoneName;
 		Body.BoneIndex = BoneIndex;
 
+		// shape transforms cannot carry a scale, so bake the bone scale into the shapes the same way body creation does
+		const FVector BoneScale = BoneTransform.GetScale3D();
+		FTransform UnscaledBoneTransform = BoneTransform;
+		UnscaledBoneTransform.RemoveScaling();
+
 		const FKAggregateGeom& Geometry = BodySetup.AggGeom;
 		for(const FKSphereElem& Elem : Geometry.SphereElems)
 		{
 			if(CollisionEnabledHasPhysics(Elem.GetCollisionEnabled()))
 			{
-				AddShape(Body, FImplicitObjectPtr(new ::Chaos::FSphere(FVec3::ZeroVector, Elem.Radius)), Elem.GetTransform(), BoneTransform);
+				const FKSphereElem ScaledElem = Elem.GetFinalScaled(BoneScale, FTransform::Identity);
+				AddShape(Body, FImplicitObjectPtr(new ::Chaos::FSphere(FVec3::ZeroVector, ScaledElem.Radius)), ScaledElem.GetTransform(), UnscaledBoneTransform);
 			}
 		}
 		for(const FKBoxElem& Elem : Geometry.BoxElems)
 		{
 			if(CollisionEnabledHasPhysics(Elem.GetCollisionEnabled()))
 			{
-				const FVec3 HalfExtents(Elem.X * 0.5f, Elem.Y * 0.5f, Elem.Z * 0.5f);
-				AddShape(Body, FImplicitObjectPtr(new FImplicitBox3(-HalfExtents, HalfExtents)), Elem.GetTransform(), BoneTransform);
+				const FKBoxElem ScaledElem = Elem.GetFinalScaled(BoneScale, FTransform::Identity);
+				const FVec3 HalfExtents(ScaledElem.X * 0.5f, ScaledElem.Y * 0.5f, ScaledElem.Z * 0.5f);
+				AddShape(Body, FImplicitObjectPtr(new FImplicitBox3(-HalfExtents, HalfExtents)), ScaledElem.GetTransform(), UnscaledBoneTransform);
 			}
 		}
 		for(const FKSphylElem& Elem : Geometry.SphylElems)
 		{
 			if(CollisionEnabledHasPhysics(Elem.GetCollisionEnabled()))
 			{
-				const FVec3 HalfSegment(0.0, 0.0, Elem.Length * 0.5f);
-				AddShape(Body, FImplicitObjectPtr(new FCapsule(-HalfSegment, HalfSegment, Elem.Radius)), Elem.GetTransform(), BoneTransform);
+				const FKSphylElem ScaledElem = Elem.GetFinalScaled(BoneScale, FTransform::Identity);
+				const FVec3 HalfSegment(0.0, 0.0, ScaledElem.Length * 0.5f);
+				AddShape(Body, FImplicitObjectPtr(new FCapsule(-HalfSegment, HalfSegment, ScaledElem.Radius)), ScaledElem.GetTransform(), UnscaledBoneTransform);
 			}
 		}
 		for(const FKTaperedCapsuleElem& Elem : Geometry.TaperedCapsuleElems)
@@ -90,23 +98,25 @@ namespace UE::Chaos::RigidAsset::Private
 			if(CollisionEnabledHasPhysics(Elem.GetCollisionEnabled()))
 			{
 				// use the largest radius, a slightly larger shape is fine for an overlap test
-				const FVec3 HalfSegment(0.0, 0.0, Elem.Length * 0.5f);
-				AddShape(Body, FImplicitObjectPtr(new FCapsule(-HalfSegment, HalfSegment, FMath::Max(Elem.Radius0, Elem.Radius1))), Elem.GetTransform(), BoneTransform);
+				const FKTaperedCapsuleElem ScaledElem = Elem.GetFinalScaled(BoneScale, FTransform::Identity);
+				const FVec3 HalfSegment(0.0, 0.0, ScaledElem.Length * 0.5f);
+				AddShape(Body, FImplicitObjectPtr(new FCapsule(-HalfSegment, HalfSegment, FMath::Max(ScaledElem.Radius0, ScaledElem.Radius1))), ScaledElem.GetTransform(), UnscaledBoneTransform);
 			}
 		}
 		for(const FKConvexElem& Elem : Geometry.ConvexElems)
 		{
 			if(CollisionEnabledHasPhysics(Elem.GetCollisionEnabled()) && Elem.VertexData.Num() >= 4)
 			{
-				// the shape transform cannot carry a scale, so bake it into the vertices
+				// scale through a wrapper like the cooked hull does, scaled vertices can flatten a thin hull and the builder inflates flat ones
 				const FTransform ElemTransform = Elem.GetTransform();
 				TArray<FConvex::FVec3Type> Vertices;
 				Vertices.Reserve(Elem.VertexData.Num());
 				for(const FVector& Vertex : Elem.VertexData)
 				{
-					Vertices.Add(FConvex::FVec3Type(Vertex * ElemTransform.GetScale3D()));
+					Vertices.Add(FConvex::FVec3Type(ElemTransform.TransformPosition(Vertex)));
 				}
-				AddShape(Body, FImplicitObjectPtr(new FConvex(Vertices, 0.0)), ElemTransform, BoneTransform);
+				const TRefCountPtr<FConvex> Convex(new FConvex(Vertices, 0.0));
+				AddShape(Body, FImplicitObjectPtr(new TImplicitObjectScaled<FConvex>(Convex, BoneScale)), FTransform::Identity, UnscaledBoneTransform);
 			}
 		}
 
@@ -126,8 +136,8 @@ namespace UE::Chaos::RigidAsset::Private
 			return Func(Geometry.GetObjectChecked<FImplicitBox3>());
 		case ImplicitObjectType::Capsule:
 			return Func(Geometry.GetObjectChecked<FCapsule>());
-		case ImplicitObjectType::Convex:
-			return Func(Geometry.GetObjectChecked<FConvex>());
+		case ImplicitObjectType::IsScaled | ImplicitObjectType::Convex:
+			return Func(Geometry.GetObjectChecked<TImplicitObjectScaled<FConvex>>());
 		default:
 			return false;
 		}
@@ -177,13 +187,13 @@ namespace UE::Chaos::RigidAsset::Private
 	{
 		TMap<int32, int32> AncestorDistancesA;
 		int32 Distance = 0;
-		for(int32 Bone = BoneA; Bone != INDEX_NONE; Bone = RefSkeleton.GetRawParentIndex(Bone))
+		for(int32 Bone = BoneA; Bone != INDEX_NONE; Bone = RefSkeleton.GetParentIndex(Bone))
 		{
 			AncestorDistancesA.Add(Bone, Distance++);
 		}
 
 		Distance = 0;
-		for(int32 Bone = BoneB; Bone != INDEX_NONE; Bone = RefSkeleton.GetRawParentIndex(Bone))
+		for(int32 Bone = BoneB; Bone != INDEX_NONE; Bone = RefSkeleton.GetParentIndex(Bone))
 		{
 			if(const int32* DistanceA = AncestorDistancesA.Find(Bone))
 			{
@@ -224,20 +234,21 @@ void FDataflowDisableOverlappingBodiesCollision::Evaluate(UE::Dataflow::FContext
 	const bool bHasSelection = IsConnected(&Selection);
 
 	// bodies are placed with the mesh reference pose, the same one used to author them
+	// the final arrays include virtual bones, which the state accepts as body bones
 	const FReferenceSkeleton& RefSkeleton = InState.GetMesh()->GetRefSkeleton();
-	const TArray<FTransform>& LocalPose = RefSkeleton.GetRawRefBonePose();
+	const TArray<FTransform>& LocalPose = RefSkeleton.GetRefBonePose();
 	TArray<FTransform> ComponentPose;
 	ComponentPose.SetNum(LocalPose.Num());
 	for(int32 Bone = 0; Bone < LocalPose.Num(); ++Bone)
 	{
-		const int32 Parent = RefSkeleton.GetRawParentIndex(Bone);
+		const int32 Parent = RefSkeleton.GetParentIndex(Bone);
 		ComponentPose[Bone] = (Parent == INDEX_NONE) ? LocalPose[Bone] : LocalPose[Bone] * ComponentPose[Parent];
 	}
 
 	TArray<FOverlapBody> Bodies;
 	for(const USkeletalBodySetup* BodySetup : InState.GetBodies())
 	{
-		const int32 Bone = BodySetup ? RefSkeleton.FindRawBoneIndex(BodySetup->BoneName) : INDEX_NONE;
+		const int32 Bone = BodySetup ? RefSkeleton.FindBoneIndex(BodySetup->BoneName) : INDEX_NONE;
 		if(Bone != INDEX_NONE)
 		{
 			FOverlapBody Body = MakeOverlapBody(*BodySetup, Bone, ComponentPose[Bone]);
