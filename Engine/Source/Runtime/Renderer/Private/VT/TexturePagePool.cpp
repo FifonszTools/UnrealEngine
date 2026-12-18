@@ -6,13 +6,20 @@
 #include "VirtualTextureSpace.h"
 #include "VirtualTextureSystem.h"
 #include "VirtualTextureEnum.h"
+#include "HAL/IConsoleManager.h"
+
+static TAutoConsoleVariable<bool> CVarVTPagePoolLazyLru(
+	TEXT("r.VT.PagePoolLazyLru"),
+	true,
+	TEXT("Marking a page as used stores its frame and leaves the LRU heap alone, the heap catches up when a stale page reaches its top.\n")
+	TEXT("Read only when a physical space is created."),
+	ECVF_ReadOnly | ECVF_RenderThreadSafe);
 
 // Reserve pAddress=0 to indicate unmapped page table entry.
 const uint32 FTexturePagePool::NumReservedPages = 1u;
 
 FTexturePagePool::FTexturePagePool()
-	: PageHash(16u * 1024)
-	, NumPages(0u)
+	: NumPages(0u)
 	, NumPagesMapped(0u)
 	, NumPagesAllocated(NumReservedPages)
 {
@@ -25,13 +32,18 @@ void FTexturePagePool::Initialize(uint32 InNumPages)
 {
 	NumPages = InNumPages;
 	Pages.AddZeroed(InNumPages);
-	PageHash.Resize(InNumPages);
+	PageLookup.Reset(InNumPages);
 
 	FreeHeap.Resize(InNumPages, InNumPages);
+	bLazyLru = CVarVTPagePoolLazyLru.GetValueOnAnyThread();
+	if (bLazyLru)
+	{
+		UsageKeys.SetNumZeroed(InNumPages);
+	}
 
 	for (uint32 i = NumReservedPages; i < InNumPages; i++)
 	{
-		FreeHeap.Add(0, i);
+		AddToFreeHeap(0, i);
 	}
 
 	// Initialize list head for each page, plus one for free list
@@ -57,7 +69,7 @@ void FTexturePagePool::EvictAllPages(FVirtualTextureSystem* System)
 	for (int32 i = 0; i < PagesToEvict.Num(); i++)
 	{
 		UnmapAllPages(System, PagesToEvict[i], true);
-		FreeHeap.Add(0, PagesToEvict[i]);
+		AddToFreeHeap(0, PagesToEvict[i]);
 	}
 }
 
@@ -142,7 +154,7 @@ void FTexturePagePool::EvictPages(FVirtualTextureSystem* System, const FVirtualT
 	{
 		UnmapAllPages(System, pAddress, false);
 		checkf(FreeHeap.IsPresent(pAddress), TEXT("If the address is present in the FreeHeap already, then there's an issue because we expect all locked pages to have been unlocked earlier by a call to ForceUnlockAllTiles"));
-		FreeHeap.Update(0, pAddress);
+		UpdateInFreeHeap(0, pAddress);
 	}
 }
 
@@ -183,7 +195,7 @@ void FTexturePagePool::EvictPages(
 					}
 					else
 					{
-						const uint32 PageFrame = FreeHeap.GetKey(pAddress) >> 4;
+						const uint32 PageFrame = GetUsageKey(pAddress) >> 4;
 						if (PageFrame >= MinFrameToKeepMapped)
 						{
 							// Visible pages aren't unmapped but are added to the dirty output array.
@@ -202,7 +214,7 @@ void FTexturePagePool::EvictPages(
 	for (uint32 pAddress : ToEvict)
 	{
 		UnmapAllPages(System, pAddress, true);
-		FreeHeap.Update(0, pAddress);
+		UpdateInFreeHeap(0, pAddress);
 	}
 }
 
@@ -224,23 +236,18 @@ FVirtualTextureLocalTile FTexturePagePool::GetLocalTileFromPhysicalAddress(uint1
 	return FVirtualTextureLocalTile(FVirtualTextureProducerHandle(Pages[pAddress].PackedProducerHandle), Pages[pAddress].Local_vAddress, Pages[pAddress].Local_vLevel);
 }
 
-bool FTexturePagePool::AnyFreeAvailable( uint32 Frame, uint32 FreeThreshold) const
+bool FTexturePagePool::AnyFreeAvailable( uint32 Frame, uint32 FreeThreshold)
 {
 	if( FreeHeap.Num() > 0 )
 	{
 		// Keys include vLevel to help prevent parent before child ordering
-		const uint16 pAddress = FreeHeap.Top();
-		const uint32 PageFrame = FreeHeap.GetKey(pAddress) >> 4;
+		const uint16 pAddress = GetLeastRecentlyUsedPage();
+		const uint32 PageFrame = GetUsageKey(pAddress) >> 4;
 		// Don't free any pages that were touched this frame
 		return PageFrame + FreeThreshold < Frame;
 	}
 
 	return false;
-}
-
-uint16 FTexturePagePool::GetPageHash(const FPageEntry& Entry)
-{
-	return (uint16)MurmurFinalize64(Entry.PackedValue);
 }
 
 uint32 FTexturePagePool::FindPageAddress(const FVirtualTextureProducerHandle& ProducerHandle, uint8 GroupIndex, uint32 Local_vAddress, uint8 Local_vLevel) const
@@ -251,17 +258,8 @@ uint32 FTexturePagePool::FindPageAddress(const FVirtualTextureProducerHandle& Pr
 	CheckPage.Local_vLevel = Local_vLevel;
 	CheckPage.GroupIndex = GroupIndex;
 
-	const uint16 Hash = GetPageHash(CheckPage);
-	for (uint32 PageIndex = PageHash.First(Hash); PageHash.IsValid(PageIndex); PageIndex = PageHash.Next(PageIndex))
-	{
-		const FPageEntry& PageEntry = Pages[PageIndex];
-		if (PageEntry.PackedValue == CheckPage.PackedValue)
-		{
-			return PageIndex;
-		}
-	}
-
-	return ~0u;
+	uint32 const* Found = PageLookup.Find(FFlatHashMapKey64(CheckPage.PackedValue));
+	return Found != nullptr ? *Found : ~0u;
 }
 
 uint32 FTexturePagePool::FindNearestPageAddress(const FVirtualTextureProducerHandle& ProducerHandle, uint8 GroupIndex, uint32 Local_vAddress, uint8 Local_vLevel, uint8 MaxLevel) const
@@ -302,7 +300,7 @@ uint32 FTexturePagePool::Alloc(FVirtualTextureSystem* System, uint32 Frame, cons
 	checkSlow(FindPageAddress(ProducerHandle, GroupIndex, Local_vAddress, Local_vLevel) == ~0u);
 
 	// Grab the LRU free page
-	const uint16 pAddress = FreeHeap.Top();
+	const uint16 pAddress = GetLeastRecentlyUsedPage();
 	FPageEntry& PageEntry = Pages[pAddress];
 
 	// If the LRU page is allocated, that means the pool must be 100% allocated
@@ -316,7 +314,7 @@ uint32 FTexturePagePool::Alloc(FVirtualTextureSystem* System, uint32 Frame, cons
 	PageEntry.Local_vAddress = Local_vAddress;
 	PageEntry.Local_vLevel = Local_vLevel;
 	PageEntry.GroupIndex = GroupIndex;
-	PageHash.Add(GetPageHash(PageEntry), pAddress);
+	PageLookup.Add(FFlatHashMapKey64(PageEntry.PackedValue), pAddress);
 	ProducerToPageIndex.Add(MurmurFinalize32(ProducerHandle.PackedValue), pAddress);
 
 	if (bLock)
@@ -325,7 +323,7 @@ uint32 FTexturePagePool::Alloc(FVirtualTextureSystem* System, uint32 Frame, cons
 	}
 	else
 	{
-		FreeHeap.Update((Frame << 4) + (Local_vLevel & 0xf), pAddress);
+		UpdateInFreeHeap((Frame << 4) + (Local_vLevel & 0xf), pAddress);
 	}
 
 	++NumPagesAllocated;
@@ -340,18 +338,18 @@ void FTexturePagePool::Free(FVirtualTextureSystem* System, uint16 pAddress)
 
 	if (FreeHeap.IsPresent(pAddress))
 	{
-		FreeHeap.Update(0u, pAddress);
+		UpdateInFreeHeap(0u, pAddress);
 	}
 	else
 	{
-		FreeHeap.Add(0u, pAddress);
+		AddToFreeHeap(0u, pAddress);
 	}
 }
 
 void FTexturePagePool::Unlock(uint32 Frame, uint16 pAddress)
 {
 	const FPageEntry& PageEntry = Pages[pAddress];
-	FreeHeap.Add((Frame << 4) + PageEntry.Local_vLevel, pAddress);
+	AddToFreeHeap((Frame << 4) + PageEntry.Local_vLevel, pAddress);
 }
 
 void FTexturePagePool::Lock(uint16 pAddress)
@@ -362,11 +360,55 @@ void FTexturePagePool::Lock(uint16 pAddress)
 
 void FTexturePagePool::UpdateUsage(uint32 Frame, uint16 pAddress)
 {
+	const FPageEntry& PageEntry = Pages[pAddress];
+	if (bLazyLru)
+	{
+		// Also written for a locked page, which is harmless: Unlock sets the key again.
+		UsageKeys[pAddress] = (Frame << 4) + PageEntry.Local_vLevel;
+		return;
+	}
+
 	if (FreeHeap.IsPresent(pAddress))
 	{
-		const FPageEntry& PageEntry = Pages[pAddress];
 		FreeHeap.Update((Frame << 4) + PageEntry.Local_vLevel, pAddress);
 	}
+}
+
+void FTexturePagePool::AddToFreeHeap(uint32 InKey, uint16 InpAddress)
+{
+	FreeHeap.Add(InKey, InpAddress);
+	if (bLazyLru)
+	{
+		UsageKeys[InpAddress] = InKey;
+	}
+}
+
+void FTexturePagePool::UpdateInFreeHeap(uint32 InKey, uint16 InpAddress)
+{
+	FreeHeap.Update(InKey, InpAddress);
+	if (bLazyLru)
+	{
+		UsageKeys[InpAddress] = InKey;
+	}
+}
+
+uint32 FTexturePagePool::GetUsageKey(uint16 InpAddress) const
+{
+	return bLazyLru ? UsageKeys[InpAddress] : FreeHeap.GetKey(InpAddress);
+}
+
+uint16 FTexturePagePool::GetLeastRecentlyUsedPage()
+{
+	check(FreeHeap.Num() > 0u);
+	if (bLazyLru)
+	{
+		// Each pass moves one stale page to its real key, so this ends once the top page is up to date.
+		for (uint16 pAddress = FreeHeap.Top(); FreeHeap.GetKey(pAddress) != UsageKeys[pAddress]; pAddress = FreeHeap.Top())
+		{
+			FreeHeap.Update(UsageKeys[pAddress], pAddress);
+		}
+	}
+	return FreeHeap.Top();
 }
 
 uint32 FTexturePagePool::GetNumVisiblePages(uint32 Frame) const
@@ -376,7 +418,7 @@ uint32 FTexturePagePool::GetNumVisiblePages(uint32 Frame) const
 	{
 		if (FreeHeap.IsPresent(i))
 		{
-			uint32 Key = FreeHeap.GetKey(i);
+			const uint32 Key = GetUsageKey(i);
 			if ((Key >> 4) > Frame)
 			{
 				Count ++;
@@ -455,7 +497,7 @@ void FTexturePagePool::UnmapAllPages(FVirtualTextureSystem* System, uint16 pAddr
 	{
 		check(NumPagesAllocated > NumReservedPages);
 		--NumPagesAllocated;
-		PageHash.Remove(GetPageHash(PageEntry), pAddress);
+		verify(PageLookup.Remove(FFlatHashMapKey64(PageEntry.PackedValue)));
 		ProducerToPageIndex.Remove(MurmurFinalize32(PageEntry.PackedProducerHandle), pAddress);
 		PageEntry.PackedValue = 0u;
 	}
@@ -510,22 +552,22 @@ void FTexturePagePool::RemapPages(
 			// Remap removes this level 
 			UnmapAllPages(System, pAddress, false);
 			// Queue page for recycling
-			FreeHeap.Update(0, pAddress);
+			UpdateInFreeHeap(0, pAddress);
 		}
 		else
 		{
 			// Directly modify page entry for new producer
-			PageHash.Remove(GetPageHash(PageEntry), pAddress);
+			verify(PageLookup.Remove(FFlatHashMapKey64(PageEntry.PackedValue)));
 			PageEntry.PackedProducerHandle = NewProducerHandle.PackedValue;
 			PageEntry.Local_vLevel += vLevelChange_Producer;
-			PageHash.Add(GetPageHash(PageEntry), pAddress);
+			PageLookup.Add(FFlatHashMapKey64(PageEntry.PackedValue), pAddress);
 
 			ProducerToPageIndex.Remove(OldProducerHash, pAddress);
 			ProducerToPageIndex.Add(NewProducerHash, pAddress);
 
 			if (FreeHeap.IsPresent(pAddress))
 			{
-				FreeHeap.Update((Frame << 4) + PageEntry.Local_vLevel, pAddress);
+				UpdateInFreeHeap((Frame << 4) + PageEntry.Local_vLevel, pAddress);
 			}
 
 			// Go through mappings and modify directly.

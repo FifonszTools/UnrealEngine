@@ -4,9 +4,10 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "VirtualTextureShared.h"
 #include "Containers/BinaryHeap.h"
 #include "Containers/HashTable.h"
+#include "VirtualTextureShared.h"
+#include "VT/FlatHashMap.h"
 
 union FVirtualTextureLocalTile;
 class FVirtualTexturePhysicalSpace;
@@ -95,7 +96,7 @@ public:
 	/**
 	 * Check if there are any free pages available at the moment.
 	 */
-	bool AnyFreeAvailable( uint32 Frame, uint32 FreeThreshold ) const;
+	bool AnyFreeAvailable( uint32 Frame, uint32 FreeThreshold );
 
 	/**
 	 * Find physical address of the page allocated for the given VT address, or ~0 if not allocated
@@ -190,7 +191,14 @@ private:
 		};
 	};
 
-	static uint16 GetPageHash(const FPageEntry& Entry);
+
+	/** Adds or moves a page in FreeHeap and keeps UsageKeys in step. Every key change other than UpdateUsage goes through these. */
+	void AddToFreeHeap(uint32 InKey, uint16 InpAddress);
+	void UpdateInFreeHeap(uint32 InKey, uint16 InpAddress);
+	/** The page's last use, (Frame << 4) + Local_vLevel. With the lazy LRU this can be newer than its key in FreeHeap. */
+	uint32 GetUsageKey(uint16 InpAddress) const;
+	/** The least recently used free page. With the lazy LRU, first moves stale pages from the top of FreeHeap to their real key. */
+	uint16 GetLeastRecentlyUsedPage();
 
 	void UnmapPageMapping(FVirtualTextureSystem* System, uint32 MappingIndex, bool bMapAncestorPage);
 	void UnmapAllPages(FVirtualTextureSystem* System, uint16 pAddress, bool bMapAncestorPages);
@@ -247,7 +255,17 @@ private:
 
 	FBinaryHeap<uint32, uint16> FreeHeap;
 
-	FHashTable PageHash;
+	bool bLazyLru = false;
+
+	/**
+	 * For Lazy LRU UpdateUsage only stores the new key here, FreeHeap keeps an older key until the page reaches the top.
+	 * A key in FreeHeap is never newer than the one here, and lowering a key (freeing a page) updates both at once.
+	 */
+	TArray<uint32> UsageKeys;
+
+
+	/** Allocated page (FPageEntry::PackedValue) to its pAddress. 0 is never an allocated page, it always has a producer. */
+	TFlatHashMap<FFlatHashMapKey64, uint32, FFlatHashMapKey64Funcs> PageLookup;
 	FHashTable ProducerToPageIndex;
 	TArray<FPageEntry> Pages;
 
