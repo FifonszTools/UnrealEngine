@@ -42,7 +42,7 @@ void FQueryContext::Reset(const FQueryHash& InQueryIdentity, const FQueryRegistr
 	WaitingOnHandle = FHandleIndex();
 
 	ResetForNextRun(OpenedHandles);
-	ResetForNextRun(OpenedHandleIndices);
+	OpenedHandleIndices.Empty();
 	ResetForNextRun(OpenedValues);
 	ResetForNextRun(CreatedHandles);
 	ResetForNextRun(KeyedHandles);
@@ -67,21 +67,25 @@ IQuerySession& FQueryContext::GetSession()
 
 void FQueryContext::NotifyHandleOpened(const FQueryHash& Identity, FHandleIndex Handle, const FDataItemType* ReaderType, bool bReadsContent, const FQueryHash& ContentHash, void* Object)
 {
-	const int32* Index = OpenedHandleIndices.Find(Identity);
-	if (Index == nullptr)
+	int32 Index;
+	if (const int32* Found = OpenedHandleIndices.Find(Identity))
 	{
-		Index = &OpenedHandleIndices.Add(Identity, OpenedHandles.Add(FOpenedHandle{FHandleIndexAndFlags(Handle)}));
-		OpenedValues.AddDefaulted_GetRef().ContentHash = ContentHash;
+		Index = *Found;
 	}
-	FOpenedHandle* Opened = &OpenedHandles[*Index];
+	else
+	{
+		Index = OpenedHandles.Add(FOpenedHandle{FHandleIndexAndFlags(Handle)});
+		OpenedValues.AddDefaulted_GetRef().ContentHash = ContentHash;
+		OpenedHandleIndices.Insert(Identity, Index);
+	}
 
 	if (ReaderType != nullptr)
 	{
-		OpenedValues[*Index].Type = ReaderType;
-		OpenedValues[*Index].Object = Object;
+		OpenedValues[Index].Type = ReaderType;
+		OpenedValues[Index].Object = Object;
 	}
 
-	Opened->Handle.SetFlag(bReadsContent ? FOpenedHandle::DependsOnContent : FOpenedHandle::DependsOnEmptiness);
+	OpenedHandles[Index].Handle.SetFlag(bReadsContent ? FOpenedHandle::DependsOnContent : FOpenedHandle::DependsOnEmptiness);
 }
 
 bool FQueryContext::FindOpenedHandle(const FQueryHash& Identity, const FDataItemType* ReaderType, bool bReadsContent, FDataItemRead& OutRead)
@@ -106,6 +110,18 @@ bool FQueryContext::FindOpenedHandle(const FQueryHash& Identity, const FDataItem
 	OutRead.ContentHash = Value.ContentHash;
 	OutRead.Object = ReaderType != nullptr ? Value.Object : nullptr;
 	return true;
+}
+
+void* FQueryContext::FindOpenedObject(const FQueryHash& Identity, const FDataItemType* ReaderType)
+{
+	const int32* Index = OpenedHandleIndices.Find(Identity);
+	if (Index == nullptr)
+	{
+		return nullptr;
+	}
+
+	const FOpenedValue& Value = OpenedValues[*Index];
+	return Value.Type == ReaderType && OpenedHandles[*Index].Handle.HasFlag(FOpenedHandle::DependsOnContent) ? Value.Object : nullptr;
 }
 
 void FQueryContext::FinalizeHandle(const FQueryHash& Identity, TArray64<uint8>&& Saved, const FDataItemType* Type)
