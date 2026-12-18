@@ -419,6 +419,29 @@ void TickFrame(UE::Net::FTestWorlds& TestWorld, UWorld* ServerWorld, UWorld* Cli
 	GFrameCounter++;
 }
 
+/** Holds off the full collection each map load of a test world makes; the fixture collects once itself when the worlds it adds are in place. */
+struct FScopedMapLoadCollectionPause
+{
+	FScopedMapLoadCollectionPause()
+		: bPaused(GEngine != nullptr && !GEngine->IsGarbageCollectionPaused())
+	{
+		if (bPaused)
+		{
+			GEngine->PauseGarbageCollection();
+		}
+	}
+
+	~FScopedMapLoadCollectionPause()
+	{
+		if (bPaused)
+		{
+			GEngine->ResumeGarbageCollection();
+		}
+	}
+
+	const bool bPaused;
+};
+
 void FFixture::Fail(const TCHAR* What)
 {
 	if (Test)
@@ -442,7 +465,10 @@ bool FFixture::SetUp(FAutomationTestBase& InTest, const FFixtureOptions& Options
 		return false;
 	}
 
-	TestWorld = MakeShared<UE::Net::FTestWorlds, ESPMode::ThreadSafe>(Options.MapName, Options.GameModeName, EReplicationSystem::Iris);
+	{
+		FScopedMapLoadCollectionPause CollectionPause;
+		TestWorld = MakeShared<UE::Net::FTestWorlds, ESPMode::ThreadSafe>(Options.MapName, Options.GameModeName, EReplicationSystem::Iris);
+	}
 	TestWorld->SetDescription(InTest.GetTestFullName());
 	if (!TestWorld->Server.IsLoaded())
 	{
@@ -456,6 +482,8 @@ bool FFixture::SetUp(FAutomationTestBase& InTest, const FFixtureOptions& Options
 	}
 	if (!Options.bConnectClient)
 	{
+		/** What the last test left is collected here, as the server's map load would have done. */
+		UEngine::TrimMemory();
 		return true;
 	}
 	return ConnectClient() && (!Options.bConnectObserver || ConnectObserver());
@@ -466,8 +494,11 @@ bool FFixture::ConnectClient()
 	int32 NewClientId = INDEX_NONE;
 	{
 		FScopedGWorld ServerGWorld(TestWorld->Server.GetWorld());
+		FScopedMapLoadCollectionPause CollectionPause;
 		NewClientId = TestWorld->ConnectNewClient();
 	}
+	/** One collection for the map loads above: it takes the default map's world the client left for the server's, whose objects would otherwise run on. */
+	UEngine::TrimMemory();
 	if (NewClientId == INDEX_NONE)
 	{
 		Fail(TEXT("FTestWorlds::ConnectNewClient() failed to connect a client"));
@@ -484,8 +515,11 @@ bool FFixture::ConnectObserver()
 	int32 NewClientId = INDEX_NONE;
 	{
 		FScopedGWorld ServerGWorld(TestWorld->Server.GetWorld());
+		FScopedMapLoadCollectionPause CollectionPause;
 		NewClientId = TestWorld->ConnectNewClient();
 	}
+	/** One collection for the map loads above: it takes the default map's world the client left for the server's, whose objects would otherwise run on. */
+	UEngine::TrimMemory();
 	if (NewClientId == INDEX_NONE)
 	{
 		Fail(TEXT("FTestWorlds::ConnectNewClient() failed to connect the observer"));
