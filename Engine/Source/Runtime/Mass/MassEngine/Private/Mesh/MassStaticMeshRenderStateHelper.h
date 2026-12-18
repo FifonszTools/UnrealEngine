@@ -92,6 +92,7 @@ protected:
 	//~ Begin FMassPrimitiveRenderStateHelper interface
 	virtual void ResetSceneProxyDescUnsupportedProperties() override;
 	virtual void InitializeSceneProxyDescDynamicProperties() override;
+	virtual bool ShouldCreateRenderState() const override;
 	virtual FPrimitiveSceneProxy* CreateSceneProxy(EMassSceneProxyCreationError* OutError = nullptr) override;
 	virtual void ReleaseRenderState(FMassDestroyRenderStateContext* Context) override;
 
@@ -186,6 +187,8 @@ protected:
 	virtual void RefreshFromFragments(EMassRenderStateChange Changes, const FMassEntityView& EntityView, const FTransform& RenderTransform
 		, FMassRenderPrimitiveFragment& RenderPrimitiveFragment) override;
 #if WITH_EDITOR
+	virtual bool ShouldCreateRenderState() const override;
+
 	/**
 	 * Leaves a change for later while the authored mesh compiles and no render state is live, and answers RebuildProxy without refreshing.
 	 * RefreshFromFragments reads the bounds and the render data of the mesh, which an async build keeps locked.

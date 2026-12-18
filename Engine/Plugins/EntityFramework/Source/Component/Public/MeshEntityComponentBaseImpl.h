@@ -78,6 +78,13 @@ struct FMeshEntityComponentBaseImpl
 	virtual  void SetLevelInstanceEditingState(bool bInLevelInstanceEditingState) PURE_VIRTUAL(FMeshEntityComponentBaseImpl::SetLevelInstanceEditingState, );
 	virtual  void SetHiddenInEditor(bool bHidden) PURE_VIRTUAL(FMeshEntityComponentBaseImpl::SetHiddenInEditor, );
 	virtual  bool IsHiddenInEditor() const PURE_VIRTUAL(FMeshEntityComponentBaseImpl::IsHiddenInEditor, return false; );
+
+	/**
+	 * Called after the owning component's mesh asset wrapper is redirected (consolidation, package reload, or force delete;
+	 * Verse.Assets.ClearAssetOnObjectForceDelete gates clearing the path on force delete and dropped-asset reload).
+	 * Implementations that cache the resolved UObject in Mass fragments update or strip them here.
+	 */
+	virtual void OnMeshAssetRedirected() {}
 #endif // WITH_EDITOR
 
 	virtual void AddReferencedObjects(FReferenceCollector& Collector) {}

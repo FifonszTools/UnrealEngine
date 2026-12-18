@@ -139,6 +139,7 @@ public:
 	UE_API virtual void PostLoad() override;
 #if WITH_EDITOR
 	UE_API virtual void PostEditImport() override;
+	UE_API virtual void BeginDestroy() override;
 #endif
 	UE_API virtual void GetResourceSizeEx(FResourceSizeEx& CumulativeResourceSize) override;
 
@@ -151,6 +152,18 @@ public:
 	 * A holder that keeps what it resolved from an asset without a path listens here and resolves it again.
 	 */
 	FSimpleMulticastDelegate& GetOnAssetPathNameReplicated() { return OnAssetPathNameReplicated; }
+
+#if WITH_EDITOR
+	/**
+	 * Registers a callback invoked after an editor redirect: consolidation, package reload, or force delete.
+	 * Verse.Assets.ClearAssetOnObjectForceDelete gates clearing the path on force delete and dropped-asset reload.
+	 * Consumers that cache the resolved UObject re-read it here.
+	 * Backed by a sparse editor-only side-table so UVerseAssetPtr pays zero per-instance storage when unbound.
+	 */
+	UE_API FDelegateHandle AddOnAssetRedirected(FSimpleMulticastDelegate::FDelegate&& Delegate);
+	UE_API void RemoveOnAssetRedirected(FDelegateHandle Handle);
+	UE_API void RemoveAllOnAssetRedirected(const void* UserObject);
+#endif // WITH_EDITOR
 
 	/**
 	 * Whether a listener has a first path to wait for on GetOnAssetPathNameReplicated.

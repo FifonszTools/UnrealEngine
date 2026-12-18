@@ -10,6 +10,10 @@
 #include "MassEngineTypes.h"
 #include "EntityMassHelper.h"
 #include "Mass/EntityView.h"
+#if WITH_EDITOR
+#include "Mass/EntityManager.h"
+#include "MassEntitySubsystem.h"
+#endif // WITH_EDITOR
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
 #include "MeshEntityComponent.h"
@@ -506,6 +510,43 @@ void FMeshEntityComponentImpl_Mass::SetHiddenInEditor(bool bHidden)
 bool FMeshEntityComponentImpl_Mass::IsHiddenInEditor() const
 {
 	return bHiddenInEditor;
+}
+
+void FMeshEntityComponentImpl_Mass::OnMeshAssetRedirected()
+{
+	if (!IsAddedToWorld())
+	{
+		return;
+	}
+
+	verse::mesh_component* Component = GetMeshComponentChecked();
+	verse::entity* Entity = Component->GetEntity();
+	if (!Entity)
+	{
+		return;
+	}
+
+	if (UStaticMesh* StaticMesh = Cast<UStaticMesh>(Component->GetUEAsset()))
+	{
+		// NotifyObservers queues deferred observer removals (render state, auto-ISM, navigation) for the old mesh.
+		UE::SceneGraphAPI::Mass::SwapConstFragmentToShare(Entity, FInstancedStruct::Make(FMassStaticMeshFragment(StaticMesh))
+			, UE::SceneGraphAPI::Mass::IgnoreChangedResult, EMassSharedFragmentSwapNotification::NotifyObservers
+			, UE::Mass::Signals::MeshChanged);
+	}
+	else
+	{
+		RemoveFromWorld();
+	}
+
+	// Drain deferred observer removals before GC runs when Mass is not currently processing.
+	if (UMassEntitySubsystem* EntitySubsystem = UWorld::GetSubsystem<UMassEntitySubsystem>(Entity->GetWorld()))
+	{
+		FMassEntityManager& EntityManager = EntitySubsystem->GetMutableEntityManager();
+		if (!EntityManager.IsProcessing())
+		{
+			EntityManager.FlushCommands();
+		}
+	}
 }
 #endif // WITH_EDITOR
 

@@ -539,6 +539,16 @@ namespace verse {
 		void OnMaterialsChanging();
 		void OnMaterialsChanged();
 
+#if WITH_EDITOR
+		// Consolidation, package reload, and force delete redirect the underlying UE asset of Mesh in place
+		// (Verse.Assets.ClearAssetOnObjectForceDelete gates clearing on force delete and dropped-asset reload).
+		// Re-syncs Impl Mass fragments, material cache, and cached bounds before the old asset is collected.
+		void BindMeshAssetRedirected();
+		void UnbindMeshAssetRedirected();
+		void OnMeshAssetRedirected();
+		TWeakObjectPtr<mesh> BoundMeshRedirect;
+#endif // WITH_EDITOR
+
 		// A client can apply a slot reference before the replicated path of its material, which leaves the slot resolved without the path.
 		// The component listens for the path of each cached material while it is initialized, and resolves its materials again when one arrives.
 		void BindMaterialPathReplicated();

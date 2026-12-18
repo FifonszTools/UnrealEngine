@@ -67,6 +67,7 @@ struct FMeshEntityComponentImpl_Mass : public FMeshEntityComponentBaseImpl
 	virtual  void SetLevelInstanceEditingState(bool bInLevelInstanceEditingState) override;
 	virtual  void SetHiddenInEditor(bool bHidden) override;
 	virtual  bool IsHiddenInEditor() const override;
+	virtual void OnMeshAssetRedirected() override;
 #endif // WITH_EDITOR
 
 private:

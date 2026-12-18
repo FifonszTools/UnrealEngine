@@ -49,6 +49,8 @@
 #include "Replication/VerseAssetRootReplication.h"
 #include "Sound/SoundBase.h"
 #include "Sound/SoundWaveProcedural.h"
+#include "UObject/ObjectKey.h"
+#include "UObject/Package.h"
 #include "UObject/UObjectIterator.h"
 #include "VerseAssetsModule.h"
 #include "VerseAssetReplicationSubsystem.h"
@@ -484,24 +486,137 @@ void UVerseAssetPtr::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLi
 }
 
 #if WITH_EDITOR
+namespace UE::VerseAssets::Private
+{
+	// Sparse editor-only storage for UVerseAssetPtr redirect listeners so unbound assets pay zero per-instance bytes.
+	static TMap<FObjectKey, FSimpleMulticastDelegate>& GetAssetRedirectedDelegates()
+	{
+		static TMap<FObjectKey, FSimpleMulticastDelegate> Delegates;
+		return Delegates;
+	}
+}
+
+FDelegateHandle UVerseAssetPtr::AddOnAssetRedirected(FSimpleMulticastDelegate::FDelegate&& Delegate)
+{
+	check(IsInGameThread());
+	if (!Delegate.IsBound())
+	{
+		return FDelegateHandle();
+	}
+	return UE::VerseAssets::Private::GetAssetRedirectedDelegates().FindOrAdd(FObjectKey(this)).Add(MoveTemp(Delegate));
+}
+
+void UVerseAssetPtr::RemoveOnAssetRedirected(const FDelegateHandle Handle)
+{
+	check(IsInGameThread());
+	TMap<FObjectKey, FSimpleMulticastDelegate>& Delegates = UE::VerseAssets::Private::GetAssetRedirectedDelegates();
+	const FObjectKey Key(this);
+	if (FSimpleMulticastDelegate* Delegate = Delegates.Find(Key))
+	{
+		Delegate->Remove(Handle);
+		if (!Delegate->IsBound())
+		{
+			Delegates.Remove(Key);
+		}
+	}
+}
+
+void UVerseAssetPtr::RemoveAllOnAssetRedirected(const void* const UserObject)
+{
+	check(IsInGameThread());
+	TMap<FObjectKey, FSimpleMulticastDelegate>& Delegates = UE::VerseAssets::Private::GetAssetRedirectedDelegates();
+	const FObjectKey Key(this);
+	if (FSimpleMulticastDelegate* Delegate = Delegates.Find(Key))
+	{
+		Delegate->RemoveAll(UserObject);
+		if (!Delegate->IsBound())
+		{
+			Delegates.Remove(Key);
+		}
+	}
+}
+
+void UVerseAssetPtr::BeginDestroy()
+{
+	if (IsInGameThread())
+	{
+		UE::VerseAssets::Private::GetAssetRedirectedDelegates().Remove(FObjectKey(this));
+	}
+	Super::BeginDestroy();
+}
+
 void UVerseAssetPtr::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
 {
-	if (CVar_VerseAssets_ClearAssetOnObjectForceDelete && PropertyChangedEvent.ChangeType == EPropertyChangeType::Redirected)
+	const bool bRedirected = PropertyChangedEvent.ChangeType == EPropertyChangeType::Redirected;
+	const bool bNamedObjectRedirect = bRedirected && PropertyChangedEvent.GetPropertyName() == GET_MEMBER_NAME_CHECKED(UVerseAssetPtr, Object);
+	// Package reload and null-property ForceReplaceReferences fallbacks pass a null Property with Redirected.
+	const bool bNullPropertyRedirect = bRedirected && PropertyChangedEvent.Property == nullptr;
+	const bool bObjectRedirected = bNamedObjectRedirect || bNullPropertyRedirect;
+	bool bClearedAssetPath = false;
+	if (!Object && !AssetForEditor.IsNull() && bObjectRedirected)
 	{
-		// When the underlying UE asset a verse asset is wrapping gets force deleted the 'Object' property will be nulled out, although the soft object paths remain.
-		// To avoid immediately attempting to load this asset again null out the soft objects paths when this happens.
-		if (PropertyChangedEvent.GetPropertyName() == GET_MEMBER_NAME_CHECKED(UVerseAssetPtr, Object))
+		bool bShouldClearAssetPath = bNamedObjectRedirect;
+		if (bNullPropertyRedirect)
 		{
-			if (!Object)
+			// On a null-property redirect (package reload), FArchiveUObject::SerializeSoftObjectPtr leaves AssetForEditor's weak
+			// cache pointing at the pre-GC RF_NewerVersionExists object when the replacement is null. Reset a stale weak cache
+			// and re-resolve through the soft path (following any UObjectRedirector) before deciding whether the target is gone.
+			const UObject* CachedAsset = AssetForEditor.Get();
+			const bool bHadStaleCache = CachedAsset != nullptr && CachedAsset->HasAnyFlags(RF_NewerVersionExists);
+			if (bHadStaleCache)
 			{
-				// Assigned like SetAssetPath, but not reported to snapshot consumers: their snapshot is of the deleted asset, which no
-				// path resolves anymore, and the force delete replaces every reference to it, so the cleared path leaves nothing stale.
-				const FSoftObjectPath PreviousPath = AssetForEditor.ToSoftObjectPath();
-				AssetForEditor.Reset();
-				SyncAssetPath(/*bReportToSnapshotConsumers*/ false, &PreviousPath);
-				PostSetAssetPath();
+				AssetForEditor.ResetWeakPtr();
+			}
+
+			UObject* ResolvedAsset = AssetForEditor.Get();
+			if (ResolvedAsset && ResolvedAsset->HasAnyFlags(RF_NewerVersionExists))
+			{
+				AssetForEditor.ResetWeakPtr();
+				ResolvedAsset = nullptr;
+			}
+
+			if (ResolvedAsset != nullptr)
+			{
+				// Only rebind when a reload invalidated the previous weak cache so a non-reload ForceReplaceReferences fallback
+				// cannot rebind a force-deleted asset. Leave an incompatible-class path intact without clearing.
+				if (bHadStaleCache)
+				{
+					const UClass* ExpectedClass = GetAssetClass();
+					if (!ExpectedClass || ResolvedAsset->IsA(ExpectedClass))
+					{
+						Object = ResolvedAsset;
+						if (GUObjectArray.IsDisregardForGC(this))
+						{
+							Object->AddToRoot();
+						}
+					}
+				}
+			}
+			else
+			{
+				// Nothing resolves: clear only when the target package is fully loaded in memory so unloaded-on-disk wrappers
+				// keep their path.
+				const UPackage* LoadedPackage = FindPackage(nullptr, *AssetForEditor.ToSoftObjectPath().GetLongPackageName());
+				bShouldClearAssetPath = LoadedPackage != nullptr && LoadedPackage->IsFullyLoaded();
 			}
 		}
+
+		if (bShouldClearAssetPath && CVar_VerseAssets_ClearAssetOnObjectForceDelete)
+		{
+			// Force delete or a reload that drops the asset nulls Object while AssetForEditor still holds the old path.
+			// Clear AssetForEditor so future reads do not try to reload the missing asset.
+			// Assigned like SetAssetPath without reporting to snapshot consumers: the deleted asset no longer resolves.
+			const FSoftObjectPath PreviousPath = AssetForEditor.ToSoftObjectPath();
+			AssetForEditor.Reset();
+			SyncAssetPath(/*bReportToSnapshotConsumers*/ false, &PreviousPath);
+			PostSetAssetPath();
+			bClearedAssetPath = true;
+		}
+	}
+	else if (bNullPropertyRedirect && Object != nullptr && !AssetForEditor.IsNull())
+	{
+		// Re-warm AssetForEditor's weak cache after a non-null reload replacement so a subsequent redirector reload sees bHadStaleCache.
+		(void)AssetForEditor.Get();
 	}
 
 	if (PropertyChangedEvent.GetMemberPropertyName() == GET_MEMBER_NAME_CHECKED(UVerseAssetPtr, AssetForEditor))
@@ -512,6 +627,17 @@ void UVerseAssetPtr::PostEditChangeProperty(FPropertyChangedEvent& PropertyChang
 	}
 
 	Super::PostEditChangeProperty(PropertyChangedEvent);
+
+	if (bObjectRedirected && (Object != nullptr || bClearedAssetPath))
+	{
+		// Broadcast only when AssetForEditor matches Object (repointed by consolidation/reload, or cleared above).
+		if (const FSimpleMulticastDelegate* Delegate = UE::VerseAssets::Private::GetAssetRedirectedDelegates().Find(FObjectKey(this)))
+		{
+			// Copy before broadcasting so re-entrant bind/unbind on this or another asset cannot invalidate the map entry.
+			const FSimpleMulticastDelegate DelegateCopy = *Delegate;
+			DelegateCopy.Broadcast();
+		}
+	}
 }
 
 void UVerseAssetPtr::SetFromAsset(const FAssetData& AssetData)
@@ -596,7 +722,14 @@ void UVerseAssetPtr::PostLoad()
 void UVerseAssetPtr::GetResourceSizeEx(FResourceSizeEx& CumulativeResourceSize)
 {
 	Super::GetResourceSizeEx(CumulativeResourceSize);
-	CumulativeResourceSize.AddDedicatedSystemMemoryBytes(UE::VerseAssets::Private::FVerseAssetRootReplication::GetAllocatedSize(this) + OnAssetPathNameReplicated.GetAllocatedSize());
+	SIZE_T DelegateAllocatedSize = OnAssetPathNameReplicated.GetAllocatedSize();
+#if WITH_EDITOR
+	if (const FSimpleMulticastDelegate* RedirectDelegate = UE::VerseAssets::Private::GetAssetRedirectedDelegates().Find(FObjectKey(this)))
+	{
+		DelegateAllocatedSize += sizeof(TPair<FObjectKey, FSimpleMulticastDelegate>) + RedirectDelegate->GetAllocatedSize();
+	}
+#endif // WITH_EDITOR
+	CumulativeResourceSize.AddDedicatedSystemMemoryBytes(UE::VerseAssets::Private::FVerseAssetRootReplication::GetAllocatedSize(this) + DelegateAllocatedSize);
 }
 
 UWorld* verse::asset::GetWorld() const

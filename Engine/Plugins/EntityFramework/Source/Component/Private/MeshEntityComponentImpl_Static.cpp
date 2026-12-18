@@ -7,6 +7,11 @@
 #include "EntityMassHelper.h"
 #include "MeshEntityComponent.h"
 #include "Mesh/MassEngineMeshFragments.h"
+#if WITH_EDITOR
+#include "Engine/World.h"
+#include "Mass/EntityManager.h"
+#include "MassEntitySubsystem.h"
+#endif // WITH_EDITOR
 #include "ObjectCacheEventSink.h"
 #include "SceneInterface.h"
 #include "StaticMeshEngineData.h"
@@ -64,6 +69,58 @@ void FMeshEntityComponentImpl_Static::GetUsedMaterials(TArray<UMaterialInterface
 }
 
 #if WITH_EDITOR
+void FMeshEntityComponentImpl_Static::OnMeshAssetRedirected()
+{
+	verse::mesh_component* Component = GetMeshComponent();
+	verse::entity* Entity = Component ? Component->GetEntity() : nullptr;
+	if (!Entity)
+	{
+		return;
+	}
+
+	UStaticMesh* StaticMesh = GetStaticMesh();
+	if (StaticMesh)
+	{
+		UE::SceneGraphAPI::Mass::SwapConstFragmentToShare(Entity, FInstancedStruct::Make(FMassStaticMeshFragment(StaticMesh))
+			, UE::SceneGraphAPI::Mass::IgnoreChangedResult, EMassSharedFragmentSwapNotification::NotifyObservers
+			, UE::Mass::Signals::MeshChanged);
+	}
+	else
+	{
+		UE::SceneGraphAPI::Mass::RemoveConstFragmentToShare<FMassStaticMeshFragment>(Entity);
+	}
+
+	if (UMassEntitySubsystem* EntitySubsystem = UWorld::GetSubsystem<UMassEntitySubsystem>(Entity->GetWorld()))
+	{
+		FMassEntityManager& EntityManager = EntitySubsystem->GetMutableEntityManager();
+		if (!EntityManager.IsProcessing())
+		{
+			EntityManager.FlushCommands();
+		}
+	}
+
+	if (IsAddedToWorld())
+	{
+		if (StaticMesh && StaticMesh->IsCompiling())
+		{
+			// RecreateRenderState returns early while compiling; tear down the old mesh's proxy and clear stale bounds before GC
+			// while PostStaticMeshCompilation handles rebuilding once the replacement finishes compiling.
+			DestroyRenderState();
+			SceneProxyDesc.StaticMesh = nullptr;
+			PrimitiveSceneDesc.LocalBounds = FBoxSphereBounds(ForceInit);
+		}
+		else
+		{
+			RecreateRenderState();
+			if (!StaticMesh)
+			{
+				SceneProxyDesc.StaticMesh = nullptr;
+				PrimitiveSceneDesc.LocalBounds = ComputeLocalBounds();
+			}
+		}
+	}
+}
+
 void FMeshEntityComponentImpl_Static::OnMeshRebuild(bool bRenderDataChanged)
 {
 	// Invalidate vertex color + static lighting here (if any)

@@ -226,6 +226,9 @@ namespace verse {
 #if WITH_VERSE_ASSET_PATH_CHECKS
 		RegisterAsMeshSnapshotConsumer();
 #endif // WITH_VERSE_ASSET_PATH_CHECKS
+#if WITH_EDITOR
+		BindMeshAssetRedirected();
+#endif // WITH_EDITOR
 
 		// If impl is not set, we need to determine the factory from our asset reference
 		const FImplementationFactory* ImplFactory = nullptr;
@@ -335,6 +338,9 @@ namespace verse {
 		UnregisterAsMeshSnapshotConsumer();
 		UnregisterAsMaterialSnapshotConsumer();
 #endif // WITH_VERSE_ASSET_PATH_CHECKS
+#if WITH_EDITOR
+		UnbindMeshAssetRedirected();
+#endif // WITH_EDITOR
 		UnbindMaterialPathReplicated();
 
 		if (Impl)
@@ -948,6 +954,9 @@ namespace verse {
 #if WITH_VERSE_ASSET_PATH_CHECKS
 		UnregisterAsMaterialSnapshotConsumer();
 #endif // WITH_VERSE_ASSET_PATH_CHECKS
+#if WITH_EDITOR
+		UnbindMeshAssetRedirected();
+#endif // WITH_EDITOR
 
 		// Drain the impl's render resources before tearing down the owning component.
 		if (Impl)
@@ -1325,6 +1334,56 @@ namespace verse {
 		OnVisualPropertyChanged();
 		OnMaterialsChangedEvent.Broadcast(*this);
 	}
+
+#if WITH_EDITOR
+	void mesh_component::BindMeshAssetRedirected()
+	{
+		UnbindMeshAssetRedirected();
+		if (Mesh.Get().IsInitialized())
+		{
+			Mesh.Get()->AddOnAssetRedirected(FSimpleMulticastDelegate::FDelegate::CreateUObject(this, &mesh_component::OnMeshAssetRedirected));
+			BoundMeshRedirect = Mesh.Get().Get();
+		}
+	}
+
+	void mesh_component::UnbindMeshAssetRedirected()
+	{
+		if (mesh* BoundMesh = BoundMeshRedirect.GetEvenIfUnreachable())
+		{
+			BoundMesh->RemoveAllOnAssetRedirected(this);
+		}
+		BoundMeshRedirect.Reset();
+	}
+
+	void mesh_component::OnMeshAssetRedirected()
+	{
+		if (Impl)
+		{
+			Impl->OnMeshAssetRedirected();
+			RefreshMaterialCache();
+		}
+
+		if (Impl && Impl->IsAddedToWorld())
+		{
+			RefreshCachedLocalBounds();
+		}
+		else
+		{
+			const UObject* Asset = GetUEAsset();
+			const UStaticMesh* StaticMesh = Cast<UStaticMesh>(Asset);
+			if (Asset == nullptr || StaticMesh != nullptr)
+			{
+				const FBox LocalBox = StaticMesh ? StaticMesh->GetBounds().GetBox() : FBox(FVector::ZeroVector, FVector::ZeroVector);
+				if (!FBoundedBox::ToFBox(CachedLocalBounds.Get()).Equals(LocalBox))
+				{
+					CachedLocalBounds.Init(FBoundedBox::FromFBox(LocalBox), this);
+				}
+			}
+		}
+
+		SignalMeshChanged();
+	}
+#endif // WITH_EDITOR
 
 	void mesh_component::BindMaterialPathReplicated()
 	{

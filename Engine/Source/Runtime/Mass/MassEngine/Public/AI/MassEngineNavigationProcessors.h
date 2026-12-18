@@ -109,10 +109,10 @@ protected:
  * Observer clearing the navigation evaluation (FMassNavigationEvaluatedTag and, when present, FMassNavigationRelevantFragment)
  * from entities that lost their collision settings, static mesh, transform or FMassNavigationRelevantParameters fragment.
  * UMassNavigationElementProcessor evaluates the entity again once it holds the first three again, with the defaults when it has no parameters.
- * A writer replacing the collision settings, mesh or transform on a live entity must swap with EMassSharedFragmentSwapNotification::Silent.
- * A notifying swap of one of these is reported as a removal and drops the navigation fragment.
- * A writer replacing FMassNavigationRelevantParameters on a registered element must use a notifying swap, so it registers again with the new values.
- * A Silent swap of the parameters leaves the registered element exporting the old ones.
+ * A writer replacing collision settings on a live entity must swap with EMassSharedFragmentSwapNotification::Silent and signal,
+ * so the registered element updates in place instead of being torn down and re-evaluated.
+ * A writer replacing FMassNavigationRelevantParameters on a registered element must use NotifyObservers (Silent leaves old values exported).
+ * Redirecting FMassStaticMeshFragment to a new asset uses NotifyObservers so UMassNavigationElementProcessor re-evaluates on the new mesh.
  */
 UCLASS()
 class UMassNavigationRelevanceLostObserver : public UMassObserverProcessor

@@ -155,17 +155,26 @@ void FMassBaseStaticMeshRenderStateHelper::InitializeSceneProxyDescDynamicProper
 	// Add MeshPaintTexture/MeshPaintTextureCoordinateIndex support
 }
 
+bool FMassBaseStaticMeshRenderStateHelper::ShouldCreateRenderState() const
+{
+	return GetStaticMesh() != nullptr && Super::ShouldCreateRenderState();
+}
+
 FPrimitiveSceneProxy* FMassBaseStaticMeshRenderStateHelper::CreateSceneProxy(EMassSceneProxyCreationError* OutError)
 {
 	check(GetWorld());
 	const FSceneInterface* Scene = GetScene();
 	UStaticMesh* StaticMesh = GetStaticMesh();
 	check(Scene);
-	check(StaticMesh);
 
 	if (OutError)
 	{
 		*OutError = EMassSceneProxyCreationError::None;
+	}
+
+	if (!StaticMesh)
+	{
+		return nullptr;
 	}
 
 	// A mesh reimport recreates the render state of the mesh's users while its render data is cleared.
@@ -260,7 +269,21 @@ void FMassBaseStaticMeshRenderStateHelper::PostStaticMeshCompilation()
 
 EMassRenderStatePreCreateResult FMassBaseStaticMeshRenderStateHelper::PreCreateRenderState()
 {
-	if (const UStaticMesh* StaticMesh = GetStaticMesh(); StaticMesh && StaticMesh->IsCompiling())
+	if (const FMassStaticMeshFragment* StaticMeshFragment = GetEntityManager().GetConstSharedFragmentDataPtr<FMassStaticMeshFragment>(EntityHandle))
+	{
+		// Prefer the fragment weak pointer when present so an expired mesh cannot dangle in the desc.
+		const UStaticMesh* AuthoredMesh = StaticMeshFragment->Mesh.Get();
+		if (!AuthoredMesh)
+		{
+			GetStaticMeshSceneProxyDesc().StaticMesh = nullptr;
+			return Super::PreCreateRenderState();
+		}
+		if (AuthoredMesh->IsCompiling())
+		{
+			return EMassRenderStatePreCreateResult::Pending;
+		}
+	}
+	else if (const UStaticMesh* StaticMesh = GetStaticMesh(); StaticMesh && StaticMesh->IsCompiling())
 	{
 		return EMassRenderStatePreCreateResult::Pending;
 	}
@@ -460,6 +483,12 @@ FMassRenderStaticMeshFragment& FMassStaticMeshRenderStateHelper::GetMutableRende
 }
 
 #if WITH_EDITOR
+bool FMassStaticMeshRenderStateHelper::ShouldCreateRenderState() const
+{
+	// Keep the gate open while a compiling replacement mesh is deferred in bRefreshBeforeCreate.
+	return bRefreshBeforeCreate ? FMassPrimitiveRenderStateHelper::ShouldCreateRenderState() : Super::ShouldCreateRenderState();
+}
+
 bool FMassStaticMeshRenderStateHelper::IsAuthoredMeshCompiling() const
 {
 	const FMassStaticMeshFragment* StaticMeshFragment = GetEntityManager().GetConstSharedFragmentDataPtr<FMassStaticMeshFragment>(EntityHandle);
@@ -475,7 +504,7 @@ EMassRenderStatePreCreateResult FMassStaticMeshRenderStateHelper::PreCreateRende
 		{
 			return EMassRenderStatePreCreateResult::Pending;
 		}
-		// Ahead of Super, which tests the mesh of the desc: a mesh swap left for later makes it differ from the authored one.
+		// Refresh before Super and the gate: a deferred mesh swap leaves the desc stale for both.
 		bRefreshBeforeCreate = false;
 		const FMassEntityView EntityView(GetEntityManager(), EntityHandle);
 		RefreshFromFragments(EMassRenderStateChange::RenderStateDirty, EntityView, GetRenderPose(EntityView).Transform, GetMutableRenderPrimitiveFragment(EntityView));
@@ -533,12 +562,18 @@ void FMassStaticMeshRenderStateHelper::RefreshFromFragments(const EMassRenderSta
 		return;
 	}
 	const FMassStaticMeshFragment& StaticMeshFragment = *StaticMeshFragmentPtr;
+	const UStaticMesh* StaticMesh = StaticMeshFragment.Mesh.Get();
+	if (!StaticMesh)
+	{
+		GetStaticMeshSceneProxyDesc().StaticMesh = nullptr;
+		return;
+	}
 
 	// The local bounds come from the mesh asset, so a mesh swap refreshes them as a move does.
 	// Visibility is set at setup and not rewritten here.
 	if (bTransformChanged || bMeshChanged)
 	{
-		RenderPrimitiveFragment.LocalBounds = StaticMeshFragment.Mesh.Get()->GetBounds();
+		RenderPrimitiveFragment.LocalBounds = StaticMesh->GetBounds();
 		RenderPrimitiveFragment.WorldBounds = RenderPrimitiveFragment.LocalBounds.TransformBy(RenderTransform);
 	}
 

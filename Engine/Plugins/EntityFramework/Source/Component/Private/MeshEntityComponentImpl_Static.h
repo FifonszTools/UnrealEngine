@@ -83,6 +83,7 @@ struct FMeshEntityComponentImpl_Static : public FMeshEntityComponentImpl, public
 
 	// IStaticMeshComponent support
 #if WITH_EDITOR
+	virtual void OnMeshAssetRedirected() override;
 	virtual void OnMeshRebuild(bool bRenderDataChanged) override;
 	virtual void PreStaticMeshCompilation() override;
 	virtual void PostStaticMeshCompilation() override;

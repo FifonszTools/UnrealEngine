@@ -41,8 +41,14 @@ namespace UE::MassEngine::RenderState
 		static void SetupChunk(FMassExecutionContext& Context, FMassEntityManager& EntityManager)
 		{
 			const FMassStaticMeshFragment& StaticMeshFragment = Context.GetConstSharedFragment<FMassStaticMeshFragment>();
+			const UStaticMesh* StaticMesh = StaticMeshFragment.Mesh.Get();
+			if (!StaticMesh)
+			{
+				// The weak mesh reference expired before this chunk was stripped.
+				return;
+			}
 #if WITH_EDITOR
-			if (const UStaticMesh* StaticMesh = StaticMeshFragment.Mesh.Get(); StaticMesh && StaticMesh->IsCompiling())
+			if (StaticMesh->IsCompiling())
 			{
 				// Reading the bounds or the render data of a compiling mesh waits for its build.
 				// The entities keep matching the setup query, so a pass after the build sets them up.
@@ -61,7 +67,7 @@ namespace UE::MassEngine::RenderState
 			{
 				FMassRenderPrimitiveFragment RenderPrimitiveFragment;
 				RenderPrimitiveFragment.bIsVisible = true;
-				RenderPrimitiveFragment.LocalBounds = StaticMeshFragment.Mesh.Get()->GetBounds();
+				RenderPrimitiveFragment.LocalBounds = StaticMesh->GetBounds();
 				const FTransformFragment RenderTransformFragment(RenderPoseView.GetMeshRenderTransform(*EntityIt));
 				RenderPrimitiveFragment.WorldBounds = RenderPrimitiveFragment.LocalBounds.TransformBy(RenderTransformFragment.GetTransform());
 				if (!CustomPrimitiveDataFragments.IsEmpty())
