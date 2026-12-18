@@ -132,19 +132,19 @@ namespace
 			return;
 		}
 
-		// Skip pairs already described by a more specific pass.
-		TSet<TPair<FName, FName>> AlreadyDescribedWidgetDelegates;
+		// A widget that handles any of its delegates leaves the rest unbound on purpose.
+		TSet<FName> WidgetsWithHandlers;
 		for (const FWidgetConnectionEntry& Existing : OutConnections)
 		{
 			if (Existing.Kind == EWidgetConnectionKind::EventBinding || Existing.Kind == EWidgetConnectionKind::Delegate)
 			{
-				AlreadyDescribedWidgetDelegates.Add(TPair<FName, FName>(FName(*Existing.Widget), FName(*Existing.ConnectionName)));
+				WidgetsWithHandlers.Add(FName(*Existing.Widget));
 			}
 		}
 
-		WidgetBlueprint->WidgetTree->ForEachWidget([&AlreadyDescribedWidgetDelegates, &OutConnections](UWidget* Widget)
+		WidgetBlueprint->WidgetTree->ForEachWidget([&WidgetsWithHandlers, &OutConnections](UWidget* Widget)
 		{
-			if (!Widget)
+			if (!Widget || WidgetsWithHandlers.Contains(Widget->GetFName()))
 			{
 				return;
 			}
@@ -154,16 +154,13 @@ namespace
 				{
 					continue;
 				}
-				if (!AlreadyDescribedWidgetDelegates.Contains(TPair<FName, FName>(Widget->GetFName(), It->GetFName())))
-				{
-					FWidgetConnectionEntry& Entry = OutConnections.AddDefaulted_GetRef();
-					Entry.Kind = EWidgetConnectionKind::Delegate;
-					Entry.ConnectionName = It->GetName();
-					Entry.Widget = Widget->GetName();
-					// No listener in this widget's graphs; not necessarily broken.
-					Entry.DeclaredIn = TEXT("Widget's own graphs");
-					Entry.Status = EWidgetConnectionStatus::Unconnected;
-				}
+				FWidgetConnectionEntry& Entry = OutConnections.AddDefaulted_GetRef();
+				Entry.Kind = EWidgetConnectionKind::Delegate;
+				Entry.ConnectionName = It->GetName();
+				Entry.Widget = Widget->GetName();
+				// No listener in this widget's graphs; not necessarily broken.
+				Entry.DeclaredIn = TEXT("Widget's own graphs");
+				Entry.Status = EWidgetConnectionStatus::Unconnected;
 			}
 		});
 	}

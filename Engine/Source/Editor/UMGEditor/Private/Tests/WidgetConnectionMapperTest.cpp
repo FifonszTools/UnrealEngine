@@ -226,6 +226,43 @@ void FWidgetConnectionMapperTest::Define()
 			TestEqual(TEXT("declared-in names the searched scope"), Row->DeclaredIn, FString(TEXT("Widget's own graphs")));
 		});
 
+		It("a widget with a handler on one of its delegates reports no Unconnected rows for its other delegates", [this]()
+		{
+			TestBP = UE::UMGEditor::Tests::MakeEmptyWidgetBlueprintForTest(TEXT("WBP_ConnMapperTest_"), TestCounter);
+			UButton* Button = TestBP->WidgetTree->ConstructWidget<UButton>(UButton::StaticClass(), TEXT("Btn"));
+			TestBP->WidgetTree->RootWidget = Button;
+			Button->bIsVariable = true;
+			FKismetEditorUtilities::CompileBlueprint(TestBP);
+
+			UEdGraph* EventGraph = TestBP->UbergraphPages.Num() > 0 ? ToRawPtr(TestBP->UbergraphPages[0]) : nullptr;
+			FObjectProperty* ButtonProperty = CastField<FObjectProperty>(TestBP->GeneratedClass->FindPropertyByName(TEXT("Btn")));
+			FMulticastDelegateProperty* OnClickedProperty = CastField<FMulticastDelegateProperty>(UButton::StaticClass()->FindPropertyByName(TEXT("OnClicked")));
+			TestNotNull(TEXT("EventGraph"), EventGraph);
+			TestNotNull(TEXT("Btn variable property"), ButtonProperty);
+			TestNotNull(TEXT("UButton::OnClicked exists"), OnClickedProperty);
+			if (!EventGraph || !ButtonProperty || !OnClickedProperty)
+			{
+				return;
+			}
+
+			UK2Node_ComponentBoundEvent* BoundEvent = NewObject<UK2Node_ComponentBoundEvent>(EventGraph);
+			BoundEvent->InitializeComponentBoundEventParams(ButtonProperty, OnClickedProperty);
+			BoundEvent->CreateNewGuid();
+			EventGraph->AddNode(BoundEvent, /*bUserAction=*/false, /*bSelectNewNode=*/false);
+			BoundEvent->AllocateDefaultPins();
+
+			const FWidgetConnectionMapResult Result = UWidgetBlueprintEditorSubsystem::Get()->GetWidgetConnectionMap(TestBP);
+
+			TestTrue(TEXT("OnClicked row is present"), Result.Connections.ContainsByPredicate([](const FWidgetConnectionEntry& Entry)
+			{
+				return Entry.Widget == TEXT("Btn") && Entry.ConnectionName == TEXT("OnClicked");
+			}));
+			TestFalse(TEXT("no Unconnected row for Btn"), Result.Connections.ContainsByPredicate([](const FWidgetConnectionEntry& Entry)
+			{
+				return Entry.Widget == TEXT("Btn") && Entry.Status == EWidgetConnectionStatus::Unconnected;
+			}));
+		});
+
 		It("a dispatcher declared on the Widget Blueprint with no listener reports Unconnected", [this]()
 		{
 			TestBP = UE::UMGEditor::Tests::MakeEmptyWidgetBlueprintForTest(TEXT("WBP_ConnMapperTest_"), TestCounter);
