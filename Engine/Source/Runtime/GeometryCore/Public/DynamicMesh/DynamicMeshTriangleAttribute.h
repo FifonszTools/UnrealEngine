@@ -161,6 +161,19 @@ public:
 		}
 	}
 
+	/** Copies the values of the given triangles of ToCopy's parent to triangles 0, 1, 2, ... of this attribute's parent */
+	void CompactCopyTriangles(const TDynamicMeshTriangleAttribute<AttribValueType, AttribDimension>& ToCopy, TConstArrayView<int32> CopyTriangles)
+	{
+		CopyParentClassData(ToCopy);
+		check(CopyTriangles.Num() <= int(AttribValues.Num() / AttribDimension));
+		AttribValueType Data[AttribDimension];
+		for (int32 ToTID = 0; ToTID < CopyTriangles.Num(); ToTID++)
+		{
+			ToCopy.GetValue(CopyTriangles[ToTID], Data);
+			SetValue(ToTID, Data);
+		}
+	}
+
 
 	/** Initialize the attribute values with InitialValue, and resize to the parent mesh's max triangle ID */
 	void Initialize(AttribValueType InitialValue)

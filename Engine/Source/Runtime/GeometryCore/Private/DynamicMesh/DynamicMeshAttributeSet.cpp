@@ -146,20 +146,65 @@ bool FDynamicMeshAttributeSet::IsCompact() const
 
 void FDynamicMeshAttributeSet::CompactCopy(const FCompactMaps& CompactMaps, const FDynamicMeshAttributeSet& Copy)
 {
+	CompactCopyImpl(&CompactMaps, Copy, nullptr, nullptr);
+}
+
+void FDynamicMeshAttributeSet::CompactCopyTriangles(const FDynamicMeshAttributeSet& Copy, TConstArrayView<int32> CopyTriangles, TConstArrayView<int32> CopyVertices,
+	const FCompactMaps* CompactMaps)
+{
+	CompactCopyImpl(CompactMaps, Copy, &CopyTriangles, &CopyVertices);
+}
+
+void FDynamicMeshAttributeSet::CompactCopyImpl(const FCompactMaps* CompactMaps, const FDynamicMeshAttributeSet& Copy, const TConstArrayView<int32>* CopyTriangles,
+	const TConstArrayView<int32>* CopyVertices)
+{
+	// Maps for the attributes that only copy through FCompactMaps. Built from the triangle and vertex lists if not passed in.
+	FCompactMaps ListMaps;
+	auto GetCompactMaps = [CompactMaps, &ListMaps, &Copy, CopyTriangles, CopyVertices]() -> const FCompactMaps&
+	{
+		if (CompactMaps)
+		{
+			return *CompactMaps;
+		}
+		if (!ListMaps.TriangleMapIsSet())
+		{
+			ListMaps.Reset(Copy.GetParentMesh()->MaxVertexID(), Copy.GetParentMesh()->MaxTriangleID(), true);
+			for (int32 ToVID = 0; ToVID < CopyVertices->Num(); ToVID++)
+			{
+				ListMaps.SetVertexMapping((*CopyVertices)[ToVID], ToVID);
+			}
+			for (int32 ToTID = 0; ToTID < CopyTriangles->Num(); ToTID++)
+			{
+				ListMaps.SetTriangleMapping((*CopyTriangles)[ToTID], ToTID);
+			}
+		}
+		return ListMaps;
+	};
+	auto CopyOverlay = [CompactMaps, CopyTriangles]<typename OverlayType>(OverlayType& Overlay, const OverlayType& FromOverlay)
+	{
+		if (CopyTriangles)
+		{
+			Overlay.CompactCopyTriangles(FromOverlay, *CopyTriangles);
+		}
+		else
+		{
+			Overlay.CompactCopy(*CompactMaps, FromOverlay);
+		}
+	};
 	SetNumUVLayers(Copy.NumUVLayers());
 	for (int UVIdx = 0; UVIdx < NumUVLayers(); UVIdx++)
 	{
-		UVLayers[UVIdx].CompactCopy(CompactMaps, Copy.UVLayers[UVIdx]);
+		CopyOverlay(UVLayers[UVIdx], Copy.UVLayers[UVIdx]);
 	}
 	SetNumNormalLayers(Copy.NumNormalLayers());
 	for (int NormalLayerIndex = 0; NormalLayerIndex < NumNormalLayers(); NormalLayerIndex++)
 	{
-		NormalLayers[NormalLayerIndex].CompactCopy(CompactMaps, Copy.NormalLayers[NormalLayerIndex]);
+		CopyOverlay(NormalLayers[NormalLayerIndex], Copy.NormalLayers[NormalLayerIndex]);
 	}
 	if (Copy.ColorLayer)
 	{
 		EnablePrimaryColors();
-		ColorLayer->CompactCopy(CompactMaps, *(Copy.ColorLayer));
+		CopyOverlay(*ColorLayer, *Copy.ColorLayer);
 	}
 	else
 	{
@@ -169,7 +214,14 @@ void FDynamicMeshAttributeSet::CompactCopy(const FCompactMaps& CompactMaps, cons
 	if (Copy.MaterialIDAttrib)
 	{
 		EnableMaterialID();
-		MaterialIDAttrib->CompactCopy(CompactMaps, *(Copy.MaterialIDAttrib));
+		if (CopyTriangles)
+		{
+			MaterialIDAttrib->CompactCopyTriangles(*Copy.MaterialIDAttrib, *CopyTriangles);
+		}
+		else
+		{
+			MaterialIDAttrib->CompactCopy(*CompactMaps, *(Copy.MaterialIDAttrib));
+		}
 	}
 	else
 	{
@@ -179,13 +231,27 @@ void FDynamicMeshAttributeSet::CompactCopy(const FCompactMaps& CompactMaps, cons
 	SetNumPolygroupLayers(Copy.NumPolygroupLayers());
 	for (int GroupIdx = 0; GroupIdx < NumPolygroupLayers(); ++GroupIdx)
 	{
-		PolygroupLayers[GroupIdx].CompactCopy(CompactMaps, Copy.PolygroupLayers[GroupIdx]);
+		if (CopyTriangles)
+		{
+			PolygroupLayers[GroupIdx].CompactCopyTriangles(Copy.PolygroupLayers[GroupIdx], *CopyTriangles);
+		}
+		else
+		{
+			PolygroupLayers[GroupIdx].CompactCopy(*CompactMaps, Copy.PolygroupLayers[GroupIdx]);
+		}
 	}
 	
 	SetNumWeightLayers(Copy.NumWeightLayers());
 	for (int WeightLayerIdx = 0; WeightLayerIdx < NumWeightLayers(); ++WeightLayerIdx)
 	{
-		WeightLayers[WeightLayerIdx].CompactCopy(CompactMaps, Copy.WeightLayers[WeightLayerIdx]);
+		if (CopyVertices)
+		{
+			WeightLayers[WeightLayerIdx].CompactCopyVertices(Copy.WeightLayers[WeightLayerIdx], *CopyVertices);
+		}
+		else
+		{
+			WeightLayers[WeightLayerIdx].CompactCopy(*CompactMaps, Copy.WeightLayers[WeightLayerIdx]);
+		}
 	}
 
 	ResetRegisteredAttributes();
@@ -194,21 +260,21 @@ void FDynamicMeshAttributeSet::CompactCopy(const FCompactMaps& CompactMaps, cons
 	for (const TPair<FName, TUniquePtr<FDynamicMeshTriangleLabelAttribute>>& AttribPair: Copy.TriangleLabelAttributes)
 	{
 		AttachTriangleLabelAttribute(AttribPair.Key,
-			static_cast<FDynamicMeshTriangleLabelAttribute *>(AttribPair.Value->MakeCompactCopy(CompactMaps, ParentMesh)));
+			static_cast<FDynamicMeshTriangleLabelAttribute *>(AttribPair.Value->MakeCompactCopy(GetCompactMaps(), ParentMesh)));
 	}
 	
 	SkinWeightAttributes.Reset();
 	for (const TPair<FName, TUniquePtr<FDynamicMeshVertexSkinWeightsAttribute>>& AttribPair : Copy.SkinWeightAttributes)
 	{
 		AttachSkinWeightsAttribute(AttribPair.Key,
-			static_cast<FDynamicMeshVertexSkinWeightsAttribute *>(AttribPair.Value->MakeCompactCopy(CompactMaps, ParentMesh)));
+			static_cast<FDynamicMeshVertexSkinWeightsAttribute *>(AttribPair.Value->MakeCompactCopy(GetCompactMaps(), ParentMesh)));
 	}
 
 	MorphTargetAttributes.Reset();
 	for (const TPair<FName, TUniquePtr<FDynamicMeshMorphTargetAttribute>>& AttribPair : Copy.MorphTargetAttributes)
 	{
 		AttachMorphTargetAttribute(AttribPair.Key,
-			static_cast<FDynamicMeshMorphTargetAttribute*>(AttribPair.Value->MakeCompactCopy(CompactMaps, ParentMesh)));
+			static_cast<FDynamicMeshMorphTargetAttribute*>(AttribPair.Value->MakeCompactCopy(GetCompactMaps(), ParentMesh)));
 	}
 	
 	CopyBoneAttributes(Copy);
@@ -216,10 +282,17 @@ void FDynamicMeshAttributeSet::CompactCopy(const FCompactMaps& CompactMaps, cons
 	GenericAttributes.Reset();
 	for (const TPair<FDynamicMeshAttachedAttributeKey, TUniquePtr<FDynamicMeshAttributeBase>>& AttribPair : Copy.GenericAttributes)
 	{
-		AttachAttribute(AttribPair.Key, AttribPair.Value->MakeCompactCopy(CompactMaps, ParentMesh));
+		AttachAttribute(AttribPair.Key, AttribPair.Value->MakeCompactCopy(GetCompactMaps(), ParentMesh));
 	}
 
-	SculptLayers.CompactCopy(this, CompactMaps, Copy.SculptLayers);
+	if (Copy.SculptLayers.NumLayers() > 0)
+	{
+		SculptLayers.CompactCopy(this, GetCompactMaps(), Copy.SculptLayers);
+	}
+	else
+	{
+		SculptLayers.Discard(this);
+	}
 
 	// parent mesh is *not* copied!
 }

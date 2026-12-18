@@ -2,6 +2,9 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "DynamicMesh/DynamicMesh3.h"
+#include "Algo/BinarySearch.h"
+#include "Algo/Unique.h"
+#include "Containers/BitArray.h"
 #include "DynamicMesh/DynamicMeshAttributeSet.h"
 #include "Generators/MeshShapeGenerator.h"
 #include "Templates/UniquePtr.h"
@@ -384,9 +387,6 @@ void FDynamicMesh3::CompactCopy(const FDynamicMesh3& copy, bool bNormals, bool b
 		EnableVertexUVs(FVector2f::Zero());
 	}
 
-	// Use a triangle map if we have a CompactInfo or we need to copy attributes.
-	const bool bUseTriangleMap = CompactInfo != nullptr || (bAttributes && copy.HasAttributes());
-
 	// If we don't have a CompactInfo, we'll make it refer to a local one.
 	FCompactMaps LocalCompactInfo;
 	if (!CompactInfo)
@@ -394,14 +394,15 @@ void FDynamicMesh3::CompactCopy(const FDynamicMesh3& copy, bool bNormals, bool b
 		CompactInfo = &LocalCompactInfo;
 	}
 
+	// Copy every vertex, including isolated ones
 	CompactInfo->ResetVertexMap(copy.MaxVertexID(), false);
-	FVertexInfo vinfo;
 	for (int vid = 0, NumVid = copy.MaxVertexID(); vid < NumVid; vid++)
 	{
 		if (copy.IsVertex(vid))
 		{
-			copy.GetVertex(vid, vinfo, bNormals, bColors, bUVs);
-			CompactInfo->SetVertexMapping(vid, AppendVertex(vinfo));
+			const int32 NewVID = CopyVertexInternal(copy, vid);
+			AllocateEdgesList(NewVID);
+			CompactInfo->SetVertexMapping(vid, NewVID);
 		}
 		else
 		{
@@ -409,29 +410,24 @@ void FDynamicMesh3::CompactCopy(const FDynamicMesh3& copy, bool bNormals, bool b
 		}
 	}
 
-	// [TODO] would be much faster to explicitly copy triangle & edge data structures!!
 	if (copy.HasTriangleGroups())
 	{
 		EnableTriangleGroups(0);
 	}
-
-	// need the triangle map to be computed if we have attributes and/or the FCompactMaps flag was set to request it
-	
-	if (bUseTriangleMap)
-	{
-		CompactInfo->ResetTriangleMap(bUseTriangleMap ? copy.MaxTriangleID() : 0, true);
-	}
+	TArray<int32> CopyTriangles;
+	CopyTriangles.Reserve(copy.TriangleCount());
+	CompactInfo->ResetTriangleMap(copy.MaxTriangleID(), true);
 	for (int tid : copy.TriangleIndicesItr())
 	{
-		const FIndex3i t = CompactInfo->GetVertexMapping(copy.GetTriangle(tid));
-		const int g = (copy.HasTriangleGroups()) ? copy.GetTriangleGroup(tid) : InvalidID;
-		const int NewTID = AppendTriangle(t, g);
-		GroupIDCounter = FMath::Max(GroupIDCounter, g + 1);
-		if (bUseTriangleMap)
+		CompactInfo->SetTriangleMapping(tid, CopyTriangles.Num());
+		CopyTriangles.Add(tid);
+		if (copy.HasTriangleGroups())
 		{
-			CompactInfo->SetTriangleMapping(tid, NewTID);
+			GroupIDCounter = FMath::Max(GroupIDCounter, copy.GetTriangleGroup(tid) + 1);
 		}
 	}
+	CopyTrianglesInternal(copy, CopyTriangles, [CompactInfo](int32 VID) { return CompactInfo->GetVertexMapping(VID); },
+		[CompactInfo](int32 TID) { return CompactInfo->GetTriangleMapping(TID); });
 
 	if (bAttributes && copy.HasAttributes())
 	{
@@ -442,6 +438,177 @@ void FDynamicMesh3::CompactCopy(const FDynamicMesh3& copy, bool bNormals, bool b
 
 	ChangeStampShape.Set(copy.ChangeStampShape.GetValue());
 	ChangeStampTopology.Set(copy.ChangeStampTopology.GetValue());
+}
+
+void FDynamicMesh3::CompactCopyTriangles(const FDynamicMesh3& CopyMesh, TConstArrayView<int32> CopyTriangles, bool bNormals, bool bColors, bool bUVs,
+	bool bAttributes, FCompactMaps* CompactInfo)
+{
+	check(this != &CopyMesh);
+	Clear();
+	const bool bCopyNormals = bNormals && CopyMesh.HasVertexNormals();
+	const bool bCopyColors = bColors && CopyMesh.HasVertexColors();
+	const bool bCopyUVs = bUVs && CopyMesh.HasVertexUVs();
+	if (bCopyNormals)
+	{
+		EnableVertexNormals(FVector3f::UnitY());
+	}
+	if (bCopyColors)
+	{
+		EnableVertexColors(FVector3f::One());
+	}
+	if (bCopyUVs)
+	{
+		EnableVertexUVs(FVector2f::Zero());
+	}
+	const bool bGroups = CopyMesh.HasTriangleGroups();
+	if (bGroups)
+	{
+		EnableTriangleGroups(0);
+		GroupIDCounter = CopyMesh.GroupIDCounter;
+	}
+
+	// Use maps sized to the input's IDs if the caller wants maps or the copy is a large part of the input.
+	// Otherwise map vertices with a hash map, and find a triangle's new ID by binary search in CopyTriangles.
+	constexpr int32 DenseMapRatio = 64;
+	FCompactMaps LocalCompactInfo;
+	FCompactMaps* DenseMaps = nullptr;
+	if (CompactInfo || (int64)CopyTriangles.Num() * DenseMapRatio >= CopyMesh.MaxTriangleID())
+	{
+		DenseMaps = CompactInfo ? CompactInfo : &LocalCompactInfo;
+		DenseMaps->Reset(CopyMesh.MaxVertexID(), CopyMesh.MaxTriangleID(), true);
+	}
+	TMap<int32, int32> SparseVertexMap;
+	auto NewVertexID = [DenseMaps, &SparseVertexMap](int32 VID) { return DenseMaps ? DenseMaps->GetVertexMapping(VID) : SparseVertexMap.FindChecked(VID); };
+	auto NewTriangleID = [DenseMaps, CopyTriangles](int32 TID) { return DenseMaps ? DenseMaps->GetTriangleMapping(TID) : (int32)Algo::BinarySearch(CopyTriangles, TID); };
+
+	TArray<int32> CopyVertices;
+	int32 PreviousTID = InvalidID;
+	for (int32 NewTID = 0; NewTID < CopyTriangles.Num(); NewTID++)
+	{
+		const int32 TID = CopyTriangles[NewTID];
+		check(TID > PreviousTID && CopyMesh.IsTriangle(TID));
+		PreviousTID = TID;
+		if (DenseMaps)
+		{
+			DenseMaps->SetTriangleMapping(TID, NewTID);
+		}
+	}
+	// Copy the vertices of the copied triangles, in ID order
+	if (DenseMaps)
+	{
+		TBitArray<> UsedVertices(false, CopyMesh.MaxVertexID());
+		for (int32 TID : CopyTriangles)
+		{
+			const FIndex3i& Tri = CopyMesh.Triangles[TID];
+			UsedVertices[Tri.A] = true;
+			UsedVertices[Tri.B] = true;
+			UsedVertices[Tri.C] = true;
+		}
+		CopyVertices.Reserve(UsedVertices.CountSetBits());
+		for (TConstSetBitIterator<> It(UsedVertices); It; ++It)
+		{
+			CopyVertices.Add(It.GetIndex());
+		}
+	}
+	else
+	{
+		CopyVertices.Reserve(3 * CopyTriangles.Num());
+		for (int32 TID : CopyTriangles)
+		{
+			const FIndex3i& Tri = CopyMesh.Triangles[TID];
+			CopyVertices.Append({ Tri.A, Tri.B, Tri.C });
+		}
+		CopyVertices.Sort();
+		CopyVertices.SetNum(Algo::Unique(CopyVertices));
+		SparseVertexMap.Reserve(CopyVertices.Num());
+	}
+	for (int32 VID : CopyVertices)
+	{
+		const int32 NewVID = CopyVertexInternal(CopyMesh, VID);
+		AllocateEdgesList(NewVID);
+		if (DenseMaps)
+		{
+			DenseMaps->SetVertexMapping(VID, NewVID);
+		}
+		else
+		{
+			SparseVertexMap.Add(VID, NewVID);
+		}
+	}
+
+	CopyTrianglesInternal(CopyMesh, CopyTriangles, NewVertexID, NewTriangleID);
+
+	if (bAttributes && CopyMesh.HasAttributes())
+	{
+		EnableAttributes();
+		AttributeSet->EnableMatchingAttributes(*CopyMesh.Attributes());
+		AttributeSet->CompactCopyTriangles(*CopyMesh.Attributes(), CopyTriangles, CopyVertices, DenseMaps);
+	}
+	UpdateChangeStamps(true, true);
+}
+
+int32 FDynamicMesh3::CopyVertexInternal(const FDynamicMesh3& CopyMesh, int32 VertexID)
+{
+	const int32 NewVID = VertexRefCounts.Allocate();
+	Vertices.InsertAt(CopyMesh.Vertices[VertexID], NewVID);
+	if (HasVertexNormals())
+	{
+		VertexNormals->InsertAt(CopyMesh.HasVertexNormals() ? (*CopyMesh.VertexNormals)[VertexID] : FVector3f::UnitY(), NewVID);
+	}
+	if (HasVertexColors())
+	{
+		VertexColors->InsertAt(CopyMesh.HasVertexColors() ? (*CopyMesh.VertexColors)[VertexID] : FVector3f::One(), NewVID);
+	}
+	if (HasVertexUVs())
+	{
+		VertexUVs->InsertAt(CopyMesh.HasVertexUVs() ? (*CopyMesh.VertexUVs)[VertexID] : FVector2f::Zero(), NewVID);
+	}
+	return NewVID;
+}
+
+void FDynamicMesh3::CopyTrianglesInternal(const FDynamicMesh3& CopyMesh, TConstArrayView<int32> CopyTriangles, TFunctionRef<int32(int32)> NewVertexID,
+	TFunctionRef<int32(int32)> NewTriangleID)
+{
+	check(MaxTriangleID() == 0);
+	const bool bGroups = HasTriangleGroups() && CopyMesh.HasTriangleGroups();
+	for (int32 TID : CopyTriangles)
+	{
+		const FIndex3i& Tri = CopyMesh.Triangles[TID];
+		const FIndex3i NewTri(NewVertexID(Tri.A), NewVertexID(Tri.B), NewVertexID(Tri.C));
+		const int32 NewTID = TriangleRefCounts.Allocate();
+		Triangles.InsertAt(NewTri, NewTID);
+		if (bGroups)
+		{
+			TriangleGroups->InsertAt((*CopyMesh.TriangleGroups)[TID], NewTID);
+		}
+		VertexRefCounts.Increment(NewTri.A);
+		VertexRefCounts.Increment(NewTri.B);
+		VertexRefCounts.Increment(NewTri.C);
+	}
+
+	// Copy the input edges of the copied triangles, in the order AppendTriangle would create them. An edge shared with a
+	// triangle copied earlier is that triangle's new edge, in the slot where it has the same input edge.
+	for (int32 NewTID = 0; NewTID < CopyTriangles.Num(); NewTID++)
+	{
+		const int32 TID = CopyTriangles[NewTID];
+		const FIndex3i& CopyEdges = CopyMesh.TriangleEdges[TID];
+		FIndex3i NewEdges;
+		for (int32 J = 0; J < 3; J++)
+		{
+			const FEdge& Edge = CopyMesh.Edges[CopyEdges[J]];
+			const int32 OtherTID = Edge.Tri.A == TID ? Edge.Tri.B : Edge.Tri.A;
+			const int32 NewOtherTID = OtherTID == InvalidID ? InvalidID : NewTriangleID(OtherTID);
+			if (NewOtherTID != InvalidID && NewOtherTID < NewTID)
+			{
+				NewEdges[J] = TriangleEdges[NewOtherTID][CopyMesh.TriangleEdges[OtherTID].IndexOf(CopyEdges[J])];
+			}
+			else
+			{
+				NewEdges[J] = AddEdgeInternal(NewVertexID(Edge.Vert.A), NewVertexID(Edge.Vert.B), NewTID, NewOtherTID);
+			}
+		}
+		TriangleEdges.InsertAt(NewEdges, NewTID);
+	}
 }
 
 void FDynamicMesh3::Clear()

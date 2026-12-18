@@ -149,6 +149,19 @@ public:
 		}
 	}
 
+	/** Copies the values of the given vertices of ToCopy's parent to vertices 0, 1, 2, ... of this attribute's parent */
+	void CompactCopyVertices(const TDynamicVertexAttribute<AttribValueType, AttribDimension, ParentType>& ToCopy, TConstArrayView<int32> CopyVertices)
+	{
+		TDynamicAttributeBase<ParentType>::CopyParentClassData(ToCopy);
+		check(CopyVertices.Num() <= int(AttribValues.Num() / AttribDimension));
+		AttribValueType Data[AttribDimension];
+		for (int32 ToVID = 0; ToVID < CopyVertices.Num(); ToVID++)
+		{
+			ToCopy.GetValue(CopyVertices[ToVID], Data);
+			SetValue(ToVID, Data);
+		}
+	}
+
 	/** Initialize the attribute values with InitialValue, and resize to the parent mesh's max vertex ID */
 	void Initialize(AttribValueType InitialValue = (AttribValueType)0)
 	{

@@ -4,8 +4,11 @@
 #include "DynamicMesh/DynamicMeshOverlay.h"
 #include "DynamicMesh/DynamicMesh3.h"
 
+#include "Algo/BinarySearch.h"
+#include "Algo/Unique.h"
 #include "Async/ParallelFor.h"
 #include "Async/Mutex.h"
+#include "Containers/BitArray.h"
 
 using namespace UE::Geometry;
 
@@ -71,6 +74,80 @@ void TDynamicMeshOverlay<RealType, ElementSize>::ClearElements()
 	ElementsRefCounts = FRefCountVector();
 	ParentVertices.Clear();
 	InitializeTriangles(ParentMesh->MaxTriangleID());
+}
+
+
+template<typename RealType, int ElementSize>
+void TDynamicMeshOverlay<RealType, ElementSize>::CompactCopyTriangles(const TDynamicMeshOverlay<RealType, ElementSize>& Copy, TConstArrayView<int32> CopyTriangles)
+{
+	check(&Copy != this);
+	ClearElements();
+	check(CopyTriangles.Num() <= ParentMesh->MaxTriangleID());
+
+	// Gather the elements of the copied triangles in ID order. Sort a list for a small copy, and otherwise mark a bit array sized to the input's elements.
+	constexpr int32 DenseMapRatio = 64;
+	const bool bDenseMap = (int64)3 * CopyTriangles.Num() * DenseMapRatio >= Copy.MaxElementID();
+	TArray<int> UsedElements;
+	if (bDenseMap)
+	{
+		TBitArray<> IsUsed(false, Copy.MaxElementID());
+		for (int32 FromTID : CopyTriangles)
+		{
+			if (Copy.IsSetTriangle(FromTID))
+			{
+				const FIndex3i FromTriElements = Copy.GetTriangle(FromTID);
+				IsUsed[FromTriElements.A] = true;
+				IsUsed[FromTriElements.B] = true;
+				IsUsed[FromTriElements.C] = true;
+			}
+		}
+		UsedElements.Reserve(IsUsed.CountSetBits());
+		for (TConstSetBitIterator<> It(IsUsed); It; ++It)
+		{
+			UsedElements.Add(It.GetIndex());
+		}
+	}
+	else
+	{
+		UsedElements.Reserve(3 * CopyTriangles.Num());
+		for (int32 FromTID : CopyTriangles)
+		{
+			if (Copy.IsSetTriangle(FromTID))
+			{
+				const FIndex3i FromTriElements = Copy.GetTriangle(FromTID);
+				UsedElements.Append({ FromTriElements.A, FromTriElements.B, FromTriElements.C });
+			}
+		}
+		UsedElements.Sort();
+		UsedElements.SetNum(Algo::Unique(UsedElements));
+	}
+
+	TArray<int> MapE;
+	if (bDenseMap)
+	{
+		// Only entries of used elements are written and read
+		MapE.SetNumUninitialized(Copy.MaxElementID());
+	}
+	RealType Data[ElementSize];
+	for (int Index = 0; Index < UsedElements.Num(); Index++)
+	{
+		Copy.GetElement(UsedElements[Index], Data);
+		const int NewEID = AppendElement(Data);
+		checkSlow(NewEID == Index);
+		if (bDenseMap)
+		{
+			MapE[UsedElements[Index]] = NewEID;
+		}
+	}
+	auto NewElementID = [bDenseMap, &MapE, &UsedElements](int FromEID) { return bDenseMap ? MapE[FromEID] : (int)Algo::BinarySearch(UsedElements, FromEID); };
+	for (int32 ToTID = 0; ToTID < CopyTriangles.Num(); ToTID++)
+	{
+		if (Copy.IsSetTriangle(CopyTriangles[ToTID]))
+		{
+			const FIndex3i FromTriElements = Copy.GetTriangle(CopyTriangles[ToTID]);
+			SetCopiedTriangle(ToTID, FIndex3i(NewElementID(FromTriElements.A), NewElementID(FromTriElements.B), NewElementID(FromTriElements.C)));
+		}
+	}
 }
 
 

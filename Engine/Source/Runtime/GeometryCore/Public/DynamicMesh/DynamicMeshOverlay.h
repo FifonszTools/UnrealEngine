@@ -150,10 +150,21 @@ public:
 				continue;
 			}
 			const int ToTID = CompactMaps.GetTriangleMapping(FromTID);
-			FIndex3i FromTriElements = Copy.GetTriangle(FromTID);
-			SetTriangle(ToTID, FIndex3i(MapE[FromTriElements.A], MapE[FromTriElements.B], MapE[FromTriElements.C]));
+			if (ToTID == FCompactMaps::InvalidID)
+			{
+				continue;
+			}
+			check(ToTID >= 0 && ToTID < ParentMesh->MaxTriangleID());
+			const FIndex3i FromTriElements = Copy.GetTriangle(FromTID);
+			SetCopiedTriangle(ToTID, FIndex3i(MapE[FromTriElements.A], MapE[FromTriElements.B], MapE[FromTriElements.C]));
 		}
 	}
+
+	/**
+	 * Copies the given triangles of the Copy overlay, with only the elements they use, to triangles 0, 1, 2, ... of the parent mesh.
+	 * Copied elements are in input ID order.
+	 */
+	void CompactCopyTriangles(const TDynamicMeshOverlay<RealType, ElementSize>& Copy, TConstArrayView<int32> CopyTriangles);
 
 	/** Compact overlay and update links to parent based on CompactMaps */
 	void CompactInPlace(const FCompactMaps& CompactMaps)
@@ -788,6 +799,21 @@ protected:
 
 	/** updates the triangles array and optionally the element reference counts */
 	void InternalSetTriangle(int TriangleID, const FIndex3i& TriElements, bool bUpdateRefCounts, bool bAllowElementFreeing = true);
+
+	/**
+	 * Sets the elements of a triangle not yet set, for copies. Skips the checks of SetTriangle.
+	 * Sets each element's parent vertex to the parent mesh vertex at its corner.
+	 */
+	void SetCopiedTriangle(int TriangleID, const FIndex3i& TriElements)
+	{
+		const FIndex3i ParentTriangle = ParentMesh->GetTriangle(TriangleID);
+		for (int J = 0; J < 3; J++)
+		{
+			ElementTriangles[3 * TriangleID + J] = TriElements[J];
+			ElementsRefCounts.Increment(TriElements[J]);
+			ParentVertices[TriElements[J]] = ParentTriangle[J];
+		}
+	}
 
 };
 

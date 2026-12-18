@@ -347,6 +347,19 @@ public:
 	GEOMETRYCORE_API void CompactCopy(const FDynamicMesh3& CopyMesh, bool bNormals = true, bool bColors = true, bool bUVs = true,
 	                 bool bAttributes = true, FCompactMaps* CompactInfo = nullptr);
 
+	/**
+	 * Copies some triangles of the input mesh, with the vertices they use, into a compact mesh.
+	 * Copied vertices and triangles are in input ID order. Overlays hold only the elements of copied triangles, also in input ID order.
+	 * Polygroup IDs are kept, and the next new group ID is the input mesh's.
+	 *
+	 * @param CopyMesh Mesh to copy from
+	 * @param CopyTriangles Triangles of CopyMesh to copy, in increasing ID order
+	 * @param CompactInfo if not nullptr, filled with the new ID of each input vertex and triangle, or InvalidID for those not copied.
+	 *        Its maps are sized to the input's IDs. Filling them costs time in proportion to the input mesh, even for a small copy.
+	 */
+	GEOMETRYCORE_API void CompactCopyTriangles(const FDynamicMesh3& CopyMesh, TConstArrayView<int32> CopyTriangles, bool bNormals = true, bool bColors = true,
+		bool bUVs = true, bool bAttributes = true, FCompactMaps* CompactInfo = nullptr);
+
 	/** Discard all data */
 	GEOMETRYCORE_API void Clear();
 
@@ -1766,6 +1779,16 @@ protected:
 
 	}
 	GEOMETRYCORE_API int AddTriangleInternal(int a, int b, int c, int e0, int e1, int e2);
+
+	/** Appends a copy of a vertex of CopyMesh with the per-vertex values this mesh has enabled, without edges. Returns its ID. */
+	int32 CopyVertexInternal(const FDynamicMesh3& CopyMesh, int32 VertexID);
+
+	/**
+	 * Appends copies of CopyTriangles in order, with their polygroups when both meshes have groups, and the input edges between them.
+	 * The mesh must never have had triangles (MaxTriangleID 0). NewTriangleID(T) must return T's index in CopyTriangles, or InvalidID if it is not there.
+	 */
+	void CopyTrianglesInternal(const FDynamicMesh3& CopyMesh, TConstArrayView<int32> CopyTriangles, TFunctionRef<int32(int32)> NewVertexID,
+		TFunctionRef<int32(int32)> NewTriangleID);
 
 	inline int ReplaceTriangleVertex(int TriangleID, int vOld, int vNew)
 	{

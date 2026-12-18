@@ -146,6 +146,19 @@ public:
 	GEOMETRYCORE_API void CompactCopy(const FCompactMaps& CompactMaps, const FDynamicMeshAttributeSet& Copy);
 
 	/**
+	 * Performs a CompactCopy of the attached overlays/attributes for some triangles of the copied mesh.
+	 * Called by the parent mesh CompactCopyTriangles function. Overlays keep only the elements of those triangles.
+	 *
+	 * @param Copy The attribute set to be copied
+	 * @param CopyTriangles The copied triangles of Copy's parent mesh, in increasing ID order. The parent mesh's triangle N is a copy of CopyTriangles[N].
+	 * @param CopyVertices The copied vertices of Copy's parent mesh, in increasing ID order. The parent mesh's vertex N is a copy of CopyVertices[N].
+	 * @param CompactMaps The same correspondence as CopyTriangles and CopyVertices, as maps, or null.
+	 *        Attributes that only copy through FCompactMaps use it. If null, it is built from the lists when such an attribute exists.
+	 */
+	GEOMETRYCORE_API void CompactCopyTriangles(const FDynamicMeshAttributeSet& Copy, TConstArrayView<int32> CopyTriangles, TConstArrayView<int32> CopyVertices,
+		const FCompactMaps* CompactMaps = nullptr);
+
+	/**
 	 * Compacts the attribute set in place
 	 * Called by the parent mesh CompactInPlace function
 	 *
@@ -180,6 +193,10 @@ public:
 private:
 	/** @set the parent mesh for this overlay.  Only safe for use during FDynamicMesh move */
 	GEOMETRYCORE_API void Reparent(FDynamicMesh3* NewParent);
+
+	/** CompactCopy, or CompactCopyTriangles when CopyTriangles and CopyVertices are not null */
+	void CompactCopyImpl(const FCompactMaps* CompactMaps, const FDynamicMeshAttributeSet& Copy, const TConstArrayView<int32>* CopyTriangles,
+		const TConstArrayView<int32>* CopyVertices);
 
 public:
 
