@@ -1748,7 +1748,7 @@ static double FindRelativeKeyPasteInset(const UCurveEditorCopyableCurveKeys* InS
 	
 	// If any key is at or in front of the scrubber, paste relative to that key.
 	// If there is no previous key, then the user would expect the first key to be pasted where the scrubber intersects the curve.
-	double KeyOutputValue;
+	double KeyOutputValue = 0.0;
 	if (ClosestPrevious)
 	{		
 		FKeyPosition Position{};
@@ -1895,11 +1895,6 @@ void FCurveEditor::PasteKeys(UE::CurveEditor::FKeyPasteArgs InArgs)
 		}
 	}
 	
-	const FScopedTransaction Transaction(InArgs.OverrideTransactionName); // Selection and key change should be part of same undo / redo op.
-	const FScopedSelectionChange SelectionChange(SharedThis(this));
-	const FScopedCurveChange KeyChange(FCurvesSnapshotBuilder(SharedThis(this), TargetCurves, ECurveChangeFlags::KeyData));
-	Selection.Clear();
-
 	TArray<TPair<UCurveEditorCopyableCurveKeys*, FCurveModelID>> CopyPairs;
 	{
 		// The more complicated is the Multiple:Multiple / Multiple:1 (which is really just the same). We want to
@@ -2045,6 +2040,22 @@ void FCurveEditor::PasteKeys(UE::CurveEditor::FKeyPasteArgs InArgs)
 		}
 	}
 	
+	// A paste that writes to no curve leaves the selection and the undo history alone.
+	const bool bAnyWritable = CopyPairs.ContainsByPredicate([this](const TPair<UCurveEditorCopyableCurveKeys*, FCurveModelID>& Pair)
+		{
+			const FCurveModel* TargetCurve = FindCurve(Pair.Value);
+			return TargetCurve && !TargetCurve->IsReadOnly();
+		});
+	if (!bAnyWritable)
+	{
+		return;
+	}
+
+	const FScopedTransaction Transaction(InArgs.OverrideTransactionName); // Selection and key change should be part of same undo / redo op.
+	const FScopedSelectionChange SelectionChange(SharedThis(this));
+	const FScopedCurveChange KeyChange(FCurvesSnapshotBuilder(SharedThis(this), TargetCurves, ECurveChangeFlags::KeyData));
+	Selection.Clear();
+
 	// Now that we've calculated the source curve for each destination curve, copy them over.
 	for (const TPair<UCurveEditorCopyableCurveKeys*, FCurveModelID>& Pair : CopyPairs)
 	{
