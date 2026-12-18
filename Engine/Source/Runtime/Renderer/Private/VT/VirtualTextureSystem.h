@@ -5,7 +5,6 @@
 
 #include "CoreMinimal.h"
 #if !UE_BUILD_SHIPPING
-#include "Debug/DebugDrawerHandle.h"
 #include "Misc/CoreDelegates.h"
 #endif
 #include "RHI.h"
@@ -21,12 +20,14 @@
 class FAdaptiveVirtualTexture;
 class FAllocatedVirtualTexture;
 class FScene;
+class FSceneView;
 class FUniquePageList;
 class FUniqueRequestList;
 class FVirtualTexturePhysicalSpace;
 class FVirtualTextureProducer;
 class FVirtualTextureSpace;
 class FVirtualTextureSystem;
+struct FScreenPassRenderTarget;
 struct FVTSpaceDescription;
 struct FVTPhysicalSpaceDescription;
 union FPhysicalSpaceIDAndAddress;
@@ -197,7 +198,12 @@ public:
 	 * Only producers registered with bTrackSamplingHistory contribute.
 	 */
 	uint8 GetFinestSampledMipInLastNFrames(const FAllocatedVirtualTexture* AllocatedVT, uint32 FrameWindow) const;
-	
+
+#if !UE_BUILD_SHIPPING
+	/** Draws the residency graphs over Output when the view's show flag and r.VT.Residency.Show ask for them. */
+	void AddResidencyHudPass(FRDGBuilder& GraphBuilder, const FSceneView& View, const FScreenPassRenderTarget& Output);
+#endif // !UE_BUILD_SHIPPING
+
 private:
 	friend class FFeedbackAnalysisTask;
 	friend class FAddRequestedTilesTask;
@@ -334,8 +340,7 @@ private:
 #if !UE_BUILD_SHIPPING
 	void GetOnScreenMessages(FCoreDelegates::FSeverityMessageMap& OutMessages);
 	FDelegateHandle OnScreenMessageDelegateHandle;
-	void DrawResidencyHud(class UCanvas*, class APlayerController*);
-	FDebugDrawerHandle	DrawResidencyHudDelegateHandle;
+	void DrawResidencyHud(class FScreenDebugCanvas& Canvas);
 	void UpdateCsvStats();
 #endif
 };

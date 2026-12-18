@@ -21,6 +21,7 @@ LightGridInjection.cpp
 #include "Lights/RectLightSceneProxy.h"
 #include "GlobalShader.h"
 #include "SceneRendering.h"
+#include "ScreenDebugCanvas.h"
 #include "DeferredShadingRenderer.h"
 #include "BasePassRendering.h"
 #include "LogRenderer.h"

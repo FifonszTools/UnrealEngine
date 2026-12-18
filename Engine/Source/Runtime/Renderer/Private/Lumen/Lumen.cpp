@@ -11,6 +11,7 @@
 #include "ReflectionEnvironmentSceneExtension.h"
 #include "SkyLightSceneProxy.h"
 #include "SceneViewState.h"
+#include "ScreenDebugCanvas.h"
 #include "DataDrivenShaderPlatformInfo.h"
 #include "LumenSceneData.h"
 #include "LumenSceneExtension.h"

@@ -25,8 +25,6 @@ FName UE::Renderer::TSR::GetVisualizationEndpoint(EVisualization Visualization)
 #if UE_WITH_RENDER_VISUALIZATION
 
 #include "Algo/AnyOf.h"
-#include "CanvasItem.h"
-#include "CanvasTypes.h"
 #include "PostProcess/DisplayComposite.h"
 #include "PostProcess/PostProcessing.h"
 #include "PostProcess/TemporalAA.h"
@@ -34,7 +32,7 @@ FName UE::Renderer::TSR::GetVisualizationEndpoint(EVisualization Visualization)
 #include "RenderGraphBuilder.h"
 #include "RenderGraphUtils.h"
 #include "SceneRendering.h"
-#include "UnrealEngine.h"
+#include "ScreenDebugCanvas.h"
 #include "Visualization/MotionVectorsVisualization.h"
 #include "Visualization/VisualizeTexture.h"
 
@@ -310,12 +308,12 @@ namespace UE::Renderer::TemporalUpscaler::ViewModes
 			};
 			const TConstArrayView<FLegendEntry> Entries = Visualization == EVisualization::Outline ? MakeArrayView(Legend) : MakeArrayView(HistoryLegend);
 
-			AddDrawViewCanvasPass(GraphBuilder, RDG_EVENT_NAME("TSR Outline Legend"), View, Output, [Entries](FCanvas& Canvas)
+			AddDrawViewCanvasPass(GraphBuilder, RDG_EVENT_NAME("TSR Outline Legend"), View, Output, [Entries](FScreenDebugCanvas& Canvas)
 			{
 				float Y = 8.0f;
 				for (const FLegendEntry& Entry : Entries)
 				{
-					Canvas.DrawShadowedString(8.0f, Y, Entry.Text, GetStatsFont(), Entry.Color);
+					Canvas.DrawShadowedString(8.0f, Y, Entry.Text, Entry.Color);
 					Y += 14.0f;
 				}
 			});
@@ -488,9 +486,9 @@ namespace UE::Renderer::TemporalUpscaler::ViewModes
 				if (Mode == EMode::TemporalUpscalerOverview && !TemporalUpscalerData)
 				{
 					AddDrawViewCanvasPass(GraphBuilder, RDG_EVENT_NAME("VisualizeTemporalUpscaler Text"), View, FScreenPassRenderTarget(Output, ERenderTargetLoadAction::ELoad),
-						[](FCanvas& Canvas)
+						[](FScreenDebugCanvas& Canvas)
 					{
-						Canvas.DrawShadowedString(60.0f, 60.0f, TEXT("No temporal upscaler used"), GetStatsFont(), FLinearColor::Red);
+						Canvas.DrawShadowedString(60.0f, 60.0f, TEXT("No temporal upscaler used"), FLinearColor::Red);
 					});
 					return;
 				}
@@ -565,20 +563,18 @@ namespace UE::Renderer::TemporalUpscaler::ViewModes
 				}
 
 				AddDrawViewCanvasPass(GraphBuilder, RDG_EVENT_NAME("Labels"), View, FScreenPassRenderTarget(Output, ERenderTargetLoadAction::ELoad),
-					[TileLabels = MoveTemp(TileLabels), Summary = MoveTemp(Summary), ViewHeight = Output.ViewRect.Height()](FCanvas& Canvas)
+					[TileLabels = MoveTemp(TileLabels), Summary = MoveTemp(Summary), ViewHeight = Output.ViewRect.Height()](FScreenDebugCanvas& Canvas)
 				{
 					const FLinearColor LabelColor(1, 1, 0);
 					for (const FTileLabel& TileLabel : TileLabels)
 					{
-						FCanvasBoxItem Border(FVector2D(TileLabel.Rect.Min), FVector2D(TileLabel.Rect.Size()));
-						Border.SetColor(FLinearColor::Black);
-						Canvas.DrawItem(Border);
-						Canvas.DrawShadowedString(TileLabel.Rect.Min.X + 8, TileLabel.Rect.Max.Y - 19, *TileLabel.Label, GetStatsFont(), LabelColor);
+						Canvas.DrawBox(FVector2D(TileLabel.Rect.Min), FVector2D(TileLabel.Rect.Size()), FLinearColor::Black);
+						Canvas.DrawShadowedString(TileLabel.Rect.Min.X + 8, TileLabel.Rect.Max.Y - 19, *TileLabel.Label, LabelColor);
 					}
 
 					for (int32 LineIndex = 0; LineIndex < Summary.Num(); ++LineIndex)
 					{
-						Canvas.DrawShadowedString(20, 20 + 22 * LineIndex + (ViewHeight * 3) / 4, *Summary[LineIndex], GetStatsFont(), FLinearColor::White);
+						Canvas.DrawShadowedString(20, 20 + 22 * LineIndex + (ViewHeight * 3) / 4, *Summary[LineIndex], FLinearColor::White);
 					}
 				});
 			}

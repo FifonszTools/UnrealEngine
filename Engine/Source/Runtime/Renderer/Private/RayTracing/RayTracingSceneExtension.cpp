@@ -10,6 +10,7 @@
 #include "ScenePrivate.h"
 #include "SceneRendering.h"
 #include "SceneViewExtension.h"
+#include "ScreenDebugCanvas.h"
 #include "Lumen/Lumen.h"
 #include "Lumen/LumenHardwareRayTracingCommon.h"
 #include "Lumen/LumenRadianceCache.h"

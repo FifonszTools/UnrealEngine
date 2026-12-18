@@ -7,12 +7,8 @@
 
 #include "AnimSequenceTransformProvider.h"
 #include "Animation/AnimSequence.h"
-#include "CanvasTypes.h"
-#include "CanvasItem.h"
-#include "Engine/Engine.h"
-#include "Engine/Font.h"
 #include "ScenePrivate.h"
-#include "ScreenPass.h"
+#include "ScreenDebugCanvas.h"
 #include "PostProcess/PostProcessMaterialInputs.h"
 #include "HAL/IConsoleManager.h"
 
@@ -167,7 +163,7 @@ FScreenPassTexture FAnimSequenceTransformProviderDebugView::PostProcessPass_Rend
 		AddDrawTexturePass(GraphBuilder, View, SceneColorSlice, Output);
 	}
 
-	if (!View.Family || !View.Family->Scene || !GEngine)
+	if (!View.Family || !View.Family->Scene)
 	{
 		return MoveTemp(Output);
 	}
@@ -176,8 +172,8 @@ FScreenPassTexture FAnimSequenceTransformProviderDebugView::PostProcessPass_Rend
 	const FAnimSequenceTransformProvider* Provider = &Scene->GetExtension<FAnimSequenceTransformProvider>();
 
 	CaptureHistory(*Provider);
-	AddDrawCanvasPass(GraphBuilder, {}, View, Output,
-		[this, &View, Provider](FCanvas& Canvas)
+	AddDrawScreenDebugPass(GraphBuilder, RDG_EVENT_NAME("AnimSequenceStreamingDebug"), View, Output,
+		[this, &View, Provider](FScreenDebugCanvas& Canvas)
 		{
 			Draw(Canvas, View, *Provider);
 		});
@@ -256,32 +252,25 @@ static constexpr float ColDemand  = 656.0f;
 static constexpr float ColValue   = 66.0f;
 static constexpr float PanelWidth = 848.0f;
 
-static void DrawText(FCanvas& Canvas, UFont* Font, float X, float Y, const FString& Text, const FColor& Color)
+static void DrawText(FScreenDebugCanvas& Canvas, float X, float Y, const FString& Text, const FColor& Color)
 {
-	FCanvasTextItem Item(FVector2D(X, Y), FText::FromString(Text), Font, Color);
-	Canvas.DrawItem(Item);
+	Canvas.DrawString(X, Y, Text, Color);
 }
 
-static void DrawTextRight(FCanvas& Canvas, UFont* Font, float RightEdge, float Y, const FString& Text, const FColor& Color)
+static void DrawTextRight(FScreenDebugCanvas& Canvas, float RightEdge, float Y, const FString& Text, const FColor& Color)
 {
-	int32 Width = 0;
-	int32 Height = 0;
-	Font->GetStringHeightAndWidth(Text, Height, Width);
-	DrawText(Canvas, Font, RightEdge - Width, Y, Text, Color);
+	const int32 Width = FScreenDebugCanvas::MeasureString(Text).X;
+	DrawText(Canvas, RightEdge - Width, Y, Text, Color);
 }
 
-static void DrawRect(FCanvas& Canvas, float X, float Y, float W, float H, const FColor& Color)
+static void DrawRect(FScreenDebugCanvas& Canvas, float X, float Y, float W, float H, const FColor& Color)
 {
-	FCanvasTileItem Tile(FVector2D(X, Y), GWhiteTexture, FVector2D(W, H), Color);
-	Tile.BlendMode = SE_BLEND_Translucent;
-	Canvas.DrawItem(Tile);
+	Canvas.DrawTile(X, Y, W, H, Color);
 }
 
-static FString ElideText(UFont* Font, const FString& Text, float MaxWidth)
+static FString ElideText(const FString& Text, float MaxWidth)
 {
-	int32 Width = 0;
-	int32 Height = 0;
-	Font->GetStringHeightAndWidth(Text, Height, Width);
+	int32 Width = FScreenDebugCanvas::MeasureString(Text).X;
 	if (Width <= MaxWidth)
 	{
 		return Text;
@@ -291,7 +280,7 @@ static FString ElideText(UFont* Font, const FString& Text, float MaxWidth)
 	while (Result.Len() > 4)
 	{
 		Result.LeftInline(Result.Len() - 1, EAllowShrinking::No);
-		Font->GetStringHeightAndWidth(Result + TEXT("..."), Height, Width);
+		Width = FScreenDebugCanvas::MeasureString(Result + TEXT("...")).X;
 		if (Width <= MaxWidth)
 		{
 			break;
@@ -309,14 +298,9 @@ static FColor ResidencyColor(float Pct)
 }
 }
 
-void FAnimSequenceTransformProviderDebugView::Draw(FCanvas& Canvas, const FSceneView& View, const FAnimSequenceTransformProvider& Provider)
+void FAnimSequenceTransformProviderDebugView::Draw(FScreenDebugCanvas& Canvas, const FSceneView& View, const FAnimSequenceTransformProvider& Provider)
 {
 	using namespace AnimSequenceTransformProviderDebug;
-	UFont* Font = GEngine ? GEngine->GetSmallFont() : nullptr;
-	if (!Font)
-	{
-		return;
-	}
 
 	using FSequencePair = FProviderAccess::FSequencePair;
 
@@ -339,23 +323,20 @@ void FAnimSequenceTransformProviderDebugView::Draw(FCanvas& Canvas, const FScene
 	DrawRect(Canvas, X - 12.0f, 22.0f, PanelWidth, PanelHeight, FColor(12, 14, 20, 205));
 
 	float Y = 32.0f;
-	DrawText(Canvas, Font, X, Y, TEXT("Anim Sequence Streaming"), FColor::White);
-	DrawTextRight(Canvas, Font, X + PanelWidth - 24.0f, Y,
+	DrawText(Canvas, X, Y, TEXT("Anim Sequence Streaming"), FColor::White);
+	DrawTextRight(Canvas, X + PanelWidth - 24.0f, Y,
 		FString::Printf(TEXT("%d sequences"), VisibleSequences), FColor(140, 150, 170));
 	Y += Line + 3.0f;
 
 	{
 		float LegendX = X;
-		auto DrawSwatch = [&Canvas, &LegendX, Y, Font](uint8 State, const TCHAR* Label)
+		auto DrawSwatch = [&Canvas, &LegendX, Y](uint8 State, const TCHAR* Label)
 		{
 			DrawRect(Canvas, LegendX, Y + 3.0f, 9.0f, 9.0f, FrameColor(State));
 			LegendX += 13.0f;
-			DrawText(Canvas, Font, LegendX, Y, Label, FColor(150, 158, 175));
+			DrawText(Canvas, LegendX, Y, Label, FColor(150, 158, 175));
 
-			int32 Width = 0;
-			int32 Height = 0;
-			Font->GetStringHeightAndWidth(Label, Height, Width);
-			LegendX += Width + 16.0f;
+			LegendX += FScreenDebugCanvas::MeasureString(Label).X + 16.0f;
 		};
 
 		DrawSwatch(1, TEXT("uploaded"));
@@ -366,13 +347,13 @@ void FAnimSequenceTransformProviderDebugView::Draw(FCanvas& Canvas, const FScene
 	}
 
 	const FColor HeaderColor(120, 165, 220);
-	DrawText(Canvas, Font, X + ColIndex, Y, TEXT("#"), HeaderColor);
-	DrawText(Canvas, Font, X + ColName, Y, TEXT("SEQUENCE"), HeaderColor);
-	DrawText(Canvas, Font, X + ColBar, Y, TEXT("RESIDENCY"), HeaderColor);
-	DrawTextRight(Canvas, Font, X + ColFrames, Y, TEXT("FRAMES"), HeaderColor);
-	DrawTextRight(Canvas, Font, X + ColPending, Y, TEXT("PEND"), HeaderColor);
-	DrawText(Canvas, Font, X + ColStep, Y, TEXT("STRIDE"), HeaderColor);
-	DrawText(Canvas, Font, X + ColDemand, Y, TEXT("DEMAND"), HeaderColor);
+	DrawText(Canvas, X + ColIndex, Y, TEXT("#"), HeaderColor);
+	DrawText(Canvas, X + ColName, Y, TEXT("SEQUENCE"), HeaderColor);
+	DrawText(Canvas, X + ColBar, Y, TEXT("RESIDENCY"), HeaderColor);
+	DrawTextRight(Canvas, X + ColFrames, Y, TEXT("FRAMES"), HeaderColor);
+	DrawTextRight(Canvas, X + ColPending, Y, TEXT("PEND"), HeaderColor);
+	DrawText(Canvas, X + ColStep, Y, TEXT("STRIDE"), HeaderColor);
+	DrawText(Canvas, X + ColDemand, Y, TEXT("DEMAND"), HeaderColor);
 	Y += Line;
 	DrawRect(Canvas, X, Y - 2.0f, PanelWidth - 48.0f, 1.0f, FColor(60, 70, 90, 200));
 	Y += 3.0f;
@@ -408,10 +389,10 @@ void FAnimSequenceTransformProviderDebugView::Draw(FCanvas& Canvas, const FScene
 		const float ResidentPct = Sequence.NumFrames > 0 ? 100.0f * float(Sequence.NumFramesUploaded) / float(Sequence.NumFrames) : 0.0f;
 		const FColor RowColor = bIsSelected ? FColor(245, 245, 250) : FColor(198, 202, 212);
 
-		DrawText(Canvas, Font, X + ColIndex, Y, FString::Printf(TEXT("%d"), SequenceIndex), bIsSelected ? FColor(255, 214, 110) : FColor(130, 138, 155));
+		DrawText(Canvas, X + ColIndex, Y, FString::Printf(TEXT("%d"), SequenceIndex), bIsSelected ? FColor(255, 214, 110) : FColor(130, 138, 155));
 
 		const FString Name = Sequence.Sequence ? Sequence.Sequence->GetName() : TEXT("<null>");
-		DrawText(Canvas, Font, X + ColName, Y, ElideText(Font, Name, ColBar - ColName - 14.0f), RowColor);
+		DrawText(Canvas, X + ColName, Y, ElideText(Name, ColBar - ColName - 14.0f), RowColor);
 
 		// Residency bar, so partial streaming reads at a glance instead of by comparing numbers.
 		DrawRect(Canvas, X + ColBar, Y + 4.0f, BarWidth, 7.0f, FColor(38, 42, 52, 220));
@@ -420,9 +401,9 @@ void FAnimSequenceTransformProviderDebugView::Draw(FCanvas& Canvas, const FScene
 			DrawRect(Canvas, X + ColBar, Y + 4.0f, BarWidth * (ResidentPct / 100.0f), 7.0f, ResidencyColor(ResidentPct));
 		}
 
-		DrawTextRight(Canvas, Font, X + ColPct, Y, FString::Printf(TEXT("%.0f%%"), ResidentPct), ResidencyColor(ResidentPct));
-		DrawTextRight(Canvas, Font, X + ColFrames, Y, FString::Printf(TEXT("%u/%u"), Sequence.NumFramesUploaded, Sequence.NumFrames), RowColor);
-		DrawTextRight(Canvas, Font, X + ColPending, Y,
+		DrawTextRight(Canvas, X + ColPct, Y, FString::Printf(TEXT("%.0f%%"), ResidentPct), ResidencyColor(ResidentPct));
+		DrawTextRight(Canvas, X + ColFrames, Y, FString::Printf(TEXT("%u/%u"), Sequence.NumFramesUploaded, Sequence.NumFrames), RowColor);
+		DrawTextRight(Canvas, X + ColPending, Y,
 			PendingFrames > 0 ? FString::Printf(TEXT("%u"), PendingFrames) : TEXT("-"),
 			PendingFrames > 0 ? FColor(235, 180, 90) : FColor(105, 112, 128));
 
@@ -431,7 +412,7 @@ void FAnimSequenceTransformProviderDebugView::Draw(FCanvas& Canvas, const FScene
 		const FString Stride = CurrentStep == TargetStep
 			? FString::Printf(TEXT("1/%u"), CurrentStep)
 			: FString::Printf(TEXT("1/%u > 1/%u"), CurrentStep, TargetStep);
-		DrawText(Canvas, Font, X + ColStep, Y, Stride, CurrentStep == TargetStep ? RowColor : FColor(150, 190, 235));
+		DrawText(Canvas, X + ColStep, Y, Stride, CurrentStep == TargetStep ? RowColor : FColor(150, 190, 235));
 
 		FString Demand;
 		FColor DemandColor(105, 112, 128);
@@ -449,7 +430,8 @@ void FAnimSequenceTransformProviderDebugView::Draw(FCanvas& Canvas, const FScene
 		{
 			Demand = TEXT("idle");
 		}
-		DrawText(Canvas, Font, X + ColDemand, Y, Demand, DemandColor);
+
+		DrawText(Canvas, X + ColDemand, Y, Demand, DemandColor);
 		Y += Line;
 
 		if (bIsSelected)
@@ -457,7 +439,7 @@ void FAnimSequenceTransformProviderDebugView::Draw(FCanvas& Canvas, const FScene
 			Y += 4.0f;
 			if (CellWidth >= 2)
 			{
-				DrawText(Canvas, Font, X + ColName, Y, TEXT("live frame residency"), FColor(120, 165, 220));
+				DrawText(Canvas, X + ColName, Y, TEXT("live frame residency"), FColor(120, 165, 220));
 				Y += Line;
 
 				const float StripWidth = Sequence.NumFrames * CellWidth;
@@ -473,14 +455,14 @@ void FAnimSequenceTransformProviderDebugView::Draw(FCanvas& Canvas, const FScene
 			}
 			else
 			{
-				DrawText(Canvas, Font, X + ColName, Y, TEXT("frame cells hidden - raise r.AnimSequenceTransformProvider.Debug.FrameWidth"), FColor(200, 160, 90));
+				DrawText(Canvas, X + ColName, Y, TEXT("frame cells hidden - raise r.AnimSequenceTransformProvider.Debug.FrameWidth"), FColor(200, 160, 90));
 				Y += Line;
 			}
 
 			const FSequenceHistory* History = Histories.Find({ &Provider, Pair.Key });
 			if (History && !History->Rows.IsEmpty() && CellWidth >= 2)
 			{
-				DrawText(Canvas, Font, X + ColName, Y, TEXT("history (newest last)"), FColor(120, 165, 220));
+				DrawText(Canvas, X + ColName, Y, TEXT("history (newest last)"), FColor(120, 165, 220));
 				Y += Line;
 
 				for (int32 RowIndex = 0; RowIndex < History->Rows.Num(); ++RowIndex)
@@ -503,21 +485,21 @@ void FAnimSequenceTransformProviderDebugView::Draw(FCanvas& Canvas, const FScene
 
 	const double BufferMB = double(Provider.SequenceTransformAllocator.GetMaxSize() * sizeof(FVector4f)) / (1024.0 * 1024.0);
 	const float TotalPct = TotalFrames > 0 ? 100.0f * float(UploadedFrames) / float(TotalFrames) : 0.0f;
-	DrawText(Canvas, Font, X, Y, TEXT("TOTAL"), FColor(120, 165, 220));
-	DrawText(Canvas, Font, X + ColValue, Y,
+	DrawText(Canvas, X, Y, TEXT("TOTAL"), FColor(120, 165, 220));
+	DrawText(Canvas, X + ColValue, Y,
 		FString::Printf(TEXT("%u/%u frames resident (%.0f%%)   %.2f MB sequence buffer"), UploadedFrames, TotalFrames, TotalPct, BufferMB),
 		FColor(198, 202, 212));
 	Y += Line;
 
-	DrawText(Canvas, Font, X, Y, TEXT("BOUNDS"), FColor(120, 165, 220));
+	DrawText(Canvas, X, Y, TEXT("BOUNDS"), FColor(120, 165, 220));
 	if (Provider.BoundsReadbacks.IsEmpty())
 	{
-		DrawText(Canvas, Font, X + ColValue, Y, TEXT("no readbacks in flight"), FColor(105, 112, 128));
+		DrawText(Canvas, X + ColValue, Y, TEXT("no readbacks in flight"), FColor(105, 112, 128));
 		Y += Line;
 	}
 	else
 	{
-		DrawText(Canvas, Font, X + ColValue, Y, FString::Printf(TEXT("%d readback(s) in flight"), Provider.BoundsReadbacks.Num()), FColor(225, 175, 105));
+		DrawText(Canvas, X + ColValue, Y, FString::Printf(TEXT("%d readback(s) in flight"), Provider.BoundsReadbacks.Num()), FColor(225, 175, 105));
 		Y += Line;
 
 		for (int32 ReadbackIndex = 0; ReadbackIndex < Provider.BoundsReadbacks.Num(); ++ReadbackIndex)
@@ -527,7 +509,7 @@ void FAnimSequenceTransformProviderDebugView::Draw(FCanvas& Canvas, const FScene
 			const FString Text = FString::Printf(TEXT("[%d] %u result(s), %d request(s), %s"),
 				ReadbackIndex, Readback.NumResults, Readback.Requests.Num(),
 				bReady ? TEXT("ready") : (Readback.bCopyEnqueued ? TEXT("copy enqueued") : TEXT("waiting")));
-			DrawText(Canvas, Font, X + ColValue, Y, Text, bReady ? FColor(130, 215, 140) : FColor(198, 202, 212));
+			DrawText(Canvas, X + ColValue, Y, Text, bReady ? FColor(130, 215, 140) : FColor(198, 202, 212));
 			Y += Line;
 		}
 	}

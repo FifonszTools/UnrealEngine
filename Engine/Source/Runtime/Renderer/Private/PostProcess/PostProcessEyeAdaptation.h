@@ -15,6 +15,7 @@ class FScene;
 class FSceneViewState;
 class UCurveFloat;
 struct FPostProcessSettings;
+struct FScreenMessageWriter;
 enum EAutoExposureMethod : int;
 
 /** See r.EyeAdaptation.VisualizeDebugType and EYE_ADAPTATION_VISUALIZE_DEBUG_TYPE_* */

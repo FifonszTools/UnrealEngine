@@ -6,8 +6,6 @@
 
 #if UE_WITH_RENDER_VISUALIZATION
 
-#include "CanvasTypes.h"
-#include "Engine/Engine.h"
 #include "GlobalShader.h"
 #include "LocalFogVolumeRendering.h"
 #include "PixelShaderUtils.h"
@@ -17,6 +15,7 @@
 #include "RenderGraphBuilder.h"
 #include "SceneRendering.h"
 #include "SceneTextures.h"
+#include "ScreenDebugCanvas.h"
 #include "ScreenPass.h"
 
 #define LOCTEXT_NAMESPACE "LocalFogVolumeVisualization"
@@ -179,22 +178,21 @@ namespace UE::Renderer::LocalFogVolume::ViewModes
 
 		void AddStartDistancesPass(FRDGBuilder& GraphBuilder, const FViewInfo& View, const FScreenPassRenderTarget& Output, const FLocalFogVolumeTilesResponseData& Data)
 		{
-			AddDrawCanvasPass(GraphBuilder, RDG_EVENT_NAME("StartDistances"), View, Output, [Data](FCanvas& Canvas)
+			AddDrawScreenDebugPass(GraphBuilder, RDG_EVENT_NAME("StartDistances"), View, Output, [Data](FScreenDebugCanvas& Canvas)
 			{
 				const float DPIScale = Canvas.GetDPIScale();
-				Canvas.SetBaseTransform(FMatrix(FScaleMatrix(DPIScale) * Canvas.CalcBaseTransform2D(Canvas.GetViewRect().Width(), Canvas.GetViewRect().Height())));
+				Canvas.SetBaseTransform(FMatrix(FScaleMatrix(DPIScale) * FScreenDebugCanvas::CalcBaseTransform2D(Canvas.GetViewRect().Width(), Canvas.GetViewRect().Height())));
 
-				UFont* Font = GEngine->GetLargeFont();
-				Canvas.DrawShadowedString(50.0, 50.0, TEXT("LOCAL FOG VOLUME DEBUG VIEW"), Font, FLinearColor::White);
+				Canvas.DrawShadowedString(50.0, 50.0, TEXT("LOCAL FOG VOLUME DEBUG VIEW"), FLinearColor::White);
 
-				Canvas.DrawShadowedString(50.0, 70.0, TEXT("Global Start Distance"), Font, FLinearColor::White);
-				Canvas.DrawShadowedString(200.0, 70.0, *FString::Printf(TEXT("= %.1f"), Data.GlobalStartDistance), Font, FLinearColor::White);
+				Canvas.DrawShadowedString(50.0, 70.0, TEXT("Global Start Distance"), FLinearColor::White);
+				Canvas.DrawShadowedString(200.0, 70.0, *FString::Printf(TEXT("= %.1f"), Data.GlobalStartDistance), FLinearColor::White);
 
-				Canvas.DrawShadowedString(50.0, 85.0, TEXT("Instances Start Distance"), Font, FLinearColor::White);
-				Canvas.DrawShadowedString(200.0, 85.0, *FString::Printf(TEXT("= %.1f"), Data.InstancesStartDistance), Font, FLinearColor::White);
+				Canvas.DrawShadowedString(50.0, 85.0, TEXT("Instances Start Distance"), FLinearColor::White);
+				Canvas.DrawShadowedString(200.0, 85.0, *FString::Printf(TEXT("= %.1f"), Data.InstancesStartDistance), FLinearColor::White);
 
-				Canvas.DrawShadowedString(50.0, 100.0, TEXT("Final Start Distance"), Font, FLinearColor::White);
-				Canvas.DrawShadowedString(200.0, 100.0, *FString::Printf(TEXT("= %.1f"), Data.StartDistance), Font, FLinearColor::White);
+				Canvas.DrawShadowedString(50.0, 100.0, TEXT("Final Start Distance"), FLinearColor::White);
+				Canvas.DrawShadowedString(200.0, 100.0, *FString::Printf(TEXT("= %.1f"), Data.StartDistance), FLinearColor::White);
 			});
 		}
 

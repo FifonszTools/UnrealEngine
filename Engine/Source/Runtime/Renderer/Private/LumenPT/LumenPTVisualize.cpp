@@ -4,9 +4,8 @@
 #include "LumenPTVisualize.h"
 #include "RenderUtils.h"
 #include "ScenePrivate.h"
+#include "ScreenDebugCanvas.h"
 #include "ScreenPass.h"
-#include "UnrealEngine.h"
-#include "CanvasTypes.h"
 #include "StochasticLighting/StochasticLightingVisualize.h"
 #include "Lumen/LumenSceneRenderer.h"
 #include "SceneTextures.h"
@@ -228,11 +227,11 @@ void LumenPTVisualizeTile(
 
 	if (!LabelText.IsEmpty())
 	{
-		AddDrawCanvasPass(GraphBuilder, RDG_EVENT_NAME("LumenPTVisualizeLabel"), View, FScreenPassRenderTarget(Output, ERenderTargetLoadAction::ELoad),
-			[&ViewRect = Output.ViewRect, VisualizeTileIndex, NumOverviewTilesPerRow, LabelText](FCanvas& Canvas)
+		AddDrawScreenDebugPass(GraphBuilder, RDG_EVENT_NAME("LumenPTVisualizeLabel"), View, FScreenPassRenderTarget(Output, ERenderTargetLoadAction::ELoad),
+			[&ViewRect = Output.ViewRect, VisualizeTileIndex, NumOverviewTilesPerRow, LabelText](FScreenDebugCanvas& Canvas)
 			{
 				const float DPIScale = Canvas.GetDPIScale();
-				Canvas.SetBaseTransform(FMatrix(FScaleMatrix(DPIScale) * Canvas.CalcBaseTransform2D(Canvas.GetViewRect().Width(), Canvas.GetViewRect().Height())));
+				Canvas.SetBaseTransform(FMatrix(FScaleMatrix(DPIScale) * FScreenDebugCanvas::CalcBaseTransform2D(Canvas.GetViewRect().Width(), Canvas.GetViewRect().Height())));
 
 				const FLinearColor LabelColor(1, 1, 0);
 
@@ -241,7 +240,7 @@ void LumenPTVisualizeTile(
 				StochasticLightingVisualize::GetTileOutputView(ViewRect, VisualizeTileIndex, OutputViewOffset, OutputViewSize, NumOverviewTilesPerRow);
 
 				FIntPoint LabelLocation(OutputViewOffset.X + 2 * StochasticLightingVisualize::OverviewTileMargin, OutputViewOffset.Y + OutputViewSize.Y - 20);
-				Canvas.DrawShadowedString(LabelLocation.X / DPIScale, LabelLocation.Y / DPIScale, LabelText, GetStatsFont(), LabelColor);
+				Canvas.DrawShadowedString(LabelLocation.X / DPIScale, LabelLocation.Y / DPIScale, LabelText, LabelColor);
 			});
 	}
 }

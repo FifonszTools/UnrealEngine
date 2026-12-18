@@ -52,6 +52,7 @@ public class Renderer : ModuleRules
 				"CoreUObject",
 				"EngineCore",
 				"ApplicationCore",
+				"FontCore",
 				"RenderAssets",
 				"RenderCore",
 				"RHI",

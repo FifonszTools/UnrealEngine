@@ -9,8 +9,6 @@
 #include "ShowFlags/VisualizeShowFlags.h"
 #include "ShowFlags/PostProcessShowFlags.h"
 #include "CoreMinimal.h"
-#include "CanvasItem.h"
-#include "CanvasTypes.h"
 #include "Containers/ArrayView.h"
 #include "Containers/SparseSet.h"
 #include "Containers/StaticArray.h"
@@ -24,8 +22,6 @@
 #include "Engine/BlendableInterface.h"
 #include "Engine/Engine.h"
 #include "Engine/EngineTypes.h"
-#include "Engine/Font.h"
-#include "Engine/FontImportOptions.h"
 #include "Engine/Scene.h"
 #include "FinalPostProcessSettings.h"
 #include "FXSystem.h"
@@ -115,6 +111,7 @@
 #include "SceneUtils.h"
 #include "SceneView.h"
 #include "SceneViewExtension.h"
+#include "ScreenDebugCanvas.h"
 #include "ScreenPass.h"
 #include "Shader.h"
 #include "ShaderParameterMacros.h"
@@ -131,7 +128,6 @@
 #include "TranslucentPassResource.h"
 #include "TranslucentRendering.h"
 #include "UnrealClient.h"
-#include "UnrealEngine.h"
 #include "VirtualShadowMaps/VirtualShadowMapArray.h"
 #include "Visualization/HDRVisualization.h"
 #include "Visualization/RenderTargetViewModeCompositor.h"
@@ -3931,19 +3927,10 @@ FRDGTextureRef AddProcessPlanarReflectionPass(
 #if !UE_BUILD_SHIPPING
 
 // Canvas.DrawShadowedString returns height -- this variation returns width
-static float CanvasDrawShadowedStringReturnWidth(FCanvas& Canvas, float PrintX, float PrintY, const FString& Text, const UFont* Font, FLinearColor TextColor)
+static float CanvasDrawShadowedStringReturnWidth(FScreenDebugCanvas& Canvas, float PrintX, float PrintY, const FString& Text, FLinearColor TextColor)
 {
-	FCanvasTextStringViewItem TextItem(FVector2D(PrintX, PrintY), Text, Font, TextColor);
-	if (Font && Font->ImportOptions.bUseDistanceFieldAlpha)
-	{
-		TextItem.BlendMode = SE_BLEND_MaskedDistanceFieldShadowed;
-	}
-	else
-	{
-		TextItem.EnableShadow(FLinearColor::Black);
-	}
-	Canvas.DrawItem(TextItem);
-	return TextItem.DrawnSize.X / Canvas.GetDPIScale();
+	Canvas.DrawShadowedString(PrintX, PrintY, Text, TextColor);
+	return FScreenDebugCanvas::MeasureString(Text).X;
 }
 
 static void AddUserSceneTextureDebugPass(FRDGBuilder& GraphBuilder, const FViewInfo& View, int32 ViewIndex, FScreenPassTexture Output)
@@ -4003,7 +3990,7 @@ static void AddUserSceneTextureDebugPass(FRDGBuilder& GraphBuilder, const FViewI
 	if (!SceneTextures.UserSceneTextureEvents.IsEmpty())
 	{
 		FScreenPassRenderTarget OutputTarget = FScreenPassRenderTarget(Output, ERenderTargetLoadAction::ELoad);
-		AddDrawCanvasPass(GraphBuilder, RDG_EVENT_NAME("UserSceneTextureDebug"), View, OutputTarget, [&View, ViewIndex, &SceneTextures](FCanvas& Canvas)
+		AddDrawScreenDebugPass(GraphBuilder, RDG_EVENT_NAME("UserSceneTextureDebug"), View, OutputTarget, [&View, ViewIndex, &SceneTextures](FScreenDebugCanvas& Canvas)
 		{
 			FLinearColor TextColor(FLinearColor::White);
 			FLinearColor GrayTextColor(FLinearColor::Gray);
@@ -4012,8 +3999,6 @@ static void AddUserSceneTextureDebugPass(FRDGBuilder& GraphBuilder, const FViewI
 			FLinearColor YellowTextColor(FLinearColor::Yellow);
 			FLinearColor MagentaTextColor(1.f, 0.f, 1.f);
 			FString Text;
-
-			const UFont* Font = GetStatsFont();
 
 			const float ViewPortWidth = float(View.ViewRect.Width());
 			const float ViewPortHeight = float(View.ViewRect.Height());
@@ -4039,16 +4024,16 @@ static void AddUserSceneTextureDebugPass(FRDGBuilder& GraphBuilder, const FViewI
 
 			// Draw header
 			Text = FString::Printf(TEXT("User Scene Texture Passes (count = %i)"), NumPasses);
-			PrintX += CanvasDrawShadowedStringReturnWidth(Canvas, PrintX, PrintY, *Text, Font, GreenTextColor);
+			PrintX += CanvasDrawShadowedStringReturnWidth(Canvas, PrintX, PrintY, *Text, GreenTextColor);
 			if (CVarUserSceneTextureDebug.GetValueOnRenderThread() == 2)
 			{
-				CanvasDrawShadowedStringReturnWidth(Canvas, PrintX, PrintY, TEXT(" - enabled on error via \"r.PostProcessing.UserSceneTextureDebug 2\""), Font, GreenTextColor);
+				CanvasDrawShadowedStringReturnWidth(Canvas, PrintX, PrintY, TEXT(" - enabled on error via \"r.PostProcessing.UserSceneTextureDebug 2\""), GreenTextColor);
 			}
 			PrintX = PrintX_CR;
 			PrintY += CRHeight;
 
 			// Draw column description
-			CanvasDrawShadowedStringReturnWidth(Canvas, PrintX, PrintY, TEXT("Location [Priority]  Material:   Inputs   -->  Output"), Font, GrayTextColor);
+			CanvasDrawShadowedStringReturnWidth(Canvas, PrintX, PrintY, TEXT("Location [Priority]  Material:   Inputs   -->  Output"), GrayTextColor);
 			PrintY += OffsetFromHeader;
 
 			// Draw blendable locations and priorities
@@ -4090,7 +4075,7 @@ static void AddUserSceneTextureDebugPass(FRDGBuilder& GraphBuilder, const FViewI
 
 					Text = FString::Printf(TEXT("%s [%d]"), GBlendableLocationShortNames[FMath::Min((uint32)RenderProxy->GetBlendableLocation(Material), (uint32)BL_MAX)], RenderProxy->GetBlendablePriority(Material));
 
-					float BlendableInfoWidth = CanvasDrawShadowedStringReturnWidth(Canvas, PrintX, PrintY, Text, Font, TextColor);
+					float BlendableInfoWidth = CanvasDrawShadowedStringReturnWidth(Canvas, PrintX, PrintY, Text, TextColor);
 					MaxBlendableInfoWidth = FMath::Max(MaxBlendableInfoWidth, BlendableInfoWidth);
 					PrintY += CRHeight;
 				}
@@ -4102,7 +4087,7 @@ static void AddUserSceneTextureDebugPass(FRDGBuilder& GraphBuilder, const FViewI
 					// EventData.AllocationOrder stores the ERenderOutput enum
 					Text = FString::Printf(TEXT("%s (CRP:%s)"), *UserData.CaptureActorName, GCustomRenderPassOutputShortNames[EventData.AllocationOrder]);
 
-					float BlendableInfoWidth = CanvasDrawShadowedStringReturnWidth(Canvas, PrintX, PrintY, Text, Font, TextColor);
+					float BlendableInfoWidth = CanvasDrawShadowedStringReturnWidth(Canvas, PrintX, PrintY, Text, TextColor);
 					MaxBlendableInfoWidth = FMath::Max(MaxBlendableInfoWidth, BlendableInfoWidth);
 					PrintY += CRHeight;
 				}
@@ -4120,7 +4105,7 @@ static void AddUserSceneTextureDebugPass(FRDGBuilder& GraphBuilder, const FViewI
 				{
 					Text = FString::Printf(TEXT("%s:"), *EventData.Material->DisplayName);
 
-					float NameWidth = CanvasDrawShadowedStringReturnWidth(Canvas, PrintX, PrintY, Text, Font, TextColor);
+					float NameWidth = CanvasDrawShadowedStringReturnWidth(Canvas, PrintX, PrintY, Text, TextColor);
 					MaxNameWidth = FMath::Max(MaxNameWidth, NameWidth);
 					PrintY += CRHeight;
 				}
@@ -4143,17 +4128,17 @@ static void AddUserSceneTextureDebugPass(FRDGBuilder& GraphBuilder, const FViewI
 					{
 					case EUserSceneTextureEvent::MissingInput:
 						Text = FString::Printf(TEXT("  %s"), *EventData.Name.ToString());
-						PrintX += CanvasDrawShadowedStringReturnWidth(Canvas, PrintX, PrintY, Text, Font, RedTextColor);
+						PrintX += CanvasDrawShadowedStringReturnWidth(Canvas, PrintX, PrintY, Text, RedTextColor);
 						bAnyMissing = true;
 						break;
 					case EUserSceneTextureEvent::CollidingInput:
 						Text = FString::Printf(TEXT("  %s"), *EventData.Name.ToString());
-						PrintX += CanvasDrawShadowedStringReturnWidth(Canvas, PrintX, PrintY, Text, Font, MagentaTextColor);
+						PrintX += CanvasDrawShadowedStringReturnWidth(Canvas, PrintX, PrintY, Text, MagentaTextColor);
 						bAnyColliding = true;
 						break;
 					case EUserSceneTextureEvent::FoundInput:
 						Text = FString::Printf(TEXT("  %s"), *EventData.Name.ToString());
-						PrintX += CanvasDrawShadowedStringReturnWidth(Canvas, PrintX, PrintY, Text, Font, GrayTextColor);
+						PrintX += CanvasDrawShadowedStringReturnWidth(Canvas, PrintX, PrintY, Text, GrayTextColor);
 						break;
 					case EUserSceneTextureEvent::Output:
 						{
@@ -4161,13 +4146,13 @@ static void AddUserSceneTextureDebugPass(FRDGBuilder& GraphBuilder, const FViewI
 							check(UserTexture);
 
 							Text = FString::Printf(TEXT("  --> %s [%dx%d]"), *EventData.Name.ToString(), EventData.RectSize.X, EventData.RectSize.Y);
-							PrintX += CanvasDrawShadowedStringReturnWidth(Canvas, PrintX, PrintY, *Text, Font, UserTexture->bUsed ? GrayTextColor : YellowTextColor);
+							PrintX += CanvasDrawShadowedStringReturnWidth(Canvas, PrintX, PrintY, *Text, UserTexture->bUsed ? GrayTextColor : YellowTextColor);
 							bAnyUnused = bAnyUnused || !UserTexture->bUsed;
 
 							// Material is null if this output was generated by a CustomRenderPass
 							if (EventData.Material && EventData.Material->BlendMode != BLEND_Opaque)
 							{
-								PrintX += CanvasDrawShadowedStringReturnWidth(Canvas, PrintX, PrintY, TEXT("  Blend"), Font, GrayTextColor);
+								PrintX += CanvasDrawShadowedStringReturnWidth(Canvas, PrintX, PrintY, TEXT("  Blend"), GrayTextColor);
 							}
 						}
 						break;
@@ -4186,17 +4171,17 @@ static void AddUserSceneTextureDebugPass(FRDGBuilder& GraphBuilder, const FViewI
 			PrintY += CRHeight * 0.5f;
 			if (bAnyUnused)
 			{
-				CanvasDrawShadowedStringReturnWidth(Canvas, PrintX, PrintY, TEXT("Yellow:  Unused Output"), Font, YellowTextColor);
+				CanvasDrawShadowedStringReturnWidth(Canvas, PrintX, PrintY, TEXT("Yellow:  Unused Output"), YellowTextColor);
 				PrintY += CRHeight;
 			}
 			if (bAnyMissing)
 			{
-				CanvasDrawShadowedStringReturnWidth(Canvas, PrintX, PrintY, TEXT("Red:  Missing Input"), Font, RedTextColor);
+				CanvasDrawShadowedStringReturnWidth(Canvas, PrintX, PrintY, TEXT("Red:  Missing Input"), RedTextColor);
 				PrintY += CRHeight;
 			}
 			if (bAnyColliding)
 			{
-				CanvasDrawShadowedStringReturnWidth(Canvas, PrintX, PrintY, TEXT("Magenta:  Input collides with Output"), Font, MagentaTextColor);
+				CanvasDrawShadowedStringReturnWidth(Canvas, PrintX, PrintY, TEXT("Magenta:  Input collides with Output"), MagentaTextColor);
 				PrintY += CRHeight;
 			}
 		});

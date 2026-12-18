@@ -7,7 +7,6 @@
 
 #if UE_WITH_RENDER_VISUALIZATION
 
-#include "CanvasTypes.h"
 #include "PixelShaderUtils.h"
 #include "PostProcess/DisplayComposite.h"
 #include "PostProcess/PostProcessMotionBlur.h"
@@ -15,7 +14,7 @@
 #include "RenderGraphBuilder.h"
 #include "SceneRendering.h"
 #include "SceneViewState.h"
-#include "UnrealEngine.h"
+#include "ScreenDebugCanvas.h"
 #include "VelocityRendering.h"
 
 /** What AddVisualizeMotionVectorsPass draws. The values are the shader's VisualizeType. */
@@ -318,7 +317,7 @@ namespace UE::Renderer::MotionVectors::ViewModes
 				View.PrevViewInfo.ViewMatrices.GetWorldToView().ComputeHash() & 0xffff);
 
 			AddDrawViewCanvasPass(GraphBuilder, RDG_EVENT_NAME("VisualizeMotionBlurOverlay"), View, Output,
-				[FrameLine, VelocityLine, ViewMatrixLine](FCanvas& Canvas)
+				[FrameLine, VelocityLine, ViewMatrixLine](FScreenDebugCanvas& Canvas)
 			{
 				const float X = 20;
 				const float YStep = 14;
@@ -326,13 +325,13 @@ namespace UE::Renderer::MotionVectors::ViewModes
 				const FLinearColor Color(1, 1, 0);
 				float Y = 38;
 
-				Canvas.DrawShadowedString(X, Y += YStep, TEXT("Visualize MotionBlur"), GetStatsFont(), Color);
-				Canvas.DrawShadowedString(X, Y += YStep, TEXT("FrameNo, r.MotionBlurDebug:"), GetStatsFont(), Color);
-				Canvas.DrawShadowedString(X + ColumnWidth, Y, *FrameLine, GetStatsFont(), Color);
-				Canvas.DrawShadowedString(X, Y += YStep, TEXT("Paused, r.VelocityTest, Parallel:"), GetStatsFont(), Color);
-				Canvas.DrawShadowedString(X + ColumnWidth, Y, *VelocityLine, GetStatsFont(), Color);
-				Canvas.DrawShadowedString(X, Y += YStep, TEXT("ViewMatrix:"), GetStatsFont(), Color);
-				Canvas.DrawShadowedString(X + ColumnWidth, Y, *ViewMatrixLine, GetStatsFont(), Color);
+				Canvas.DrawShadowedString(X, Y += YStep, TEXT("Visualize MotionBlur"), Color);
+				Canvas.DrawShadowedString(X, Y += YStep, TEXT("FrameNo, r.MotionBlurDebug:"), Color);
+				Canvas.DrawShadowedString(X + ColumnWidth, Y, *FrameLine, Color);
+				Canvas.DrawShadowedString(X, Y += YStep, TEXT("Paused, r.VelocityTest, Parallel:"), Color);
+				Canvas.DrawShadowedString(X + ColumnWidth, Y, *VelocityLine, Color);
+				Canvas.DrawShadowedString(X, Y += YStep, TEXT("ViewMatrix:"), Color);
+				Canvas.DrawShadowedString(X + ColumnWidth, Y, *ViewMatrixLine, Color);
 			});
 		}
 

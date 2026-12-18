@@ -25,6 +25,7 @@
 #include "SceneViewState.h"
 #include "Lumen/LumenSceneRenderer.h"
 #include "DynamicPrimitiveDrawing.h"
+#include "ScreenDebugCanvas.h"
 #include "UnrealEngine.h"
 #include "Lumen/LumenShowFlags.h"
 
@@ -1048,11 +1049,11 @@ void VisualizeLumenScene(
 
 	if (!LabelText.IsEmpty())
 	{
-		AddDrawCanvasPass(GraphBuilder, RDG_EVENT_NAME("MegaLightsVisualizeLabel"), View, FScreenPassRenderTarget(Output, ERenderTargetLoadAction::ELoad),
-			[&ViewRect = Output.ViewRect, VisualizeTileIndex, NumOverviewTilesPerRow, LabelText, LabelOffsetY](FCanvas& Canvas)
+		AddDrawScreenDebugPass(GraphBuilder, RDG_EVENT_NAME("MegaLightsVisualizeLabel"), View, FScreenPassRenderTarget(Output, ERenderTargetLoadAction::ELoad),
+			[&ViewRect = Output.ViewRect, VisualizeTileIndex, NumOverviewTilesPerRow, LabelText, LabelOffsetY](FScreenDebugCanvas& Canvas)
 			{
 				const float DPIScale = Canvas.GetDPIScale();
-				Canvas.SetBaseTransform(FMatrix(FScaleMatrix(DPIScale) * Canvas.CalcBaseTransform2D(Canvas.GetViewRect().Width(), Canvas.GetViewRect().Height())));
+				Canvas.SetBaseTransform(FMatrix(FScaleMatrix(DPIScale) * FScreenDebugCanvas::CalcBaseTransform2D(Canvas.GetViewRect().Width(), Canvas.GetViewRect().Height())));
 
 				const FLinearColor LabelColor(1, 1, 0);
 
@@ -1061,7 +1062,7 @@ void VisualizeLumenScene(
 				StochasticLightingVisualize::GetTileOutputView(ViewRect, VisualizeTileIndex, OutputViewOffset, OutputViewSize, NumOverviewTilesPerRow);
 
 				FIntPoint LabelLocation(OutputViewOffset.X + 2 * StochasticLightingVisualize::OverviewTileMargin, OutputViewOffset.Y + OutputViewSize.Y - LabelOffsetY);
-				Canvas.DrawShadowedString(LabelLocation.X / DPIScale, LabelLocation.Y / DPIScale, LabelText, GetStatsFont(), LabelColor);
+				Canvas.DrawShadowedString(LabelLocation.X / DPIScale, LabelLocation.Y / DPIScale, LabelText, LabelColor);
 			});
 	}
 }

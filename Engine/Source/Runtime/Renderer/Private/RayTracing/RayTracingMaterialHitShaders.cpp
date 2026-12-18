@@ -11,6 +11,7 @@
 #include "PipelineStateCache.h"
 #include "RenderCore.h"
 #include "ScenePrivate.h"
+#include "ScreenDebugCanvas.h"
 #include "VolumetricLightmapSceneExtension.h"
 #include "Nanite/NaniteRayTracing.h"
 

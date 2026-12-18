@@ -4,28 +4,25 @@
 #pragma once
 
 #include "SceneRendering.h"
-#include "ScreenPass.h"
-#include "UnrealEngine.h"
+#include "ScreenDebugCanvas.h"
 
 template <typename EntryContainerType>
 void AddLegendCanvasPass(FRDGBuilder& GraphBuilder, const FViewInfo& View, FScreenPassRenderTarget OutputTarget, const FString& HeaderLabel, FVector2f LegendAnchorPositionLowerLeft, FVector2f LegendMinSize, const EntryContainerType& LegendEntries)
 {
-	AddDrawCanvasPass(GraphBuilder, RDG_EVENT_NAME("Labels"), View, OutputTarget,
-	[&](FCanvas& Canvas)
+	AddDrawScreenDebugPass(GraphBuilder, RDG_EVENT_NAME("Labels"), View, OutputTarget,
+	[&](FScreenDebugCanvas& Canvas)
 	{
-		UFont* StatsFont = GetStatsFont();
-
 		const float DPIScale = Canvas.GetDPIScale();
 		Canvas.SetBaseTransform(FMatrix(FScaleMatrix(DPIScale) * Canvas.CalcBaseTransform2D(Canvas.GetViewRect().Width(), Canvas.GetViewRect().Height())));
 
 		auto DrawColorTile = [&](float X, float Y, float Width, float Height, const FLinearColor& Color)
 		{
-			Canvas.DrawTile(X/DPIScale, Y/DPIScale, Width/DPIScale, Height/DPIScale, 0, 0, 0, 0, Color);
+			Canvas.DrawTile(X/DPIScale, Y/DPIScale, Width/DPIScale, Height/DPIScale, Color);
 		};
 
 		auto DrawShadowedString = [&](float X, float Y, FStringView Text, const FLinearColor& Color = FLinearColor::White)
 		{
-			Canvas.DrawShadowedString(X / DPIScale, Y / DPIScale, Text, StatsFont, Color);
+			Canvas.DrawShadowedString(X / DPIScale, Y / DPIScale, Text, Color);
 		};
 		
 		const float YStride = 20.0f * DPIScale;
@@ -40,10 +37,7 @@ void AddLegendCanvasPass(FRDGBuilder& GraphBuilder, const FViewInfo& View, FScre
 
 		auto GetStringWidth = [&](FStringView StringView) -> float
 		{
-			int32 XL = 0;
-			int32 YL = 0;
-			StringSize(StatsFont, XL, YL, StringView);
-			return float(XL);
+			return float(FScreenDebugCanvas::MeasureString(StringView).X);
 		};
 
 		float AutoSizeY = FMath::Max(LegendMinSize.Y, float(LegendEntries.Num() + 1) * 20.0f + 10.0f) * DPIScale;

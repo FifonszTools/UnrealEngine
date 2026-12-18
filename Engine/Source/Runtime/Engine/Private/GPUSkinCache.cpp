@@ -2880,7 +2880,7 @@ FColor FGPUSkinCache::GetVisualizationDebugColor(const FName& GPUSkinCacheVisual
 	return FColor::White;
 }
 
-void FGPUSkinCache::DrawVisualizationInfoText(const FName& GPUSkinCacheVisualizationMode, FScreenMessageWriter& ScreenMessageWriter) const
+void FGPUSkinCache::DrawVisualizationInfoText(const FName& GPUSkinCacheVisualizationMode, TFunctionRef<void(const FString& Message, const FColor& Color)> DrawText) const
 {
 	const FGPUSkinCacheVisualizationData& VisualizationData = GetGPUSkinCacheVisualizationData();
 	if (VisualizationData.IsActive())
@@ -2888,10 +2888,6 @@ void FGPUSkinCache::DrawVisualizationInfoText(const FName& GPUSkinCacheVisualiza
 		FGPUSkinCacheVisualizationData::FModeType ModeType = VisualizationData.GetActiveModeType();
 
 		// Color coding should match GetVisualizationDebugColor function
-		auto DrawText = [&ScreenMessageWriter](const FString& Message, const FColor& Color)
-		{
-			ScreenMessageWriter.DrawLine(FText::FromString(Message), 10, Color);
-		};
 
 		if (ModeType == FGPUSkinCacheVisualizationData::FModeType::Overview)
 		{

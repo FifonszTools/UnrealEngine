@@ -6,13 +6,11 @@
 
 #if UE_WITH_RENDER_VISUALIZATION
 
-#include "CanvasItem.h"
-#include "CanvasTypes.h"
-#include "Engine/Engine.h"
 #include "PostProcess/DisplayComposite.h"
 #include "RenderBroker.h"
 #include "RenderGraphBuilder.h"
 #include "SceneRendering.h"
+#include "ScreenDebugCanvas.h"
 #include "SystemTextures.h"
 
 static TAutoConsoleVariable<int32> CVarRectLightAtlasDebug(
@@ -77,13 +75,12 @@ namespace UE::Renderer::RectLightAtlas::ViewModes
 
 		void AddLabelsPass(FRDGBuilder& GraphBuilder, const FViewInfo& View, const FScreenPassRenderTarget& Output, const FRectLightAtlasResponseData& Data)
 		{
-			AddDrawViewCanvasPass(GraphBuilder, RDG_EVENT_NAME("Labels"), View, Output, [Data, OutputViewRect = Output.ViewRect](FCanvas& Canvas)
+			AddDrawViewCanvasPass(GraphBuilder, RDG_EVENT_NAME("Labels"), View, Output, [Data, OutputViewRect = Output.ViewRect](FScreenDebugCanvas& Canvas)
 			{
-				UFont* Font = GEngine->GetSmallFont();
 				float DrawPosY = TextOrigin.Y;
-				auto DrawLine = [&Canvas, Font, &DrawPosY](const FString& Text, const FLinearColor& Color)
+				auto DrawLine = [&Canvas, &DrawPosY](const FString& Text, const FLinearColor& Color)
 				{
-					Canvas.DrawShadowedString(TextOrigin.X, DrawPosY, *Text, Font, Color);
+					Canvas.DrawShadowedString(TextOrigin.X, DrawPosY, *Text, Color);
 					DrawPosY += LineHeight;
 				};
 				auto ToText = [](bool bValue)
@@ -119,12 +116,11 @@ namespace UE::Renderer::RectLightAtlas::ViewModes
 				const FVector2D DisplayRatio = FVector2D(AtlasDrawRect.Size()) / FVector2D(Data.Resolution);
 				auto DrawOutline = [&Canvas, &AtlasDrawRect, &DisplayRatio](const FRectLightAtlasRegion& Region, const FLinearColor& Color)
 				{
-					FCanvasBoxItem BoxItem(
+					Canvas.DrawBox(
 						FVector2D(AtlasDrawRect.Min) + FVector2D(Region.Min) * DisplayRatio,
-						FVector2D(Region.Max - Region.Min) * DisplayRatio);
-					BoxItem.LineThickness = 2.0f;
-					BoxItem.SetColor(Color);
-					Canvas.DrawItem(BoxItem);
+						FVector2D(Region.Max - Region.Min) * DisplayRatio,
+						Color,
+						2.0f);
 				};
 				for (const FRectLightAtlasSlot& Slot : Data.Slots)
 				{

@@ -7,31 +7,31 @@
 #if UE_WITH_RENDER_VISUALIZATION && WITH_DEBUG_VIEW_MODES
 
 #include "Engine/Engine.h"
-#include "UnrealEngine.h"
 #include "DebugViewModeRendering.h"
 #include "SceneRendering.h"
+#include "ScreenDebugCanvas.h"
 
 namespace
 {
-void DrawDesc(FCanvas& Canvas, float PosX, float PosY, const FText& Text)
+void DrawDesc(FScreenDebugCanvas& Canvas, float PosX, float PosY, const FText& Text)
 {
-	Canvas.DrawShadowedText(PosX + 18, PosY, Text, GetStatsFont(), FLinearColor(0.7f, 0.7f, 0.7f), FLinearColor::Black);
+	Canvas.DrawShadowedString(PosX + 18, PosY, Text.ToString(), FLinearColor(0.7f, 0.7f, 0.7f), FLinearColor::Black);
 }
 
-void DrawBox(FCanvas& Canvas, float PosX, float PosY, const FLinearColor& Color, const FText& Text)
+void DrawBox(FScreenDebugCanvas& Canvas, float PosX, float PosY, const FLinearColor& Color, const FText& Text)
 {
-	Canvas.DrawTile(PosX, PosY, 16, 16, 0, 0, 1, 1, FLinearColor::Black);
-	Canvas.DrawTile(PosX + 1, PosY + 1, 14, 14, 0, 0, 1, 1, Color);
-	Canvas.DrawShadowedText(PosX + 18, PosY, Text, GetStatsFont(), FLinearColor(0.7f, 0.7f, 0.7f), FLinearColor::Black);
+	Canvas.DrawTile(PosX, PosY, 16, 16, FLinearColor::Black);
+	Canvas.DrawTile(PosX + 1, PosY + 1, 14, 14, Color);
+	Canvas.DrawShadowedString(PosX + 18, PosY, Text.ToString(), FLinearColor(0.7f, 0.7f, 0.7f), FLinearColor::Black);
 }
 
-void DrawCheckerBoard(FCanvas& Canvas, float PosX, float PosY, const FLinearColor& Color0, const FLinearColor& Color1, const FText& Text)
+void DrawCheckerBoard(FScreenDebugCanvas& Canvas, float PosX, float PosY, const FLinearColor& Color0, const FLinearColor& Color1, const FText& Text)
 {
-	Canvas.DrawTile(PosX, PosY, 16, 16, 0, 0, 1, 1, FLinearColor::Black);
-	Canvas.DrawTile(PosX + 1, PosY + 1, 14, 14, 0, 0, 1, 1, Color0);
-	Canvas.DrawTile(PosX + 1, PosY + 1, 7, 7, 0, 0, 1, 1, Color1);
-	Canvas.DrawTile(PosX + 8, PosY + 8, 7, 7, 0, 0, 1, 1, Color1);
-	Canvas.DrawShadowedText(PosX + 18, PosY, Text, GetStatsFont(), FLinearColor(0.7f, 0.7f, 0.7f), FLinearColor::Black);
+	Canvas.DrawTile(PosX, PosY, 16, 16, FLinearColor::Black);
+	Canvas.DrawTile(PosX + 1, PosY + 1, 14, 14, Color0);
+	Canvas.DrawTile(PosX + 1, PosY + 1, 7, 7, Color1);
+	Canvas.DrawTile(PosX + 8, PosY + 8, 7, 7, Color1);
+	Canvas.DrawShadowedString(PosX + 18, PosY, Text.ToString(), FLinearColor(0.7f, 0.7f, 0.7f), FLinearColor::Black);
 }
 } //! namespace
 
@@ -42,13 +42,13 @@ static void AddStreamingAccuracyLegendPass(FRDGBuilder& GraphBuilder, const FVie
 {
 	const TArrayView<const FLinearColor> Colors = GEngine->StreamingAccuracyColors;
 
-	AddDrawCanvasPass(GraphBuilder, RDG_EVENT_NAME("StreamingAccuracyLegend"), View, FScreenPassRenderTarget(Output, ERenderTargetLoadAction::ELoad),
-		[DebugViewShaderMode, Colors](FCanvas& Canvas)
+	AddDrawScreenDebugPass(GraphBuilder, RDG_EVENT_NAME("StreamingAccuracyLegend"), View, FScreenPassRenderTarget(Output, ERenderTargetLoadAction::ELoad),
+		[DebugViewShaderMode, Colors](FScreenDebugCanvas& Canvas)
 	{
 		// The canvas viewport is the output view rect, so the legend is placed relative to it, in DPI-scaled units.
 		const FIntRect& CanvasViewRect = Canvas.GetViewRect();
 		const float DPIScale = Canvas.GetDPIScale();
-		Canvas.SetBaseTransform(FMatrix(FScaleMatrix(DPIScale) * Canvas.CalcBaseTransform2D(CanvasViewRect.Width(), CanvasViewRect.Height())));
+		Canvas.SetBaseTransform(FMatrix(FScaleMatrix(DPIScale) * FScreenDebugCanvas::CalcBaseTransform2D(CanvasViewRect.Width(), CanvasViewRect.Height())));
 		const FIntRect OutputViewRect(FIntPoint::ZeroValue, FIntPoint(FMath::FloorToInt32(CanvasViewRect.Width() / DPIScale), FMath::FloorToInt32(CanvasViewRect.Height() / DPIScale)));
 
 		if (DebugViewShaderMode == DVSM_RequiredTextureResolution)

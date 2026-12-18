@@ -7,15 +7,14 @@
 
 #if UE_WITH_RENDER_VISUALIZATION
 
-#include "CanvasTypes.h"
 #include "DataDrivenShaderPlatformInfo.h"
-#include "Engine/Engine.h"
 #include "PixelShaderUtils.h"
 #include "PostProcess/DisplayComposite.h"
 #include "PostProcess/PostProcessEndpoints.h"
 #include "RenderBroker.h"
 #include "ScenePrivate.h"
 #include "SceneRendering.h"
+#include "ScreenDebugCanvas.h"
 #include "ShadowRendering.h"
 #include "Shadows/ShadowSceneExtension.h"
 
@@ -382,7 +381,7 @@ namespace UE::Renderer::CSMOverlay::ViewModes
 
 		void AddLegendPass(FRDGBuilder& GraphBuilder, const FViewInfo& View, const FScreenPassRenderTarget& Output, const FCSMCascadesResponseData& Data)
 		{
-			AddDrawViewCanvasPass(GraphBuilder, RDG_EVENT_NAME("Legend"), View, Output, [Data](FCanvas& Canvas)
+			AddDrawViewCanvasPass(GraphBuilder, RDG_EVENT_NAME("Legend"), View, Output, [Data](FScreenDebugCanvas& Canvas)
 			{
 				static const FLinearColor Colors[9] =
 				{
@@ -397,11 +396,10 @@ namespace UE::Renderer::CSMOverlay::ViewModes
 					TEXT("Beyond Cascades")
 				};
 
-				UFont* Font = GEngine->GetSmallFont();
 				const int32 LineHeight = 16;
 				for (int32 Index = 0; Index < UE_ARRAY_COUNT(Labels); ++Index)
 				{
-					Canvas.DrawShadowedString(20, 20 + Index * LineHeight, Labels[Index], Font, Colors[Index]);
+					Canvas.DrawShadowedString(20, 20 + Index * LineHeight, Labels[Index], Colors[Index]);
 				}
 
 				auto ToText = [](TConstArrayView<float> EndDepths)
@@ -414,9 +412,9 @@ namespace UE::Renderer::CSMOverlay::ViewModes
 				const FString NumCascadesLine = FString::Printf(TEXT("NumDirCascades=%d  NumFarCascades=%d"), Data.CascadeEndDepths.Num(), Data.FarCascadeEndDepths.Num());
 				const FString CascadeEndDepthsLine = FString::Printf(TEXT("CSMEndDepths=[%s]"), *ToText(Data.CascadeEndDepths));
 				const FString FarCascadeEndDepthsLine = FString::Printf(TEXT("FarShadowEndDepths=[%s]"), *ToText(Data.FarCascadeEndDepths));
-				Canvas.DrawShadowedString(20, 20 + 9 * LineHeight + 8, *NumCascadesLine, Font, FLinearColor::White);
-				Canvas.DrawShadowedString(20, 20 + 10 * LineHeight + 8, *CascadeEndDepthsLine, Font, FLinearColor::White);
-				Canvas.DrawShadowedString(20, 20 + 11 * LineHeight + 8, *FarCascadeEndDepthsLine, Font, FLinearColor::White);
+				Canvas.DrawShadowedString(20, 20 + 9 * LineHeight + 8, *NumCascadesLine, FLinearColor::White);
+				Canvas.DrawShadowedString(20, 20 + 10 * LineHeight + 8, *CascadeEndDepthsLine, FLinearColor::White);
+				Canvas.DrawShadowedString(20, 20 + 11 * LineHeight + 8, *FarCascadeEndDepthsLine, FLinearColor::White);
 			});
 		}
 

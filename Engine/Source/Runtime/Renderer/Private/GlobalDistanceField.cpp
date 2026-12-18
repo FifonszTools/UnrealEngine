@@ -4,7 +4,6 @@
 #include "GlobalDistanceField.h"
 #include "CoreMinimal.h"
 #include "Async/TaskGraphInterfaces.h"
-#include "CanvasTypes.h"
 #include "Containers/ArrayView.h"
 #include "Containers/StaticArray.h"
 #include "DataDrivenShaderPlatformInfo.h"

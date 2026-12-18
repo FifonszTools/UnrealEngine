@@ -11,9 +11,11 @@
 #include "MaterialCache/MaterialCacheResidency.h"
 #include "MaterialCache/MaterialCacheStats.h"
 #include "Misc/Guid.h"
-#include "Debug/DebugDrawerHandle.h"
 
 class FMaterialCacheVirtualProducer;
+class FSceneView;
+class FScreenDebugCanvas;
+struct FScreenPassRenderTarget;
 class FVirtualTextureProducer;
 
 class FMaterialCacheVirtualTextureAllocator : public IMaterialCacheVirtualTextureAllocator
@@ -49,15 +51,17 @@ public: /** IMaterialCacheVirtualTextureAllocator */
 	virtual void RegisterResidencyTask(FMaterialCacheVirtualTextureAllocation* Allocation, FMaterialCacheResidencyTask* Task) override;
 
 	/** Installation */
-	/** Initialize the global allocator */
-	static void Initialize();
-	
 	/** Shutdown the global allocator */
 	static void Shutdown();
 	
 	/** Get the allocator */
 	static FMaterialCacheVirtualTextureAllocator& Get();
-	
+
+#if !UE_BUILD_SHIPPING
+	/** Draws the allocator graphs over Output when the view's show flag and r.MaterialCache.VirtualTextureAllocator.Show ask for them. */
+	void AddDebugDisplayPass(FRDGBuilder& GraphBuilder, const FSceneView& View, const FScreenPassRenderTarget& Output);
+#endif // !UE_BUILD_SHIPPING
+
 private:
 	struct FAllocationEntry
 	{
@@ -154,8 +158,7 @@ private:
 	FMaterialCacheVirtualTextureAllocatorStats Stats; 
 	
 #if !UE_BUILD_SHIPPING
-	void DrawDebugDisplay(class UCanvas*, class APlayerController*);
-	FDebugDrawerHandle	DrawDelegate;
+	void DrawDebugDisplay(FScreenDebugCanvas& Canvas);
 #endif // !UE_BUILD_SHIPPING
 	
 private:

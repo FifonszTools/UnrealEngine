@@ -3,7 +3,6 @@
 
 #include "HairStrandsDebug.h"
 #include "CoreMinimal.h"
-#include "CanvasTypes.h"
 #include "CommonRenderResources.h"
 #include "Containers/ArrayView.h"
 #include "Containers/StringView.h"
@@ -32,6 +31,7 @@
 #include "RHICommandList.h"
 #include "RHIResources.h"
 #include "RHIStaticStates.h"
+#include "ScreenDebugCanvas.h"
 #include "SceneManagement.h"
 #include "ScenePrivate.h"
 #include "SceneRendering.h"
@@ -47,7 +47,6 @@
 #include "ShaderPrintParameters.h"
 #include "Stats/Stats.h"
 #include "SystemTextures.h"
-#include "UnrealEngine.h"
 #include "HairStrandsSceneExtension.h"
 
 static int32 GDeepShadowDebugIndex = 0;
@@ -1092,7 +1091,7 @@ static void InternalRenderHairStrandsDebugInfo(
 
 	if (ViewMode != EGroomViewMode::None)
 	{
-		AddDrawCanvasPass(GraphBuilder, {}, View, SceneColor, [&View, YStep, ViewMode](FCanvas& Canvas)
+		AddDrawScreenDebugPass(GraphBuilder, RDG_EVENT_NAME("HairDebugModeText"), View, SceneColor, [&View, YStep, ViewMode](FScreenDebugCanvas& Canvas)
 		{
 			float X = 40;
 			float Y = View.ViewRect.Height() - YStep * 3.f;
@@ -1102,7 +1101,7 @@ static void InternalRenderHairStrandsDebugInfo(
 				Line = FString::Printf(TEXT("Hair Debug mode - %s"), GetGroomViewModeName(ViewMode));
 			}
 
-			Canvas.DrawShadowedString(X, Y += YStep, *Line, GetStatsFont(), FLinearColor(1, 1, 0));
+			Canvas.DrawShadowedString(X, Y += YStep, *Line, FLinearColor(1, 1, 0));
 		});
 	}
 }

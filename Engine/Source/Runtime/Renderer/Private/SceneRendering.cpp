@@ -24,7 +24,6 @@
 #include "Async/TaskGraphInterfaces.h"
 #include "BatchedElements.h"
 #include "BlueNoise.h"
-#include "CanvasItem.h"
 #include "CanvasTypes.h"
 #include "CommonRenderResources.h"
 #include "ComponentRecreateRenderStateContext.h"
@@ -54,7 +53,6 @@
 #include "Engine/Engine.h"
 #include "Engine/EngineBaseTypes.h"
 #include "Engine/EngineTypes.h"
-#include "Engine/Font.h"
 #include "Engine/Scene.h"
 #include "Engine/SpecularProfile.h"
 #include "Engine/StreamableRenderAsset.h"
@@ -216,6 +214,7 @@
 #include "SceneViewExtension.h"
 #include "ViewFamilyRenderInputs.h"
 #include "SceneVisibility.h"
+#include "ScreenDebugCanvas.h"
 #include "ScreenPass.h"
 #include "Shader.h"
 #include "ShaderCompiler.h"
@@ -4889,7 +4888,7 @@ void FSceneRenderer::OnRenderFinish(FRDGBuilder& GraphBuilder, FRDGTextureRef Vi
 					const bool bIsInstancedStereo = View.IsInstancedStereo();
 					const bool bIsMobileMultiViewEnabled = View.UsesMobileMultiViewShaders();
 
-					AddDrawCanvasPass(GraphBuilder, {}, View, Output,
+					AddDrawScreenDebugPass(GraphBuilder, RDG_EVENT_NAME("ScreenMessages"), View, Output,
 						[this, &View, SkinCache, bGPUSkinCacheVisualzationMode, ViewState,
 						bLocked, bShowPrecomputedVisibilityWarning, bShowDemotedLocalMemoryWarning, bShowGlobalClipPlaneWarning, bShowDFAODisabledWarning, bShowDFDisabledWarning,
 						bIsFrozen, bShowSkylightWarning, bShowPointLightWarning, bShowShadowedLightOverflowWarning,
@@ -4898,10 +4897,10 @@ void FSceneRenderer::OnRenderFinish(FRDGBuilder& GraphBuilder, FRDGTextureRef Vi
 						bShowLocalExposureDisabledWarning, bNaniteEnabledButNoAtomics, bNaniteEnabledButDisabledInProject, bNaniteDisabledButNoFallbackMeshes, bRealTimeSkyCaptureButNothingToCapture, bShowWaitingSkylight,
 						bShowAmbientCubemapMipGenSettingsWarning, bLocalFogVolumeInSceneButProjectDisabled, bAmbientLightingVolumeInSceneButProjectDisabled, bLumenHasWarnings, bLumenPTHasWarnings, bMegaLightsHasWarning, bEyeAdaptationHasWarning,
 						bStereoView, bPrimaryStereoView, bIsInstancedStereo, bIsMobileMultiViewEnabled, bContactShadowIntensityCvarUsed, bExpenssiveSkyLightRealTimeCaptureWithCloud, &LightFunctionAtlas]
-						(FCanvas& Canvas)
+						(FScreenDebugCanvas& Canvas)
 					{
 						// so it can get the screen size
-						FScreenMessageWriter Writer(Canvas, 130);
+						FScreenMessageWriter Writer{Canvas, 130};
 
 						if (bIsFrozen)
 						{
@@ -4989,7 +4988,8 @@ void FSceneRenderer::OnRenderFinish(FRDGBuilder& GraphBuilder, FRDGTextureRef Vi
 
 						if (bGPUSkinCacheVisualzationMode)
 						{
-							SkinCache->DrawVisualizationInfoText(View.CurrentGPUSkinCacheVisualizationMode, Writer);
+							SkinCache->DrawVisualizationInfoText(View.CurrentGPUSkinCacheVisualizationMode,
+								[&Writer](const FString& Message, const FColor& Color) { Writer.DrawLine(FText::FromString(Message), 10, Color); });
 						}
 
 						if (bShowLocalExposureDisabledWarning)
@@ -5146,6 +5146,15 @@ void FSceneRenderer::OnRenderFinish(FRDGBuilder& GraphBuilder, FRDGTextureRef Vi
 	}
 	
 #endif //!(UE_BUILD_SHIPPING || UE_BUILD_TEST)
+
+#if !UE_BUILD_SHIPPING
+	if (ViewFamilyTexture && !Views[0].bIsSceneCapture && !Views[0].bIsReflectionCapture)
+	{
+		const FScreenPassRenderTarget Output(ViewFamilyTexture, ERenderTargetLoadAction::ELoad);
+		FVirtualTextureSystem::Get().AddResidencyHudPass(GraphBuilder, Views[0], Output);
+		FMaterialCacheVirtualTextureAllocator::Get().AddDebugDisplayPass(GraphBuilder, Views[0], Output);
+	}
+#endif // !UE_BUILD_SHIPPING
 
 	// Save the post-occlusion visibility stats for the frame and freezing info
 	for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ViewIndex++)
@@ -6288,15 +6297,12 @@ static void DisplayInternals(FRDGBuilder& GraphBuilder, FViewInfo& InView)
 	{
 		FRDGTextureRef OutputTexture = GraphBuilder.FindExternalTexture(Family->RenderTarget->GetRenderTargetTexture());
 		FScreenPassRenderTarget Output = FScreenPassRenderTarget::CreateViewFamilyOutput(OutputTexture, InView);
-		AddDrawCanvasPass(GraphBuilder, RDG_EVENT_NAME("DisplayInternals"), InView, Output, [Family, &InView](FCanvas& Canvas)
+		AddDrawScreenDebugPass(GraphBuilder, RDG_EVENT_NAME("DisplayInternals"), InView, Output, [Family, &InView](FScreenDebugCanvas& Canvas)
 		{
 			// could be 0
 			auto State = InView.ViewState;
 
-			Canvas.SetRenderTargetRect(FIntRect(0, 0, Family->RenderTarget->GetSizeXY().X, Family->RenderTarget->GetSizeXY().Y));
-
-
-			FRHIRenderPassInfo RenderPassInfo(Family->RenderTarget->GetRenderTargetTexture(), ERenderTargetActions::Load_Store);
+			Canvas.SetScaledToRenderTarget();
 
 			// further down to not intersect with "LIGHTING NEEDS TO BE REBUILT"
 			FVector2D Pos(30, 140);
@@ -6304,30 +6310,20 @@ static void DisplayInternals(FRDGBuilder& GraphBuilder, FViewInfo& InView)
 
 			// dark background
 			const uint32 BackgroundHeight = 30;
-			Canvas.DrawTile(Pos.X - 4, Pos.Y - 4, 500 + 8, FontSizeY * BackgroundHeight + 8, 0, 0, 1, 1, FLinearColor(0,0,0,0.6f), 0, true);
+			Canvas.DrawTile(Pos.X - 4, Pos.Y - 4, 500 + 8, FontSizeY * BackgroundHeight + 8, FLinearColor(0,0,0,0.6f));
 
-			UFont* Font = GEngine->GetSmallFont();
-			FCanvasTextItem SmallTextItem( Pos, FText::GetEmpty(), GEngine->GetSmallFont(), FLinearColor::White );
-
-			SmallTextItem.SetColor(FLinearColor::White);
-			SmallTextItem.Text = FText::FromString(FString::Printf(TEXT("r.DisplayInternals = %d"), Family->DisplayInternalsData.DisplayInternalsCVarValue));
-			Canvas.DrawItem(SmallTextItem, Pos);
-			SmallTextItem.SetColor(FLinearColor::Gray);
+			Canvas.DrawString(Pos.X, Pos.Y, FString::Printf(TEXT("r.DisplayInternals = %d"), Family->DisplayInternalsData.DisplayInternalsCVarValue), FLinearColor::White);
 			Pos.Y += 2 * FontSizeY;
 
 			FViewInfo& ViewInfo = (FViewInfo&)InView;
 	#define CANVAS_HEADER(txt) \
 			{ \
-				SmallTextItem.SetColor(FLinearColor::Gray); \
-				SmallTextItem.Text = FText::FromString(txt); \
-				Canvas.DrawItem(SmallTextItem, Pos); \
+				Canvas.DrawString(Pos.X, Pos.Y, txt, FLinearColor::Gray); \
 				Pos.Y += FontSizeY; \
 			}
 	#define CANVAS_LINE(bHighlight, txt, ... ) \
 			{ \
-				SmallTextItem.SetColor(bHighlight ? FLinearColor::Red : FLinearColor::Gray); \
-				SmallTextItem.Text = FText::FromString(FString::Printf(txt, __VA_ARGS__)); \
-				Canvas.DrawItem(SmallTextItem, Pos); \
+				Canvas.DrawString(Pos.X, Pos.Y, FString::Printf(txt, __VA_ARGS__), bHighlight ? FLinearColor::Red : FLinearColor::Gray); \
 				Pos.Y += FontSizeY; \
 			}
 

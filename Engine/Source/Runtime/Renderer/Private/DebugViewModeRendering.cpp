@@ -10,7 +10,6 @@ DebugViewModeRendering.cpp: Contains definitions for rendering debug viewmodes.
 #include "ShowFlags/VisualizeShowFlags.h"
 #include "CoreMinimal.h"
 #include "BasePassRendering.h"
-#include "CanvasTypes.h"
 #include "Containers/ArrayView.h"
 #include "Containers/StaticArray.h"
 #include "DataDrivenShaderPlatformInfo.h"

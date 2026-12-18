@@ -6,6 +6,7 @@
 #include "RHI.h"
 #include "RenderUtils.h"
 #include "ScenePrivate.h"
+#include "ScreenDebugCanvas.h"
 #include "ScreenPass.h"
 
 #if RHI_RAYTRACING

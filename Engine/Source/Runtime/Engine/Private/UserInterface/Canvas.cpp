@@ -2201,12 +2201,6 @@ void FCanvas::SetSliceIndex(int16 InSliceIndex)
 	SliceIndex = InSliceIndex;
 }
 
-void FScreenMessageWriter::DrawLine(const FText& Message, int32 X, const FLinearColor& Color)
-{
-	Canvas.DrawShadowedText((float)X, (float)Y, Message, GetStatsFont(), Color);
-	EmptyLine();
-}
-
 void UCanvas::SetView(FSceneView* InView)
 {
 	SceneView = InView;

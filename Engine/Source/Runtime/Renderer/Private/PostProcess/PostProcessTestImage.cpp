@@ -3,10 +3,9 @@
 
 #include "PostProcess/PostProcessTestImage.h"
 #include "PostProcess/PostProcessCombineLUTs.h"
-#include "CanvasTypes.h"
 #include "DataDrivenShaderPlatformInfo.h"
 #include "SceneRendering.h"
-#include "UnrealEngine.h"
+#include "ScreenDebugCanvas.h"
 
 UE_IMPLEMENT_MODULAR_SHOW_FLAGS(FTestImageShowFlags, TestImage, SFG_Developer)
 
@@ -53,9 +52,8 @@ void AddTestImagePass(FRDGBuilder& GraphBuilder, const FViewInfo& View, FScreenP
 
 	AddDrawScreenPass(GraphBuilder, {}, View, Viewport, Viewport, PixelShader, PassParameters);
 
-	FScreenPassRenderTarget CanvasOutput(Output, ERenderTargetLoadAction::ELoad);
-	AddDrawCanvasPass(GraphBuilder, {}, View, FScreenPassRenderTarget(Output, ERenderTargetLoadAction::ELoad),
-		[](FCanvas& Canvas)
+	AddDrawScreenDebugPass(GraphBuilder, RDG_EVENT_NAME("TestImageText"), View, FScreenPassRenderTarget(Output, ERenderTargetLoadAction::ELoad),
+		[](FScreenDebugCanvas& Canvas)
 	{
 		float X = 30;
 		float Y = 8;
@@ -65,36 +63,36 @@ void AddTestImagePass(FRDGBuilder& GraphBuilder, const FViewInfo& View, FScreenP
 		FString Line;
 
 		Line = FString::Printf(TEXT("Top bars:"));
-		Canvas.DrawShadowedString(X, Y += YStep, *Line, GetStatsFont(), FLinearColor(1, 1, 1));
+		Canvas.DrawShadowedString(X, Y += YStep, *Line, FLinearColor(1, 1, 1));
 		Line = FString::Printf(TEXT("   Moving bars using FrameTime"));
-		Canvas.DrawShadowedString(X, Y += YStep, *Line, GetStatsFont(), FLinearColor(1, 1, 1));
+		Canvas.DrawShadowedString(X, Y += YStep, *Line, FLinearColor(1, 1, 1));
 		Line = FString::Printf(TEXT("   Black and white raster, Pixel sized, Watch for Moire pattern"));
-		Canvas.DrawShadowedString(X, Y += YStep, *Line, GetStatsFont(), FLinearColor(1, 1, 1));
+		Canvas.DrawShadowedString(X, Y += YStep, *Line, FLinearColor(1, 1, 1));
 		Line = FString::Printf(TEXT("   Black and white raster, 2x2 block sized"));
-		Canvas.DrawShadowedString(X, Y += YStep, *Line, GetStatsFont(), FLinearColor(1, 1, 1));
+		Canvas.DrawShadowedString(X, Y += YStep, *Line, FLinearColor(1, 1, 1));
 		Line = FString::Printf(TEXT("Bottom bars:"));
-		Canvas.DrawShadowedString(X, Y += YStep, *Line, GetStatsFont(), FLinearColor(1, 1, 1));
+		Canvas.DrawShadowedString(X, Y += YStep, *Line, FLinearColor(1, 1, 1));
 		Line = FString::Printf(TEXT("   8 bars near white, 4 right bars should appear as one (HDTV)"));
-		Canvas.DrawShadowedString(X, Y += YStep, *Line, GetStatsFont(), FLinearColor(1, 1, 1));
+		Canvas.DrawShadowedString(X, Y += YStep, *Line, FLinearColor(1, 1, 1));
 		Line = FString::Printf(TEXT("   8 bars near black, 4 left bars should appear as one (HDTV)"));
-		Canvas.DrawShadowedString(X, Y += YStep, *Line, GetStatsFont(), FLinearColor(1, 1, 1));
+		Canvas.DrawShadowedString(X, Y += YStep, *Line, FLinearColor(1, 1, 1));
 		Line = FString::Printf(TEXT("   Linear Greyscale in sRGB from 0 to 255"));
-		Canvas.DrawShadowedString(X, Y += YStep, *Line, GetStatsFont(), FLinearColor(1, 1, 1));
+		Canvas.DrawShadowedString(X, Y += YStep, *Line, FLinearColor(1, 1, 1));
 		Line = FString::Printf(TEXT("Color bars:"));
-		Canvas.DrawShadowedString(X, Y += YStep, *Line, GetStatsFont(), FLinearColor(1, 1, 1));
+		Canvas.DrawShadowedString(X, Y += YStep, *Line, FLinearColor(1, 1, 1));
 		Line = FString::Printf(TEXT("   Red, Green, Blue"));
-		Canvas.DrawShadowedString(X, Y += YStep, *Line, GetStatsFont(), FLinearColor(1, 1, 1));
+		Canvas.DrawShadowedString(X, Y += YStep, *Line, FLinearColor(1, 1, 1));
 		Line = FString::Printf(TEXT("Outside:"));
-		Canvas.DrawShadowedString(X, Y += YStep, *Line, GetStatsFont(), FLinearColor(1, 1, 1));
+		Canvas.DrawShadowedString(X, Y += YStep, *Line, FLinearColor(1, 1, 1));
 		Line = FString::Printf(TEXT("   Moving bars using FrameNumber, Tearing without VSync"));
-		Canvas.DrawShadowedString(X, Y += YStep, *Line, GetStatsFont(), FLinearColor(1, 1, 1));
+		Canvas.DrawShadowedString(X, Y += YStep, *Line, FLinearColor(1, 1, 1));
 		Line = FString::Printf(TEXT("Circles:"));
-		Canvas.DrawShadowedString(X, Y += YStep, *Line, GetStatsFont(), FLinearColor(1, 1, 1));
+		Canvas.DrawShadowedString(X, Y += YStep, *Line, FLinearColor(1, 1, 1));
 		Line = FString::Printf(TEXT("   Should be round and centered"));
-		Canvas.DrawShadowedString(X, Y += YStep, *Line, GetStatsFont(), FLinearColor(1, 1, 1));
+		Canvas.DrawShadowedString(X, Y += YStep, *Line, FLinearColor(1, 1, 1));
 		Line = FString::Printf(TEXT("Border:"));
-		Canvas.DrawShadowedString(X, Y += YStep, *Line, GetStatsFont(), FLinearColor(1, 1, 1));
+		Canvas.DrawShadowedString(X, Y += YStep, *Line, FLinearColor(1, 1, 1));
 		Line = FString::Printf(TEXT("   4 white pixel sized lines (only visible without overscan)"));
-		Canvas.DrawShadowedString(X, Y += YStep, *Line, GetStatsFont(), FLinearColor(1, 1, 1));
+		Canvas.DrawShadowedString(X, Y += YStep, *Line, FLinearColor(1, 1, 1));
 	});
 }

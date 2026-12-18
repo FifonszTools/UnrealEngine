@@ -5,7 +5,7 @@
 #include "LumenPTInternal.h"
 #include "LumenPTWorldCache.h"
 #include "LumenPTVisualize.h"
-#include "CanvasTypes.h"
+#include "ScreenDebugCanvas.h"
 #include "Lumen/LumenSceneRenderer.h"
 #include "BasePassRendering.h"
 #include "SceneTextures.h"

@@ -9,7 +9,6 @@
 #include "ShowFlags/LightingShowFlags.h"
 #include "CoreMinimal.h"
 #include "BlueNoise.h"
-#include "CanvasTypes.h"
 #include "CommonRenderResources.h"
 #include "Containers/ArrayView.h"
 #include "Containers/StringView.h"
@@ -67,6 +66,7 @@
 #include "SceneTypes.h"
 #include "SceneUniformBuffer.h"
 #include "SceneView.h"
+#include "ScreenDebugCanvas.h"
 #include "ScreenPass.h"
 #include "Shader.h"
 #include "ShaderParameterMacros.h"
@@ -75,7 +75,6 @@
 #include "Stats/Stats.h"
 #include "SystemTextures.h"
 #include "TextureFallbacks.h"
-#include "UnrealEngine.h"
 #include "VirtualShadowMaps/VirtualShadowMapArray.h"
 #include "VirtualShadowMaps/VirtualShadowMapClipmap.h"
 #include "Visualization/RenderTargetViewModeCompositor.h"
@@ -2715,14 +2714,14 @@ void FSkyAtmosphereSceneRenderer::RenderSkyAtmosphere(FRDGBuilder& GraphBuilder,
 		{
 			const FViewInfo& View = Views[ViewIndex];
 
-			AddDrawCanvasPass(GraphBuilder, {}, View, FScreenPassRenderTarget(SceneTextures.Color.Target, View.ViewRect, ERenderTargetLoadAction::ELoad),
-				[&View](FCanvas& Canvas)
+			AddDrawScreenDebugPass(GraphBuilder, RDG_EVENT_NAME("FastAerialPerspectiveWarningText"), View, FScreenPassRenderTarget(SceneTextures.Color.Target, View.ViewRect, ERenderTargetLoadAction::ELoad),
+				[&View](FScreenDebugCanvas& Canvas)
 			{
 				const float ViewPortWidth = float(View.ViewRect.Width());
 				const float ViewPortHeight = float(View.ViewRect.Height());
 				FLinearColor TextColor(1.0f, 0.5f, 0.0f);
 				FString Text = "You are using a FastAerialPespective without FastSky, visuals might look wrong.";
-				Canvas.DrawShadowedString(ViewPortWidth * 0.5f - Text.Len() * 7.0f, ViewPortHeight * 0.4f, *Text, GetStatsFont(), TextColor);
+				Canvas.DrawShadowedString(ViewPortWidth * 0.5f - Text.Len() * 7.0f, ViewPortHeight * 0.4f, *Text, TextColor);
 			});
 		}
 	}

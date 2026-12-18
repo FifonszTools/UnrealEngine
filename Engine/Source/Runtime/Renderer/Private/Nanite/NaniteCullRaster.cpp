@@ -37,7 +37,6 @@
 #include "SceneCulling/SceneCullingRenderer.h"
 #include "PSOPrecacheValidation.h"
 #include "PSOPrecacheSettings.h"
-#include "UnrealEngine.h"
 #include "MaterialCache/MaterialCache.h"
 #include "SceneViewState.h"
 #include "Nanite/NaniteFeedback.h"

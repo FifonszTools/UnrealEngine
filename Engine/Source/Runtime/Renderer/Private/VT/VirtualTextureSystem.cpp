@@ -4,9 +4,7 @@
 #include "VirtualTextureSystem.h"
 
 #include "AllocatedVirtualTexture.h"
-#include "Engine/Canvas.h"
 #include "Engine/Texture2D.h"
-#include "Debug/DebugDrawService.h"
 #include "HAL/IConsoleManager.h"
 #include "Materials/MaterialRenderProxy.h"
 #include "MaterialShared.h"
@@ -17,6 +15,7 @@
 #include "ScenePrivate.h"
 #include "SceneRenderBuilder.h"
 #include "SceneUtils.h"
+#include "ScreenDebugCanvas.h"
 #include "Stats/Stats.h"
 #include "VirtualTexturing.h"
 #include "VirtualTextureEnum.h"
@@ -139,7 +138,7 @@ static TAutoConsoleVariable<int32> CVarVTResidencyShow(
 	TEXT("r.VT.Residency.Show"),
 	0,
 	TEXT("Show on screen HUD for virtual texture physical pool residency"),
-	ECVF_Default
+	ECVF_RenderThreadSafe
 );
 static TAutoConsoleVariable<int32> CVarVTResidencyNotify(
 	TEXT("r.VT.Residency.Notify"),
@@ -324,7 +323,6 @@ FVirtualTextureSystem::FVirtualTextureSystem()
 {
 #if !UE_BUILD_SHIPPING
 	OnScreenMessageDelegateHandle = FRendererOnScreenNotification::Get().AddLambda([this](FCoreDelegates::FSeverityMessageMap& OutMessages) { GetOnScreenMessages(OutMessages); });
-	DrawResidencyHudDelegateHandle = UDebugDrawService::Register(TEXT("VirtualTextureResidency"), FDebugDrawDelegate::CreateRaw(this, &FVirtualTextureSystem::DrawResidencyHud));
 #endif
 }
 
@@ -332,7 +330,6 @@ FVirtualTextureSystem::~FVirtualTextureSystem()
 {
 #if !UE_BUILD_SHIPPING
 	FRendererOnScreenNotification::Get().Remove(OnScreenMessageDelegateHandle);
-	UDebugDrawService::Unregister(DrawResidencyHudDelegateHandle);
 #endif
 
 	DestroyPendingVirtualTextures(true);
@@ -3134,13 +3131,21 @@ void FVirtualTextureSystem::UpdateCsvStats()
 #endif
 }
 
-void FVirtualTextureSystem::DrawResidencyHud(UCanvas* InCanvas, APlayerController* InController)
+void FVirtualTextureSystem::AddResidencyHudPass(FRDGBuilder& GraphBuilder, const FSceneView& View, const FScreenPassRenderTarget& Output)
 {
-	if (CVarVTResidencyShow.GetValueOnGameThread() == 0)
+	if (CVarVTResidencyShow.GetValueOnRenderThread() == 0 || !View.Family->EngineShowFlags.As<FVirtualTextureShowFlags>().Residency)
 	{
 		return;
 	}
 
+	AddDrawScreenDebugPass(GraphBuilder, RDG_EVENT_NAME("VirtualTextureResidency"), View, Output, [this](FScreenDebugCanvas& Canvas)
+	{
+		DrawResidencyHud(Canvas);
+	});
+}
+
+void FVirtualTextureSystem::DrawResidencyHud(FScreenDebugCanvas& Canvas)
+{
 	int32 NumGraphs = 0;
 	for (int32 SpaceIndex = 0; SpaceIndex < PhysicalSpaces.Num(); ++SpaceIndex)
 	{
@@ -3160,7 +3165,7 @@ void FVirtualTextureSystem::DrawResidencyHud(UCanvas* InCanvas, APlayerControlle
 	const FIntPoint BorderSize(25, 25);
 	const FIntPoint GraphWithBorderSize = GraphSize + BorderSize * 2;
 
-	const FIntPoint CanvasSize = FIntPoint(InCanvas->ClipX, InCanvas->ClipY);
+	const FIntPoint CanvasSize = (FVector2f(Canvas.GetViewRect().Size()) / Canvas.GetDPIScale()).IntPoint();
 	const int32 NumGraphsInRow = FMath::Max(CanvasSize.X / GraphWithBorderSize.X, 1);
 	const int32 CanvasOffsetY = 90;
 
@@ -3185,7 +3190,7 @@ void FVirtualTextureSystem::DrawResidencyHud(UCanvas* InCanvas, APlayerControlle
 			}
 
 			const bool bDrawKey = GraphIndex == 0;
-			PhysicalSpace->DrawResidencyGraph(InCanvas->Canvas, CanvasPosition, bDrawKey);
+			PhysicalSpace->DrawResidencyGraph(Canvas, CanvasPosition, bDrawKey);
 
 			GraphIndex++;
 		}

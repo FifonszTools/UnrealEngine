@@ -7,7 +7,6 @@
 
 #if UE_WITH_RENDER_VISUALIZATION
 
-#include "CanvasTypes.h"
 #include "DataDrivenShaderPlatformInfo.h"
 #include "GlobalShader.h"
 #include "PixelShaderUtils.h"
@@ -18,8 +17,8 @@
 #include "RenderGraphBuilder.h"
 #include "SceneRendering.h"
 #include "SceneTextures.h"
+#include "ScreenDebugCanvas.h"
 #include "SystemTextures.h"
-#include "UnrealEngine.h"
 
 #define LOCTEXT_NAMESPACE "DepthOfFieldVisualization"
 
@@ -181,7 +180,7 @@ namespace UE::Renderer::DepthOfField::ViewModes
 
 		void AddLegendPass(FRDGBuilder& GraphBuilder, const FViewInfo& View, const FScreenPassRenderTarget& Output, const FDepthOfFieldFocusResponseData& Data)
 		{
-			AddDrawViewCanvasPass(GraphBuilder, RDG_EVENT_NAME("Legend"), View, Output, [Data](FCanvas& Canvas)
+			AddDrawViewCanvasPass(GraphBuilder, RDG_EVENT_NAME("Legend"), View, Output, [Data](FScreenDebugCanvas& Canvas)
 			{
 				const float X = 30;
 				const float YStep = 14;
@@ -189,10 +188,10 @@ namespace UE::Renderer::DepthOfField::ViewModes
 
 				const auto DrawLine = [&Canvas, &Y, X, YStep](const FString& Line, const FLinearColor& Color = FLinearColor::White)
 				{
-					Canvas.DrawShadowedString(X, Y += YStep, *Line, GetStatsFont(), Color);
+					Canvas.DrawShadowedString(X, Y += YStep, *Line, Color);
 				};
 
-				Canvas.DrawShadowedString(20, Y += YStep, TEXT("Visualize Depth of Field"), GetStatsFont(), FLinearColor(1, 1, 0));
+				Canvas.DrawShadowedString(20, Y += YStep, TEXT("Visualize Depth of Field"), FLinearColor(1, 1, 0));
 				Y += YStep;
 
 				DrawLine(TEXT("Blue is far, green is near, black is in focus"));

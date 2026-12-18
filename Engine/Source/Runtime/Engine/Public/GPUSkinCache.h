@@ -184,7 +184,8 @@ public:
 
 	static bool IsEntryValid(FGPUSkinCacheEntry* SkinCacheEntry, int32 Section);
 	static FColor GetVisualizationDebugColor(const FName& GPUSkinCacheVisualizationMode, FGPUSkinCacheEntry* Entry, FGPUSkinCacheEntry* RayTracingEntry, uint32 SectionIndex);
-	ENGINE_API void DrawVisualizationInfoText(const FName& GPUSkinCacheVisualizationMode, FScreenMessageWriter& ScreenMessageWriter) const;
+	/** Calls DrawLine once per line of the active visualization mode's legend, top to bottom. */
+	ENGINE_API void DrawVisualizationInfoText(const FName& GPUSkinCacheVisualizationMode, TFunctionRef<void(const FString& Message, const FColor& Color)> DrawLine) const;
 
 	ENGINE_API static bool IsGPUSkinCacheEnabled(ERHIFeatureLevel::Type FeatureLevel);
 	static int32 GetGPUSkinCacheRecomputeTangentsMode(ERHIFeatureLevel::Type FeatureLevel);

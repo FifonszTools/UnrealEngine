@@ -8,13 +8,11 @@
 #if UE_WITH_RENDER_VISUALIZATION
 
 #include "BufferVisualizationData.h"
-#include "CanvasItem.h"
-#include "CanvasTypes.h"
 #include "PostProcess/DisplayComposite.h"
 #include "PostProcess/PostProcessEndpoints.h"
 #include "RenderGraphBuilder.h"
 #include "SceneRendering.h"
-#include "UnrealEngine.h"
+#include "ScreenDebugCanvas.h"
 
 namespace UE::Renderer::BufferVisualization::ViewModes
 {
@@ -174,9 +172,9 @@ namespace UE::Renderer::BufferVisualization::ViewModes
 					FString Failure = GetResponseFailure(Renderer, Request);
 					if (!Failure.IsEmpty())
 					{
-						AddDrawViewCanvasPass(GraphBuilder, RDG_EVENT_NAME("Failure"), View, Output, [Failure = MoveTemp(Failure)](FCanvas& Canvas)
+						AddDrawViewCanvasPass(GraphBuilder, RDG_EVENT_NAME("Failure"), View, Output, [Failure = MoveTemp(Failure)](FScreenDebugCanvas& Canvas)
 						{
-							Canvas.DrawShadowedString(10.0f, 10.0f, *Failure, GEngine->GetSmallFont(), FLinearColor(1.0f, 0.3f, 0.3f));
+							Canvas.DrawShadowedString(10.0f, 10.0f, *Failure, FLinearColor(1.0f, 0.3f, 0.3f));
 						});
 					}
 					return;
@@ -267,22 +265,20 @@ namespace UE::Renderer::BufferVisualization::ViewModes
 					return;
 				}
 
-				AddDrawViewCanvasPass(GraphBuilder, RDG_EVENT_NAME("Labels"), View, Output, [Labels = MoveTemp(Labels), TileSize](FCanvas& Canvas)
+				AddDrawViewCanvasPass(GraphBuilder, RDG_EVENT_NAME("Labels"), View, Output, [Labels = MoveTemp(Labels), TileSize](FScreenDebugCanvas& Canvas)
 				{
 					// Text and lines scale with the DPI, like the other on-screen debug text; positions stay in texels.
 					const float DPIScale = Canvas.GetDPIScale();
-					Canvas.SetBaseTransform(FMatrix(FScaleMatrix(DPIScale) * FCanvas::CalcBaseTransform2D(Canvas.GetViewRect().Width(), Canvas.GetViewRect().Height())));
+					Canvas.SetBaseTransform(FMatrix(FScaleMatrix(DPIScale) * FScreenDebugCanvas::CalcBaseTransform2D(Canvas.GetViewRect().Width(), Canvas.GetViewRect().Height())));
 
 					for (const FTileLabel& Label : Labels)
 					{
 						if (Label.bSelected)
 						{
-							FCanvasBoxItem Box(FVector2D(Label.Corner + FVector2f(1.0f)) / DPIScale, FVector2D(FVector2f(TileSize) - FVector2f(2.0f)) / DPIScale);
-							Box.SetColor(FLinearColor::Yellow);
-							Box.LineThickness = 2.0f;
-							Canvas.DrawItem(Box);
+							Canvas.DrawBox(FVector2D(Label.Corner + FVector2f(1.0f)) / DPIScale, FVector2D(FVector2f(TileSize) - FVector2f(2.0f)) / DPIScale, FLinearColor::Yellow, 2.0f);
 						}
-						Canvas.DrawShadowedString((Label.Corner.X + 8.0f) / DPIScale, (Label.Corner.Y + TileSize.Y - 19.0f) / DPIScale, *Label.Label, GetStatsFont(), FLinearColor::Yellow);
+
+						Canvas.DrawShadowedString((Label.Corner.X + 8.0f) / DPIScale, (Label.Corner.Y + TileSize.Y - 19.0f) / DPIScale, *Label.Label, FLinearColor::Yellow);
 					}
 				});
 			}

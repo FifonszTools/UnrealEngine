@@ -2,16 +2,12 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "MaterialCache/MaterialCacheVirtualTextureAllocator.h"
-#include "CanvasItem.h"
-#include "CanvasTypes.h"
 #include "EngineModule.h"
-#include "Engine/Engine.h"
 #include "RendererPrivateUtils.h"
 #include "MaterialCache/MaterialCacheAttribute.h"
 #include "RendererModule.h"
 #include "ScenePrivate.h"
-#include "Debug/DebugDrawService.h"
-#include "Engine/Canvas.h"
+#include "ScreenDebugCanvas.h"
 #include "MaterialCache/IMaterialCacheVirtualTextureAllocation.h"
 #include "MaterialCache/MaterialCacheDebug.h"
 #include "MaterialCache/MaterialCacheSceneExtension.h"
@@ -32,7 +28,7 @@ static TAutoConsoleVariable CVarMCVTA_Show(
 	TEXT("r.MaterialCache.VirtualTextureAllocator.Show"),
 	0,
 	TEXT("Show the virtual texturing allocator debug display"),
-	ECVF_Default
+	ECVF_RenderThreadSafe
 );
 
 static TAutoConsoleVariable CVarMCVTA_MaxReallocationsPerFrame(
@@ -123,18 +119,6 @@ static uint32 GetLRUFrame(uint32 Key)
 	return Key >> 4;
 }
 
-void FMaterialCacheVirtualTextureAllocator::Initialize()
-{
-	FMaterialCacheVirtualTextureAllocator& Self = Get();
-	
-#if !UE_BUILD_SHIPPING
-	Self.DrawDelegate = UDebugDrawService::Register(
-		TEXT("MaterialCacheVirtualTextureAllocator"),
-		FDebugDrawDelegate::CreateRaw(&Self, &FMaterialCacheVirtualTextureAllocator::DrawDebugDisplay)
-	);
-#endif // !UE_BUILD_SHIPPING
-}
-
 void FMaterialCacheVirtualTextureAllocator::Shutdown()
 {
 	FMaterialCacheVirtualTextureAllocator& Self = Get();
@@ -146,10 +130,6 @@ void FMaterialCacheVirtualTextureAllocator::Shutdown()
 		Request.Task->SetStatus(EMaterialCacheResidencyStatus::Invalidated);
 	}
 	Self.ResidencyRequests.Empty();
-
-#if !UE_BUILD_SHIPPING
-	UDebugDrawService::Unregister(Self.DrawDelegate);
-#endif // !UE_BUILD_SHIPPING
 }
 
 FMaterialCacheVirtualTextureAllocator& FMaterialCacheVirtualTextureAllocator::Get()
@@ -738,7 +718,7 @@ struct FDebugDisplayGraphSeries
 };
 
 static void DrawDebugDisplayHistoryGraph(
-	FCanvas* Canvas, FBox2D CanvasPosition,	const FString& Title,
+	FScreenDebugCanvas& Canvas, FBox2D CanvasPosition,	const FString& Title,
 	uint32 HistoryCount, uint32 RingIndex, float MaxY,
 	std::initializer_list<FDebugDisplayGraphSeries> AllSeries
 )
@@ -748,54 +728,28 @@ static void DrawDebugDisplayHistoryGraph(
 	const FLinearColor BackgroundColor(0.0f, 0.0f, 0.0f, 0.7f);
 	const FLinearColor GraphBorderColor(0.1f, 0.1f, 0.1f);
 	
-	FHitProxyId HitProxy = Canvas->GetHitProxyId();
-	
 	// Background
-	FCanvasTileItem BackgroundTile(CanvasPosition.Min, CanvasPosition.GetSize(), BackgroundColor);
-	BackgroundTile.BlendMode = SE_BLEND_AlphaBlend;
-	Canvas->DrawItem(BackgroundTile);
-	
+	Canvas.DrawTile(CanvasPosition.Min.X, CanvasPosition.Min.Y, CanvasPosition.GetSize().X, CanvasPosition.GetSize().Y, BackgroundColor, EScreenDebugTileBlend::AlphaBlend);
+
 	// Title
-	Canvas->DrawShadowedString(
-		CanvasPosition.Min.X + BorderSize, CanvasPosition.Min.Y,
-		*Title, GEngine->GetSmallFont(), FLinearColor::White
-	);
+	Canvas.DrawShadowedString(CanvasPosition.Min.X + BorderSize, CanvasPosition.Min.Y, Title, FLinearColor::White);
 
 	// Names
 	uint32 NameOffset = 0;
 	for (const FDebugDisplayGraphSeries& Serie : AllSeries)
 	{
-		Canvas->DrawShadowedString(
-			CanvasPosition.Min.X + NameOffset,
-			CanvasPosition.Max.Y + 10,
-			Serie.Name, GEngine->GetSmallFont(), 
-			Serie.Color
-		);
+		Canvas.DrawShadowedString(CanvasPosition.Min.X + NameOffset, CanvasPosition.Max.Y + 10, Serie.Name, Serie.Color);
 		NameOffset += 50;
 	}
-	
+
 	CanvasPosition.Min += FVector2D(BorderSize, BorderSize);
 	CanvasPosition.Max -= FVector2D(BorderSize, BorderSize);
 
-	// Preallocate line set
-	FBatchedElements* BatchedElements = Canvas->GetBatchedElements(FCanvas::ET_Line);
-	BatchedElements->AddReserveLines(2 + HistoryCount * AllSeries.size());
-
 	// Y-Axis
-	BatchedElements->AddLine(
-		FVector(CanvasPosition.Min.X - 1.0f, CanvasPosition.Max.Y, 0.0f),
-		FVector(CanvasPosition.Min.X - 1.0f, CanvasPosition.Min.Y - 1.0f, 0.0f),
-		GraphBorderColor,
-		HitProxy
-	);
+	Canvas.DrawLine(FVector2D(CanvasPosition.Min.X - 1.0f, CanvasPosition.Max.Y), FVector2D(CanvasPosition.Min.X - 1.0f, CanvasPosition.Min.Y - 1.0f), GraphBorderColor);
 
 	// X-Axis
-	BatchedElements->AddLine(
-		FVector(CanvasPosition.Min.X, CanvasPosition.Max.Y - 1.0f, 0.0f),
-		FVector(CanvasPosition.Max.X, CanvasPosition.Max.Y - 1.0f, 0.0f),
-		GraphBorderColor,
-		HitProxy
-	);
+	Canvas.DrawLine(FVector2D(CanvasPosition.Min.X, CanvasPosition.Max.Y - 1.0f), FVector2D(CanvasPosition.Max.X, CanvasPosition.Max.Y - 1.0f), GraphBorderColor);
 
 	// Automatic height?
 	if (MaxY < 0.0f)
@@ -822,39 +776,45 @@ static void DrawDebugDisplayHistoryGraph(
 			float SampleAY = Serie.History[(RingIndex + SampleIndex + 0) % HistoryCount] * SampleValueFactor;
 			float SampleBY = Serie.History[(RingIndex + SampleIndex + 1) % HistoryCount] * SampleValueFactor;
 
-			BatchedElements->AddLine(
-				FVector(CanvasPosition.Min.X + (SampleIndex + 0) * SampleIndexFactor, CanvasPosition.Max.Y - SampleAY, 0.0f),
-				FVector(CanvasPosition.Min.X + (SampleIndex + 1) * SampleIndexFactor, CanvasPosition.Max.Y - SampleBY, 0.0f),
-				Serie.Color,
-				HitProxy
+			Canvas.DrawLine(
+				FVector2D(CanvasPosition.Min.X + (SampleIndex + 0) * SampleIndexFactor, CanvasPosition.Max.Y - SampleAY),
+				FVector2D(CanvasPosition.Min.X + (SampleIndex + 1) * SampleIndexFactor, CanvasPosition.Max.Y - SampleBY),
+				Serie.Color
 			);
 		}
 	}
 }
 
-void FMaterialCacheVirtualTextureAllocator::DrawDebugDisplay(UCanvas* Canvas, APlayerController*)
+void FMaterialCacheVirtualTextureAllocator::AddDebugDisplayPass(FRDGBuilder& GraphBuilder, const FSceneView& View, const FScreenPassRenderTarget& Output)
 {
-	constexpr uint32_t Padding    = 25;
-	constexpr uint32_t GraphWidth = 275;
-	
-	if (!CVarMCVTA_Show->GetBool())
+	if (CVarMCVTA_Show.GetValueOnRenderThread() == 0 || !View.Family->EngineShowFlags.As<FMaterialCacheShowFlags>().VirtualTextureAllocator)
 	{
 		return;
 	}
-	
+
+	AddDrawScreenDebugPass(GraphBuilder, RDG_EVENT_NAME("MaterialCacheVirtualTextureAllocator"), View, Output, [this](FScreenDebugCanvas& Canvas)
+	{
+		DrawDebugDisplay(Canvas);
+	});
+}
+
+void FMaterialCacheVirtualTextureAllocator::DrawDebugDisplay(FScreenDebugCanvas& Canvas)
+{
+	constexpr uint32_t Padding    = 25;
+	constexpr uint32_t GraphWidth = 275;
+
 	FIntVector2 Offset(Padding, Padding);
-	
-	Canvas->Canvas->DrawShadowedString(
+
+	Canvas.DrawShadowedString(
 		Offset.X, Offset.Y,
 		FString::Printf(TEXT("Alloc: %u, Live: %i"), AllocationEntries.Num(), LiveBackingAllocations),
-		GEngine->GetMediumFont(),
 		FLinearColor::White
 	);
-	
+
 	Offset.Y += 25;
-	
+
 	DrawDebugDisplayHistoryGraph(
-		Canvas->Canvas, FBox2D(FVector2D(Offset.X, Offset.Y), FVector2D(Offset.X + GraphWidth, 175 + Offset.Y)),
+		Canvas, FBox2D(FVector2D(Offset.X, Offset.Y), FVector2D(Offset.X + GraphWidth, 175 + Offset.Y)),
 		TEXT("Stats"),
 		FMaterialCacheVirtualTextureAllocatorStats::HistorySize, Stats.GetRingIndex(), -1.0f,
 		{
@@ -889,7 +849,7 @@ void FMaterialCacheVirtualTextureAllocator::DrawDebugDisplay(UCanvas* Canvas, AP
 	Offset.X += Padding + GraphWidth;
 	
 	DrawDebugDisplayHistoryGraph(
-		Canvas->Canvas, FBox2D(FVector2D(Offset.X, Offset.Y), FVector2D(Offset.X + GraphWidth, 175 + Offset.Y)),
+		Canvas, FBox2D(FVector2D(Offset.X, Offset.Y), FVector2D(Offset.X + GraphWidth, 175 + Offset.Y)),
 		TEXT("Tiles"),
 		FMaterialCacheVirtualTextureAllocatorStats::HistorySize, Stats.GetRingIndex(), CVarMCVTA_MaxTileMappings->GetInt(),
 		{

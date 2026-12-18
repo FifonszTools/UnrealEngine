@@ -13,6 +13,7 @@
 #include "ScenePrivate.h"
 #include "ScenePrimitiveDataRenderer.h"
 #include "SceneTextureReductions.h"
+#include "ScreenDebugCanvas.h"
 #include "PrimitiveDrawingUtils.h"
 #include "Rendering/NaniteStreamingManager.h"
 #include "DebugViewModeHelpers.h"

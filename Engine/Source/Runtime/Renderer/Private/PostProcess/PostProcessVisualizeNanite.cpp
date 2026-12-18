@@ -3,9 +3,9 @@
 
 #include "PostProcess/PostProcessVisualizeNanite.h"
 #include "NaniteVisualizationData.h"
-#include "UnrealEngine.h"
 #include "RHIStaticStates.h"
 #include "SceneRendering.h"
+#include "ScreenDebugCanvas.h"
 #include "Visualization/Legend.h"
 
 class FVisualizeNanitePS : public FGlobalShader
@@ -149,16 +149,16 @@ void AddVisualizeNanitePass(FRDGBuilder& GraphBuilder, const FViewInfo& View, FS
 				TileLabels.Add(TileLabel);
 			}
 
-			AddDrawCanvasPass(GraphBuilder, RDG_EVENT_NAME("Labels"), View, OutputTarget, [LocalTileLabels = MoveTemp(TileLabels)](FCanvas& Canvas)
+			AddDrawScreenDebugPass(GraphBuilder, RDG_EVENT_NAME("Labels"), View, OutputTarget, [LocalTileLabels = MoveTemp(TileLabels)](FScreenDebugCanvas& Canvas)
 			{
 				const float DPIScale = Canvas.GetDPIScale();
-				Canvas.SetBaseTransform(FMatrix(FScaleMatrix(DPIScale)* Canvas.CalcBaseTransform2D(Canvas.GetViewRect().Width(), Canvas.GetViewRect().Height())));
+				Canvas.SetBaseTransform(FMatrix(FScaleMatrix(DPIScale)* FScreenDebugCanvas::CalcBaseTransform2D(Canvas.GetViewRect().Width(), Canvas.GetViewRect().Height())));
 
 				const FLinearColor LabelColor(1, 1, 0);
 				for (const FTileLabel& TileLabel : LocalTileLabels)
 				{
 					FIntPoint ScreenPos(TileLabel.Location.X, TileLabel.Location.Y);
-					Canvas.DrawShadowedString(ScreenPos.X / DPIScale, ScreenPos.Y / DPIScale, *TileLabel.Label, GetStatsFont(), LabelColor);
+					Canvas.DrawShadowedString(ScreenPos.X / DPIScale, ScreenPos.Y / DPIScale, *TileLabel.Label, LabelColor);
 				}
 			});
 		}

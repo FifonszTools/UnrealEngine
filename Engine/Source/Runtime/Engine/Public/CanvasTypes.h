@@ -888,24 +888,3 @@ public:
 * @param Text - string of text to be measured
 */
 extern ENGINE_API void StringSize( const UFont* Font, int32& XL, int32& YL, FStringView Text);
-
-/**
- * Helper class to write a line of texts on screen
- */
-struct FScreenMessageWriter
-{
-	FScreenMessageWriter(FCanvas& InCanvas, int32 InY)
-		: Canvas(InCanvas)
-		, Y(InY)
-	{}
-
-	inline void EmptyLine()
-	{
-		Y += 14;
-	}
-
-	ENGINE_API void DrawLine(const FText& Message, int32 X = 10, const FLinearColor& Color = FLinearColor(1.0f, 0.05f, 0.05f, 1.0f));
-
-	FCanvas& Canvas;
-	int32 Y;
-};

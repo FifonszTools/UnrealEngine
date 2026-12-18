@@ -9,6 +9,7 @@
 #if UE_ENABLE_DEBUG_DRAWING
 
 class FAnimSequenceTransformProvider;
+class FScreenDebugCanvas;
 
 bool IsAnimSequenceTransformProviderDebugViewEnabled();
 bool IsAnimSequenceTransformProviderBoundsCaptureEnabled();
@@ -47,7 +48,7 @@ private:
 	struct FProviderAccess;
 
 	void CaptureHistory(const FAnimSequenceTransformProvider& Provider);
-	void Draw(FCanvas& Canvas, const FSceneView& View, const FAnimSequenceTransformProvider& Provider);
+	void Draw(FScreenDebugCanvas& Canvas, const FSceneView& View, const FAnimSequenceTransformProvider& Provider);
 
 	inline static TSharedPtr<FAnimSequenceTransformProviderDebugView, ESPMode::ThreadSafe> Instance;
 	FDelegateHandle EnginePreExitHandle;

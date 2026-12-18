@@ -13,7 +13,6 @@
 #include "ShaderParameterUtils.h"
 #include "ShaderCompilerCore.h"
 #include "RenderGraphUtils.h"
-#include "CanvasTypes.h"
 #include "RenderGraphUtils.h"
 #include "SceneTextureParameters.h"
 #include "DynamicPrimitiveDrawing.h"

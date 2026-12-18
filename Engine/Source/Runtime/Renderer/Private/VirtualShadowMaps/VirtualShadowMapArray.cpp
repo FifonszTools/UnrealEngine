@@ -5,7 +5,6 @@
 #include "ShowFlags/LightingShowFlags.h"
 #include "InstanceCulling/InstanceLODOverrides.h"
 #include "CoreMinimal.h"
-#include "CanvasTypes.h"
 #include "ComponentRecreateRenderStateContext.h"
 #include "Containers/ArrayView.h"
 #include "Containers/StaticArray.h"

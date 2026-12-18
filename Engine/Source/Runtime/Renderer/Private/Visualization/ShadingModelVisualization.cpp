@@ -7,7 +7,6 @@
 
 #if UE_WITH_RENDER_VISUALIZATION
 
-#include "CanvasTypes.h"
 #include "DataDrivenShaderPlatformInfo.h"
 #include "GlobalShader.h"
 #include "PixelShaderUtils.h"
@@ -19,8 +18,8 @@
 #include "SceneRendering.h"
 #include "SceneTextureParameters.h"
 #include "SceneTextures.h"
+#include "ScreenDebugCanvas.h"
 #include "SystemTextures.h"
-#include "UnrealEngine.h"
 
 #define LOCTEXT_NAMESPACE "ShadingModelVisualization"
 
@@ -164,16 +163,16 @@ namespace UE::Renderer::ShadingModels::ViewModes
 	{
 		void AddLegendPass(FRDGBuilder& GraphBuilder, const FViewInfo& View, const FScreenPassRenderTarget& Output, uint32 ShadingModelMask)
 		{
-			AddDrawViewCanvasPass(GraphBuilder, RDG_EVENT_NAME("Legend"), View, Output, [ShadingModelMask](FCanvas& Canvas)
+			AddDrawViewCanvasPass(GraphBuilder, RDG_EVENT_NAME("Legend"), View, Output, [ShadingModelMask](FScreenDebugCanvas& Canvas)
 			{
 				const float X = 30;
 				const float YStep = 14;
 
-				Canvas.DrawShadowedString(X, 28 + YStep, TEXT("Visualize ShadingModels"), GetStatsFont(), FLinearColor(1, 1, 1));
+				Canvas.DrawShadowedString(X, 28 + YStep, TEXT("Visualize ShadingModels"), FLinearColor(1, 1, 1));
 
 				float Y = 160 - YStep - 4;
 				FString Line = FString::Printf(TEXT("View.ShadingModelMaskInView = 0x%x"), ShadingModelMask);
-				Canvas.DrawShadowedString(X, Y, *Line, GetStatsFont(), FLinearColor(0.5f, 0.5f, 0.5f));
+				Canvas.DrawShadowedString(X, Y, *Line, FLinearColor(0.5f, 0.5f, 0.5f));
 				Y += YStep + 5;
 
 				const UEnum* Enum = StaticEnum<EMaterialShadingModel>();
@@ -184,11 +183,11 @@ namespace UE::Renderer::ShadingModels::ViewModes
 				{
 					const bool bIsInView = (ShadingModelMask & (1 << ShadingModel)) != 0;
 					Line = FString::Printf(TEXT("%d.  %s"), ShadingModel, *Enum->GetNameStringByValue(ShadingModel));
-					Canvas.DrawShadowedString(X + 30, Y, *Line, GetStatsFont(), bIsInView ? FLinearColor(1, 1, 1) : FLinearColor(0, 0, 0));
+					Canvas.DrawShadowedString(X + 30, Y, *Line, bIsInView ? FLinearColor(1, 1, 1) : FLinearColor(0, 0, 0));
 					Y += 20;
 				}
 
-				Canvas.DrawShadowedString(X, Y, TEXT("(On CPU, based on what gets rendered)"), GetStatsFont(), FLinearColor(0.5f, 0.5f, 0.5f));
+				Canvas.DrawShadowedString(X, Y, TEXT("(On CPU, based on what gets rendered)"), FLinearColor(0.5f, 0.5f, 0.5f));
 			});
 		}
 

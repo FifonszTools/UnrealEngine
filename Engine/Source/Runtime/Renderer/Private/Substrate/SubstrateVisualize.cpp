@@ -2,11 +2,8 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "CoreMinimal.h"
-#include "CanvasItem.h"
-#include "CanvasTypes.h"
 #include "Containers/Queue.h"
 #include "DataDrivenShaderPlatformInfo.h"
-#include "Engine/Engine.h"
 #include "GlobalShader.h"
 #include "IndirectLightRendering.h"
 #include "Logging/LogMacros.h"
@@ -29,6 +26,7 @@
 #include "SceneTextureParameters.h"
 #include "SceneTextures.h"
 #include "SceneView.h"
+#include "ScreenDebugCanvas.h"
 #include "ScreenPass.h"
 #include "Shader.h"
 #include "ShaderParameterMacros.h"
@@ -40,7 +38,6 @@
 #include "SubstrateVisualizationData.h"
 #include "SubstrateVisualizeDefinitions.h"
 #include "SystemTextures.h"
-#include "UnrealEngine.h"
 #include "SceneViewState.h"
 #include "Materials/MaterialInterface.h"
 #include "ShowFlags/VisualizeShowFlags.h"
@@ -335,10 +332,10 @@ void AddProcessAndPrintSubstrateMaterialPropertiesPasses(FRDGBuilder& GraphBuild
 		memcpy(PixelDebugDataToPrint, PixelDebugData, SubstrateViewDebugData.PixelMaterialDebugDataSizeBytes);
 
 		////////////////////////////////////////////////////////////////////////////////////////////////////
-		AddDrawCanvasPass(GraphBuilder, {}, View, FScreenPassRenderTarget(SceneColorTexture, View.ViewRect, ERenderTargetLoadAction::ELoad),
-			[&View, PixelDebugDataToPrint](FCanvas& Canvas)
+		AddDrawScreenDebugPass(GraphBuilder, RDG_EVENT_NAME("SubstratePixelDebugText"), View, FScreenPassRenderTarget(SceneColorTexture, View.ViewRect, ERenderTargetLoadAction::ELoad),
+			[&View, PixelDebugDataToPrint](FScreenDebugCanvas& Canvas)
 			{
-				Canvas.SetScaledToRenderTarget(true);
+				Canvas.SetScaledToRenderTarget();
 
 				const FLinearColor Grey = FLinearColor(0.5f, 0.5f, 0.5f, 1.0f);
 				const FLinearColor Orange = FLinearColor(243.f / 255.f, 156.f / 255.f, 18.f / 255.f, 1.0);
@@ -410,7 +407,13 @@ void AddProcessAndPrintSubstrateMaterialPropertiesPasses(FRDGBuilder& GraphBuild
 					MaterialMode += TEXT(" - Unkown optimised legacy material mode, please update visualization code.");
 				}
 
-				TArray<FCanvasTextItem> TextItemsBatch; // Not very efficient but this is for debug purpose
+				struct FTextItem
+				{
+					FVector2D Position;
+					FString Text;
+					FLinearColor Color;
+				};
+				TArray<FTextItem> TextItemsBatch; // Not very efficient but this is for debug purpose
 				FIntPoint BatchMinMaxY = FIntPoint(99999999, -99999999);
 
 				auto BeginBatch = [&]()
@@ -425,34 +428,34 @@ void AddProcessAndPrintSubstrateMaterialPropertiesPasses(FRDGBuilder& GraphBuild
 				};
 				auto DispatchBatch = [&]()
 				{
-					Canvas.DrawTile(DrawPosXLeft - 10.0f, BatchMinMaxY.X, 1000.0f, BatchMinMaxY.Y - BatchMinMaxY.X, 0, 0, 1, 1, FLinearColor(0.0f, 0.0f, 0.0f, 0.3f));
+					Canvas.DrawTile(DrawPosXLeft - 10.0f, BatchMinMaxY.X, 1000.0f, BatchMinMaxY.Y - BatchMinMaxY.X, FLinearColor(0.0f, 0.0f, 0.0f, 0.3f));
 					for (auto& Item : TextItemsBatch)
 					{
-						Canvas.DrawItem(Item);
+						Canvas.DrawString(Item.Position.X, Item.Position.Y, Item.Text, Item.Color);
 					}
 				};
 
 				auto PrintS = [&](float X, float Y, FString Text, FLinearColor Color = FLinearColor::White)
 				{
-					TextItemsBatch.Push(FCanvasTextItem(FVector2D(X, Y), FText::FromString(*Text), GEngine->GetSmallFont(), Color));
+					TextItemsBatch.Push({FVector2D(X, Y), Text, Color});
 					ExpendBatchBounds(X, Y);
 				};
 				auto PrintI = [&](float X, float Y, int Value, FLinearColor Color = FLinearColor::White)
 				{
 					FString String = FString::Printf(TEXT("%i"), Value);
-					TextItemsBatch.Push(FCanvasTextItem(FVector2D(X, Y), FText::FromString(*String), GetStatsFont(), Color));
+					TextItemsBatch.Push({FVector2D(X, Y), String, Color});
 					ExpendBatchBounds(X, Y);
 				};
 				auto PrintUI = [&](float X, float Y, uint32 Value, FLinearColor Color = FLinearColor::White)
 				{
 					FString String = FString::Printf(TEXT("%u"), Value);
-					TextItemsBatch.Push(FCanvasTextItem(FVector2D(X, Y), FText::FromString(*String), GetStatsFont(), Color));
+					TextItemsBatch.Push({FVector2D(X, Y), String, Color});
 					ExpendBatchBounds(X, Y);
 				};
 				auto PrintFSmall = [&](float X, float Y, float Value, FLinearColor Color = FLinearColor::White)
 				{
 					FString String = FString::Printf(TEXT("%1.3f"), Value);
-					TextItemsBatch.Push(FCanvasTextItem(FVector2D(X, Y), FText::FromString(*String), GetStatsFont(), Color));
+					TextItemsBatch.Push({FVector2D(X, Y), String, Color});
 					ExpendBatchBounds(X, Y);
 				};
 				auto PrintFAdapt = [&](float X, float Y, float Value, FLinearColor Color = FLinearColor::White)
@@ -475,7 +478,7 @@ void AddProcessAndPrintSubstrateMaterialPropertiesPasses(FRDGBuilder& GraphBuild
 						String = FString::Printf(TEXT("%0.4f"), Value);
 					}
 
-					TextItemsBatch.Push(FCanvasTextItem(FVector2D(X, Y), FText::FromString(*String), GetStatsFont(), Color));
+					TextItemsBatch.Push({FVector2D(X, Y), String, Color});
 					ExpendBatchBounds(X, Y);
 				};
 				auto PrintFColorSmall = [&](float X, float Y, float R, float G, float B)
@@ -498,7 +501,7 @@ void AddProcessAndPrintSubstrateMaterialPropertiesPasses(FRDGBuilder& GraphBuild
 				auto PrintFBool = [&](float X, float Y, float Value)
 				{
 					FString String = Value > 0.0f ? TEXT("Yes") : TEXT("No");
-					TextItemsBatch.Push(FCanvasTextItem(FVector2D(X, Y), FText::FromString(*String), GetStatsFont(), Value > 0.0f ? FLinearColor::Green : FLinearColor::Red));
+					TextItemsBatch.Push({FVector2D(X, Y), String, Value > 0.0f ? FLinearColor::Green : FLinearColor::Red});
 					ExpendBatchBounds(X, Y);
 				};
 				auto NewLine = [&]()
@@ -1200,10 +1203,10 @@ static void AddVisualizeSystemInfoPasses(FRDGBuilder& GraphBuilder, const FViewI
 		memcpy(SystemInfoDebugDataToPrint, SystemInfoDebugData, SubstrateViewDebugData.SystemInfoDebugDataSizeBytes);
 
 		////////////////////////////////////////////////////////////////////////////////////////////////////
-		AddDrawCanvasPass(GraphBuilder, {}, View, FScreenPassRenderTarget(ScreenPassSceneColor.Texture, View.ViewRect, ERenderTargetLoadAction::ELoad),
-			[&View, SystemInfoDebugDataToPrint, SystemInformation, bSubstrateBlendableGBufferEnabled](FCanvas& Canvas)
+		AddDrawScreenDebugPass(GraphBuilder, RDG_EVENT_NAME("SubstrateSystemInfoText"), View, FScreenPassRenderTarget(ScreenPassSceneColor.Texture, View.ViewRect, ERenderTargetLoadAction::ELoad),
+			[&View, SystemInfoDebugDataToPrint, SystemInformation, bSubstrateBlendableGBufferEnabled](FScreenDebugCanvas& Canvas)
 		{
-			Canvas.SetScaledToRenderTarget(true);
+			Canvas.SetScaledToRenderTarget();
 
 			FSubstrateDebugDataSerializer S;
 			S.SubstratePixelDebugData = (int*)SystemInfoDebugDataToPrint;
@@ -1216,26 +1219,23 @@ static void AddVisualizeSystemInfoPasses(FRDGBuilder& GraphBuilder, const FViewI
 			auto PrintI = [&](float X, float Y, int Value, FLinearColor Color = FLinearColor::White)
 			{
 				FString String = FString::Printf(TEXT("%i"), Value);
-				FCanvasTextItem Item = FCanvasTextItem(FVector2D(X, Y), FText::FromString(*String), GetStatsFont(), Color);
-				Canvas.DrawItem(Item);
+				Canvas.DrawString(X, Y, String, Color);
 			};
 			auto PrintS = [&](float X, float Y, FString Text, FLinearColor Color = FLinearColor::White)
 			{
-				FCanvasTextItem Item = FCanvasTextItem(FVector2D(X, Y), FText::FromString(*Text), GEngine->GetSmallFont(), Color);
-				Canvas.DrawItem(Item);
+				Canvas.DrawString(X, Y, Text, Color);
 			};
 			auto PrintBool = [&](float X, float Y, int Value)
 			{
 				FString String = Value > 0.0f ? TEXT("Yes") : TEXT("No");
-				FCanvasTextItem Item = FCanvasTextItem(FVector2D(X, Y), FText::FromString(*String), GetStatsFont(), Value > 0.0f ? FLinearColor::Green : FLinearColor::Red);
-				Canvas.DrawItem(Item);
+				Canvas.DrawString(X, Y, String, Value > 0.0f ? FLinearColor::Green : FLinearColor::Red);
 			};
 			auto NewLine = [&]()
 			{
 				DrawPosY += 17;
 			};
 
-			Canvas.DrawTile(DrawPosX - 10.0f, DrawPosY - 10.0f, 350.0f, 800.0f, 0, 0, 1, 1, FLinearColor(0.0f, 0.0f, 0.0f, 0.3f));
+			Canvas.DrawTile(DrawPosX - 10.0f, DrawPosY - 10.0f, 350.0f, 800.0f, FLinearColor(0.0f, 0.0f, 0.0f, 0.3f));
 
 			const FLinearColor White = FLinearColor::White;
 			const FLinearColor Yellow = FLinearColor(1, 1, 0, 1);

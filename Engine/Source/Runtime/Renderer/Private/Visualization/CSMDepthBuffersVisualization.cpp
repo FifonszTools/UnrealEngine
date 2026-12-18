@@ -7,12 +7,11 @@
 
 #if UE_WITH_RENDER_VISUALIZATION
 
-#include "CanvasTypes.h"
-#include "Engine/Engine.h"
 #include "PostProcess/DisplayComposite.h"
 #include "RenderBroker.h"
 #include "RenderGraphBuilder.h"
 #include "SceneRendering.h"
+#include "ScreenDebugCanvas.h"
 #include "ShadowRendering.h"
 
 static TAutoConsoleVariable<int32> CVarVisualizeCSMDepthBuffers(
@@ -265,14 +264,14 @@ namespace UE::Renderer::CSMDepthBuffers::ViewModes
 					}
 				}
 
-				AddDrawViewCanvasPass(GraphBuilder, RDG_EVENT_NAME("Labels"), View, Output, [TileRects, Labels = MoveTemp(Labels)](FCanvas& Canvas)
+				AddDrawViewCanvasPass(GraphBuilder, RDG_EVENT_NAME("Labels"), View, Output, [TileRects, Labels = MoveTemp(Labels)](FScreenDebugCanvas& Canvas)
 				{
 					for (int32 TileIndex = 0; TileIndex < TileRects.Num(); ++TileIndex)
 					{
 						const FIntRect& TileRect = TileRects[TileIndex];
 						const int32 LabelLeftInset = FMath::Max(LabelLeftInsetMinPx, TileRect.Width() / LabelLeftInsetDivisor);
 						const int32 LabelBottomInset = FMath::Max(LabelBottomInsetMinPx, TileRect.Height() / LabelBottomInsetDivisor);
-						Canvas.DrawShadowedString(TileRect.Min.X + LabelLeftInset, TileRect.Max.Y - LabelBottomInset, *Labels[TileIndex], GEngine->GetSmallFont(), FLinearColor::White);
+						Canvas.DrawShadowedString(TileRect.Min.X + LabelLeftInset, TileRect.Max.Y - LabelBottomInset, *Labels[TileIndex], FLinearColor::White);
 					}
 				});
 			}

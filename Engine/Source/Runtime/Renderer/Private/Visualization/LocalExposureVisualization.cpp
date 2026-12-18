@@ -7,10 +7,9 @@
 
 #if UE_WITH_RENDER_VISUALIZATION
 
-#include "CanvasTypes.h"
 #include "RenderGraphBuilder.h"
 #include "SceneRendering.h"
-#include "UnrealEngine.h"
+#include "ScreenDebugCanvas.h"
 
 static TAutoConsoleVariable<int32> CVarLocalExposureVisualizationMode(
 	TEXT("r.LocalExposure.VisualizationMode"),
@@ -156,11 +155,11 @@ namespace UE::Renderer::LocalExposure::ViewModes
 
 				if (!Labels.IsEmpty())
 				{
-					AddDrawViewCanvasPass(GraphBuilder, RDG_EVENT_NAME("Labels"), View, Output, [Labels = MoveTemp(Labels)](FCanvas& Canvas)
+					AddDrawViewCanvasPass(GraphBuilder, RDG_EVENT_NAME("Labels"), View, Output, [Labels = MoveTemp(Labels)](FScreenDebugCanvas& Canvas)
 					{
 						for (const FTileLabel& Label : Labels)
 						{
-							Canvas.DrawShadowedString(Label.Corner.X + 8.0f, Label.Corner.Y - 19.0f, *Label.Label, GetStatsFont(), FLinearColor::Yellow);
+							Canvas.DrawShadowedString(Label.Corner.X + 8.0f, Label.Corner.Y - 19.0f, *Label.Label, FLinearColor::Yellow);
 						}
 					});
 				}

@@ -6,7 +6,7 @@
 #include "ShowFlags/EditorShowFlags.h"
 #include "AmbientLightingVolumeVisualization.h"
 #include "BufferVisualization.h"
-#include "CanvasTypes.h"
+#include "ScreenDebugCanvas.h"
 #include "ColorScopesVisualization.h"
 #include "CSMDepthBuffersVisualization.h"
 #include "CSMOverlayVisualization.h"
@@ -304,11 +304,11 @@ namespace UE::Renderer::ViewModes
 	}
 
 	void AddDrawViewCanvasPass(FRDGBuilder& GraphBuilder, FRDGEventName&& PassName, const FViewInfo& View, const FScreenPassRenderTarget& Output,
-		TFunction<void(FCanvas&)> Function)
+		TFunctionRef<void(FScreenDebugCanvas&)> Function)
 	{
-		AddDrawCanvasPass(GraphBuilder, MoveTemp(PassName), View, Output, [Function = MoveTemp(Function)](FCanvas& Canvas)
+		AddDrawScreenDebugPass(GraphBuilder, MoveTemp(PassName), View, Output, [Function](FScreenDebugCanvas& Canvas)
 		{
-			Canvas.SetBaseTransform(FCanvas::CalcBaseTransform2D(Canvas.GetViewRect().Width(), Canvas.GetViewRect().Height()));
+			Canvas.SetBaseTransform(FScreenDebugCanvas::CalcBaseTransform2D(Canvas.GetViewRect().Width(), Canvas.GetViewRect().Height()));
 			Function(Canvas);
 		});
 	}

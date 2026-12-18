@@ -6,12 +6,10 @@
 
 #if UE_WITH_RENDER_VISUALIZATION
 
-#include "CanvasItem.h"
-#include "CanvasTypes.h"
-#include "Engine/Engine.h"
 #include "RenderBroker.h"
 #include "RenderGraphBuilder.h"
 #include "SceneRendering.h"
+#include "ScreenDebugCanvas.h"
 #include "SparseVolumeTexture/ISparseVolumeTextureStreamingManager.h"
 
 static int32 GSVTStreamingShowDebugInfo = 0;
@@ -93,7 +91,7 @@ namespace UE::Renderer::SparseVolumeTextureStreaming::ViewModes
 	{
 		void AddDebugInfoPass(FRDGBuilder& GraphBuilder, const FViewInfo& View, const FScreenPassRenderTarget& Output, const FSparseVolumeTextureStreamingResponseData& Data)
 		{
-			AddDrawViewCanvasPass(GraphBuilder, RDG_EVENT_NAME("SVT::StreamingDebug"), View, Output, [Data](FCanvas& Canvas)
+			AddDrawViewCanvasPass(GraphBuilder, RDG_EVENT_NAME("SVT::StreamingDebug"), View, Output, [Data](FScreenDebugCanvas& Canvas)
 			{
 				const double LineSpacing = 14.0;
 				double YOffset = 32.0;
@@ -109,18 +107,14 @@ namespace UE::Renderer::SparseVolumeTextureStreaming::ViewModes
 					StringBuilder.Append(TEXT("None"));
 				}
 				StringBuilder.Appendf(TEXT(", Bandwidth Throttle Scale: %6.2f%%\n"), float(Data.BandwidthScale * 100.0));
-				FCanvasTextItem HeaderTextItem(FVector2D(8.0, YOffset), FText::FromStringView(StringBuilder.ToView()), GEngine->GetSmallFont(), FLinearColor::White);
-				HeaderTextItem.EnableShadow(FLinearColor::Black);
-				HeaderTextItem.Draw(&Canvas);
+				Canvas.DrawShadowedString(8.0, YOffset, StringBuilder.ToView(), FLinearColor::White);
 				YOffset += LineSpacing * 2.0; // We just printed two lines
 				StringBuilder.Reset();
 
 				for (const FSparseVolumeTextureStreamingAsset& Asset : Data.Assets)
 				{
 					StringBuilder.Appendf(TEXT("    Asset: '%s', Num Frames: %i\n"), *Asset.AssetName.ToString(), Asset.FrameResidency.Num());
-					FCanvasTextItem SVTTextItem(FVector2D(8.0, YOffset), FText::FromStringView(StringBuilder.ToView()), GEngine->GetSmallFont(), FLinearColor::White);
-					SVTTextItem.EnableShadow(FLinearColor::Black);
-					SVTTextItem.Draw(&Canvas);
+					Canvas.DrawShadowedString(8.0, YOffset, StringBuilder.ToView(), FLinearColor::White);
 					YOffset += LineSpacing;
 					StringBuilder.Reset();
 
@@ -134,10 +128,8 @@ namespace UE::Renderer::SparseVolumeTextureStreaming::ViewModes
 						const float Requested = Asset.FrameRequested.IsValidIndex(FrameIndex) ? Asset.FrameRequested[FrameIndex] : 0.0f;
 						const FLinearColor ResidencyColor = FMath::Lerp(FLinearColor::Red, FLinearColor::Green, Residency);
 
-						FCanvasTileItem RequestedFrameTileItem(FVector2D(XOffset, YOffset + FMath::Min(TileHeight - 1.0, TileHeight * (1.0 - Requested))), FVector2D(TileWidth, FMath::Max(1.0, TileHeight * Requested)), FLinearColor(0.0f, 0.0f, 0.5f));
-						RequestedFrameTileItem.Draw(&Canvas);
-						FCanvasTileItem ResidencyFrameTileItem(FVector2D(XOffset, YOffset + FMath::Min(TileHeight - 1.0, TileHeight * (1.0 - Residency))), FVector2D(TileWidth, FMath::Max(1.0, TileHeight * Residency)), ResidencyColor);
-						ResidencyFrameTileItem.Draw(&Canvas);
+						Canvas.DrawTile(XOffset, YOffset + FMath::Min(TileHeight - 1.0, TileHeight * (1.0 - Requested)), TileWidth, FMath::Max(1.0, TileHeight * Requested), FLinearColor(0.0f, 0.0f, 0.5f), EScreenDebugTileBlend::Opaque);
+						Canvas.DrawTile(XOffset, YOffset + FMath::Min(TileHeight - 1.0, TileHeight * (1.0 - Residency)), TileWidth, FMath::Max(1.0, TileHeight * Residency), ResidencyColor, EScreenDebugTileBlend::Opaque);
 					}
 					YOffset += TileHeight + 2.0;
 
@@ -145,16 +137,12 @@ namespace UE::Renderer::SparseVolumeTextureStreaming::ViewModes
 					{
 						StringBuilder.Appendf(TEXT("        Instance Key: %u, Frame: %#06.2f, Estimated Frame Rate: %#06.2f, Requested Peak Bandwidth: %#07.2f MiB/s, Allocated Bandwidth: %#07.2f MiB/s, Requested Mip: %#5.2f, Bandwidth Budget Mip: %#5.2f\n"),
 							Instance.Key, Instance.Frame, Instance.FrameRate, Instance.RequestedBandwidth, Instance.AllocatedBandwidth, Instance.RequestedMip, Instance.InBudgetMip);
-						FCanvasTextItem InstanceTextItem(FVector2D(8.0, YOffset), FText::FromStringView(StringBuilder.ToView()), GEngine->GetSmallFont(), FLinearColor::White);
-						InstanceTextItem.EnableShadow(FLinearColor::Black);
-						InstanceTextItem.Draw(&Canvas);
+						Canvas.DrawShadowedString(8.0, YOffset, StringBuilder.ToView(), FLinearColor::White);
 						YOffset += LineSpacing;
 						StringBuilder.Reset();
 
 						const double FrameLineX = 8.0 + FMath::FloorToDouble(Instance.Frame) * (TileWidth + 1.0) + FMath::Frac(Instance.Frame) * TileWidth;
-						FCanvasLineItem InstanceLineItem(FVector2D(FrameLineX, TileYOffset - 1.0), FVector2D(FrameLineX, TileYOffset + TileHeight + 1.0));
-						InstanceLineItem.SetColor(FLinearColor::Blue);
-						InstanceLineItem.Draw(&Canvas);
+						Canvas.DrawLine(FVector2D(FrameLineX, TileYOffset - 1.0), FVector2D(FrameLineX, TileYOffset + TileHeight + 1.0), FLinearColor::Blue);
 					}
 				}
 			});

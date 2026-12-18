@@ -4,7 +4,6 @@
 #include "Skinning/SkinningCache.h"
 #include "Skinning/SkinningDeformationInputs.h"
 
-#include "CanvasTypes.h"
 #include "GlobalRenderResources.h"
 #include "GlobalShader.h"
 #include "PipelineStateCache.h"
@@ -14,6 +13,7 @@
 #include "Rendering/SkeletalMeshLODRenderData.h"
 #include "SceneRendering.h"
 #include "ScenePrivate.h"
+#include "ScreenDebugCanvas.h"
 #include "ScreenPass.h"
 #include "SystemTextures.h"
 #include "UnrealEngine.h"
@@ -509,11 +509,11 @@ void UE::SkinningCache::AddVisualizationPass(
 			});
 	}
 
-	AddDrawCanvasPass(GraphBuilder, RDG_EVENT_NAME("SkinningCacheVisualizeLegend"), View, FScreenPassRenderTarget(Output, ViewRect, ERenderTargetLoadAction::ELoad),
-		[Legend = MoveTemp(Legend)](FCanvas& Canvas)
+	AddDrawScreenDebugPass(GraphBuilder, RDG_EVENT_NAME("SkinningCacheVisualizeLegend"), View, FScreenPassRenderTarget(Output, ViewRect, ERenderTargetLoadAction::ELoad),
+		[Legend = MoveTemp(Legend)](FScreenDebugCanvas& Canvas)
 		{
 			const float DPIScale = Canvas.GetDPIScale();
-			Canvas.SetBaseTransform(FMatrix(FScaleMatrix(DPIScale) * Canvas.CalcBaseTransform2D(Canvas.GetViewRect().Width(), Canvas.GetViewRect().Height())));
+			Canvas.SetBaseTransform(FMatrix(FScaleMatrix(DPIScale) * FScreenDebugCanvas::CalcBaseTransform2D(Canvas.GetViewRect().Width(), Canvas.GetViewRect().Height())));
 
 			constexpr float Left = 20.0f;
 			constexpr float SwatchSize = 12.0f;
@@ -524,11 +524,11 @@ void UE::SkinningCache::AddVisualizationPass(
 				float TextX = Left;
 				if (Line.Swatch.A > 0.0f)
 				{
-					Canvas.DrawTile(Left, Y + 1.0f, SwatchSize, SwatchSize, 0.0f, 0.0f, 1.0f, 1.0f, Line.Swatch);
+					Canvas.DrawTile(Left, Y + 1.0f, SwatchSize, SwatchSize, Line.Swatch);
 					TextX += SwatchSize + 8.0f;
 				}
 
-				Canvas.DrawShadowedString(TextX, Y, *Line.Text, GetStatsFont(), FLinearColor::White);
+				Canvas.DrawShadowedString(TextX, Y, *Line.Text, FLinearColor::White);
 				Y += LineHeight;
 			}
 		});

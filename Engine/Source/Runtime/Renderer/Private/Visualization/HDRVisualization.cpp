@@ -17,15 +17,14 @@ bool IsIlluminanceMeterSupportedByView(const FViewInfo& View)
 
 #if UE_WITH_RENDER_VISUALIZATION
 
-#include "CanvasTypes.h"
 #include "Curves/CurveFloat.h"
 #include "DataDrivenShaderPlatformInfo.h"
 #include "PostProcess/PostProcessEyeAdaptation.h"
 #include "PostProcess/PostProcessTonemap.h"
 #include "RenderGraphBuilder.h"
 #include "RenderGraphUtils.h"
+#include "ScreenDebugCanvas.h"
 #include "ShaderCompilerCore.h"
-#include "UnrealEngine.h"
 
 static TAutoConsoleVariable<float> CVarEyeAdaptationVisualizeLuminanceScale(
 	TEXT("r.EyeAdaptation.VisualizeLuminanceScale"),
@@ -358,7 +357,7 @@ namespace UE::Renderer::EyeAdaptation::ViewModes
 				const FVector2f ViewSize(Output.ViewRect.Size());
 				const FVector2f IlluminanceMeterLabel = FVector2f(IlluminanceMeterCenter - Output.ViewRect.Min) - FVector2f(MeterLabelOffsetX, MeterLabelOffsetY);
 				AddDrawViewCanvasPass(GraphBuilder, RDG_EVENT_NAME("Labels"), View, Output,
-					[Data = *Data, ViewSize, IlluminanceMeterLabel, bIlluminanceMeterSupported](FCanvas& Canvas)
+					[Data = *Data, ViewSize, IlluminanceMeterLabel, bIlluminanceMeterSupported](FScreenDebugCanvas& Canvas)
 				{
 					DrawLabels(Canvas, Data, ViewSize, IlluminanceMeterLabel, bIlluminanceMeterSupported);
 				});
@@ -374,7 +373,7 @@ namespace UE::Renderer::EyeAdaptation::ViewModes
 			};
 
 			/** In texels relative to the view. */
-			static void DrawLabels(FCanvas& Canvas, const FEyeAdaptationResponseData& Data, const FVector2f& ViewSize, const FVector2f& IlluminanceMeterLabel,
+			static void DrawLabels(FScreenDebugCanvas& Canvas, const FEyeAdaptationResponseData& Data, const FVector2f& ViewSize, const FVector2f& IlluminanceMeterLabel,
 				bool bIlluminanceMeterSupported)
 			{
 				const float X = 30.0f;
@@ -384,13 +383,13 @@ namespace UE::Renderer::EyeAdaptation::ViewModes
 
 				const auto DrawLine = [&Canvas, X, &Y, YStep, ColumnWidth](const TCHAR* Label, const FString& Value, const FLinearColor& ValueColor)
 				{
-					Canvas.DrawShadowedString(X, Y += YStep, Label, GetStatsFont(), FLinearColor::White);
-					Canvas.DrawShadowedString(X + ColumnWidth, Y, *Value, GetStatsFont(), ValueColor);
+					Canvas.DrawShadowedString(X, Y += YStep, Label, FLinearColor::White);
+					Canvas.DrawShadowedString(X + ColumnWidth, Y, *Value, ValueColor);
 				};
 				const FLinearColor Blue(0.3f, 0.3f, 1.0f);
 				const FLinearColor Red(1.0f, 0.3f, 0.3f);
 
-				Canvas.DrawShadowedString(X, Y += YStep, TEXT("HDR Histogram (EV100, max of RGB)"), GetStatsFont(), FLinearColor::White);
+				Canvas.DrawShadowedString(X, Y += YStep, TEXT("HDR Histogram (EV100, max of RGB)"), FLinearColor::White);
 				Y += 160.0f;
 
 				const TCHAR* MethodName = TEXT("Unknown");
@@ -421,14 +420,15 @@ namespace UE::Renderer::EyeAdaptation::ViewModes
 
 				if (bIlluminanceMeterSupported)
 				{
-					Canvas.DrawShadowedString(IlluminanceMeterLabel.X, IlluminanceMeterLabel.Y, TEXT("Illuminance meter - over the hemisphere of the surface patch"), GetStatsFont(), FLinearColor::White);
-					Canvas.DrawShadowedString(IlluminanceMeterLabel.X, IlluminanceMeterLabel.Y + 15.0f, TEXT("                    (Forced to be a perfect white diffuse only surface)"), GetStatsFont(), FLinearColor::White);
+					Canvas.DrawShadowedString(IlluminanceMeterLabel.X, IlluminanceMeterLabel.Y, TEXT("Illuminance meter - over the hemisphere of the surface patch"), FLinearColor::White);
+					Canvas.DrawShadowedString(IlluminanceMeterLabel.X, IlluminanceMeterLabel.Y + 15.0f, TEXT("                    (Forced to be a perfect white diffuse only surface)"), FLinearColor::White);
 				}
 				else
 				{
-					Canvas.DrawShadowedString(IlluminanceMeterLabel.X, IlluminanceMeterLabel.Y, TEXT("Illuminance meter - not available with Forward Shading"), GetStatsFont(), FLinearColor::White);
+					Canvas.DrawShadowedString(IlluminanceMeterLabel.X, IlluminanceMeterLabel.Y, TEXT("Illuminance meter - not available with Forward Shading"), FLinearColor::White);
 				}
-				Canvas.DrawShadowedString(ViewSize.X * 0.5f - MeterLabelOffsetX, ViewSize.Y * 0.5f - MeterLabelOffsetY, TEXT("Luminance meter"), GetStatsFont(), FLinearColor::White);
+
+				Canvas.DrawShadowedString(ViewSize.X * 0.5f - MeterLabelOffsetX, ViewSize.Y * 0.5f - MeterLabelOffsetY, TEXT("Luminance meter"), FLinearColor::White);
 
 				// EV100 values along the bottom of the histogram, which FVisualizeHDRPS draws 64 texels from the view's sides.
 				const float HistogramMinX = 64.0f + 8.0f;
@@ -438,7 +438,7 @@ namespace UE::Renderer::EyeAdaptation::ViewModes
 				{
 					const float EV100 = FMath::Lerp(Data.HistogramMinEV100, Data.HistogramMaxEV100, Index / 4.0f);
 					const float LabelX = HistogramMinX + FMath::TruncToFloat(Index * HistogramSizeX / 4.0f) - 5.0f;
-					Canvas.DrawShadowedString(LabelX, LabelY, *FString::Printf(TEXT("%.2g"), EV100), GetStatsFont(), Red);
+					Canvas.DrawShadowedString(LabelX, LabelY, *FString::Printf(TEXT("%.2g"), EV100), Red);
 				}
 			}
 

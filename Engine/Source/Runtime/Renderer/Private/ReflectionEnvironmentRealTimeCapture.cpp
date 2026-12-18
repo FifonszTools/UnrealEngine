@@ -32,8 +32,7 @@
 #include "RenderTargetPool.h"
 
 #if WITH_EDITOR
-#include "CanvasTypes.h"
-#include "UnrealEngine.h"
+#include "ScreenDebugCanvas.h"
 #endif
 
 extern float GReflectionCaptureNearPlane;
@@ -316,20 +315,20 @@ void FReflectionEnvironmentSceneExtension::FRenderer::ValidateRealTimeCapture(
 
 	if (!bSkyMeshInMainPassExist || !bSkyMeshInRealTimeSkyCaptureExtist)
 	{
-		AddDrawCanvasPass(GraphBuilder, {}, View, FScreenPassRenderTarget(SceneColorTexture, View.ViewRect, ERenderTargetLoadAction::ELoad), [this, &View, bSkyMeshInMainPassExist, bSkyMeshInRealTimeSkyCaptureExtist](FCanvas& Canvas)
+		AddDrawScreenDebugPass(GraphBuilder, RDG_EVENT_NAME("SkyMaterialWarningText"), View, FScreenPassRenderTarget(SceneColorTexture, View.ViewRect, ERenderTargetLoadAction::ELoad), [this, &View, bSkyMeshInMainPassExist, bSkyMeshInRealTimeSkyCaptureExtist](FScreenDebugCanvas& Canvas)
 		{
 			FLinearColor TextColor(1.0f, 0.5f, 0.0f);
 
 			if (View.bSceneHasSkyMaterial && !bSkyMeshInMainPassExist)
 			{
 				const FString WarningString = NSLOCTEXT("RealTimeReflectionCapture", "RealTimeReflectionCaptureMainView",			"At least one mesh with a sky material is in the scene but none are rendered in main view.").ToString();
-				Canvas.DrawShadowedString(100.0f, 100.0f, WarningString, GetStatsFont(), TextColor);
+				Canvas.DrawShadowedString(100.0f, 100.0f, WarningString, TextColor);
 			}
 
 			if (View.bSceneHasSkyMaterial && !bSkyMeshInRealTimeSkyCaptureExtist && Extension.IsSkyLightRealTimeCaptureEnabled())
 			{
 				const FString WarningString = NSLOCTEXT("RealTimeReflectionCapture", "RealTimeReflectionCaptureREReflectionView",	"At least one mesh with a sky material is in the scene but none are rendered in the real-time sky light reflection.").ToString();
-				Canvas.DrawShadowedString(100.0f, 100.0f, WarningString, GetStatsFont(), TextColor);
+				Canvas.DrawShadowedString(100.0f, 100.0f, WarningString, TextColor);
 			}
 		});
 	}

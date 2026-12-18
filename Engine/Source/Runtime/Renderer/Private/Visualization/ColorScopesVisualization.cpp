@@ -7,13 +7,11 @@
 
 #if UE_WITH_RENDER_VISUALIZATION
 
-#include "CanvasItem.h"
-#include "CanvasTypes.h"
 #include "PostProcess/ColorGradingScopes.h"
 #include "PostProcess/DisplayComposite.h"
 #include "RenderGraphBuilder.h"
 #include "SceneRendering.h"
-#include "UnrealEngine.h"
+#include "ScreenDebugCanvas.h"
 
 namespace UE::Renderer::ColorScopes::ViewModes
 {
@@ -44,17 +42,13 @@ namespace UE::Renderer::ColorScopes::ViewModes
 			}
 		};
 
-		void DrawParadeScale(FCanvas& Canvas, const FIntRect& Rect, const FColorParadeDrawParameters& Parameters)
+		void DrawParadeScale(FScreenDebugCanvas& Canvas, const FIntRect& Rect, const FColorParadeDrawParameters& Parameters)
 		{
-			UFont* Font = GEngine->GetMonospaceFont();
-
-			int32 CharWidth = 0;
-			int32 CharHeight = 0;
-			StringSize(Font, CharWidth, CharHeight, TEXT("-0.00 "));
-			const FVector2f TickLabelSize = FVector2f(CharWidth * 1.2f, CharHeight); // Monospace, only character count matters
+			const FIntPoint CharSize = FScreenDebugCanvas::MeasureString(TEXT("-0.00 "), EScreenDebugFont::Mono);
+			const FVector2f TickLabelSize = FVector2f(CharSize.X * 1.2f, CharSize.Y); // Monospace, only character count matters
 
 			const FVector2f Origin(Rect.Min);
-			Canvas.DrawTile(Origin.X - TickLabelSize.X, Origin.Y, TickLabelSize.X, Rect.Height(), 0, 0, 0, 0, FLinearColor::Black, nullptr, false);
+			Canvas.DrawTile(Origin.X - TickLabelSize.X, Origin.Y, TickLabelSize.X, Rect.Height(), FLinearColor::Black, EScreenDebugTileBlend::Opaque);
 
 			constexpr int32 NumTicks = 13;
 			for (int32 TickIndex = 0; TickIndex < NumTicks; ++TickIndex)
@@ -63,9 +57,7 @@ namespace UE::Renderer::ColorScopes::ViewModes
 				const float TickValue = FMath::Lerp(Parameters.MinValue, Parameters.MaxValue, Progress);
 				const float Y = Origin.Y + (1.0f - Progress) * Rect.Height();
 
-				FCanvasLineItem Line(FVector2D(Origin.X, Y), FVector2D(Origin.X + 5.0f, Y));
-				Line.SetColor(FLinearColor(1.0f, 1.0f, 1.0f, 0.2f));
-				Canvas.DrawItem(Line);
+				Canvas.DrawLine(FVector2D(Origin.X, Y), FVector2D(Origin.X + 5.0f, Y), FLinearColor(1.0f, 1.0f, 1.0f, 0.2f));
 
 				float LabelY = Y - TickLabelSize.Y / 2;
 				if (TickIndex == 0)
@@ -76,11 +68,12 @@ namespace UE::Renderer::ColorScopes::ViewModes
 				{
 					LabelY = Y;
 				}
-				Canvas.DrawShadowedString(Origin.X - TickLabelSize.X, LabelY, *FString::Printf(TEXT("% 0.2f"), TickValue), Font, FLinearColor::White);
+
+				Canvas.DrawShadowedString(Origin.X - TickLabelSize.X, LabelY, *FString::Printf(TEXT("% 0.2f"), TickValue), FLinearColor::White, FLinearColor::Black, EScreenDebugFont::Mono);
 			}
 		}
 
-		void DrawVectorScopeTicks(FCanvas& Canvas, const FIntRect& Rect)
+		void DrawVectorScopeTicks(FScreenDebugCanvas& Canvas, const FIntRect& Rect)
 		{
 			const FVector2D ChartRadius = FVector2D(Rect.Size()) / 2;
 			const FVector2D Center = FVector2D(Rect.Min) + ChartRadius;
@@ -93,20 +86,16 @@ namespace UE::Renderer::ColorScopes::ViewModes
 				const bool bIsEven = (TickIndex & 1) == 0;
 				const FVector2D End = Start * (bIsEven ? 0.98f : 0.95f);
 
-				FCanvasLineItem Line(Center + Start * ChartRadius, Center + End * ChartRadius);
-				Line.SetColor(FLinearColor(0.3f, 0.3f, 0.3f));
-				Canvas.DrawItem(Line);
+				Canvas.DrawLine(Center + Start * ChartRadius, Center + End * ChartRadius, FLinearColor(0.3f, 0.3f, 0.3f));
 			}
 		}
 
-		void DrawHistogramGrid(FCanvas& Canvas, const FIntRect& Rect)
+		void DrawHistogramGrid(FScreenDebugCanvas& Canvas, const FIntRect& Rect)
 		{
 			for (const float YNorm : { 1.0f / 3, 2.0f / 3 })
 			{
 				const float Y = Rect.Min.Y + int32(YNorm * Rect.Height());
-				FCanvasLineItem Line(FVector2D(Rect.Min.X, Y), FVector2D(Rect.Max.X, Y));
-				Line.SetColor(FLinearColor(1.0f, 1.0f, 1.0f, 0.2f));
-				Canvas.DrawItem(Line);
+				Canvas.DrawLine(FVector2D(Rect.Min.X, Y), FVector2D(Rect.Max.X, Y), FLinearColor(1.0f, 1.0f, 1.0f, 0.2f));
 			}
 		}
 
@@ -182,15 +171,14 @@ namespace UE::Renderer::ColorScopes::ViewModes
 					return;
 				}
 
-				AddDrawViewCanvasPass(GraphBuilder, RDG_EVENT_NAME("Scales"), View, Output, [Layout, ParadeScale, bVectorScope, bHistogram, Failures](FCanvas& Canvas)
+				AddDrawViewCanvasPass(GraphBuilder, RDG_EVENT_NAME("Scales"), View, Output, [Layout, ParadeScale, bVectorScope, bHistogram, Failures](FScreenDebugCanvas& Canvas)
 				{
 					// In the top left corner, which the scopes leave free.
-					UFont* Font = GEngine->GetSmallFont();
 					float Y = 10.0f;
 					for (const FString& Failure : Failures)
 					{
-						Canvas.DrawShadowedString(10.0f, Y, *Failure, Font, FLinearColor(1.0f, 0.3f, 0.3f));
-						Y += Font->GetMaxCharHeight();
+						Canvas.DrawShadowedString(10.0f, Y, *Failure, FLinearColor(1.0f, 0.3f, 0.3f));
+						Y += FScreenDebugCanvas::GetMaxCharHeight();
 					}
 
 					if (ParadeScale)

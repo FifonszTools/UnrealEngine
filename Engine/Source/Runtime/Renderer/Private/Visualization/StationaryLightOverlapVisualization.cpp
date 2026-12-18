@@ -6,7 +6,6 @@
 
 #if UE_WITH_RENDER_VISUALIZATION
 
-#include "CanvasTypes.h"
 #include "ComplexityVisualization.h"
 #include "DebugViewModeVisualization.h"
 #include "Engine/Engine.h"
@@ -20,6 +19,7 @@
 #include "RenderUtils.h"
 #include "SceneRendering.h"
 #include "SceneTextures.h"
+#include "ScreenDebugCanvas.h"
 #include "ScreenPass.h"
 #include "ShowFlags/ViewModeShowFlags.h"
 #include "Substrate/Substrate.h"
@@ -192,9 +192,9 @@ namespace UE::Renderer::StationaryLightOverlap::ViewModes
 					FString Failure = GetResponseFailure(Renderer, Requested.Overlap);
 					if (!Failure.IsEmpty())
 					{
-						AddDrawViewCanvasPass(GraphBuilder, RDG_EVENT_NAME("StationaryLightOverlapFailure"), View, Output, [Failure = MoveTemp(Failure)](FCanvas& Canvas)
+						AddDrawViewCanvasPass(GraphBuilder, RDG_EVENT_NAME("StationaryLightOverlapFailure"), View, Output, [Failure = MoveTemp(Failure)](FScreenDebugCanvas& Canvas)
 						{
-							Canvas.DrawShadowedString(10.0f, 10.0f, *Failure, GEngine->GetSmallFont(), FLinearColor(1.0f, 0.3f, 0.3f));
+							Canvas.DrawShadowedString(10.0f, 10.0f, *Failure, FLinearColor(1.0f, 0.3f, 0.3f));
 						});
 					}
 					return;

@@ -7,7 +7,6 @@
 
 #if UE_WITH_RENDER_VISUALIZATION
 
-#include "CanvasTypes.h"
 #include "Engine/Engine.h"
 #include "GlobalShader.h"
 #include "PixelShaderUtils.h"
@@ -16,8 +15,8 @@
 #include "RenderBroker.h"
 #include "RenderGraphBuilder.h"
 #include "SceneRendering.h"
+#include "ScreenDebugCanvas.h"
 #include "SystemTextures.h"
-#include "UnrealEngine.h"
 #include "VT/VirtualTextureFeedbackResource.h"
 #include "VT/VirtualTextureVisualizationData.h"
 
@@ -126,19 +125,19 @@ namespace VirtualTexture::ViewModes
 		{
 			const FIntPoint OutputSize = Output.ViewRect.Size();
 
-			AddDrawViewCanvasPass(GraphBuilder, RDG_EVENT_NAME("Legend"), View, Output, [ModeDesc, Colors, OutputSize](FCanvas& Canvas)
+			AddDrawViewCanvasPass(GraphBuilder, RDG_EVENT_NAME("Legend"), View, Output, [ModeDesc, Colors, OutputSize](FScreenDebugCanvas& Canvas)
 			{
 				const FLinearColor TextColor(0.7f, 0.7f, 0.7f);
 
 				int32 CoordX = 115;
-				Canvas.DrawShadowedText(CoordX + 18, OutputSize.Y - 75, ModeDesc, GetStatsFont(), TextColor, FLinearColor::Black);
+				Canvas.DrawShadowedString(CoordX + 18, OutputSize.Y - 75, ModeDesc.ToString(), TextColor, FLinearColor::Black);
 
 				for (int32 Index = 0; Index < Colors.Num(); ++Index)
 				{
 					const float PosY = OutputSize.Y - 25;
-					Canvas.DrawTile(CoordX, PosY, 16, 16, 0, 0, 1, 1, FLinearColor::Black);
-					Canvas.DrawTile(CoordX + 1, PosY + 1, 14, 14, 0, 0, 1, 1, Colors[Index]);
-					Canvas.DrawShadowedText(CoordX + 18, PosY, FText::AsNumber(Index + 1), GetStatsFont(), TextColor, FLinearColor::Black);
+					Canvas.DrawTile(CoordX, PosY, 16, 16, FLinearColor::Black);
+					Canvas.DrawTile(CoordX + 1, PosY + 1, 14, 14, Colors[Index]);
+					Canvas.DrawShadowedString(CoordX + 18, PosY, FText::AsNumber(Index + 1).ToString(), TextColor, FLinearColor::Black);
 					CoordX += 50;
 				}
 			});

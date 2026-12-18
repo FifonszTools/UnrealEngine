@@ -3,10 +3,6 @@
 
 #include "VirtualShadowMaps/VirtualShadowMapVisualization.h"
 #include "ShowFlags/VisualizeShowFlags.h"
-#include "CanvasItem.h"
-#include "CanvasTypes.h"
-#include "Engine/Engine.h"
-#include "Engine/Font.h"
 #include "Fonts/SlateFontInfo.h"
 #include "GlobalShader.h"
 #include "HAL/IConsoleManager.h"
@@ -18,9 +14,9 @@
 #include "Visualization/Legend.h"
 #include "Visualization/RenderTargetViewModeCompositor.h"
 #include "SceneRendering.h"
+#include "ScreenDebugCanvas.h"
 #include "ShaderPrintParameters.h"
 #include "SystemTextures.h"
-#include "UnrealEngine.h"
 #include "VisualizationDataLegendEntry.h"
 #include "VirtualShadowMapDefinitions.h"
 #include "VirtualShadowMapVisualizationData.h"
@@ -170,15 +166,15 @@ namespace UE::Renderer::VirtualShadowMap::ViewModes
 				TileLabels.Add({ GetModeDisplayName(Tiles[TileIndex].ModeID), FIntPoint(TileRect.Min.X + 8, TileRect.Max.Y - 19) });
 			}
 
-			AddDrawCanvasPass(GraphBuilder, RDG_EVENT_NAME("VSMOverviewLabels"), View, Output, [TileLabels = MoveTemp(TileLabels)](FCanvas& Canvas)
+			AddDrawScreenDebugPass(GraphBuilder, RDG_EVENT_NAME("VSMOverviewLabels"), View, Output, [TileLabels = MoveTemp(TileLabels)](FScreenDebugCanvas& Canvas)
 			{
 				const float DPIScale = Canvas.GetDPIScale();
-				Canvas.SetBaseTransform(FMatrix(FScaleMatrix(DPIScale) * Canvas.CalcBaseTransform2D(Canvas.GetViewRect().Width(), Canvas.GetViewRect().Height())));
+				Canvas.SetBaseTransform(FMatrix(FScaleMatrix(DPIScale) * FScreenDebugCanvas::CalcBaseTransform2D(Canvas.GetViewRect().Width(), Canvas.GetViewRect().Height())));
 
 				const FLinearColor LabelColor(1, 1, 0);
 				for (const FTileLabel& TileLabel : TileLabels)
 				{
-					Canvas.DrawShadowedString(TileLabel.Location.X / DPIScale, TileLabel.Location.Y / DPIScale, *TileLabel.Label, GetStatsFont(), LabelColor);
+					Canvas.DrawShadowedString(TileLabel.Location.X / DPIScale, TileLabel.Location.Y / DPIScale, *TileLabel.Label, LabelColor);
 				}
 			});
 		}
@@ -272,23 +268,10 @@ namespace UE::Renderer::VirtualShadowMap::ViewModes
 		/** The Nanite clusters per light, in a box at the bottom left. */
 		void AddNPFDiagnosticsPass(FRDGBuilder& GraphBuilder, const FViewInfo& View, const FScreenPassRenderTarget& Output, TArray<FString> Messages)
 		{
-			AddDrawCanvasPass(GraphBuilder, RDG_EVENT_NAME("NPFDiagnostics"), View, Output, [Messages = MoveTemp(Messages)](FCanvas& Canvas)
+			AddDrawScreenDebugPass(GraphBuilder, RDG_EVENT_NAME("NPFDiagnostics"), View, Output, [Messages = MoveTemp(Messages)](FScreenDebugCanvas& Canvas)
 			{
 				const float DPIScale = Canvas.GetDPIScale();
-				Canvas.SetBaseTransform(FMatrix(FScaleMatrix(DPIScale) * Canvas.CalcBaseTransform2D(Canvas.GetViewRect().Width(), Canvas.GetViewRect().Height())));
-
-				const UFont* Font = GEngine->GetMonospaceFont();
-				const int32 FontSize = 8;
-
-				auto MakeTextItem = [Font, FontSize](FVector2D Position, FStringView Text, const FLinearColor& Color, const FLinearColor& OutlineColor)
-				{
-					FCanvasTextStringViewItem TextItem(Position, Text, Font, Color);
-					TextItem.bOutlined = true;
-					TextItem.OutlineColor = OutlineColor;
-					TextItem.SlateFontInfo = Font->GetLegacySlateFontInfo();
-					TextItem.SlateFontInfo->Size = FontSize;
-					return TextItem;
-				};
+				Canvas.SetBaseTransform(FMatrix(FScaleMatrix(DPIScale) * FScreenDebugCanvas::CalcBaseTransform2D(Canvas.GetViewRect().Width(), Canvas.GetViewRect().Height())));
 
 				FVector2D MessageBoxSize;
 				{
@@ -298,24 +281,20 @@ namespace UE::Renderer::VirtualShadowMap::ViewModes
 						MessageBoxCharacters.X = FMath::Max(MessageBoxCharacters.X, Message.Len());
 					}
 
-					// Measure a character by drawing it transparent.
-					FCanvasTextStringViewItem MeasureItem = MakeTextItem(FVector2D::ZeroVector, TEXT("A"), FLinearColor::Transparent, FLinearColor::Transparent);
-					Canvas.DrawItem(MeasureItem);
-					MessageBoxSize = MeasureItem.DrawnSize * FVector2D(MessageBoxCharacters) + FVector2D(10, 10);
+					const FVector2D CharacterSize = FVector2D(FScreenDebugCanvas::MeasureString(TEXT("A"), EScreenDebugFont::MonoSmall)) * DPIScale;
+					MessageBoxSize = CharacterSize * FVector2D(MessageBoxCharacters) + FVector2D(10, 10);
 				}
 
 				const int32 BaselineX = 10;
 				int32 BaselineY = Canvas.GetViewRect().Height() - (Canvas.GetViewRect().Height() / 3);
 				BaselineY = FMath::Min(BaselineY, Canvas.GetViewRect().Height() - int32(MessageBoxSize.Y + 10));
 
-				Canvas.DrawTile(BaselineX / DPIScale, BaselineY / DPIScale, MessageBoxSize.X / DPIScale, MessageBoxSize.Y / DPIScale, 0, 0, 0, 0, FLinearColor(0.1f, 0.1f, 0.1f, 0.4f));
+				Canvas.DrawTile(BaselineX / DPIScale, BaselineY / DPIScale, MessageBoxSize.X / DPIScale, MessageBoxSize.Y / DPIScale, FLinearColor(0.1f, 0.1f, 0.1f, 0.4f));
 
 				double Y = 0;
 				for (const FString& Message : Messages)
 				{
-					FCanvasTextStringViewItem TextItem = MakeTextItem(FVector2D(BaselineX / DPIScale, (BaselineY + Y) / DPIScale), Message, FLinearColor::White, FLinearColor::Black);
-					Canvas.DrawItem(TextItem);
-					Y += TextItem.DrawnSize.Y;
+					Y += Canvas.DrawOutlinedString(BaselineX / DPIScale, (BaselineY + Y) / DPIScale, Message, FLinearColor::White, FLinearColor::Black, EScreenDebugFont::MonoSmall);
 				}
 			});
 		}

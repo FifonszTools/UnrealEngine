@@ -6,13 +6,11 @@
 
 #if UE_WITH_RENDER_VISUALIZATION
 
-#include "CanvasItem.h"
-#include "CanvasTypes.h"
-#include "Engine/Engine.h"
 #include "PostProcess/DisplayComposite.h"
 #include "RenderBroker.h"
 #include "RenderGraphBuilder.h"
 #include "SceneRendering.h"
+#include "ScreenDebugCanvas.h"
 #include "SystemTextures.h"
 
 static TAutoConsoleVariable<int32> CVarIESAtlasDebug(
@@ -70,13 +68,12 @@ namespace UE::Renderer::IESAtlas::ViewModes
 
 		void AddLabelsPass(FRDGBuilder& GraphBuilder, const FViewInfo& View, const FScreenPassRenderTarget& Output, const FIESAtlasResponseData& Data)
 		{
-			AddDrawViewCanvasPass(GraphBuilder, RDG_EVENT_NAME("Labels"), View, Output, [Data, OutputViewRect = Output.ViewRect](FCanvas& Canvas)
+			AddDrawViewCanvasPass(GraphBuilder, RDG_EVENT_NAME("Labels"), View, Output, [Data, OutputViewRect = Output.ViewRect](FScreenDebugCanvas& Canvas)
 			{
-				UFont* Font = GEngine->GetSmallFont();
 				float DrawPosY = TextOrigin.Y;
-				auto DrawLine = [&Canvas, Font, &DrawPosY](const FString& Text, const FLinearColor& Color)
+				auto DrawLine = [&Canvas, &DrawPosY](const FString& Text, const FLinearColor& Color)
 				{
-					Canvas.DrawShadowedString(TextOrigin.X, DrawPosY, *Text, Font, Color);
+					Canvas.DrawShadowedString(TextOrigin.X, DrawPosY, *Text, Color);
 					DrawPosY += LineHeight;
 				};
 
@@ -102,10 +99,8 @@ namespace UE::Renderer::IESAtlas::ViewModes
 				for (int32 Slice = 0; Slice < Data.SliceCount; ++Slice)
 				{
 					const FIntRect SliceDrawRect = GetSliceDrawRect(Slice, GridSize, OutputViewRect);
-					FCanvasBoxItem BoxItem(FVector2D(SliceDrawRect.Min), FVector2D(SliceDrawRect.Size()));
-					BoxItem.LineThickness = 2.0f;
-					BoxItem.SetColor(Data.UsedSlices.Contains(Slice) ? FLinearColor::Green : FLinearColor(0.5f, 0.5f, 0.5f));
-					Canvas.DrawItem(BoxItem);
+					const FLinearColor SliceColor = Data.UsedSlices.Contains(Slice) ? FLinearColor::Green : FLinearColor(0.5f, 0.5f, 0.5f);
+					Canvas.DrawBox(FVector2D(SliceDrawRect.Min), FVector2D(SliceDrawRect.Size()), SliceColor, 2.0f);
 				}
 			});
 		}

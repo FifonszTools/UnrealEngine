@@ -3,7 +3,6 @@
 
 #include "CustomDepthRendering.h"
 #include "CoreMinimal.h"
-#include "CanvasTypes.h"
 #include "Containers/ArrayView.h"
 #include "Containers/StaticArray.h"
 #include "DataDrivenShaderPlatformInfo.h"

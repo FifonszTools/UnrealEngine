@@ -3,11 +3,9 @@
 
 #include "VirtualTexturePhysicalSpace.h"
 
-#include "BatchedElements.h"
 #include "DataDrivenShaderPlatformInfo.h"
-#include "Engine/Canvas.h"
-#include "Engine/Engine.h"
 #include "RenderTargetPool.h"
+#include "ScreenDebugCanvas.h"
 #include "Visualization/VisualizeTexture.h"
 #include "VT/VirtualTexturePoolConfig.h"
 #include "VT/VirtualTextureScalability.h"
@@ -286,11 +284,8 @@ void FVirtualTexturePhysicalSpace::UpdateResidencyTracking(uint32 Frame)
 #endif
 }
 
-void FVirtualTexturePhysicalSpace::DrawResidencyGraph(FCanvas* Canvas, FBox2D CanvasPosition, bool bDrawKey)
+void FVirtualTexturePhysicalSpace::DrawResidencyGraph(FScreenDebugCanvas& Canvas, FBox2D CanvasPosition, bool bDrawKey)
 {
-	// Note that this is called on game thread and reads the history values written on the render thread.
-	// But it should be safe and any race condition will only lead to a slightly incorrect graph.
-
 #if !UE_BUILD_SHIPPING
 	const int32 BorderSize = 10;
 
@@ -300,18 +295,16 @@ void FVirtualTexturePhysicalSpace::DrawResidencyGraph(FCanvas* Canvas, FBox2D Ca
 	const FLinearColor GraphLockedPageColor(0.8f, 0.8f, 0.1f);
 	const FLinearColor GraphMipMapBiasColor(0.1f, 0.8f, 0.1f);
 
-	FCanvasTileItem BackgroundTile(CanvasPosition.Min, CanvasPosition.GetSize(), BackgroundColor);
-	BackgroundTile.BlendMode = SE_BLEND_AlphaBlend;
-	Canvas->DrawItem(BackgroundTile);
+	Canvas.DrawTile(CanvasPosition.Min.X, CanvasPosition.Min.Y, CanvasPosition.GetSize().X, CanvasPosition.GetSize().Y, BackgroundColor, EScreenDebugTileBlend::AlphaBlend);
 
 	const FString Title = FString::Printf(TEXT("%s (%dPages, %dMB)"), *FormatString, Pool.GetNumPages(), GetSizeInBytes() / (1024 * 1024));
-	Canvas->DrawShadowedString(CanvasPosition.Min.X + BorderSize, CanvasPosition.Min.Y, *Title, GEngine->GetSmallFont(), FLinearColor::White);
+	Canvas.DrawShadowedString(CanvasPosition.Min.X + BorderSize, CanvasPosition.Min.Y, Title, FLinearColor::White);
 
 	if (bDrawKey)
 	{
-		Canvas->DrawShadowedString(CanvasPosition.Min.X, CanvasPosition.Max.Y + 10, TEXT("Page Residency"), GEngine->GetSmallFont(), GraphResidencyColor);
-		Canvas->DrawShadowedString(CanvasPosition.Min.X + 100, CanvasPosition.Max.Y + 10, TEXT("MipMap Bias"), GEngine->GetSmallFont(), GraphMipMapBiasColor);
-		Canvas->DrawShadowedString(CanvasPosition.Min.X + 180, CanvasPosition.Max.Y + 10, TEXT("LockedPage Residency"), GEngine->GetSmallFont(), GraphLockedPageColor);
+		Canvas.DrawShadowedString(CanvasPosition.Min.X, CanvasPosition.Max.Y + 10, TEXT("Page Residency"), GraphResidencyColor);
+		Canvas.DrawShadowedString(CanvasPosition.Min.X + 100, CanvasPosition.Max.Y + 10, TEXT("MipMap Bias"), GraphMipMapBiasColor);
+		Canvas.DrawShadowedString(CanvasPosition.Min.X + 180, CanvasPosition.Max.Y + 10, TEXT("LockedPage Residency"), GraphLockedPageColor);
 	}
 
 	CanvasPosition.Min += FVector2D(BorderSize, BorderSize);
@@ -319,51 +312,25 @@ void FVirtualTexturePhysicalSpace::DrawResidencyGraph(FCanvas* Canvas, FBox2D Ca
 
 	const uint32 NumSamples = FMath::Min3<uint32>((uint32)CanvasPosition.GetSize().X, HistorySize, HistoryIndex);
 
-	FHitProxyId HitProxyId = Canvas->GetHitProxyId();
-	FBatchedElements* BatchedElements = Canvas->GetBatchedElements(FCanvas::ET_Line);
-	BatchedElements->AddReserveLines(2 + 3 * NumSamples);
+	Canvas.DrawLine(FVector2D(CanvasPosition.Min.X - 1.0f, CanvasPosition.Max.Y), FVector2D(CanvasPosition.Min.X - 1.0f, CanvasPosition.Min.Y - 1.0f), GraphBorderColor);
+	Canvas.DrawLine(FVector2D(CanvasPosition.Min.X, CanvasPosition.Max.Y - 1.0f), FVector2D(CanvasPosition.Max.X, CanvasPosition.Max.Y - 1.0f), GraphBorderColor);
 
-	BatchedElements->AddLine(
-		FVector(CanvasPosition.Min.X - 1.0f, CanvasPosition.Max.Y, 0.0f),
-		FVector(CanvasPosition.Min.X - 1.0f, CanvasPosition.Min.Y - 1.0f, 0.0f),
-		GraphBorderColor,
-		HitProxyId);
-
-	BatchedElements->AddLine(
-		FVector(CanvasPosition.Min.X, CanvasPosition.Max.Y - 1.0f, 0.0f),
-		FVector(CanvasPosition.Max.X, CanvasPosition.Max.Y - 1.0f, 0.0f),
-		GraphBorderColor,
-		HitProxyId);
-
-	for (uint32 SampleIndex = 0; SampleIndex < NumSamples; ++SampleIndex)
+	const double GraphHeight = CanvasPosition.GetSize().Y;
+	const auto DrawHistory = [&Canvas, &CanvasPosition, GraphHeight, NumSamples, this](const TCircularBuffer<float>& History, const FLinearColor& Color)
 	{
-		float Visible0 = VisibleHistory[HistoryIndex - NumSamples + SampleIndex];
-		float Visible1 = VisibleHistory[HistoryIndex - NumSamples + SampleIndex + 1];
+		for (uint32 SampleIndex = 0; SampleIndex < NumSamples; ++SampleIndex)
+		{
+			const uint32 HistoryOffset = HistoryIndex - NumSamples + SampleIndex;
+			Canvas.DrawLine(
+				FVector2D(CanvasPosition.Min.X + SampleIndex, CanvasPosition.Max.Y - History[HistoryOffset] * GraphHeight),
+				FVector2D(CanvasPosition.Min.X + SampleIndex + 1, CanvasPosition.Max.Y - History[HistoryOffset + 1] * GraphHeight),
+				Color);
+		}
+	};
 
-		BatchedElements->AddLine(
-			FVector(CanvasPosition.Min.X + SampleIndex, CanvasPosition.Max.Y - Visible0 * CanvasPosition.GetSize().Y, 0.0f),
-			FVector(CanvasPosition.Min.X + SampleIndex + 1, CanvasPosition.Max.Y - Visible1 * CanvasPosition.GetSize().Y, 0.0f),
-			GraphResidencyColor,
-			HitProxyId);
-
-		float Locked0 = LockedHistory[HistoryIndex - NumSamples + SampleIndex];
-		float Locked1 = LockedHistory[HistoryIndex - NumSamples + SampleIndex + 1];
-
-		BatchedElements->AddLine(
-			FVector(CanvasPosition.Min.X + SampleIndex, CanvasPosition.Max.Y - Locked0 * CanvasPosition.GetSize().Y, 0.0f),
-			FVector(CanvasPosition.Min.X + SampleIndex + 1, CanvasPosition.Max.Y - Locked1 * CanvasPosition.GetSize().Y, 0.0f),
-			GraphLockedPageColor,
-			HitProxyId);
-
-		float MipMapBias0 = MipMapBiasHistory[HistoryIndex - NumSamples + SampleIndex];
-		float MipMapBias1 = MipMapBiasHistory[HistoryIndex - NumSamples + SampleIndex + 1];
-
-		BatchedElements->AddLine(
-			FVector(CanvasPosition.Min.X + SampleIndex, CanvasPosition.Max.Y - MipMapBias0 * CanvasPosition.GetSize().Y, 0.0f),
-			FVector(CanvasPosition.Min.X + SampleIndex + 1, CanvasPosition.Max.Y - MipMapBias1 * CanvasPosition.GetSize().Y, 0.0f),
-			GraphMipMapBiasColor,
-			HitProxyId);
-	}
+	DrawHistory(VisibleHistory, GraphResidencyColor);
+	DrawHistory(LockedHistory, GraphLockedPageColor);
+	DrawHistory(MipMapBiasHistory, GraphMipMapBiasColor);
 #endif // UE_BUILD_SHIPPING
 }
 

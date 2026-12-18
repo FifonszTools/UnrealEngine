@@ -7,14 +7,12 @@
 
 #if UE_WITH_RENDER_VISUALIZATION
 
-#include "CanvasItem.h"
-#include "CanvasTypes.h"
-#include "Engine/Engine.h"
 #include "LightFunctionAtlas.h"
 #include "PostProcess/DisplayComposite.h"
 #include "RenderBroker.h"
 #include "RenderGraphBuilder.h"
 #include "SceneRendering.h"
+#include "ScreenDebugCanvas.h"
 #include "SystemTextures.h"
 
 namespace UE::Renderer::LightFunctionAtlas
@@ -99,7 +97,7 @@ namespace UE::Renderer::LightFunctionAtlas::ViewModes
 
 		void AddLabelsPass(FRDGBuilder& GraphBuilder, const FViewInfo& View, const FScreenPassRenderTarget& Output, const FLightFunctionAtlasResponseData& Data)
 		{
-			AddDrawCanvasPass(GraphBuilder, RDG_EVENT_NAME("Labels"), View, Output, [Data](FCanvas& Canvas)
+			AddDrawScreenDebugPass(GraphBuilder, RDG_EVENT_NAME("Labels"), View, Output, [Data](FScreenDebugCanvas& Canvas)
 			{
 				const int32 AtlasResolution = Data.SlotResolution * Data.EdgeSize;
 				const float DisplayRatio = float(AtlasDrawSize.X) / float(AtlasResolution);
@@ -108,20 +106,19 @@ namespace UE::Renderer::LightFunctionAtlas::ViewModes
 				float DrawPosY = DstPoint.Y + 10.0f;
 
 				const float DPIScale = Canvas.GetDPIScale();
-				Canvas.SetBaseTransform(FMatrix(FScaleMatrix(DPIScale) * Canvas.CalcBaseTransform2D(Canvas.GetViewRect().Width(), Canvas.GetViewRect().Height())));
+				Canvas.SetBaseTransform(FMatrix(FScaleMatrix(DPIScale) * FScreenDebugCanvas::CalcBaseTransform2D(Canvas.GetViewRect().Width(), Canvas.GetViewRect().Height())));
 
-				UFont* Font = GEngine->GetLargeFont();
-				Canvas.DrawShadowedString(DstPoint.X + 180.0f, DstPoint.Y - 40.0f, TEXT("LIGHT FUNCTION ATLAS"), Font, FLinearColor::White);
+				Canvas.DrawShadowedString(DstPoint.X + 180.0f, DstPoint.Y - 40.0f, TEXT("LIGHT FUNCTION ATLAS"), FLinearColor::White);
 
 				FString Text = FString::Printf(TEXT("Slot Resolution = %dx%d  -  Size = %dx%d"), Data.SlotResolution, Data.SlotResolution, Data.EdgeSize, Data.EdgeSize);
-				Canvas.DrawShadowedString(DstPoint.X + 130.0f, DstPoint.Y - 20.0f, *Text, Font, FLinearColor::White);
+				Canvas.DrawShadowedString(DstPoint.X + 130.0f, DstPoint.Y - 20.0f, *Text, FLinearColor::White);
 
 				Text = FString::Printf(TEXT("Light Functions in atlas:         %d"), Data.Slots.Num());
-				Canvas.DrawShadowedString(DrawPosX, DrawPosY, *Text, Font, FLinearColor::White);
+				Canvas.DrawShadowedString(DrawPosX, DrawPosY, *Text, FLinearColor::White);
 				DrawPosY += 20.0f;
 
 				Text = FString::Printf(TEXT("Lights sampling atlas: %d"), Data.LightCount);
-				Canvas.DrawShadowedString(DrawPosX, DrawPosY, *Text, Font, FLinearColor::White);
+				Canvas.DrawShadowedString(DrawPosX, DrawPosY, *Text, FLinearColor::White);
 				DrawPosY += 40.0f;
 
 				const FLinearColor WarningColor(1.0f, 100.0f / 255.0f, 20.0f / 255.0f);
@@ -129,32 +126,31 @@ namespace UE::Renderer::LightFunctionAtlas::ViewModes
 				{
 					const FLinearColor MaterialColor = GetMaterialColor(Slot.Material);
 
-					Canvas.DrawTile(DrawPosX - 20.0f, DrawPosY, 15.0f, 15.0f, 0.0f, 0.0f, 1.0f, 1.0f, MaterialColor, nullptr, false);
+					Canvas.DrawTile(DrawPosX - 20.0f, DrawPosY, 15.0f, 15.0f, MaterialColor, EScreenDebugTileBlend::Opaque);
 
 					Text = FString::Printf(TEXT("%2d"), Slot.LightCount);
-					Canvas.DrawShadowedString(DrawPosX, DrawPosY, *Text, Font, MaterialColor);
+					Canvas.DrawShadowedString(DrawPosX, DrawPosY, *Text, MaterialColor);
 
 					const TCHAR* MaterialDetails = Slot.bCompilationFailed ? TEXT("[Compilation Failed] ") : (Slot.bDefaultMaterial ? TEXT("[Default Material]   ") : nullptr);
 					Text = FString::Printf(TEXT("lights - %s"), *Slot.Material.Name);
 					if (MaterialDetails)
 					{
-						Canvas.DrawShadowedString(DrawPosX + 20.0f, DrawPosY, MaterialDetails, Font, WarningColor);
-						Canvas.DrawShadowedString(DrawPosX + 140.0f, DrawPosY, *Text, Font, MaterialColor);
+						Canvas.DrawShadowedString(DrawPosX + 20.0f, DrawPosY, MaterialDetails, WarningColor);
+						Canvas.DrawShadowedString(DrawPosX + 140.0f, DrawPosY, *Text, MaterialColor);
 					}
 					else
 					{
-						Canvas.DrawShadowedString(DrawPosX + 20.0f, DrawPosY, *Text, Font, MaterialColor);
+						Canvas.DrawShadowedString(DrawPosX + 20.0f, DrawPosY, *Text, MaterialColor);
 					}
 
 					// An outline around the slot of the material in the atlas.
 					auto DrawSlotEdge = [&Canvas, &MaterialColor, DstPoint, DisplayRatio](float X0, float Y0, float X1, float Y1)
 					{
-						FCanvasLineItem LineItem(
+						Canvas.DrawLine(
 							FVector2D(DstPoint.X + X0 * DisplayRatio, DstPoint.Y + Y0 * DisplayRatio),
-							FVector2D(DstPoint.X + X1 * DisplayRatio, DstPoint.Y + Y1 * DisplayRatio));
-						LineItem.LineThickness = 4.0f;
-						LineItem.SetColor(MaterialColor);
-						Canvas.DrawItem(LineItem);
+							FVector2D(DstPoint.X + X1 * DisplayRatio, DstPoint.Y + Y1 * DisplayRatio),
+							MaterialColor,
+							4.0f);
 					};
 					const float MinX = float(Slot.Min.X + 2);
 					const float MinY = float(Slot.Min.Y + 2);
@@ -171,20 +167,20 @@ namespace UE::Renderer::LightFunctionAtlas::ViewModes
 				DrawPosY += 50.0f;
 
 				Text = FString::Printf(TEXT("Light functions not compatible with the atlas:   %d"), Data.IncompatibleMaterials.Num());
-				Canvas.DrawShadowedString(DrawPosX, DrawPosY, *Text, Font, FLinearColor::White);
+				Canvas.DrawShadowedString(DrawPosX, DrawPosY, *Text, FLinearColor::White);
 				DrawPosY += 20.0f;
 
 				Text = FString::Printf(TEXT("Lights with light function not in the atlas: %d"), Data.IncompatibleLightCount);
-				Canvas.DrawShadowedString(DrawPosX, DrawPosY, *Text, Font, FLinearColor::White);
+				Canvas.DrawShadowedString(DrawPosX, DrawPosY, *Text, FLinearColor::White);
 				DrawPosY += 40.0f;
 
 				for (const FLightFunctionAtlasMaterialData& Material : Data.IncompatibleMaterials)
 				{
 					const FLinearColor MaterialColor = GetMaterialColor(Material);
-					Canvas.DrawTile(DrawPosX - 20.0f, DrawPosY, 15.0f, 15.0f, 0.0f, 0.0f, 1.0f, 1.0f, MaterialColor, nullptr, false);
+					Canvas.DrawTile(DrawPosX - 20.0f, DrawPosY, 15.0f, 15.0f, MaterialColor, EScreenDebugTileBlend::Opaque);
 
 					Text = FString::Printf(TEXT("lights - %s"), *Material.Name);
-					Canvas.DrawShadowedString(DrawPosX + 20.0f, DrawPosY, *Text, Font, MaterialColor);
+					Canvas.DrawShadowedString(DrawPosX + 20.0f, DrawPosY, *Text, MaterialColor);
 					DrawPosY += 20.0f;
 				}
 			});

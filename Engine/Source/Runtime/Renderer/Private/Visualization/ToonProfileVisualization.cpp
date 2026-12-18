@@ -7,14 +7,13 @@
 
 #if UE_WITH_RENDER_VISUALIZATION
 
-#include "CanvasTypes.h"
-#include "Engine/Engine.h"
 #include "PostProcess/DisplayComposite.h"
 #include "RenderBroker.h"
 #include "RenderGraphBuilder.h"
 #include "RenderUtils.h"
 #include "Rendering/ToonProfileAtlas.h"
 #include "SceneRendering.h"
+#include "ScreenDebugCanvas.h"
 
 #define LOCTEXT_NAMESPACE "ToonProfileVisualization"
 
@@ -173,22 +172,22 @@ namespace UE::Renderer::ToonProfile::ViewModes
 						EDisplayCompositeFlags::Opaque | EDisplayCompositeFlags::SRGB);
 				}
 
-				AddDrawCanvasPass(GraphBuilder, RDG_EVENT_NAME("Labels"), View, Output, [Data, EntryStart, EntryOffset](FCanvas& Canvas)
+				AddDrawScreenDebugPass(GraphBuilder, RDG_EVENT_NAME("Labels"), View, Output, [Data, EntryStart, EntryOffset](FScreenDebugCanvas& Canvas)
 				{
 					const float DPIScale = Canvas.GetDPIScale();
-					Canvas.SetBaseTransform(FMatrix(FScaleMatrix(DPIScale) * Canvas.CalcBaseTransform2D(Canvas.GetViewRect().Width(), Canvas.GetViewRect().Height())));
+					Canvas.SetBaseTransform(FMatrix(FScaleMatrix(DPIScale) * FScreenDebugCanvas::CalcBaseTransform2D(Canvas.GetViewRect().Width(), Canvas.GetViewRect().Height())));
 
-					Canvas.DrawShadowedString(180.0f, 90.0f, TEXT("TOON PROFILE ATLAS"), GEngine->GetLargeFont(), FLinearColor::White);
+					Canvas.DrawShadowedString(180.0f, 90.0f, TEXT("TOON PROFILE ATLAS"), FLinearColor::White);
 
 					const FString UpdatedText = FString::Printf(TEXT("Toon Profile Count Updated This Frame = %d"), Data->UpdatedProfileCount);
-					Canvas.DrawShadowedString(500.0f, 90.0f, UpdatedText, GEngine->GetLargeFont(), FLinearColor::White);
+					Canvas.DrawShadowedString(500.0f, 90.0f, UpdatedText, FLinearColor::White);
 
 					for (int32 Slice = 0; Slice < Data->Slices.Num(); ++Slice)
 					{
 						const FToonProfileAtlasSliceData& SliceData = Data->Slices[Slice];
 						const FIntPoint LabelOrigin(EntryStart.X + EntryOffset * Slice, EntryStart.Y - 15);
 						const FString LabelText = FString::Printf(TEXT("#%d = %s%s"), Slice, *SliceData.ProfileName, SliceData.bStale ? TEXT(" (stale)") : TEXT(""));
-						Canvas.DrawShadowedString(LabelOrigin.X, LabelOrigin.Y, LabelText, GEngine->GetLargeFont(), FLinearColor::White);
+						Canvas.DrawShadowedString(LabelOrigin.X, LabelOrigin.Y, LabelText, FLinearColor::White);
 					}
 				});
 			}

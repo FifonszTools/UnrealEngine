@@ -15,7 +15,7 @@
 #define UE_WITH_RENDER_VISUALIZATION (!UE_BUILD_SHIPPING)
 #endif
 
-class FCanvas;
+class FScreenDebugCanvas;
 class FRDGBuilder;
 class FSceneRenderer;
 class FViewInfo;
@@ -180,10 +180,10 @@ namespace UE::Renderer::ViewModes
 		TConstArrayView<FViewLayer> Layers, const FScreenPassRenderTarget& Output, EDisplayColorEncoding OutputEncoding);
 
 	/**
-	 * AddDrawCanvasPass whose canvas draws in texels relative to Output's view rect, matching the passes drawn into the view rect.
+	 * AddDrawScreenDebugPass whose canvas draws in texels relative to Output's view rect, matching the passes drawn into the view rect.
 	 * By default, a canvas spreads the whole render target over its view rect. The base transform has no DPI scale, so text item
 	 * positions are texels too (their DPI scaling cancels out) and glyphs are drawn at the font's size.
 	 */
 	void AddDrawViewCanvasPass(FRDGBuilder& GraphBuilder, FRDGEventName&& PassName, const FViewInfo& View, const FScreenPassRenderTarget& Output,
-		TFunction<void(FCanvas&)> Function);
+		TFunctionRef<void(FScreenDebugCanvas&)> Function);
 }

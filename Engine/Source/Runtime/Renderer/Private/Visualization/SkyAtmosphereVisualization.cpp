@@ -7,11 +7,10 @@
 
 #if UE_WITH_RENDER_VISUALIZATION
 
-#include "CanvasTypes.h"
 #include "PostProcess/DisplayComposite.h"
 #include "RenderGraphBuilder.h"
 #include "SceneRendering.h"
-#include "UnrealEngine.h"
+#include "ScreenDebugCanvas.h"
 
 namespace UE::Renderer::SkyAtmosphere::ViewModes
 {
@@ -66,17 +65,16 @@ namespace UE::Renderer::SkyAtmosphere::ViewModes
 		void AddLabelsPass(FRDGBuilder& GraphBuilder, const FViewInfo& View, const FScreenPassRenderTarget& Output, const FSkyAtmosphereVisualizationResponseData& Data, const FChartLayout& Layout,
 			bool bHemisphere, bool bSunElevation, bool bExtinction)
 		{
-			AddDrawViewCanvasPass(GraphBuilder, RDG_EVENT_NAME("Labels"), View, Output, [Data, Layout, bHemisphere, bSunElevation, bExtinction, ViewSize = Output.ViewRect.Size()](FCanvas& Canvas)
+			AddDrawViewCanvasPass(GraphBuilder, RDG_EVENT_NAME("Labels"), View, Output, [Data, Layout, bHemisphere, bSunElevation, bExtinction, ViewSize = Output.ViewRect.Size()](FScreenDebugCanvas& Canvas)
 			{
 				const FLinearColor TextColor(FLinearColor::White);
 				const FLinearColor GrayTextColor(FLinearColor::Gray);
 				const FLinearColor WarningColor(1.0f, 0.5f, 0.0f);
-				UFont* Font = GetStatsFont();
 
 				if (Data.ViewAltitudeKm < 0.0f)
 				{
 					const FString Text = FString::Printf(TEXT("SkyAtmosphere: View is %.3f km under the planet ground level!"), -Data.ViewAltitudeKm);
-					Canvas.DrawShadowedString(ViewSize.X * 0.5f - 250.0f, ViewSize.Y * 0.5f, *Text, Font, WarningColor);
+					Canvas.DrawShadowedString(ViewSize.X * 0.5f - 250.0f, ViewSize.Y * 0.5f, *Text, WarningColor);
 				}
 
 				if (bExtinction)
@@ -84,26 +82,24 @@ namespace UE::Renderer::SkyAtmosphere::ViewModes
 					const float Left = float(Layout.Extinction.Min.X);
 					const float Top = float(Layout.Extinction.Min.Y);
 					const FString Text = FString::Printf(TEXT("Atmosphere top = %.1f km"), Data.AtmosphereHeightKm);
-					Canvas.DrawShadowedString(Left, Top, *Text, Font, TextColor);
-					Canvas.DrawShadowedString(Left + 60.0f, Top + 30.0f, TEXT("Rayleigh extinction"), Font, FLinearColor::Red);
-					Canvas.DrawShadowedString(Left + 60.0f, Top + 45.0f, TEXT("Mie extinction"), Font, FLinearColor::Green);
-					Canvas.DrawShadowedString(Left + 60.0f, Top + 60.0f, TEXT("Absorption"), Font, FLinearColor::Blue);
-					Canvas.DrawShadowedString(Left + 2.0f, Top + 150.0f, TEXT("<=== Low visual contribution"), Font, GrayTextColor);
-					Canvas.DrawShadowedString(ViewSize.X - 170.0f, Top + 166.0f, TEXT("High visual contribution ===>"), Font, GrayTextColor);
-					Canvas.DrawShadowedString(Left, float(Layout.ExtinctionGround.Min.Y), TEXT("Ground level"), Font, TextColor);
+					Canvas.DrawShadowedString(Left, Top, *Text, TextColor);
+					Canvas.DrawShadowedString(Left + 60.0f, Top + 30.0f, TEXT("Rayleigh extinction"), FLinearColor::Red);
+					Canvas.DrawShadowedString(Left + 60.0f, Top + 45.0f, TEXT("Mie extinction"), FLinearColor::Green);
+					Canvas.DrawShadowedString(Left + 60.0f, Top + 60.0f, TEXT("Absorption"), FLinearColor::Blue);
+					Canvas.DrawShadowedString(Left + 2.0f, Top + 150.0f, TEXT("<=== Low visual contribution"), GrayTextColor);
+					Canvas.DrawShadowedString(ViewSize.X - 170.0f, Top + 166.0f, TEXT("High visual contribution ===>"), GrayTextColor);
+					Canvas.DrawShadowedString(Left, float(Layout.ExtinctionGround.Min.Y), TEXT("Ground level"), TextColor);
 				}
 				if (bSunElevation)
 				{
 					const TCHAR* Title = TEXT("Time-of-day preview");
-					int32 TitleWidth = 0;
-					int32 TitleHeight = 0;
-					StringSize(Font, TitleWidth, TitleHeight, Title);
-					const float TitleLeft = 0.5f * float(Layout.SunElevation.Min.X + Layout.SunElevation.Max.X - TitleWidth);
-					Canvas.DrawShadowedString(TitleLeft, float(Layout.SunElevation.Min.Y) - 2.0f * FChartLayout::Margin, Title, Font, TextColor);
+					const FIntPoint TitleSize = FScreenDebugCanvas::MeasureString(Title);
+					const float TitleLeft = 0.5f * float(Layout.SunElevation.Min.X + Layout.SunElevation.Max.X - TitleSize.X);
+					Canvas.DrawShadowedString(TitleLeft, float(Layout.SunElevation.Min.Y) - 2.0f * FChartLayout::Margin, Title, TextColor);
 				}
 				if (bHemisphere)
 				{
-					Canvas.DrawShadowedString(FChartLayout::Margin, float(Layout.Hemisphere.Min.Y), TEXT("Hemisphere view"), Font, TextColor);
+					Canvas.DrawShadowedString(FChartLayout::Margin, float(Layout.Hemisphere.Min.Y), TEXT("Hemisphere view"), TextColor);
 				}
 			});
 		}

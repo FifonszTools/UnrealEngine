@@ -4,7 +4,6 @@
 #include "VisualizeTexture.h"
 #include "Async/Mutex.h"
 #include "Async/UniqueLock.h"
-#include "CanvasTypes.h"
 #include "GlobalShader.h"
 #include "HAL/FileManager.h"
 #include "Misc/App.h"
@@ -21,9 +20,9 @@
 #include "RenderTargetViewModeCompositor.h"
 #include "RenderingThread.h"
 #include "SceneRendering.h"
+#include "ScreenDebugCanvas.h"
 #include "ScreenPass.h"
 #include "Tasks/Task.h"
-#include "UnrealEngine.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogVisualizeTexture, Log, All);
 
@@ -893,9 +892,9 @@ namespace UE::Renderer::VisualizeTexture
 				FScreenPassRenderTarget TextOutput = Output;
 				TextOutput.LoadAction = ERenderTargetLoadAction::ELoad;
 
-				AddDrawCanvasPass(GraphBuilder, {}, View, TextOutput,
+				AddDrawScreenDebugPass(GraphBuilder, RDG_EVENT_NAME("VisualizeTextureText"), View, TextOutput,
 					[Settings = Settings, Data = Data ? TOptional<FRDGTextureEndpointData>(*Data) : TOptional<FRDGTextureEndpointData>(), Status, InputValueMapping,
-					ViewId = View.GetViewKey(), ViewDescription = GetViewDescription(Renderer.ViewFamily), ViewRectMin = Output.ViewRect.Min](FCanvas& Canvas)
+					ViewId = View.GetViewKey(), ViewDescription = GetViewDescription(Renderer.ViewFamily), ViewRectMin = Output.ViewRect.Min](FScreenDebugCanvas& Canvas)
 				{
 					float X = 100 + ViewRectMin.X;
 					float Y = 160 + ViewRectMin.Y;
@@ -921,29 +920,29 @@ namespace UE::Renderer::VisualizeTexture
 						const float Multiplier = (Config.SingleChannel == -1) ? Config.RGBMul : Config.SingleChannelMul;
 
 						const FString Line = FString::Printf(TEXT("VisualizeTexture: \"%s\" %s*%g UV%d"), *ExtendedName, Channels, Multiplier, int32(Settings.InputUVMapping));
-						Canvas.DrawShadowedString(X, Y += YStep, *Line, GetStatsFont(), FLinearColor(1, 1, 1));
+						Canvas.DrawShadowedString(X, Y += YStep, *Line, FLinearColor(1, 1, 1));
 					}
 					{
 						const FString Line = FString::Printf(TEXT("View ID %u: \"%s\""), ViewId, *ViewDescription);
-						Canvas.DrawShadowedString(X, Y += YStep, *Line, GetStatsFont(), FLinearColor(1, 1, 1));
+						Canvas.DrawShadowedString(X, Y += YStep, *Line, FLinearColor(1, 1, 1));
 					}
 
 					if (Data)
 					{
 						{
 							const FString Line = FString::Printf(TEXT("  TextureInfo: %s"), *Data->DescriptionInfo);
-							Canvas.DrawShadowedString(X + 10, Y += YStep, *Line, GetStatsFont(), FLinearColor(1, 1, 1));
+							Canvas.DrawShadowedString(X + 10, Y += YStep, *Line, FLinearColor(1, 1, 1));
 						}
 						{
 							const FString Line = FString::Printf(TEXT("  ViewportSize:(%d,%d)"), Data->VisualizeExtent.X, Data->VisualizeExtent.Y);
-							Canvas.DrawShadowedString(X + 10, Y += YStep, *Line, GetStatsFont(), FLinearColor(1, 1, 1));
+							Canvas.DrawShadowedString(X + 10, Y += YStep, *Line, FLinearColor(1, 1, 1));
 						}
 
 						for (int32 ViewRectIndex = 0; ViewRectIndex < Data->ViewRects.Num(); ++ViewRectIndex)
 						{
 							const FIntRect& ViewRect = Data->ViewRects[ViewRectIndex];
 							const FString Line = FString::Printf(TEXT("   View #%d: (%d,%d)-(%d,%d)"), ViewRectIndex + 1, ViewRect.Min.X, ViewRect.Min.Y, ViewRect.Max.X, ViewRect.Max.Y);
-							Canvas.DrawShadowedString(X + 10, Y += YStep, *Line, GetStatsFont(), FLinearColor(1, 1, 1));
+							Canvas.DrawShadowedString(X + 10, Y += YStep, *Line, FLinearColor(1, 1, 1));
 						}
 					}
 
@@ -951,20 +950,20 @@ namespace UE::Renderer::VisualizeTexture
 
 					if (!Status.IsEmpty())
 					{
-						Canvas.DrawShadowedString(X, Y += YStep, *Status, GetStatsFont(), FLinearColor(1, 1, 0));
+						Canvas.DrawShadowedString(X, Y += YStep, *Status, FLinearColor(1, 1, 0));
 						return;
 					}
 
-					Canvas.DrawShadowedString(X, Y += YStep, TEXT("Blinking Red: <0"), GetStatsFont(), FLinearColor(1, 0, 0));
-					Canvas.DrawShadowedString(X, Y += YStep, TEXT("Blinking Blue: NAN or Inf"), GetStatsFont(), FLinearColor(0, 0, 1));
+					Canvas.DrawShadowedString(X, Y += YStep, TEXT("Blinking Red: <0"), FLinearColor(1, 0, 0));
+					Canvas.DrawShadowedString(X, Y += YStep, TEXT("Blinking Blue: NAN or Inf"), FLinearColor(0, 0, 1));
 
 					if (InputValueMapping == EInputValueMapping::Shadow)
 					{
-						Canvas.DrawShadowedString(X, Y += YStep, TEXT("Color Key: Linear with white near and teal distant"), GetStatsFont(), FLinearColor(54.f / 255.f, 117.f / 255.f, 136.f / 255.f));
+						Canvas.DrawShadowedString(X, Y += YStep, TEXT("Color Key: Linear with white near and teal distant"), FLinearColor(54.f / 255.f, 117.f / 255.f, 136.f / 255.f));
 					}
 					else if (InputValueMapping == EInputValueMapping::Depth)
 					{
-						Canvas.DrawShadowedString(X, Y += YStep, TEXT("Color Key: Nonlinear with white distant"), GetStatsFont(), FLinearColor(0.5, 0, 0));
+						Canvas.DrawShadowedString(X, Y += YStep, TEXT("Color Key: Nonlinear with white distant"), FLinearColor(0.5, 0, 0));
 					}
 				});
 			}

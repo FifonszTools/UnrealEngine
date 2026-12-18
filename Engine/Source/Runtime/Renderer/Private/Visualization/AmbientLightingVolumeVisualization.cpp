@@ -10,9 +10,7 @@
 
 #include "AmbientLightingVolumeRendering.h"
 #include "AmbientLightingVolumeSceneProxy.h"
-#include "CanvasTypes.h"
 #include "ElementDrawer.h"
-#include "Engine/Engine.h"
 #include "GlobalShader.h"
 #include "PixelShaderUtils.h"
 #include "PostProcess/DisplayComposite.h"
@@ -24,8 +22,8 @@
 #include "SceneExtensions.h"
 #include "ScenePrivate.h"
 #include "SceneRendering.h"
+#include "ScreenDebugCanvas.h"
 #include "ScreenPass.h"
-#include "UnrealEngine.h"
 
 #define LOCTEXT_NAMESPACE "AmbientLightingVolumeVisualization"
 
@@ -432,62 +430,57 @@ namespace UE::Renderer::AmbientLightingVolume::ViewModes
 
 		void AddWorldCullingKeyPass(FRDGBuilder& GraphBuilder, const FViewInfo& View, const FScreenPassRenderTarget& Output, const FAmbientLightingVolumeWorldCullingResponseData& Data)
 		{
-			AddDrawCanvasPass(GraphBuilder, RDG_EVENT_NAME("WorldCullingKey"), View, Output, [Data](FCanvas& Canvas)
+			AddDrawScreenDebugPass(GraphBuilder, RDG_EVENT_NAME("WorldCullingKey"), View, Output, [Data](FScreenDebugCanvas& Canvas)
 			{
-				Canvas.SetBaseTransform(FMatrix(FScaleMatrix(Canvas.GetDPIScale()) * Canvas.CalcBaseTransform2D(Canvas.GetViewRect().Width(), Canvas.GetViewRect().Height())));
+				Canvas.SetBaseTransform(FMatrix(FScaleMatrix(Canvas.GetDPIScale()) * FScreenDebugCanvas::CalcBaseTransform2D(Canvas.GetViewRect().Width(), Canvas.GetViewRect().Height())));
 
-				Canvas.DrawShadowedString(50.0, 50.0, TEXT("AMBIENT LIGHTING VOLUME WORLD CULLING DEBUG VIEW"), GEngine->GetLargeFont(), FLinearColor::White);
+				Canvas.DrawShadowedString(50.0, 50.0, TEXT("AMBIENT LIGHTING VOLUME WORLD CULLING DEBUG VIEW"), FLinearColor::White);
 
 				const FString Text = FString::Printf(TEXT("= %u"), Data.InstanceCount);
-				Canvas.DrawShadowedString(50.0, 70.0, TEXT("Visible Instance Count"), GEngine->GetLargeFont(), FLinearColor::White);
-				Canvas.DrawShadowedString(220.0, 70.0, *Text, GEngine->GetLargeFont(), FLinearColor::White);
+				Canvas.DrawShadowedString(50.0, 70.0, TEXT("Visible Instance Count"), FLinearColor::White);
+				Canvas.DrawShadowedString(220.0, 70.0, *Text, FLinearColor::White);
 
 				const FString ModeText = FString::Printf(TEXT("Up to %u volume(s) per voxel%s"), Data.MaxVoxelInstanceCount,
 					Data.bFixedVolumesPerVoxel ? TEXT(" (hardcoded)") : TEXT(""));
-				Canvas.DrawShadowedString(50.0, 90.0, *ModeText, GEngine->GetLargeFont(), Data.bFixedVolumesPerVoxel ? FLinearColor::Yellow : FLinearColor::White);
+				Canvas.DrawShadowedString(50.0, 90.0, *ModeText, Data.bFixedVolumesPerVoxel ? FLinearColor::Yellow : FLinearColor::White);
 
 				const FLinearColor Orange(1.0f, 0.5f, 0.0f);
 				const FLinearColor Cyan(0.0f, 1.0f, 1.0f);
-				UFont* KeyFont = GEngine->GetSmallFont();
 				float KeyY = 115.0;
-				Canvas.DrawShadowedString(50.0, KeyY, TEXT("Blinking red: a volume dropped from the voxel covers the pixel, so its lighting is missing"), KeyFont, FLinearColor::Red);
+				Canvas.DrawShadowedString(50.0, KeyY, TEXT("Blinking red: a volume dropped from the voxel covers the pixel, so its lighting is missing"), FLinearColor::Red);
 				KeyY += 15.0;
 				if (Data.MaxVoxelInstanceCount == 1)
 				{
-					Canvas.DrawShadowedString(50.0, KeyY, TEXT("Orange: the voxel dropped volumes that don't cover the pixel, no visual impact"), KeyFont, Orange);
-					Canvas.DrawShadowedString(50.0, KeyY + 15.0, TEXT("Cyan: the voxel contains exactly one volume"), KeyFont, Cyan);
+					Canvas.DrawShadowedString(50.0, KeyY, TEXT("Orange: the voxel dropped volumes that don't cover the pixel, no visual impact"), Orange);
+					Canvas.DrawShadowedString(50.0, KeyY + 15.0, TEXT("Cyan: the voxel contains exactly one volume"), Cyan);
 					KeyY += 30.0;
 				}
 				else
 				{
-					Canvas.DrawShadowedString(50.0, KeyY, TEXT("Other tints: number of volumes kept in the voxel, cyan with one volume and orange when full"), KeyFont, Orange);
+					Canvas.DrawShadowedString(50.0, KeyY, TEXT("Other tints: number of volumes kept in the voxel, cyan with one volume and orange when full"), Orange);
 					KeyY += 15.0;
 				}
-				Canvas.DrawShadowedString(50.0, KeyY, TEXT("Darkened: outside of the world culling grid"), KeyFont, FLinearColor::Gray);
+
+				Canvas.DrawShadowedString(50.0, KeyY, TEXT("Darkened: outside of the world culling grid"), FLinearColor::Gray);
 			});
 		}
 
 		void AddPriorityLegendPass(FRDGBuilder& GraphBuilder, const FViewInfo& View, const FScreenPassRenderTarget& Output, const FAmbientLightingVolumePriorityResponseData& Data)
 		{
-			AddDrawCanvasPass(GraphBuilder, RDG_EVENT_NAME("PriorityLegend"), View, Output, [Data](FCanvas& Canvas)
+			AddDrawScreenDebugPass(GraphBuilder, RDG_EVENT_NAME("PriorityLegend"), View, Output, [Data](FScreenDebugCanvas& Canvas)
 			{
 				const FIntRect& OutputViewRect = Canvas.GetViewRect();
 				const float DPIScale = Canvas.GetDPIScale();
-				Canvas.SetBaseTransform(FMatrix(FScaleMatrix(DPIScale) * Canvas.CalcBaseTransform2D(OutputViewRect.Width(), OutputViewRect.Height())));
+				Canvas.SetBaseTransform(FMatrix(FScaleMatrix(DPIScale) * FScreenDebugCanvas::CalcBaseTransform2D(OutputViewRect.Width(), OutputViewRect.Height())));
 
-				const UFont* StatsFont = GetStatsFont();
-
-				auto GetStringWidth = [StatsFont](const FString& Text)
+				auto GetStringWidth = [](const FString& Text)
 				{
-					int32 SizeX = 0;
-					int32 SizeY = 0;
-					StringSize(StatsFont, SizeX, SizeY, Text);
-					return float(SizeX);
+					return float(FScreenDebugCanvas::MeasureString(Text).X);
 				};
 
-				auto DrawString = [&Canvas, StatsFont](float X, float Y, const FString& Text)
+				auto DrawString = [&Canvas](float X, float Y, const FString& Text)
 				{
-					Canvas.DrawShadowedString(X, Y, Text, StatsFont, FLinearColor::White);
+					Canvas.DrawShadowedString(X, Y, Text, FLinearColor::White);
 				};
 
 				const int32 BorderWidth = 2;
@@ -503,13 +496,11 @@ namespace UE::Renderer::AmbientLightingVolume::ViewModes
 
 				// Title, centered over the bar.
 				const FString Title(TEXT("Ambient Lighting Volume Priority (Wireframe Color)"));
-				int32 TitleSizeX = 0;
-				int32 TitleSizeY = 0;
-				StringSize(StatsFont, TitleSizeX, TitleSizeY, Title);
-				DrawString(LegendPosX + (LegendWidth * 0.5f) - (float(TitleSizeX) * 0.5f), LegendPosY - float(TitleSizeY) - 4.0f, Title);
+				const FIntPoint TitleSize = FScreenDebugCanvas::MeasureString(Title);
+				DrawString(LegendPosX + (LegendWidth * 0.5f) - (float(TitleSize.X) * 0.5f), LegendPosY - float(TitleSize.Y) - 4.0f, Title);
 
 				// Thin black border, drawn behind the ramp so the slices cover its interior.
-				Canvas.DrawTile(LegendPosX - BorderWidth, LegendPosY - BorderWidth, LegendWidth + BorderWidth * 2, LegendHeight + BorderWidth * 2, 0, 0, 1, 1, FLinearColor::Black);
+				Canvas.DrawTile(LegendPosX - BorderWidth, LegendPosY - BorderWidth, LegendWidth + BorderWidth * 2, LegendHeight + BorderWidth * 2, FLinearColor::Black);
 
 				// The ramp. Slice edges are computed in float and rounded, and each slice is widened by a pixel, so integer
 				// truncation cannot leave the black border showing through as seams between slices.
@@ -523,7 +514,7 @@ namespace UE::Renderer::AmbientLightingVolume::ViewModes
 						? FMath::RoundToInt(FMath::Lerp(float(Data.MinPriority), float(Data.MaxPriority), float(SliceIndex) / float(NumSlices - 1)))
 						: Data.MinPriority;
 
-					Canvas.DrawTile(LegendPosX + SliceMinX, LegendPosY, SliceMaxX - SliceMinX + 1.0f, LegendHeight, 0, 0, 1, 1, GetPriorityColor(SlicePriority, Data.MinPriority, Data.MaxPriority));
+					Canvas.DrawTile(LegendPosX + SliceMinX, LegendPosY, SliceMaxX - SliceMinX + 1.0f, LegendHeight, GetPriorityColor(SlicePriority, Data.MinPriority, Data.MaxPriority));
 				}
 
 				// Range labels under the bar. A degenerate range gets a single centered label rather than two identical ends.
@@ -549,7 +540,7 @@ namespace UE::Renderer::AmbientLightingVolume::ViewModes
 				if (Data.BudgetCulledCount > 0)
 				{
 					TextY += LineHeight;
-					Canvas.DrawShadowedString(LegendPosX, TextY, *FString::Printf(TEXT("%u culled by r.AmbientLightingVolume.MaxInstanceCount = %u"), Data.BudgetCulledCount, Data.MaxInstanceCount), StatsFont, FLinearColor::Red);
+					Canvas.DrawShadowedString(LegendPosX, TextY, *FString::Printf(TEXT("%u culled by r.AmbientLightingVolume.MaxInstanceCount = %u"), Data.BudgetCulledCount, Data.MaxInstanceCount), FLinearColor::Red);
 				}
 
 				TextY += LineHeight;

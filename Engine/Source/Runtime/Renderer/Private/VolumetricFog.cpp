@@ -9,7 +9,6 @@ VolumetricFog.cpp
 #include "ShowFlags/LightingShowFlags.h"
 #include "CoreMinimal.h"
 #include "BasePassRendering.h"
-#include "CanvasTypes.h"
 #include "Components/LightComponent.h"
 #include "Containers/ArrayView.h"
 #include "Containers/StaticArray.h"

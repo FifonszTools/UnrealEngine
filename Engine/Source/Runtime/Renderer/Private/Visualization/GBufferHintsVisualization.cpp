@@ -7,7 +7,6 @@
 
 #if UE_WITH_RENDER_VISUALIZATION
 
-#include "CanvasTypes.h"
 #include "DataDrivenShaderPlatformInfo.h"
 #include "GlobalShader.h"
 #include "DebugViewModeVisualization.h"
@@ -22,11 +21,11 @@
 #include "SceneRendering.h"
 #include "SceneTextureParameters.h"
 #include "SceneTextures.h"
+#include "ScreenDebugCanvas.h"
 #include "ScreenPass.h"
 #include "ShaderPrint.h"
 #include "ShaderPrintParameters.h"
 #include "SystemTextures.h"
-#include "UnrealEngine.h"
 
 #define LOCTEXT_NAMESPACE "GBufferHintsVisualization"
 
@@ -364,18 +363,18 @@ namespace UE::Renderer::GBufferHints::ViewModes
 
 		void AddLegendPass(FRDGBuilder& GraphBuilder, const FViewInfo& View, const FScreenPassRenderTarget& Output)
 		{
-			AddDrawViewCanvasPass(GraphBuilder, RDG_EVENT_NAME("Legend"), View, Output, [](FCanvas& Canvas)
+			AddDrawViewCanvasPass(GraphBuilder, RDG_EVENT_NAME("Legend"), View, Output, [](FScreenDebugCanvas& Canvas)
 			{
 				const float X = 30.0f;
 				const float YStep = 14.0f;
 				float Y = 8.0f;
 
-				Canvas.DrawShadowedString(X, Y += YStep, TEXT("GBufferHints"), GetStatsFont(), FLinearColor(1, 1, 1));
+				Canvas.DrawShadowedString(X, Y += YStep, TEXT("GBufferHints"), FLinearColor(1, 1, 1));
 
 				Y += YStep;
 
-				Canvas.DrawShadowedString(X, Y += YStep, TEXT("Yellow: Unrealistic material (In nature even black materials reflect a small amount of light)"), GetStatsFont(), FLinearColor(0.8f, 0.8f, 0));
-				Canvas.DrawShadowedString(X, Y += YStep, TEXT("Red: Impossible material (This material emits more light than it receives)"), GetStatsFont(), FLinearColor(1, 0, 0));
+				Canvas.DrawShadowedString(X, Y += YStep, TEXT("Yellow: Unrealistic material (In nature even black materials reflect a small amount of light)"), FLinearColor(0.8f, 0.8f, 0));
+				Canvas.DrawShadowedString(X, Y += YStep, TEXT("Red: Impossible material (This material emits more light than it receives)"), FLinearColor(1, 0, 0));
 			});
 		}
 

@@ -6,27 +6,24 @@
 
 #if UE_WITH_RENDER_VISUALIZATION && WITH_DEBUG_VIEW_MODES
 
-#include "UnrealEngine.h"
 #include "DebugViewModeRendering.h"
 #include "SceneRendering.h"
+#include "ScreenDebugCanvas.h"
 
 namespace UE::Private
 {
-static void DrawLODBox(FCanvas& Canvas, int32 PosX, int32 PosY, int32 SizeX, int32 SizeY, const FLinearColor& Color, int32 LODValue)
+static void DrawLODBox(FScreenDebugCanvas& Canvas, int32 PosX, int32 PosY, int32 SizeX, int32 SizeY, const FLinearColor& Color, int32 LODValue)
 {
 	// the color coded tile
-	Canvas.DrawTile(PosX, PosY, SizeX, SizeY, 0, 0, 1, 1, Color);
+	Canvas.DrawTile(PosX, PosY, SizeX, SizeY, Color);
 
 	// and the lil number label that goes on it
-	const UFont* StatsFont = GetStatsFont();
 	const FString LODString = FString::FromInt(LODValue);
-	int32 TextSizeX = 0, TextSizeY = 0;
-	StringSize(StatsFont, TextSizeX, TextSizeY, LODString);
-	Canvas.DrawShadowedText(
-		PosX + (SizeX / 2) - (TextSizeX / 2), 
-		PosY + (SizeY / 2) - (TextSizeY / 2), 
-		FText::FromString(LODString), 
-		StatsFont, 
+	const FIntPoint TextSize = FScreenDebugCanvas::MeasureString(LODString);
+	Canvas.DrawShadowedString(
+		PosX + (SizeX / 2) - (TextSize.X / 2),
+		PosY + (SizeY / 2) - (TextSize.Y / 2),
+		LODString,
 		FLinearColor(0.7f, 0.7f, 0.7f));
 }
 } //! namespace
@@ -69,17 +66,16 @@ static void AddLODColorationLegendPass(FRDGBuilder& GraphBuilder, const FViewInf
 		break;
 	}
 
-	AddDrawCanvasPass(GraphBuilder, RDG_EVENT_NAME("LODColorationLegend"), View, FScreenPassRenderTarget(Output, ERenderTargetLoadAction::ELoad),
-		[Colors, Title = MoveTemp(Title), LeftLabel = MoveTemp(LeftLabel), RightLabel = MoveTemp(RightLabel)](FCanvas& Canvas)
+	AddDrawScreenDebugPass(GraphBuilder, RDG_EVENT_NAME("LODColorationLegend"), View, FScreenPassRenderTarget(Output, ERenderTargetLoadAction::ELoad),
+		[Colors, Title = MoveTemp(Title), LeftLabel = MoveTemp(LeftLabel), RightLabel = MoveTemp(RightLabel)](FScreenDebugCanvas& Canvas)
 	{
 		// The canvas viewport is the output view rect, so the legend is placed relative to it, in DPI-scaled units.
 		const FIntRect& CanvasViewRect = Canvas.GetViewRect();
 		const float DPIScale = Canvas.GetDPIScale();
-		Canvas.SetBaseTransform(FMatrix(FScaleMatrix(DPIScale) * Canvas.CalcBaseTransform2D(CanvasViewRect.Width(), CanvasViewRect.Height())));
+		Canvas.SetBaseTransform(FMatrix(FScaleMatrix(DPIScale) * FScreenDebugCanvas::CalcBaseTransform2D(CanvasViewRect.Width(), CanvasViewRect.Height())));
 		const FIntRect OutputViewRect(FIntPoint::ZeroValue, FIntPoint(FMath::FloorToInt32(CanvasViewRect.Width() / DPIScale), FMath::FloorToInt32(CanvasViewRect.Height() / DPIScale)));
 
 		const int32 NumColors = Colors.Num();
-		const UFont* StatsFont = GetStatsFont();
 
 		// some named variables make size calculations easy to follow
 		const int32 BorderWidth = 2;
@@ -97,18 +93,16 @@ static void AddLODColorationLegendPass(FRDGBuilder& GraphBuilder, const FViewInf
 		// draw title above the legend bar
 		if (!Title.IsEmpty())
 		{
-			int32 TitleSizeX = 0, TitleSizeY = 0;
-			StringSize(StatsFont, TitleSizeX, TitleSizeY, Title);
-			Canvas.DrawShadowedText(
-				LegendPosX + LegendHalfWidth - TitleSizeX * 0.5f,
-				LegendPosY - TitleSizeY - 4.0f,
-				FText::FromString(Title),
-				StatsFont,
+			const FIntPoint TitleSize = FScreenDebugCanvas::MeasureString(Title);
+			Canvas.DrawShadowedString(
+				LegendPosX + LegendHalfWidth - TitleSize.X * 0.5f,
+				LegendPosY - TitleSize.Y - 4.0f,
+				Title,
 				FLinearColor::White);
 		}
 
 		// draw a thin black border around our legend
-		Canvas.DrawTile(LegendPosX - BorderWidth, LegendPosY - BorderWidth, LegendWidth + BorderWidth*2, LegendHeight + BorderWidth*2, 0, 0, 1, 1, FLinearColor::Black);
+		Canvas.DrawTile(LegendPosX - BorderWidth, LegendPosY - BorderWidth, LegendWidth + BorderWidth*2, LegendHeight + BorderWidth*2, FLinearColor::Black);
 
 		// and then the color coded boxes with their associated LOD number
 		for (int32 i = 0; i < NumColors; ++i)
@@ -120,22 +114,19 @@ static void AddLODColorationLegendPass(FRDGBuilder& GraphBuilder, const FViewInf
 		const float LabelY = LegendPosY + LegendHeight + 4.0f;
 		if (!LeftLabel.IsEmpty())
 		{
-			Canvas.DrawShadowedText(
+			Canvas.DrawShadowedString(
 				LegendPosX,
 				LabelY,
-				FText::FromString(LeftLabel),
-				StatsFont,
+				LeftLabel,
 				FLinearColor::White);
 		}
 		if (!RightLabel.IsEmpty())
 		{
-			int32 RightSizeX = 0, RightSizeY = 0;
-			StringSize(StatsFont, RightSizeX, RightSizeY, RightLabel);
-			Canvas.DrawShadowedText(
-				LegendPosX + LegendWidth - RightSizeX,
+			const FIntPoint RightSize = FScreenDebugCanvas::MeasureString(RightLabel);
+			Canvas.DrawShadowedString(
+				LegendPosX + LegendWidth - RightSize.X,
 				LabelY,
-				FText::FromString(RightLabel),
-				StatsFont,
+				RightLabel,
 				FLinearColor::White);
 		}
 	});

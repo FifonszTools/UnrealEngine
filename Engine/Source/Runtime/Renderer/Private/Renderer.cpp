@@ -19,6 +19,7 @@
 #include "PostProcess/SceneRenderTargets.h"
 #include "Visualization/VisualizeTexture.h"
 #include "SceneCore.h"
+#include "ScreenDebugCanvas.h"
 #include "SceneHitProxyRendering.h"
 #include "SceneRendering.h"
 #include "BasePassRendering.h"
@@ -145,7 +146,6 @@ void FRendererModule::StartupModule()
 	FVirtualTextureSystem::Initialize();
 	FMaterialCacheTagProvider::Initialize();
 	FMaterialCacheFieldProvider::Initialize();
-	FMaterialCacheVirtualTextureAllocator::Initialize();
 
 #if RHI_RAYTRACING
 	FRayTracingGeometryManager::Create();
@@ -170,6 +170,8 @@ void FRendererModule::StartupModule()
 
 	PostEngineInitHooks.Register(/*bPreparePathTracing*/ FApp::CanEverRender() && !FApp::IsUnattended(), /*bInitDebugViewExtensions*/ FApp::CanEverRender());
 
+	FScreenDebugCanvas::InitFonts();
+
 #if WITH_EDITOR
 	if (!FApp::CanEverRender())
 	{
@@ -188,6 +190,7 @@ void FRendererModule::ShutdownModule()
 	GDebugViewExtensionsRenderingAvailable.Reset();
 #endif // WITH_EDITOR
 	PostEngineInitHooks.Unregister();
+	FScreenDebugCanvas::ShutdownFonts();
 
 	UnregisterStopRenderingThreadDelegate(StopRenderingThreadDelegate);
 

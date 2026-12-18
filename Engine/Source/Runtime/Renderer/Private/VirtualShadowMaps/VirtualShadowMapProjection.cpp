@@ -9,7 +9,6 @@
 #include "CoreMinimal.h"
 #include "BasePassRendering.h"
 #include "BlueNoise.h"
-#include "CanvasTypes.h"
 #include "CommonRenderResources.h"
 #include "DataDrivenShaderPlatformInfo.h"
 #include "GlobalShader.h"

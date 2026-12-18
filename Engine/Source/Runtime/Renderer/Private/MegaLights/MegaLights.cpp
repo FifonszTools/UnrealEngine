@@ -20,6 +20,7 @@
 #include "SceneCore.h"
 #include "ScenePrivate.h"
 #include "SceneViewState.h"
+#include "ScreenDebugCanvas.h"
 #include "DeferredShadingRenderer.h"
 #include "LogRenderer.h"
 

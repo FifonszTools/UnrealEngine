@@ -2,11 +2,11 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "ComplexityVisualization.h"
-#include "CanvasTypes.h"
 #include "DebugViewModeVisualizationInternal.h"
 #include "UnrealEngine.h"
 #include "RenderGraphUtils.h"
 #include "SceneRendering.h"
+#include "ScreenDebugCanvas.h"
 #include "SystemTextures.h"
 #include "DataDrivenShaderPlatformInfo.h"
 
@@ -153,14 +153,14 @@ FScreenPassTexture AddColorizeComplexityPass(FRDGBuilder& GraphBuilder, const FV
 
 	Output.LoadAction = ERenderTargetLoadAction::ELoad;
 
-	AddDrawCanvasPass(GraphBuilder, RDG_EVENT_NAME("Overlay"), View, Output,
-		[Output, &View, ShaderComplexityColorCount, DebugViewShaderMode](FCanvas& Canvas)
+	AddDrawScreenDebugPass(GraphBuilder, RDG_EVENT_NAME("Overlay"), View, Output,
+		[Output, &View, ShaderComplexityColorCount, DebugViewShaderMode](FScreenDebugCanvas& Canvas)
 	{
 		const float DPIScale = Canvas.GetDPIScale();
-		Canvas.SetBaseTransform(FMatrix(FScaleMatrix(DPIScale)* Canvas.CalcBaseTransform2D(Canvas.GetViewRect().Width(), Canvas.GetViewRect().Height())));
+		Canvas.SetBaseTransform(FMatrix(FScaleMatrix(DPIScale)* FScreenDebugCanvas::CalcBaseTransform2D(Canvas.GetViewRect().Width(), Canvas.GetViewRect().Height())));
 
 		auto DrawString = [&](int X, int Y, const TCHAR* Text, const FLinearColor& Color = FLinearColor(0.5f, 0.5f, 0.5f)){
-			Canvas.DrawShadowedString(X / DPIScale, Y / DPIScale, Text, GetStatsFont(), Color);
+			Canvas.DrawShadowedString(X / DPIScale, Y / DPIScale, Text, Color);
 		};
 
 		const FIntPoint CanvasMin(0, 0);

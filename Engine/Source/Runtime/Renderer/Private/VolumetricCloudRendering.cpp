@@ -29,7 +29,7 @@
 #include "VolumeLighting.h"
 #include "DynamicPrimitiveDrawing.h"
 #include "ShaderPrint.h"
-#include "CanvasTypes.h"
+#include "ScreenDebugCanvas.h"
 #include "VolumetricRenderTarget.h"
 #include "VolumetricFog.h"
 #include "BlueNoise.h"
@@ -40,7 +40,6 @@
 #include "SceneRendererInterface.h"
 #include "PostProcess/PostProcessing.h" // IsPostProcessingWithAlphaChannelSupported
 #include "SceneViewState.h"
-#include "UnrealEngine.h"
 
 //  If this is enabled, you also need to touch VolumetricCloud.usf for shaders to be recompiled.
 #define CLOUD_DEBUG_SAMPLES 0 /*!Never check in enabled!*/
@@ -3077,13 +3076,13 @@ bool FVolumetricCloudSceneRenderer::RenderVolumetricCloud(
 						const int DebugLightIndex = 0;	// only debug atmospheric light 0 for now
 						const int32 CloudShadowmapSampleCount = VolumetricCloudParams.VolumetricCloud.CloudShadowmapSampleCount[DebugLightIndex].X;
 
-						AddDrawCanvasPass(GraphBuilder, {}, ViewInfo, FScreenPassRenderTarget(SceneTextures.Color.Target, ViewInfo.ViewRect, ERenderTargetLoadAction::ELoad), [CloudShadowmapSampleCount, &ViewInfo](FCanvas& Canvas)
+						AddDrawScreenDebugPass(GraphBuilder, RDG_EVENT_NAME("CloudShadowSampleCountText"), ViewInfo, FScreenPassRenderTarget(SceneTextures.Color.Target, ViewInfo.ViewRect, ERenderTargetLoadAction::ELoad), [CloudShadowmapSampleCount, &ViewInfo](FScreenDebugCanvas& Canvas)
 						{
 							const float ViewPortWidth = float(ViewInfo.ViewRect.Width());
 							const float ViewPortHeight = float(ViewInfo.ViewRect.Height());
 							FLinearColor TextColor(1.0f, 0.5f, 0.0f);
 							FString Text = FString::Printf(TEXT("Shadow Sample Count = %.1f"), float(CloudShadowmapSampleCount));
-							Canvas.DrawShadowedString(0.05f, ViewPortHeight * 0.4f, *Text, GetStatsFont(), TextColor);
+							Canvas.DrawShadowedString(0.05f, ViewPortHeight * 0.4f, *Text, TextColor);
 						});
 
 						DrawFrustumWireframe(&ShadowFrustumPDI, FMatrix(VolumetricCloudParams.VolumetricCloud.CloudShadowmapTranslatedWorldToLightClipMatrixInv[DebugLightIndex] * TranslatedWorldToWorld), FColor::Orange, 0);
