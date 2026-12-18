@@ -57,7 +57,6 @@ FLazyName UMediaPlayer::MediaInfoNameAudioDecoderProvider(TEXT("AudioDecoderProv
 
 namespace UE::MediaAssets::Private
 {
-	/** One line per error, each with the name of the player that reported it. URLs are redacted, as the text can reach the log. */
 	FString FormatErrors(TConstArrayView<FMediaErrorInfo> InErrors)
 	{
 		TArray<FString> Lines;
