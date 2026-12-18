@@ -15,6 +15,7 @@
 
 class IMaterial;
 class UCanvas;
+class UAsyncFunctionResultString;
 class UMaterialInterface;
 class UTexture2D;
 
@@ -151,6 +152,12 @@ class UKismetRenderingLibrary : public UBlueprintFunctionLibrary
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Rendering", meta = (Keywords = "ExportRenderTarget", WorldContext = "WorldContextObject"))
 	static ENGINE_API void ExportRenderTarget(UObject* WorldContextObject, UTextureRenderTarget2D* TextureRenderTarget, const FString& FilePath, const FString& FileName);
+
+	/**
+	 * Exports a render target to a file, as HDR, EXR or PNG depending on its format, without waiting for the GPU or the encoding. The result is the path written, or why it failed.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Rendering", meta = (Keywords = "ExportRenderTarget", WorldContext = "WorldContextObject"))
+	static ENGINE_API UAsyncFunctionResultString* ExportRenderTargetAsync(UObject* WorldContextObject, UTextureRenderTarget2D* TextureRenderTarget, const FString& FilePath, const FString& FileName);
 
 	/**
 	* Incredibly inefficient and slow operation! Read a value as sRGB color from a render target using integer pixel coordinates.

@@ -36,6 +36,12 @@
 #include "EngineModule.h"
 #include "SceneInterface.h"
 #include "ShaderPipelineCache.h"
+#include "AsyncFunctionResult/AsyncFunctionResultString.h"
+#include "ImageCore.h"
+#include "Misc/FileHelper.h"
+#include "Modules/ModuleManager.h"
+#include "Tasks/Task.h"
+#include "UObject/StrongObjectPtr.h"
 
 #if WITH_EDITORONLY_DATA
 #include "RenderCooker/TextureBuildData.h"
@@ -333,6 +339,85 @@ void UKismetRenderingLibrary::ExportRenderTarget(UObject* WorldContextObject, UT
 			FMessageLog("Blueprint").Warning(LOCTEXT("ExportRenderTarget_FileWriterFailedToCreate", "ExportRenderTarget: FileWrite failed to create."));
 		}
 	}
+}
+
+UAsyncFunctionResultString* UKismetRenderingLibrary::ExportRenderTargetAsync(UObject* WorldContextObject, UTextureRenderTarget2D* TextureRenderTarget, const FString& FilePath, const FString& FileName)
+{
+	UAsyncFunctionResultString* const Result = NewObject<UAsyncFunctionResultString>();
+	const FString TotalFileName = FPaths::Combine(*FilePath, *FileName);
+	FText PathError;
+	FPaths::ValidatePath(TotalFileName, &PathError);
+
+	FString Problem;
+	if (!TextureRenderTarget)
+	{
+		Result->SetError(TEXT("ExportRenderTarget: TextureRenderTarget must be non-null."));
+		return Result;
+	}
+	if (!TextureRenderTarget->GetResource())
+	{
+		Problem = TEXT("render target has been released.");
+	}
+	else if (!PathError.IsEmpty())
+	{
+		Problem = FString::Printf(TEXT("invalid file path provided: '%s'"), *PathError.ToString());
+	}
+	else if (FileName.IsEmpty())
+	{
+		Problem = TEXT("FileName must be non-empty.");
+	}
+	if (!Problem.IsEmpty())
+	{
+		Result->SetError(FString::Printf(TEXT("ExportRenderTarget: %s"), *Problem));
+		return Result;
+	}
+
+	// Only floating point targets are written as EXR (or HDR); everything else is a PNG.
+	const bool bFloat = TextureRenderTarget->RenderTargetFormat == RTF_RGBA16f || TextureRenderTarget->RenderTargetFormat == RTF_RGBA32f;
+	// Note == is case insensitive
+	const TCHAR* const Extension = !bFloat ? TEXT(".png") : (FPaths::GetExtension(TotalFileName) == TEXT("HDR") ? TEXT(".hdr") : TEXT(".exr"));
+
+	FModuleManager::Get().LoadModule(TEXT("ImageWrapper"));
+	FImageUtils::GetRenderTargetImageAsync(TextureRenderTarget).Next(
+		[Result = TStrongObjectPtr<UAsyncFunctionResultString>(Result), TotalFileName, Extension](FImageUtils::FReadbackResult&& Image)
+		{
+			// This runs on the rendering thread, so the encoding and the write go to a task.
+			UE::Tasks::Launch(UE_SOURCE_LOCATION, [Result, TotalFileName, Extension, Image = MoveTemp(Image)]()
+			{
+				FString Failure;
+				if (!Image.HasValue())
+				{
+					Failure = Image.GetError();
+				}
+				else
+				{
+					TArray64<uint8> Compressed;
+					// Quality -1 is zlib level 1, as ExportRenderTarget2DAsPNG uses; EXR and HDR keep their default.
+					const int32 Quality = FStringView(Extension) == TEXT(".png") ? -1 : 0;
+					if (!FImageUtils::CompressImage(Compressed, Extension, Image.GetValue().Image, Quality))
+					{
+						Failure = TEXT("the image could not be encoded");
+					}
+					else
+					{
+						IFileManager::Get().MakeDirectory(*FPaths::GetPath(TotalFileName), true);
+						if (!FFileHelper::SaveArrayToFile(Compressed, *TotalFileName))
+						{
+							Failure = TEXT("the file could not be written");
+						}
+					}
+				}
+				if (Failure.IsEmpty())
+				{
+					Result->SetValue(IFileManager::Get().ConvertToAbsolutePathForExternalAppForWrite(*TotalFileName));
+				}
+				else
+				{
+					Result->SetError(FString::Printf(TEXT("ExportRenderTarget: '%s' was not written: %s"), *TotalFileName, *Failure));
+				}
+			}, UE::Tasks::ETaskPriority::BackgroundNormal);
+		});
+	return Result;
 }
 
 EPixelFormat ReadRenderTargetHelper(
