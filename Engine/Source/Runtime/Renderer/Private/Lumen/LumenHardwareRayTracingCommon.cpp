@@ -395,9 +395,24 @@ bool FLumenHardwareRayTracingShaderBase::ShouldPrecacheBasePermutation(const FBa
 	return true;
 }
 
+bool FLumenHardwareRayTracingShaderBase::ShouldCompileThreadGroupSizePermutation(bool bUseThreadGroupSize64, EShaderPlatform ShaderPlatform)
+{
+	if (!Lumen::SupportsThreadGroupSize32(ShaderPlatform))
+	{
+		return bUseThreadGroupSize64;
+	}
+
+	return !bUseThreadGroupSize64 || RHISupportsInlineRayTracingWave64(ShaderPlatform);
+}
+
 bool FLumenHardwareRayTracingShaderBase::UseThreadGroupSize64(EShaderPlatform ShaderPlatform)
 {
-	return !Lumen::UseThreadGroupSize32() && RHISupportsWaveSize64(ShaderPlatform);
+	if (!Lumen::SupportsThreadGroupSize32(ShaderPlatform))
+	{
+		return true;
+	}
+
+	return !Lumen::UseThreadGroupSize32(ShaderPlatform) && RHISupportsInlineRayTracingWave64(ShaderPlatform);
 }
 
 namespace Lumen

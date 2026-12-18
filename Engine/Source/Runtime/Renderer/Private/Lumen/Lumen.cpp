@@ -92,9 +92,14 @@ bool Lumen::UseWaveOps(EShaderPlatform ShaderPlatform)
 		&& RHISupportsWaveOperations(ShaderPlatform);
 }
 
-bool Lumen::UseThreadGroupSize32()
+bool Lumen::SupportsThreadGroupSize32(EShaderPlatform ShaderPlatform)
 {
-	return GRHISupportsWaveOperations && GRHIMinimumWaveSize <= 32 && CVarLumenThreadGroupSize32.GetValueOnAnyThread() != 0;
+	return FDataDrivenShaderPlatformInfo::GetThreadGroupSizeMode(ShaderPlatform) != 1;
+}
+
+bool Lumen::UseThreadGroupSize32(EShaderPlatform ShaderPlatform)
+{
+	return SupportsThreadGroupSize32(ShaderPlatform) && GRHISupportsWaveOperations && GRHIMinimumWaveSize <= 32 && CVarLumenThreadGroupSize32.GetValueOnAnyThread() != 0;
 }
 
 EPixelFormat Lumen::GetLightingDataFormat()

@@ -768,6 +768,11 @@ class FLumenDirectLightingShadowMaskFromLightAttenuationCS : public FGlobalShade
 			return false;
 		}
 
+		if (PermutationVector.Get<FThreadGroupSize32>() && !Lumen::SupportsThreadGroupSize32(Parameters.Platform))
+		{
+			return false;
+		}
+
 		return DoesPlatformSupportLumenGI(Parameters.Platform);
 	}
 
@@ -826,6 +831,11 @@ class FLumenDirectLightingShadowMaskFromLightAttenuationWithLightFunctionCS : pu
 		FPermutationDomain PermutationVector(Parameters.PermutationId);
 
 		if (PermutationVector.Get<FCloudTransmittance>() && PermutationVector.Get<FLightType>() != ELumenLightType::Directional)
+		{
+			return false;
+		}
+
+		if (PermutationVector.Get<FThreadGroupSize32>() && !Lumen::SupportsThreadGroupSize32(Parameters.Platform))
 		{
 			return false;
 		}
@@ -917,6 +927,11 @@ class FLumenSceneDirectLightingTraceDistanceFieldShadowsCS : public FGlobalShade
 		FPermutationDomain PermutationVector(Parameters.PermutationId);
 
 		if (RemapPermutation(PermutationVector) != PermutationVector)
+		{
+			return false;
+		}
+
+		if (PermutationVector.Get<FThreadGroupSize32>() && !Lumen::SupportsThreadGroupSize32(Parameters.Platform))
 		{
 			return false;
 		}
@@ -1257,7 +1272,7 @@ static int32 ComputeShadowMaskFromLightAttenuation(
 			SetupLightFunctionParameters(View, Light.LightSceneInfo, 1.0f, PassParameters->LightFunctionParameters);
 
 			FLumenDirectLightingShadowMaskFromLightAttenuationWithLightFunctionCS::FPermutationDomain PermutationVector;
-			PermutationVector.Set<FLumenDirectLightingShadowMaskFromLightAttenuationWithLightFunctionCS::FThreadGroupSize32>(Lumen::UseThreadGroupSize32());
+			PermutationVector.Set<FLumenDirectLightingShadowMaskFromLightAttenuationWithLightFunctionCS::FThreadGroupSize32>(Lumen::UseThreadGroupSize32(View.GetShaderPlatform()));
 			PermutationVector.Set<FLumenDirectLightingShadowMaskFromLightAttenuationWithLightFunctionCS::FCompactShadowTraces>(ShadowTraceAllocatorUAV != nullptr);
 			PermutationVector.Set<FLumenDirectLightingShadowMaskFromLightAttenuationWithLightFunctionCS::FLightType>(Light.Type);
 			PermutationVector.Set<FLumenDirectLightingShadowMaskFromLightAttenuationWithLightFunctionCS::FCloudTransmittance>(bUseCloudTransmittance);
@@ -1298,7 +1313,7 @@ static int32 ComputeShadowMaskFromLightAttenuation(
 				PassParameters->Common.LightCloudTransmittanceParameters);
 
 			FLumenDirectLightingShadowMaskFromLightAttenuationCS::FPermutationDomain PermutationVector;
-			PermutationVector.Set<FLumenDirectLightingShadowMaskFromLightAttenuationCS::FThreadGroupSize32>(Lumen::UseThreadGroupSize32());
+			PermutationVector.Set<FLumenDirectLightingShadowMaskFromLightAttenuationCS::FThreadGroupSize32>(Lumen::UseThreadGroupSize32(View.GetShaderPlatform()));
 			PermutationVector.Set<FLumenDirectLightingShadowMaskFromLightAttenuationCS::FCompactShadowTraces>(ShadowTraceAllocatorUAV != nullptr);
 			PermutationVector.Set<FLumenDirectLightingShadowMaskFromLightAttenuationCS::FLightType>(Light.Type);
 			PermutationVector.Set<FLumenDirectLightingShadowMaskFromLightAttenuationCS::FCloudTransmittance>(bUseCloudTransmittance);
@@ -1333,7 +1348,7 @@ static int32 ComputeShadowMaskFromLightAttenuation(
 			}
 
 			FLumenDirectLightingShadowMaskFromLightAttenuationCS::FPermutationDomain PermutationVector;
-			PermutationVector.Set<FLumenDirectLightingShadowMaskFromLightAttenuationCS::FThreadGroupSize32>(Lumen::UseThreadGroupSize32());
+			PermutationVector.Set<FLumenDirectLightingShadowMaskFromLightAttenuationCS::FThreadGroupSize32>(Lumen::UseThreadGroupSize32(View.GetShaderPlatform()));
 			PermutationVector.Set<FLumenDirectLightingShadowMaskFromLightAttenuationCS::FCompactShadowTraces>(ShadowTraceAllocatorUAV != nullptr);
 			PermutationVector.Set<FLumenDirectLightingShadowMaskFromLightAttenuationCS::FLightType>((ELumenLightType)LightTypeIndex);
 			PermutationVector.Set<FLumenDirectLightingShadowMaskFromLightAttenuationCS::FCloudTransmittance>(false);
@@ -1447,7 +1462,7 @@ void TraceDistanceFieldShadows(
 		}
 	};
 
-	const bool bThreadGroupSize32 = Lumen::UseThreadGroupSize32();
+	const bool bThreadGroupSize32 = Lumen::UseThreadGroupSize32(View.GetShaderPlatform());
 	const bool bTraceGlobalSDF = Lumen::UseGlobalSDFTracing(View.Family->EngineShowFlags);
 	const bool bSimpleCoverageBasedExpand = bTraceGlobalSDF && Lumen::UseGlobalSDFSimpleCoverageBasedExpand();
 
@@ -1848,7 +1863,7 @@ static void CullDirectLightingTiles(
 		PassParameters->LightTileAllocator = GraphBuilder.CreateSRV(LightTileAllocator);
 		PassParameters->LightTileAllocatorPerLight = GraphBuilder.CreateSRV(LightTileAllocatorPerLight);
 		PassParameters->VertexCountPerInstanceIndirect = GRHISupportsRectTopology ? 3 : 6;
-		PassParameters->PerLightDispatchFactor = Lumen::UseThreadGroupSize32() ? 2 : 1;
+		PassParameters->PerLightDispatchFactor = Lumen::UseThreadGroupSize32(Views[0].GetShaderPlatform()) ? 2 : 1;
 		PassParameters->NumLights = NumLightSlots;
 		PassParameters->NumViews = NumViewOrigins;
 

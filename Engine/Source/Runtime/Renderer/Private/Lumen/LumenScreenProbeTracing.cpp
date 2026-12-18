@@ -389,6 +389,11 @@ class FScreenProbeTraceMeshSDFsCS : public FGlobalShader
 			return false;
 		}
 
+		if (PermutationVector.Get<FThreadGroupSize32>() && !Lumen::SupportsThreadGroupSize32(Parameters.Platform))
+		{
+			return false;
+		}
+
 		return LumenScreenProbeGather::ShouldCompileShaders(Parameters.Platform) && ShouldCompileDistanceFieldShaders(Parameters.Platform);
 	}
 
@@ -402,7 +407,7 @@ class FScreenProbeTraceMeshSDFsCS : public FGlobalShader
 			return EShaderPermutationPrecacheRequest::NotUsed;
 		}
 
-		if (PermutationVector.Get<FThreadGroupSize32>() != Lumen::UseThreadGroupSize32())
+		if (PermutationVector.Get<FThreadGroupSize32>() != Lumen::UseThreadGroupSize32(Parameters.Platform))
 		{
 			return EShaderPermutationPrecacheRequest::NotUsed;
 		}
@@ -469,13 +474,18 @@ class FScreenProbeTraceVoxelsCS : public FGlobalShader
 			return false;
 		}
 
+		if (PermutationVector.Get<FThreadGroupSize32>() && !Lumen::SupportsThreadGroupSize32(Parameters.Platform))
+		{
+			return false;
+		}
+
 		return LumenScreenProbeGather::ShouldCompileShaders(Parameters.Platform);
 	}
 
 	static EShaderPermutationPrecacheRequest ShouldPrecachePermutation(const FGlobalShaderPermutationParameters& Parameters)
 	{
 		FPermutationDomain PermutationVector(Parameters.PermutationId);
-		if (PermutationVector.Get<FThreadGroupSize32>() != Lumen::UseThreadGroupSize32())
+		if (PermutationVector.Get<FThreadGroupSize32>() != Lumen::UseThreadGroupSize32(Parameters.Platform))
 		{
 			return EShaderPermutationPrecacheRequest::NotUsed;
 		}
@@ -854,8 +864,10 @@ void TraceScreenProbes(
 					PassParameters->HairStrandsVoxel = HairStrands::BindHairStrandsVoxelUniformParameters(View);
 				}
 
+				const bool bThreadGroupSize32 = Lumen::UseThreadGroupSize32(View.GetShaderPlatform());
+
 				FScreenProbeTraceMeshSDFsCS::FPermutationDomain PermutationVector;
-				PermutationVector.Set< FScreenProbeTraceMeshSDFsCS::FThreadGroupSize32 >(Lumen::UseThreadGroupSize32());
+				PermutationVector.Set< FScreenProbeTraceMeshSDFsCS::FThreadGroupSize32 >(bThreadGroupSize32);
 				PermutationVector.Set< FScreenProbeTraceMeshSDFsCS::FStructuredImportanceSampling >(LumenScreenProbeGather::UseImportanceSampling(View));
 				PermutationVector.Set< FScreenProbeTraceMeshSDFsCS::FHairStrands >(bNeedTraceHairVoxel);
 				PermutationVector.Set< FScreenProbeTraceMeshSDFsCS::FTraceMeshSDFs >(bTraceMeshSDFs);
@@ -865,7 +877,7 @@ void TraceScreenProbes(
 				PermutationVector = FScreenProbeTraceMeshSDFsCS::RemapPermutation(PermutationVector);
 				auto ComputeShader = View.ShaderMap->GetShader<FScreenProbeTraceMeshSDFsCS>(PermutationVector);
 
-				ECompactedTracingIndirectArgs IndirectArgsOffset = Lumen::UseThreadGroupSize32() ? ECompactedTracingIndirectArgs::NumTracesDiv32 : ECompactedTracingIndirectArgs::NumTracesDiv64;
+				ECompactedTracingIndirectArgs IndirectArgsOffset = bThreadGroupSize32 ? ECompactedTracingIndirectArgs::NumTracesDiv32 : ECompactedTracingIndirectArgs::NumTracesDiv64;
 
 				FComputeShaderUtils::AddPass(
 					GraphBuilder,
@@ -909,8 +921,10 @@ void TraceScreenProbes(
 			PassParameters->HairStrandsVoxel = HairStrands::BindHairStrandsVoxelUniformParameters(View);
 		}
 
+		const bool bThreadGroupSize32 = Lumen::UseThreadGroupSize32(View.GetShaderPlatform());
+
 		FScreenProbeTraceVoxelsCS::FPermutationDomain PermutationVector;
-		PermutationVector.Set< FScreenProbeTraceVoxelsCS::FThreadGroupSize32 >(Lumen::UseThreadGroupSize32());
+		PermutationVector.Set< FScreenProbeTraceVoxelsCS::FThreadGroupSize32 >(bThreadGroupSize32);
 		PermutationVector.Set< FScreenProbeTraceVoxelsCS::FRadianceCache >(bRadianceCache);
 		PermutationVector.Set< FScreenProbeTraceVoxelsCS::FStructuredImportanceSampling >(LumenScreenProbeGather::UseImportanceSampling(View));
 		PermutationVector.Set< FScreenProbeTraceVoxelsCS::FHairStrands>(bNeedTraceHairVoxel);
@@ -919,7 +933,7 @@ void TraceScreenProbes(
 		PermutationVector = FScreenProbeTraceVoxelsCS::RemapPermutation(PermutationVector);
 		auto ComputeShader = View.ShaderMap->GetShader<FScreenProbeTraceVoxelsCS>(PermutationVector);
 
-		ECompactedTracingIndirectArgs IndirectArgsOffset = Lumen::UseThreadGroupSize32() ? ECompactedTracingIndirectArgs::NumTracesDiv32 : ECompactedTracingIndirectArgs::NumTracesDiv64;
+		ECompactedTracingIndirectArgs IndirectArgsOffset = bThreadGroupSize32 ? ECompactedTracingIndirectArgs::NumTracesDiv32 : ECompactedTracingIndirectArgs::NumTracesDiv64;
 
 		FComputeShaderUtils::AddPass(
 			GraphBuilder,

@@ -86,7 +86,8 @@ namespace Lumen
 	// Features
 	bool UseAsyncCompute(const FViewFamilyInfo& ViewFamily);
 	bool UseWaveOps(EShaderPlatform ShaderPlatform);
-	bool UseThreadGroupSize32();
+	bool SupportsThreadGroupSize32(EShaderPlatform ShaderPlatform);
+	bool UseThreadGroupSize32(EShaderPlatform ShaderPlatform);
 	EPixelFormat GetLightingDataFormat();
 	FVector3f GetLightingQuantizationError();
 	float GetCachedLightingPreExposure();
