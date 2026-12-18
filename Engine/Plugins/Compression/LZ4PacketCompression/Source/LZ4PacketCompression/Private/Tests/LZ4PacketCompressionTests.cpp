@@ -21,6 +21,7 @@
 #include "HAL/PlatformTime.h"
 #include "Hash/xxhash.h"
 #include "Math/RandomStream.h"
+#include "Misc/AssertionMacros.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/CString.h"
 #include "Misc/FileHelper.h"
@@ -37,6 +38,7 @@
 #include "Serialization/BitReader.h"
 #include "Serialization/BitWriter.h"
 #include "Templates/Function.h"
+#include "Tests/EnsureScope.h"
 #include "UObject/CoreNet.h"
 
 #include "Compression/lz4.h"
@@ -1799,18 +1801,6 @@ namespace UE::Net::LZ4PacketCodec::Private::Tests
 		UE::FMutex LinesMutex;
 		TArray<FString> Lines;
 	};
-
-	/** Registers expected ensure output. The number of callstack lines varies. */
-	static void ExpectEnsureReports(FAutomationTestBase& Test, const TCHAR* Message, const TCHAR* EscapedMessage, int32 NumEnsures)
-	{
-		Test.AddExpectedErrorPlain(Message, EAutomationExpectedErrorFlags::Exact, NumEnsures);
-		Test.AddExpectedError(FString(TEXT("^Ensure condition failed: false[^\\n]*\\n")) + EscapedMessage, EAutomationExpectedErrorFlags::Contains, NumEnsures);
-		Test.AddExpectedErrorPlain(TEXT("=== Handled ensure: ==="), EAutomationExpectedErrorFlags::Exact, NumEnsures);
-		Test.AddExpectedError(TEXT("^Ensure condition failed: false[^\\n]*$"), EAutomationExpectedErrorFlags::Contains, NumEnsures);
-		Test.AddExpectedErrorPlain(TEXT("Stack: "), EAutomationExpectedErrorFlags::Exact, NumEnsures);
-		Test.AddExpectedErrorPlain(TEXT(""), EAutomationExpectedErrorFlags::Exact, NumEnsures * 2);
-		Test.AddExpectedError(TEXT("^\\[Callstack\\] 0x"), EAutomationExpectedErrorFlags::Contains, 0);
-	}
 }
 
 
@@ -1861,9 +1851,6 @@ bool FLZ4PacketCompressionHistoryVerifyTest::RunTest(const FString& Parameters)
 
 	AddExpectedError(TEXT("History check failed for packet [0-9]+, compressed against the history up to packet [0-9]+: sender window hash 0x"), EAutomationExpectedErrorFlags::Contains,
 						UE_ARRAY_COUNT(HistoryCodecs));
-	ExpectEnsureReports(*this, TEXT("The packet compression histories of the two ends of a connection differ (net.PacketCompression.History.VerifyHistory)."),
-						TEXT("The packet compression histories of the two ends of a connection differ \\(net\\.PacketCompression\\.History\\.VerifyHistory\\)\\."),
-						UE_ARRAY_COUNT(HistoryCodecs));
 
 	for (const FPacketCompressionCodecId Codec : HistoryCodecs)
 	{
@@ -1880,7 +1867,15 @@ bool FLZ4PacketCompressionHistoryVerifyTest::RunTest(const FString& Parameters)
 
 		ResetEnsureState();
 
+		FEnsureScope ExpectedEnsure([](const FEnsureHandlerArgs& Args)
+			{
+				return Args.Message != nullptr &&
+						FCString::Strcmp(Args.Message, TEXT("The packet compression histories of the two ends of a connection differ (net.PacketCompression.History.VerifyHistory).")) == 0;
+			});
+
 		const FHistoryLinkResult Result = RunHistoryLink(Settings);
+
+		TestEqual(FString::Printf(TEXT("%s: the receiver ensures"), *Context), ExpectedEnsure.GetCount(), 1);
 
 		TestTrue(FString::Printf(TEXT("%s: with the receiver's history changed at packet %d, a later History frame is corrupt (packet %d), and the link stops there (%d corrupt)"),
 					*Context, Settings.AlteredPacketId, Result.FirstCorruptPacketId, Result.Corrupt), Result.Corrupt == 1 && Result.FirstCorruptPacketId > Settings.AlteredPacketId);
