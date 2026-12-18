@@ -17,10 +17,13 @@ class FCbPackage;
 // Bump when publication input encoding or the output recipe changes.
 inline constexpr uint32 ZenShaderLibraryInputRecipe = 4;
 
-/** The op that lists, for one shader format, the package libraries that a project's shaders are published as. */
+/**
+ * The op that lists, for one shader format, the package libraries that the shaders of a project or of a DLC are
+ * published as. An oplog can hold one of the project and one of each DLC: a reader takes the libraries of all of them.
+ */
 inline constexpr FUtf8StringView ZenShaderLibraryIndexOpType = UTF8TEXTVIEW("ShaderLibraryIndex");
 /** Bump when the index op changes, or how a project's shaders are divided into library ops. ShaderLibraryOplogEntry.cs has the same type and version. */
-inline constexpr uint32 ZenShaderLibraryIndexOpVersion = 3;
+inline constexpr uint32 ZenShaderLibraryIndexOpVersion = 4;
 
 struct FZenShaderLibraryOutput
 {

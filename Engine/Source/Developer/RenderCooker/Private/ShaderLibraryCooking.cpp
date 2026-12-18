@@ -295,6 +295,8 @@ struct FZenShaderCookState
 		TSet<FString> KeysPendingMetadataRepair;
 		/** The published index op of the project's package libraries, by format. */
 		TMap<FName, FShaderLibraryIndex> PublishedIndexes;
+		/** The DLC that the cook is of, empty for a cook of the project. Set when Oplog is opened. */
+		FString DlcName;
 		/** What the package libraries of the project's base library hold, by format. */
 		TMap<FName, TMap<FName, FPublishedPackage>> PublishedPackages;
 		TMap<FName, FIoHash> AcceptedPackageDescriptions;
@@ -687,9 +689,19 @@ static constexpr uint32 ShaderLibraryPublicationVersion = ZenShaderLibraryIndexO
 static constexpr FUtf8StringView ShaderLibraryIndexOpType = ZenShaderLibraryIndexOpType;
 static constexpr FStringView PublishedShaderLibraryIndexOpFields = TEXTVIEW("key,type,version,base,libraries,stages,stagechunks,resourceheadersize,build");
 
-static FString MakeShaderLibraryIndexOpKey(FName FormatName)
+/**
+ * ShaderLibraryIndex-<format> for a cook of the project, ShaderLibraryIndex-<dlc>-<format> for a cook of DlcName: an
+ * oplog can hold the index op of a project and of each of its DLCs. See ZenShaderLibraryIndexOpType.
+ */
+static FString MakeShaderLibraryIndexOpKey(FName FormatName, FStringView DlcName)
 {
-	return TEXT("ShaderLibraryIndex-") + FormatName.ToString().ToLower();
+	TStringBuilder<128> Scope;
+	if (!DlcName.IsEmpty())
+	{
+		Scope << DlcName << TEXT('-');
+	}
+	Scope << FormatName;
+	return TEXT("ShaderLibraryIndex-") + FString(Scope.ToView()).ToLower();
 }
 
 /**
@@ -756,11 +768,11 @@ static FCbPackage MakeShaderLibraryRetirementOp(const FString& Key)
  * The index op of FormatName. The runtime opens the base library by name: the op's chunk lists the package libraries.
  * The chunk is named in ChunkDirectory: see FZenShaderLibraryOutput::ChunkDirectory.
  */
-static FCbPackage BuildShaderLibraryIndexOp(const FShaderLibraryIndex& Index, FName FormatName, const FString& ChunkDirectory)
+static FCbPackage BuildShaderLibraryIndexOp(const FShaderLibraryIndex& Index, FName FormatName, FStringView DlcName, const FString& ChunkDirectory)
 {
 	FCbWriter Writer;
 	Writer.BeginObject();
-	Writer << "key" << MakeShaderLibraryIndexOpKey(FormatName);
+	Writer << "key" << MakeShaderLibraryIndexOpKey(FormatName, DlcName);
 	Writer << "type" << ShaderLibraryIndexOpType;
 	Writer << "version" << ShaderLibraryPublicationVersion;
 	Writer << "base" << Index.BaseLibraryName;
@@ -906,6 +918,7 @@ static IShaderLibraryOplog* FindOrOpenShaderLibraryOplog(FZenShaderCookState::FT
 	if (!State.Oplog)
 	{
 		State.Oplog = FCookShaderLibraryOplog::TryOpen(Cooker, TargetPlatform, OutError);
+		State.DlcName = FCookInternalsAccess::GetCookByTheBookOptions(Cooker).DlcName;
 	}
 	return State.Oplog.Get();
 }
@@ -1147,7 +1160,7 @@ static bool ReadPublishedPackageLibraries(FZenShaderCookState::FTarget& State, I
 	}
 	TArray<FString> IndexKeys;
 	IndexKeys.Reserve(Formats.Num());
-	for (FName Format : Formats) { IndexKeys.Add(MakeShaderLibraryIndexOpKey(Format)); }
+	for (FName Format : Formats) { IndexKeys.Add(MakeShaderLibraryIndexOpKey(Format, State.DlcName)); }
 	TArray<FCbObject> IndexOps;
 	if (!ReadPublishedShaderLibraryOps(Oplog, IndexKeys, PublishedShaderLibraryIndexOpFields, IndexOps))
 	{
@@ -1745,10 +1758,10 @@ static bool RetireShaderLibraryOp(FZenShaderCookState::FTarget& State, IShaderLi
 static bool AppendShaderLibraryIndexOp(FZenShaderCookState::FTarget& State, IShaderLibraryOplog& Oplog, FName FormatName,
 	const FShaderLibraryIndex& Index, const FString& ChunkDirectory, FString& OutError)
 {
-	const FIoStatus Status = Oplog.AppendOp(BuildShaderLibraryIndexOp(Index, FormatName, ChunkDirectory));
+	const FIoStatus Status = Oplog.AppendOp(BuildShaderLibraryIndexOp(Index, FormatName, State.DlcName, ChunkDirectory));
 	if (!Status.IsOk())
 	{
-		OutError = FString::Printf(TEXT("Cannot append shader library index %s: %s"), *MakeShaderLibraryIndexOpKey(FormatName), *Status.ToString());
+		OutError = FString::Printf(TEXT("Cannot append shader library index %s: %s"), *MakeShaderLibraryIndexOpKey(FormatName, State.DlcName), *Status.ToString());
 		return false;
 	}
 	State.PublishedIndexes.Add(FormatName, Index);
@@ -1757,10 +1770,11 @@ static bool AppendShaderLibraryIndexOp(FZenShaderCookState::FTarget& State, ISha
 
 static bool RetireShaderLibraryIndexOp(FZenShaderCookState::FTarget& State, IShaderLibraryOplog& Oplog, FName FormatName, FString& OutError)
 {
-	const FIoStatus Status = Oplog.AppendOp(MakeShaderLibraryRetirementOp(MakeShaderLibraryIndexOpKey(FormatName)));
+	const FString Key = MakeShaderLibraryIndexOpKey(FormatName, State.DlcName);
+	const FIoStatus Status = Oplog.AppendOp(MakeShaderLibraryRetirementOp(Key));
 	if (!Status.IsOk())
 	{
-		OutError = FString::Printf(TEXT("Cannot retire shader library index %s: %s"), *MakeShaderLibraryIndexOpKey(FormatName), *Status.ToString());
+		OutError = FString::Printf(TEXT("Cannot retire shader library index %s: %s"), *Key, *Status.ToString());
 		return false;
 	}
 	State.PublishedIndexes.Remove(FormatName);
@@ -4282,7 +4296,7 @@ static bool TestPackageLibraryPublication(FAutomationTestBase& Test)
 	const FName Format(TEXT("PCD3D_SM6-PCD3D_SM6"));
 	const FString LibraryRest = Base + TEXT("/");
 	const FString LibraryPlugin = Base + TEXT("/Plugin");
-	const FString IndexKey = MakeShaderLibraryIndexOpKey(Format);
+	const FString IndexKey = MakeShaderLibraryIndexOpKey(Format, FStringView());
 	const FString RestKey = MakeZenShaderLibraryOpKey(LibraryRest, Format);
 	const FString PluginKey = MakeZenShaderLibraryOpKey(LibraryPlugin, Format);
 	TArray<FShaderLibraryStageMetadata> Stages;
@@ -4338,9 +4352,10 @@ static bool TestPackageLibraryPublication(FAutomationTestBase& Test)
 	FString Error;
 	// One cook of the packages in Members. The cook saves a package again, and so holds its stored shaders, unless
 	// the library that the package belongs to published it with the description it has now.
-	auto CookAs = [&](FTestShaderLibraryOplog& Oplog, const FString& BaseName, const FMembers& Members)
+	auto CookAs = [&](FTestShaderLibraryOplog& Oplog, const FString& BaseName, const FMembers& Members, FStringView DlcName)
 	{
 		FZenShaderCookState::FTarget State;
+		State.DlcName = DlcName;
 		TArray<FUnreadableShaderLibraryInput> Unreadable;
 		if (!ReadPublishedPackageLibraries(State, Oplog, BaseName, MakeArrayView(&Format, 1), Unreadable, Error))
 		{
@@ -4380,7 +4395,7 @@ static bool TestPackageLibraryPublication(FAutomationTestBase& Test)
 		Oplog.CollectGarbage();
 		return bPublished;
 	};
-	auto Cook = [&](FTestShaderLibraryOplog& Oplog, const FMembers& Members) { return CookAs(Oplog, Base, Members); };
+	auto Cook = [&](FTestShaderLibraryOplog& Oplog, const FMembers& Members) { return CookAs(Oplog, Base, Members, FStringView() /* DlcName */); };
 	// The index that Oplog holds; an empty one when it holds none.
 	auto LoadIndex = [&](const FTestShaderLibraryOplog& Oplog)
 	{
@@ -4462,6 +4477,27 @@ static bool TestPackageLibraryPublication(FAutomationTestBase& Test)
 	FTestShaderLibraryOplog Again = Full;
 	Test.TestTrue(TEXT("A cook of the same packages publishes nothing"), Cook(Again, AllMembers) && Again.NumAppends == Full.NumAppends);
 	TestStoppedCooks(TEXT("First cook"), Seed, AllMembers, Full);
+	{
+		// The cook of a DLC and the cook of the project in one oplog, as the import of the DLC's oplog into the project's leaves them.
+		const FString Dlc(TEXT("PublicationDlc"));
+		const FString DlcLibrary = Dlc + TEXT("/");
+		const FString DlcIndexKey = MakeShaderLibraryIndexOpKey(Format, Dlc);
+		const FString DlcLibraryKey = MakeZenShaderLibraryOpKey(DlcLibrary, Format);
+		Test.TestEqual(TEXT("The index of a DLC is named by the DLC"), DlcIndexKey, FString(TEXT("ShaderLibraryIndex-publicationdlc-pcd3d_sm6-pcd3d_sm6")));
+		FTestShaderLibraryOplog WithDlc = Full;
+		Test.TestTrue(TEXT("A DLC publishes beside a project"), CookAs(WithDlc, Dlc, { { DlcLibrary, { RestOtherForm } } }, Dlc));
+		FShaderLibraryIndex DlcIndex;
+		const FCbObject* DlcIndexOp = WithDlc.Ops.Find(DlcIndexKey);
+		Test.TestTrue(TEXT("The DLC has an index of its own"), DlcIndexOp && IsLiveShaderLibraryOp(*DlcIndexOp)
+			&& LoadShaderLibraryIndexOp(*DlcIndexOp, DlcIndex) && DlcIndex.BaseLibraryName == Dlc
+			&& DlcIndex.Libraries == TArray<FString>({ DlcLibrary }) && !DlcIndex.InputHash.IsZero());
+		Test.TestTrue(TEXT("The DLC leaves what the project published"), WithDlc.Ops.FindChecked(IndexKey).Equals(Full.Ops.FindChecked(IndexKey))
+			&& WithDlc.Ops.FindChecked(RestKey).Equals(Full.Ops.FindChecked(RestKey))
+			&& WithDlc.Ops.FindChecked(PluginKey).Equals(Full.Ops.FindChecked(PluginKey)));
+		const int32 NumAppendsWithDlc = WithDlc.NumAppends;
+		Test.TestTrue(TEXT("A cook of the project leaves what the DLC published"), Cook(WithDlc, AllMembers) && WithDlc.NumAppends == NumAppendsWithDlc
+			&& IsLiveShaderLibraryOp(WithDlc.Ops.FindChecked(DlcIndexKey)) && IsLiveShaderLibraryOp(WithDlc.Ops.FindChecked(DlcLibraryKey)));
+	}
 
 	Test.PopContext();
 	Test.PushContext(TEXT("ChangedPackage"));
@@ -4525,7 +4561,7 @@ static bool TestPackageLibraryPublication(FAutomationTestBase& Test)
 	FMembers OtherMembers;
 	OtherMembers.Add(OtherBase + TEXT("/"), { RestA, RestB });
 	FTestShaderLibraryOplog Renamed = Full;
-	Test.TestTrue(FString::Printf(TEXT("A cook with another base name publishes: %s"), *Error), CookAs(Renamed, OtherBase, OtherMembers));
+	Test.TestTrue(FString::Printf(TEXT("A cook with another base name publishes: %s"), *Error), CookAs(Renamed, OtherBase, OtherMembers, FStringView() /* DlcName */));
 	Test.TestTrue(TEXT("The libraries of the previous base name are retired"), !IsLiveShaderLibraryOp(Renamed.Ops.FindChecked(RestKey))
 		&& !IsLiveShaderLibraryOp(Renamed.Ops.FindChecked(PluginKey)));
 	Test.TestTrue(TEXT("The index is that of the new base name"), LoadIndex(Renamed).BaseLibraryName == OtherBase

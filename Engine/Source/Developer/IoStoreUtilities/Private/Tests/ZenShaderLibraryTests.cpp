@@ -145,6 +145,7 @@ static bool TestZenLibraryOpSelection(FAutomationTestBase& Test)
 	const FUtf8StringView KeyGlobal = UTF8TEXTVIEW("ShaderLibrary-global");
 	const FUtf8StringView KeyListed = UTF8TEXTVIEW("ShaderLibrary-listed");
 	const FUtf8StringView KeyLeftOver = UTF8TEXTVIEW("ShaderLibrary-leftover");
+	const FUtf8StringView KeyOfDlc = UTF8TEXTVIEW("ShaderLibrary-ofdlc");
 	auto AddLibrary = [&Metadata](FCbWriter& Writer, FUtf8StringView Key, FUtf8StringView Library, FUtf8StringView Format, uint32 Version = 1)
 	{
 		Writer.BeginObject();
@@ -200,6 +201,15 @@ static bool TestZenLibraryOpSelection(FAutomationTestBase& Test)
 	Test.TestTrue(TEXT("The op that the index does not list is skipped"), Ops.Num() == 2
 		&& Ops[0].Key == FString(KeyGlobal) && Ops[0].bGlobal && Ops[0].MetadataHash == Metadata
 		&& Ops[1].Key == FString(KeyListed) && !Ops[1].bGlobal);
+
+	Test.TestTrue(TEXT("The libraries of every index of a format are selected"), Select([&](FCbWriter& Writer)
+		{
+			// A project and a DLC each publish an index.
+			AddIndex(Writer, IndexA, FormatA, MakeArrayView(&KeyListed, 1), Inputs);
+			AddIndex(Writer, UTF8TEXTVIEW("ShaderLibraryIndex-dlc-formata-platforma"), FormatA, MakeArrayView(&KeyOfDlc, 1), Inputs);
+			AddLibrary(Writer, KeyListed, UTF8TEXTVIEW("Base/Plugin"), FormatA);
+			AddLibrary(Writer, KeyOfDlc, UTF8TEXTVIEW("Dlc/"), FormatA);
+		}) && Ops.Num() == 2 && Ops[0].Key == FString(KeyListed) && Ops[1].Key == FString(KeyOfDlc));
 
 	Test.TestTrue(TEXT("Global alone needs no index"), Select([&](FCbWriter& Writer)
 		{

@@ -125,7 +125,7 @@ namespace AutomationScripts.Oplog
 	{
 		// Same values as ZenShaderLibraryIndexOpType and ZenShaderLibraryIndexOpVersion in ZenShaderLibrary.h.
 		private const string IndexOpType = "ShaderLibraryIndex";
-		private const int IndexOpVersion = 3;
+		private const int IndexOpVersion = 4;
 		private string _key = string.Empty;
 		public string Format { get; private set; } = string.Empty;
 		/// <summary>The op keys of the listed libraries.</summary>
