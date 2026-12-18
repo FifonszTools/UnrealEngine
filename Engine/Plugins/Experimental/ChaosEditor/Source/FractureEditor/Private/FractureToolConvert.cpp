@@ -17,6 +17,7 @@
 
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "Components/StaticMeshComponent.h"
 #include "StaticMeshAttributes.h"
 #include "Engine/CollisionProfile.h"

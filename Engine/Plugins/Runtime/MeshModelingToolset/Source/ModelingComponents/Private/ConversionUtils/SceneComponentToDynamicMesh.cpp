@@ -4,6 +4,7 @@
 #include "ConversionUtils/SceneComponentToDynamicMesh.h"
 
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/SkinnedAssetCommon.h"
 #include "UObject/Package.h"

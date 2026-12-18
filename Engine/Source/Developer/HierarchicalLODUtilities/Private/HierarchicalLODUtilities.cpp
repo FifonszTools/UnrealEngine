@@ -4,6 +4,7 @@
 #include "HierarchicalLODUtilities.h"
 #include "Engine/Engine.h"
 #include "Engine/Level.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "GameFramework/Actor.h"
 #include "Components/StaticMeshComponent.h"
 #include "StaticMeshAttributes.h"

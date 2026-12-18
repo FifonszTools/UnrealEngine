@@ -3,6 +3,7 @@
 
 
 #include "CoreMinimal.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "EngineDefines.h"
 #include "Misc/MessageDialog.h"
 #include "Misc/FileHelper.h"

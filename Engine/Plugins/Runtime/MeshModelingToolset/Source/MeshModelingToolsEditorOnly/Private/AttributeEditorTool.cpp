@@ -16,6 +16,7 @@
 
 // for lightmap access
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "Components/StaticMeshComponent.h"
 
 #include "Components/PrimitiveComponent.h"

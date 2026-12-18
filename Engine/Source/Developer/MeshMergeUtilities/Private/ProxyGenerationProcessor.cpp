@@ -4,6 +4,7 @@
 #include "ProxyGenerationProcessor.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "MaterialUtilities.h"
 #include "MeshMergeUtilities.h"
 #include "IMeshMergeExtension.h"

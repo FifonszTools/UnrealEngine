@@ -14,6 +14,7 @@
 #include "DynamicMesh/DynamicMeshAABBTree3.h"
 #include "Operations/MeshPlaneCut.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "DynamicMesh/DynamicMesh3.h"
 #include "DynamicMeshToMeshDescription.h"
 #include "StaticMeshAttributes.h"

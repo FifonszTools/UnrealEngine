@@ -18,6 +18,7 @@
 #include "Engine/SkeletalMesh.h"
 #include "Engine/SkinnedAssetCommon.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "FeedbackContextEditor.h"
 #include "GeometryCache.h"
 #include "GeometryCacheCodecV1.h"

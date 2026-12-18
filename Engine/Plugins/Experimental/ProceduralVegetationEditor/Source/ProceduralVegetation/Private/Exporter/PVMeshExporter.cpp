@@ -29,6 +29,7 @@
 #include "Engine/SkeletalMesh.h"
 #include "Engine/SkinnedAssetCommon.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSourceData.h"
 
 #include "Exporter/PVAssetHelpers.h"
 #include "Exporter/PVExportEntry.h"

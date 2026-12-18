@@ -17,14 +17,13 @@
 #include "RenderCommandFence.h"
 #include "Interfaces/Interface_AsyncCompilation.h"
 #include "MeshUVChannelInfo.h"
+#include "Engine/MeshNaniteSettings.h"
 #include "Engine/StaticMaterial.h"
 #include "Engine/StaticMeshBuildMeshDescriptionsParams.h"
 #include "Engine/StreamableRenderAsset.h"
 #include "Tasks/Task.h"
 #include "Templates/UniquePtr.h"
-#include "StaticMeshSourceData.h"
 #include "UObject/PerPlatformProperties.h"
-#include "MeshTypes.h"
 #include "PerQualityLevelProperties.h"
 
 #include "StaticMesh.generated.h"
@@ -48,6 +47,8 @@ struct FStaticMeshLODResources;
 class IStaticMeshComponent;
 struct FStaticMeshRenderDataBuildData;
 struct FStaticMeshSection;
+struct FStaticMeshSourceModel;
+struct FVertexInstanceID;
 enum class EStaticMeshSerializePoint : uint8;
 namespace UE::StaticMesh { struct FRenderDataEngine; }
 
@@ -2258,27 +2259,6 @@ public:
 
 	UStaticMesh::FBuildParameters BuildParameters;
 	bool bHasRenderDataChanged = false;
-};
-
-struct FStaticMeshBuildParameters
-{
-	FStaticMeshBuildParameters(UStaticMesh* InStaticMesh, const ITargetPlatform* InTargetPlatform, const FStaticMeshLODGroup& InLODGroup)
-		: StaticMesh(InStaticMesh)
-		, TargetPlatform(InTargetPlatform)
-		, LODGroup(InLODGroup)
-	{}
-
-	UStaticMesh* StaticMesh;
-	const ITargetPlatform* TargetPlatform;
-	const FStaticMeshLODGroup& LODGroup;
-
-#if WITH_EDITOR
-	/** Receives the outputs that the build hands back to the mesh (UStaticMesh::ApplyBuildOutputs); null when the caller doesn't take them. */
-	FStaticMeshBuildOutputs* BuildOutputs = nullptr;
-
-	/** Receives the build output of the Nanite data: its cache state, size estimates and byte breakdown; null when the caller doesn't take it. */
-	class FStaticMeshNaniteBuildData* NaniteBuildData = nullptr;
-#endif
 };
 
 namespace UE::Private::StaticMesh

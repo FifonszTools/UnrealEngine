@@ -8,6 +8,7 @@
 #include "ConversionUtils/SceneComponentToDynamicMesh.h"
 #include "DynamicMesh/DynamicMesh3.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
 #include "ModelingToolTargetUtil.h"

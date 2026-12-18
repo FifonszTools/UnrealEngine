@@ -224,6 +224,12 @@ bool FMaterialBuildExtensionLightmassTrackingTest::RunTest(const FString& Parame
 	TestTrue(TEXT("Tracking of an instance drops the stale texture guid"), Instance->GetPartial<FMaterialInstanceBuildData>().ReferencedTextureGuids.IsEmpty());
 	TestFalse(TEXT("A second tracking pass of an instance finds no change"), Instance->UpdateLightmassTextureTracking());
 
+	if (!FApp::CanEverRender())
+	{
+		AddInfo(TEXT("Skipped the compiled material checks because this process cannot render."));
+		return true;
+	}
+
 	// A compiled material uses the textures it samples: tracking records their guids, and reports a change when one of them changes.
 	UTexture2D* Texture = LoadObject<UTexture2D>(nullptr, TEXT("/Engine/EngineResources/DefaultTexture.DefaultTexture"));
 	UTEST_NOT_NULL(TEXT("The engine default texture loads"), Texture);
@@ -301,7 +307,11 @@ bool FMaterialBuildExtensionRecacheTest::RunTest(const FString& Parameters)
 		UE::Materials::FMaterialShaderRecache::CacheAllMaterials(false, false);
 		UE::Materials::FMaterialShaderRecache::CacheAllMaterialInstances(false, false);
 	}
-	TestNotNull(TEXT("Recaching every material creates the resource of a loaded material"), Material->GetMaterialResource(GMaxRHIShaderPlatform));
+	// Only a process that can render creates material resources.
+	if (FApp::CanEverRender())
+	{
+		TestNotNull(TEXT("Recaching every material creates the resource of a loaded material"), Material->GetMaterialResource(GMaxRHIShaderPlatform));
+	}
 	// Recaching every instance refreshes the base properties each instance takes from its parent.
 	TestEqual(TEXT("Recaching every instance refreshes a loaded instance's base properties from its parent"), Instance->IsTwoSided(), bTwoSided);
 

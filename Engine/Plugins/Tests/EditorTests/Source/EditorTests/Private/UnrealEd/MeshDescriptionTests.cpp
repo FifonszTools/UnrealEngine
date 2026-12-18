@@ -8,6 +8,7 @@
 #include "Misc/AutomationTest.h"
 #include "Modules/ModuleManager.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "Materials/Material.h"
 #include "StaticMeshAttributes.h"
 #include "StaticMeshOperations.h"

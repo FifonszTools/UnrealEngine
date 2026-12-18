@@ -7,6 +7,7 @@
 #include "ChaosClothAsset/ClothGeometryTools.h"
 #include "Dataflow/DataflowInputOutput.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "MeshDescriptionToDynamicMesh.h"
 #include "SkeletalMeshAttributes.h"
 #include "Rendering/SkeletalMeshLODModel.h"

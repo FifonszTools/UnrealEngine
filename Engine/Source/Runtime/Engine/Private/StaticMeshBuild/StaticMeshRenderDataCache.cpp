@@ -28,6 +28,7 @@
 #include "Interfaces/ITargetPlatform.h"
 #include "Serialization/CompactBinary.h"
 #include "StaticMeshBuild/StaticMeshBuildEvents.h"
+#include "StaticMeshBuildParameters.h"
 #include "StaticMeshDescriptionCache.h"
 #include "StaticMeshLODCache.h"
 #include "StaticMeshLODGroup.h"

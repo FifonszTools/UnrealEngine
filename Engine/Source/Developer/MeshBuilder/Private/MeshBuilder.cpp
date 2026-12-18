@@ -14,8 +14,9 @@ FMeshBuilder::FMeshBuilder()
 // DEPRECATED METHODS & DEPENDENCIES
 //
 
-#include "Engine/StaticMesh.h"
 #include "Engine/SkeletalMesh.h"
+#include "Engine/StaticMesh.h"
+#include "StaticMeshBuildParameters.h"
 
 bool FMeshBuilder::Build(
 	FStaticMeshRenderData& OutRenderData,

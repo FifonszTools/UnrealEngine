@@ -7,6 +7,7 @@
 #include "AnimToTextureSkeletalMesh.h"
 
 #include "Editor.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "RawMesh.h"
 #include "MeshUtilities.h"
 #include "Modules/ModuleManager.h"

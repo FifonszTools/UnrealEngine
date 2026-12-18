@@ -7,6 +7,7 @@
 #include "Containers/Ticker.h"
 #include "Editor.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "Exporters/Exporter.h"
 #include "Exporters/GLTFExporter.h"
 #include "HAL/FileManager.h"

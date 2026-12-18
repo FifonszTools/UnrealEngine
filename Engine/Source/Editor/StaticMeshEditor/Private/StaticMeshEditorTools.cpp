@@ -6,6 +6,7 @@
 #include "Framework/Commands/UIAction.h"
 #include "Textures/SlateIcon.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "EngineDefines.h"
 #include "Styling/AppStyle.h"
 #include "PropertyHandle.h"

@@ -5,6 +5,7 @@
 #include "Nodes/InterchangeBaseNodeContainer.h"
 
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSourceData.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(InterchangeStaticMeshFactoryNode)
 

@@ -4,6 +4,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
 #include "MeshDescription.h"

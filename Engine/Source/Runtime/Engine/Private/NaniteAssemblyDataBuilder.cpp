@@ -6,6 +6,7 @@
 #if WITH_EDITOR
 
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "Materials/Material.h"
 #include "StaticMeshAttributes.h"
 #include "NaniteDefinitions.h"

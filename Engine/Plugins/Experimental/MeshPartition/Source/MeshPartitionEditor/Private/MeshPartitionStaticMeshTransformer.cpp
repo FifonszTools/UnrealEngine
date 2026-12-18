@@ -4,6 +4,7 @@
 #include "MeshPartitionStaticMeshTransformer.h"
 
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "MeshPartitionDependencyInterface.h"

@@ -5,6 +5,7 @@
 #include "SetHighPrecisionOnMesh.h"
 #include "Engine/Selection.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "Editor.h"
 #include "Components/StaticMeshComponent.h"
 

@@ -16,6 +16,7 @@
 #include "Engine/NaniteAssemblyData.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSourceData.h"
 
 #include "Exporter/PVAssetHelpers.h"
 

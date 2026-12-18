@@ -11,6 +11,7 @@
 #include "NiagaraSystemInstance.h"
 
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "MeshDescription.h"
 #include "MeshAttributes.h"

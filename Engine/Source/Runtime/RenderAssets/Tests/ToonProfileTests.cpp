@@ -6,6 +6,7 @@
 
 #if WITH_LOW_LEVEL_TESTS
 
+#include "Algo/Count.h"
 #include "Engine/IToonProfileHost.h"
 #include "Engine/ToonProfile.h"
 #include "HAL/IConsoleManager.h"
@@ -14,6 +15,8 @@
 #include "Materials/MaterialParameters.h"
 #include "Misc/ScopeExit.h"
 #include "TestHarness.h"
+#include "UObject/GarbageCollection.h"
+#include "UObject/GCObject.h"
 #include "UObject/Package.h"
 #include "UObject/StrongObjectPtr.h"
 #include "UObject/UObjectGlobals.h"
@@ -40,6 +43,9 @@ namespace
 
 TEST_CASE("RenderAssets::ToonProfile::Lifecycle", "[RenderAssets][ToonProfile]")
 {
+	// Create the global referencer before garbage collection locks the object tables.
+	FGCObject::StaticInit();
+
 	SECTION("The types keep their /Script/Engine paths, so saved assets and string references still resolve")
 	{
 		CHECK(UToonProfile::StaticClass()->GetPathName() == TEXT("/Script/Engine.ToonProfile"));
@@ -86,7 +92,7 @@ TEST_CASE("RenderAssets::ToonProfile::Lifecycle", "[RenderAssets][ToonProfile]")
 		Profile->PostEditChangeProperty(ChangedEvent);
 #endif
 		Profile->MarkAsGarbage();
-		Profile->ConditionalBeginDestroy();
+		CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS, /*bPerformFullPurge*/ true);
 	}
 
 	SECTION("A host is told of edits and of destruction")
@@ -103,11 +109,12 @@ TEST_CASE("RenderAssets::ToonProfile::Lifecycle", "[RenderAssets][ToonProfile]")
 		CHECK(Host.Changed[0] == Profile);
 #endif
 
-		// The garbage collector starts destruction with ConditionalBeginDestroy, which calls BeginDestroy once.
+		// The collector may also destroy unrelated profiles while the host is installed.
+		NewObject<UToonProfile>(GetTransientPackage(), NAME_None, RF_Transient)->MarkAsGarbage();
+		const UToonProfile* const ProfileAddress = Profile;
 		Profile->MarkAsGarbage();
-		Profile->ConditionalBeginDestroy();
-		REQUIRE(Host.Destroyed.Num() == 1);
-		CHECK(Host.Destroyed[0] == Profile);
+		CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS, /*bPerformFullPurge*/ true);
+		CHECK(Algo::Count(Host.Destroyed, ProfileAddress) == 1);
 	}
 
 	SECTION("A material's cached data reads a toon profile parameter back as the profile")

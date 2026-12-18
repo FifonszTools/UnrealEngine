@@ -5,6 +5,7 @@
 #include "MeshPartitionModifierUtils.h"
 
 #include "Components/DynamicMeshComponent.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "IndexedMeshToDynamicMesh.h"
 #include "MeshPartitionMeshView.h"
 #include "MeshPartitionModule.h" // FCustomVersion

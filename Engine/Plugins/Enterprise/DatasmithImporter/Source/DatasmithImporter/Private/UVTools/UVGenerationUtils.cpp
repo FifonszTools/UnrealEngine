@@ -4,6 +4,7 @@
 #include "UVTools/UVGenerationUtils.h"
 
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "MeshDescription.h"
 #include "MeshUtilitiesCommon.h"
 #include "OverlappingCorners.h"

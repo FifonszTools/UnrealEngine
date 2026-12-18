@@ -18,6 +18,7 @@
 #include "Materials/Material.h"
 #include "Materials/MaterialFunctionInstance.h"
 #include "Materials/MaterialInstance.h"
+#include "MeshDescriptionBaseBulkData.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopedSlowTask.h"

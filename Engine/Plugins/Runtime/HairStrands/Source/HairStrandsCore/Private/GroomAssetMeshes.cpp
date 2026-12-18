@@ -3,6 +3,7 @@
 
 #include "GroomAssetMeshes.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "MeshDescription.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(GroomAssetMeshes)

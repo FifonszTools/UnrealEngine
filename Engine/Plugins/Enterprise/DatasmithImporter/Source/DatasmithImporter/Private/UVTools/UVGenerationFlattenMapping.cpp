@@ -9,6 +9,7 @@
 #include "Containers/Set.h"
 #include "Engine/EngineTypes.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "Math/Box2D.h"
 #include "Math/ConvexHull2d.h"
 #include "Math/Quat.h"

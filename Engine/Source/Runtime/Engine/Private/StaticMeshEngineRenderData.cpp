@@ -6,6 +6,7 @@
 #include "DistanceFieldAtlas.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshExtension.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "EngineLogs.h"
 #include "HAL/IConsoleManager.h"
 #include "Interfaces/ITargetPlatform.h"

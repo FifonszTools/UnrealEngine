@@ -12,6 +12,7 @@
 #include "Widgets/SWindow.h"
 #include "MeshMerge/MeshProxySettings.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "Engine/Light.h"
 #include "Engine/StaticMeshActor.h"
 #include "Editor.h"

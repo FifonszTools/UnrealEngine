@@ -8,6 +8,7 @@
 #include "GeometryCache.h"
 #include "GroomManager.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "GroomAsset.h"
 #include "GroomBindingCompiler.h"
 #include "GroomCreateBindingOptions.h"

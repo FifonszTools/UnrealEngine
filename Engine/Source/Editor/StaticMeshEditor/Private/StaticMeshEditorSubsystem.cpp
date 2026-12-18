@@ -15,6 +15,7 @@
 #include "Engine/Selection.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "FbxMeshUtils.h"
 #include "FileHelpers.h"
 #include "GameFramework/Actor.h"

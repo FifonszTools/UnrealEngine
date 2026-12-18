@@ -3,6 +3,7 @@
 
 #include "GroomAssetCards.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "MeshDescription.h"
 #include "GroomAsset.h" // for EHairAtlasTextureType
 

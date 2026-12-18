@@ -32,6 +32,7 @@
 
 #include "StaticMeshAttributes.h"
 #include "Engine/StaticMeshActor.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "Components/StaticMeshComponent.h"
 
 #define LOCTEXT_NAMESPACE "InterchangeDatasmithPipeline"

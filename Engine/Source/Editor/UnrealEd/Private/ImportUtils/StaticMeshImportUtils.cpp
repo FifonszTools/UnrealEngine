@@ -11,6 +11,7 @@
 #include "EditorFramework/ThumbnailInfo.h"
 #include "Engine/StaticMeshSocket.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "Factories/FbxMeshImportData.h"
 #include "Factories/FbxStaticMeshImportData.h"
 #include "FbxImporter.h"

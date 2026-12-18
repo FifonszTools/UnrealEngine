@@ -14,6 +14,7 @@
 #include "Chaos/CollectionPropertyFacade.h"
 #include "Dataflow/DataflowInputOutput.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "Materials/Material.h"
 #include "Misc/ScopedSlowTask.h"
 #include "StaticMeshAttributes.h"

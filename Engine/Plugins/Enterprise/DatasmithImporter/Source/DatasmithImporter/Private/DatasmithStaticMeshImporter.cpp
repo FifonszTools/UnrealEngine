@@ -17,6 +17,7 @@
 #include "Algo/AnyOf.h"
 #include "Async/Async.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "LayoutUV.h"
 #include "MeshBuild.h"
 #include "MeshUtilities.h"

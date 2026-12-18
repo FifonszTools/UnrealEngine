@@ -12,6 +12,7 @@
 #include "CuttingOps/PlaneCutOp.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "IDataprepProgressReporter.h"
 #include "IMeshReductionInterfaces.h"
 #include "IMeshReductionManagerModule.h"

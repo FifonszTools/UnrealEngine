@@ -32,6 +32,7 @@
 #include "PreviewScene.h"
 #include "ScopedTransaction.h"
 #include "StaticMeshBuild/StaticMeshBuildEvents.h"
+#include "StaticMeshBuildParameters.h"
 #include "StaticMeshCompiler.h"
 #include "StaticMeshDescription.h"
 #include "StaticMeshEngineData.h"

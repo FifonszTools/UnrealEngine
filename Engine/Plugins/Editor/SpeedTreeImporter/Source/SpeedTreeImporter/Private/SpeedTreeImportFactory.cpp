@@ -10,6 +10,7 @@
 #include "EditorReimportHandler.h"
 #include "Engine/Engine.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "Engine/Texture.h"
 #include "Engine/Texture2D.h"
 #include "Factories/MaterialFactoryNew.h"

@@ -46,6 +46,7 @@
 #include "Engine/Light.h"
 #include "Engine/PostProcessVolume.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "Engine/Texture2D.h"
 #include "Engine/SpotLight.h"
 #include "Engine/StaticMeshActor.h"

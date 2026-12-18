@@ -16,6 +16,7 @@
 #include "Components/StaticMeshComponent.h"
 #include "Styling/AppStyle.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "SceneInterface.h"
 #include "IStaticMeshEditor.h"
 #include "StaticMeshEditorActions.h"

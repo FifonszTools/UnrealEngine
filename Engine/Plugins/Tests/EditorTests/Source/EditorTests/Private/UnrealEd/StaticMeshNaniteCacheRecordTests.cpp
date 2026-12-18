@@ -7,6 +7,7 @@
 #include "DerivedDataCacheRecord.h"
 #include "DerivedDataRequestOwner.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "HAL/IConsoleManager.h"
 #include "Interfaces/ITargetPlatformManagerModule.h"
 #include "MaterialDomain.h"

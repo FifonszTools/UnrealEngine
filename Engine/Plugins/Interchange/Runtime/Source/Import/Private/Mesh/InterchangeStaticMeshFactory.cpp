@@ -20,6 +20,7 @@
 #include "Components/ComponentInterfaces.h"
 #include "Components/PrimitiveComponent.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
 #include "MeshBudgetProjectSettings.h"

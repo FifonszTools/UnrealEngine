@@ -10,6 +10,7 @@
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "MeshDescription.h"
 #include "OverlappingCorners.h"
 #include "Templates/Greater.h"

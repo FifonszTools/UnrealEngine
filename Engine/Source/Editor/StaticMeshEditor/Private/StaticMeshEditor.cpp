@@ -23,6 +23,7 @@
 #include "Editor/UnrealEdEngine.h"
 #include "EditorFramework/AssetImportData.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "Editor.h"
 #include "UnrealEdGlobals.h"
 #include "StaticMeshEditorModule.h"

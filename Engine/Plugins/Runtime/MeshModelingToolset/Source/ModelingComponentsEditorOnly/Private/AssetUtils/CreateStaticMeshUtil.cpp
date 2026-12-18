@@ -6,6 +6,7 @@
 #include "CoreGlobals.h" // GUndo
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
+#include "Engine/StaticMeshSourceData.h"
 
 #include "Misc/PackageName.h"
 #include "PhysicsEngine/BodySetup.h"

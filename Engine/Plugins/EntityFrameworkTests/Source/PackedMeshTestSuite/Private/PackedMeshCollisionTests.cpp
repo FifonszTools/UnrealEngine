@@ -95,6 +95,7 @@
 #include "Engine/EngineTypes.h"
 #include "Engine/HitResult.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "Engine/World.h"
 #include "Entity.h"
 #include "EntityTestUtils.h"

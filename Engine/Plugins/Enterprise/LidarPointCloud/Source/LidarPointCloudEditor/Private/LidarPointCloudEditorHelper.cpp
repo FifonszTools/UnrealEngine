@@ -3,6 +3,7 @@
 
 #include "LidarPointCloudEditorHelper.h"
 #include "ContentBrowserModule.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "GeomTools.h"
 #include "IContentBrowserSingleton.h"
 #include "LevelEditorViewport.h"

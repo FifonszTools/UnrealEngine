@@ -50,6 +50,7 @@
 #include "Editor/EditorPerProjectUserSettings.h"
 
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "PhysicsEngine/ConvexElem.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "MeshUtilities.h"

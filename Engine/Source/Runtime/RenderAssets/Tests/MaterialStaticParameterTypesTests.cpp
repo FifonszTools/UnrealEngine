@@ -261,11 +261,9 @@ TEST_CASE("RenderAssets::MaterialStaticParameterTypes::Static parameters key and
 	CHECK(KeyOf(OtherMask) != KeyOf(Mask));
 	CHECK(HashOf(OtherMask) != HashOf(Mask));
 
-	// A terrain layer weight keys by its layer and weightmap only.
-	const FStaticTerrainLayerWeightParameter Weight(TEXT("Grass"), 1, /*bWeightBasedBlend*/ true);
-	FStaticTerrainLayerWeightParameter OtherBlend(TEXT("Grass"), 1, /*bWeightBasedBlend*/ false);
-	CHECK(KeyOf(OtherBlend) == KeyOf(Weight));
-	FStaticTerrainLayerWeightParameter OtherWeightmap(TEXT("Grass"), 2, /*bWeightBasedBlend*/ true);
+	// A terrain layer weight keys by its layer and its weightmap.
+	const FStaticTerrainLayerWeightParameter Weight(TEXT("Grass"), 1);
+	const FStaticTerrainLayerWeightParameter OtherWeightmap(TEXT("Grass"), 2);
 	CHECK(KeyOf(OtherWeightmap) != KeyOf(Weight));
 }
 

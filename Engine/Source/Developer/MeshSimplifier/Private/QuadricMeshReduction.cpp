@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Modules/ModuleManager.h"
 #include "MeshBuild.h"
+#include "MeshReductionSettings.h"
 #include "MeshSimplify.h"
 #include "LerpVert.h"
 #include "OverlappingCorners.h"

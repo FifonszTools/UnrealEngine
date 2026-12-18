@@ -27,6 +27,7 @@
 #include "Components/ShapeComponent.h"
 #include "Engine/SkinnedAssetCommon.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "EditorDirectories.h"
 #include "Materials/Material.h"
 #include "RawMesh.h"

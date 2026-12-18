@@ -8,6 +8,7 @@
 #include "MaterialDomain.h"
 #include "StaticMeshAttributes.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "Materials/Material.h"
 
 #include "HairCardGeneratorPluginSettings.h"

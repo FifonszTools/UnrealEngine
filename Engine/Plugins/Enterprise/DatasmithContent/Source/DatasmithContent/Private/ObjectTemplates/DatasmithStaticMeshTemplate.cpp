@@ -7,6 +7,7 @@
 
 #include "CoreTypes.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "StaticMeshAttributes.h"
 #include "StaticMeshEngineData.h"
 #include "Templates/Casts.h"

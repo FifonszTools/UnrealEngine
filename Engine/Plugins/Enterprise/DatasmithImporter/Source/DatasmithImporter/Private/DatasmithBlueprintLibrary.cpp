@@ -30,6 +30,7 @@
 #include "EditorAssetLibrary.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "Engine/World.h"
 #include "ExternalSource.h"
 #include "ExternalSourceModule.h"

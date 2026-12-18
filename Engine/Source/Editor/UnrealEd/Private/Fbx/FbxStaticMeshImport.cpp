@@ -19,6 +19,7 @@
 #include "Factories/Factory.h"
 #include "Factories/FbxStaticMeshImportData.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "Engine/Polys.h"
 #include "Engine/StaticMeshSocket.h"
 #include "Editor.h"
