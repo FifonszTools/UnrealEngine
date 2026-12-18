@@ -37,6 +37,7 @@
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/CoreDelegates.h"
 #include "Misc/FileHelper.h"
+#include "Misc/Fork.h"
 #include "Misc/Optional.h"
 #include "Misc/PackageAccessTracking.h"
 #include "Misc/PackageAccessTrackingOps.h"
@@ -6955,7 +6956,12 @@ void FAssetRegistryImpl::AppendState(Impl::FEventContext& EventContext, const FA
 		AppendResultPtr);
 
 	CachePathsFromState(EventContext, InState, &Options);
-	CachedPathTree.Shrink();
+	// A process that forks shares this tree with its children. Shrinking it, before or after the fork, makes each child copy the tree
+	// the next time it appends to it.
+	if (!FForkProcessHelper::IsForkRequested())
+	{
+		CachedPathTree.Shrink();
+	}
 
 	if (AppendResultPtr)
 	{

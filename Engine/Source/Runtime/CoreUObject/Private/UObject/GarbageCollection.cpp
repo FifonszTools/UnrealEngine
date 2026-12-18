@@ -16,6 +16,7 @@
 #include "Containers/StaticBitArray.h"
 #include "HAL/MallocLeakDetection.h"
 #include "HAL/ThreadSafeBool.h"
+#include "Misc/Fork.h"
 #include "Misc/TimeGuard.h"
 #include "HAL/IConsoleManager.h"
 #include "Misc/App.h"
@@ -6251,7 +6252,9 @@ AUTORTFM_DISABLE void PostCollectGarbageImpl(EObjectFlags KeepFlags)
 			IncrementalPurgeGarbage(false);
 		}
 
-		if (bPerformFullPurge)
+		// A process that forks shares the hash tables with its children. Shrunk tables have no room left, so each child that adds objects
+		// would copy them into memory that only it uses. Shrinking them in a child copies them too.
+		if (bPerformFullPurge && !FForkProcessHelper::IsForkRequested())
 		{
 			ShrinkUObjectHashTables();
 		}

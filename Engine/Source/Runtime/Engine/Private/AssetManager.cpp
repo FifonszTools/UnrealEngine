@@ -1745,14 +1745,18 @@ void UAssetManager::StopBulkScanning()
 
 	OnObjectReferenceListInvalidated();
 
-	// Shrink some big containers because we've finished modifying them.
-	AssetPathMap.Shrink();
-	AssetTypeMap.Shrink();
-	for (const TPair<FName, TSharedRef<FPrimaryAssetTypeData>>& Pair : AssetTypeMap)
+	// Shrink some big containers because we've finished modifying them. A process that forks shares them with its children: shrunk
+	// containers have no room left, so each child that scans more assets would copy them into memory that only it uses.
+	if (!FForkProcessHelper::IsForkRequested())
 	{
-		FPrimaryAssetTypeData& AssetTypeData = *Pair.Value;
-		AssetTypeData.ShrinkAssets();
-		AssetTypeData.RealAssetScanPaths.Shrink();
+		AssetPathMap.Shrink();
+		AssetTypeMap.Shrink();
+		for (const TPair<FName, TSharedRef<FPrimaryAssetTypeData>>& Pair : AssetTypeMap)
+		{
+			FPrimaryAssetTypeData& AssetTypeData = *Pair.Value;
+			AssetTypeData.ShrinkAssets();
+			AssetTypeData.RealAssetScanPaths.Shrink();
+		}
 	}
 }
 
@@ -4552,6 +4556,22 @@ void UAssetManager::StartInitialLoading()
 	GInitialBulkScan.StartOnce(this);
 
 	ScanPrimaryAssetTypesFromConfig();
+
+	if (FForkProcessHelper::IsForkRequested())
+	{
+		// Getting a primary asset resolves its soft pointer, which writes the asset data that a forked process shares with its parent.
+		// Resolve them before the fork, so that the forked processes do not each copy that memory on their first lookup.
+		FCoreDelegates::OnParentBeginFork.AddWeakLambda(this, [this]()
+		{
+			for (const TPair<FName, TSharedRef<FPrimaryAssetTypeData>>& TypePair : AssetTypeMap)
+			{
+				for (const TPair<FName, FPrimaryAssetData>& AssetPair : TypePair.Value->GetAssets())
+				{
+					(void)AssetPair.Value.GetAssetPtr().Get();
+				}
+			}
+		});
+	}
 
 	OnAssetManagerCreatedDelegate.Broadcast();
 	OnAssetManagerCreatedDelegate.Clear();

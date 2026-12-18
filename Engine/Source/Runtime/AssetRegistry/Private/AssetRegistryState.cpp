@@ -20,6 +20,9 @@
 #include "GenericPlatform/GenericPlatformChunkInstall.h"
 #include "Logging/StructuredLog.h"
 #include "Memory/LinearAllocator.h"
+#include "Misc/Fork.h"
+#include "Misc/ScopeExit.h"
+#include "HAL/IConsoleManager.h"
 #include "Misc/CommandLine.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/App.h"
@@ -41,6 +44,30 @@
 #include "UObject/PrimaryAssetId.h"
 #include "UObject/UObjectHash.h"
 #include "UObject/UObjectIterator.h"
+
+static float GAssetRegistryForkHeadroomFraction = 0.125f;
+static FAutoConsoleVariableRef CVarAssetRegistryForkHeadroomFraction(
+	TEXT("AssetRegistry.ForkHeadroomFraction"),
+	GAssetRegistryForkHeadroomFraction,
+	TEXT("In a process that will fork, the room for more entries that the asset registry state reserves in each cache, as a fraction of its entries. ")
+	TEXT("Forked processes that add assets use this room instead of copying the caches that they share with their parent."));
+
+/** Room for entries that forked processes add. Only the process that forks reserves it, before the fork. */
+static int32 GetForkHeadroom(int32 Num)
+{
+	return FForkProcessHelper::IsForkRequested() && !FForkProcessHelper::IsForkedChildProcess() ? int32(float(Num) * FMath::Max(GAssetRegistryForkHeadroomFraction, 0.0f)) : 0;
+}
+
+/** Reserves the fork headroom in a map and in each of its values */
+template <typename MapType>
+void ReserveForkHeadroom(MapType& Map)
+{
+	Map.Reserve(Map.Num() + GetForkHeadroom(Map.Num()));
+	for (auto& Pair : Map)
+	{
+		Pair.Value.Reserve(Pair.Value.Num() + GetForkHeadroom(Pair.Value.Num()));
+	}
+}
 
 // Even if bSerializeDependencies is enabled, this can bypass serializing at runtime.
 // Update your <project>.Target.cs build scripts to define as needed.
@@ -740,6 +767,42 @@ void FAssetRegistryState::InitializeFromExisting(const FAssetDataMap& AssetDataM
 	EInitializationMode InInitializationMode,
 	FAssetRegistryAppendResult* OutAppendResult)
 {
+	// A forked process that appends uses the room that its parent reserved in the caches that they share. A cache that outgrows it is
+	// copied into memory that only this process uses. Log that, so that AssetRegistry.ForkHeadroomFraction can be raised.
+	auto GetSharedCacheSizes = [this]()
+	{
+		return TArray<SIZE_T, TInlineAllocator<7>>{ CachedAssets.GetAllocatedSize(), CachedAssetsByPackageName.GetAllocatedSize(),
+			CachedAssetsByPath.GetAllocatedSize(), CachedAssetsByClass.GetAllocatedSize(),
+#if UE_ASSETREGISTRY_CACHEDASSETSBYTAG
+			CachedAssetsByTag.GetAllocatedSize(),
+#else
+			CachedClassesByTag.GetAllocatedSize(),
+#endif
+			CachedDependsNodes.GetAllocatedSize(), CachedPackageData.GetAllocatedSize() };
+	};
+	TArray<SIZE_T, TInlineAllocator<7>> SharedCacheSizesBeforeAppend;
+	if (InInitializationMode != EInitializationMode::Rebuild && FForkProcessHelper::IsForkedChildProcess())
+	{
+		SharedCacheSizesBeforeAppend = GetSharedCacheSizes();
+	}
+	ON_SCOPE_EXIT
+	{
+		if (!SharedCacheSizesBeforeAppend.IsEmpty())
+		{
+			const TArray<SIZE_T, TInlineAllocator<7>> SharedCacheSizes = GetSharedCacheSizes();
+			for (int32 Index = 0; Index < SharedCacheSizes.Num(); ++Index)
+			{
+				// A cache that was empty before shares nothing with the parent process
+				if (SharedCacheSizesBeforeAppend[Index] != 0 && SharedCacheSizes[Index] != SharedCacheSizesBeforeAppend[Index])
+				{
+					UE_LOGF(LogAssetRegistry, Display, "Appended assets outgrew the room that the parent process reserved in the asset registry caches, "
+						"which copies them into memory of this process. Consider raising AssetRegistry.ForkHeadroomFraction.");
+					break;
+				}
+			}
+		}
+	};
+
 	TArray<FAssetData*> ExistingAssetForNewAsset;
 	int32 AssetDataMapMaxIndex = AssetDataMap.GetMaxIndex();
 	if (InInitializationMode == EInitializationMode::Rebuild)
@@ -988,7 +1051,12 @@ void FAssetRegistryState::InitializeFromExisting(const FAssetDataMap& AssetDataM
 		// Restore the sortedness that we turned off for performance when creating each DependsNode
 		SetDependencyNodeSorting(true, true);
 	}
-	Shrink();
+	// A process that forks shares this state with its children. Shrunk containers have no room left, so each child that appends
+	// would copy them into memory that only it uses. Shrinking them in a child copies them too.
+	if (!FForkProcessHelper::IsForkRequested())
+	{
+		Shrink();
+	}
 }
 
 void FAssetRegistryState::ConsumeExisting(FAssetRegistryState&& Consume,
@@ -3024,7 +3092,7 @@ void FAssetRegistryState::Load(Archive&& Ar, const FAssetRegistryHeader& Header,
 		FAssetPackageData* PreallocatedPackageDataBuffer = nullptr;
 		if (Options.bLoadPackageData)
 		{
-			CachedPackageData.Reserve(LocalNumPackageData);
+			CachedPackageData.Reserve(LocalNumPackageData + GetForkHeadroom(LocalNumPackageData));
 			if (!Options.bMountPointsRequireSeparateAllocationBlocks)
 			{
 				PreallocatedPackageDataBuffer = new FAssetPackageData[LocalNumPackageData];
@@ -3139,7 +3207,7 @@ void FAssetRegistryState::LoadDependenciesImpl(FArchive& Ar, const FAssetRegistr
 			DependsNode = new FDependsNode();
 		}
 	}
-	CachedDependsNodes.Reserve(LocalNumDependsNodes);
+	CachedDependsNodes.Reserve(LocalNumDependsNodes + GetForkHeadroom(LocalNumDependsNodes));
 
 	TUniqueFunction<FDependsNode*(int32)> GetNodeFromSerializeIndex =
 		[&AllocatedNodes, LocalNumDependsNodes](int32 Index) -> FDependsNode*
@@ -3214,7 +3282,7 @@ void FAssetRegistryState::LegacyLoadDependencies_BeforeFlags(FArchive& Ar, bool 
 	{
 		PreallocatedDependsNodeDataBuffer = new FDependsNode[LocalNumDependsNodes];
 		PreallocatedDependsNodeDataBuffers.Add(PreallocatedDependsNodeDataBuffer);
-		CachedDependsNodes.Reserve(LocalNumDependsNodes);
+		CachedDependsNodes.Reserve(LocalNumDependsNodes + GetForkHeadroom(LocalNumDependsNodes));
 	}
 	TUniqueFunction<FDependsNode* (int32)> GetNodeFromSerializeIndex =
 		[&PreallocatedDependsNodeDataBuffer, LocalNumDependsNodes](int32 Index)->FDependsNode *
@@ -3515,9 +3583,15 @@ void FAssetRegistryState::SetAssetDatas(TConstArrayView<FAssetData*> AssetDatas,
 		}
 	}
 	
-	auto SetObjectPathCache = [this, &AssetDatas]()
+	// A process that forks shares these caches with its children. Without room for more entries, the first asset that a child appends
+	// copies a cache into memory that only that child uses, and so does a shrink in a child. The children never write the room that they
+	// do not use, so it costs them no memory.
+	const bool bForkRequested = FForkProcessHelper::IsForkRequested();
+	const int32 ForkHeadroom = GetForkHeadroom(AssetDatas.Num());
+
+	auto SetObjectPathCache = [this, &AssetDatas, ForkHeadroom]()
 	{
-		CachedAssets.Empty(NumAssets);
+		CachedAssets.Empty(NumAssets + ForkHeadroom);
 		for (FAssetData* AssetData : AssetDatas)
 		{
 			if (AssetData)
@@ -3530,9 +3604,9 @@ void FAssetRegistryState::SetAssetDatas(TConstArrayView<FAssetData*> AssetDatas,
 
 	// FAssetDatas sharing package name are very rare.
 	// Reserve up front and don't bother shrinking. 
-	auto SetPackageNameCache = [this, &AssetDatas]()
+	auto SetPackageNameCache = [this, &AssetDatas, ForkHeadroom]()
 	{
-		CachedAssetsByPackageName.Empty(AssetDatas.Num());
+		CachedAssetsByPackageName.Empty(AssetDatas.Num() + ForkHeadroom);
 #if !UE_ASSETREGISTRY_INDIRECT_ASSETDATA_POINTERS
 		for (FAssetData* AssetData : AssetDatas)
 		{
@@ -3550,7 +3624,7 @@ void FAssetRegistryState::SetAssetDatas(TConstArrayView<FAssetData*> AssetDatas,
 #endif
 	};
 
-	auto SetPackagePathCache = [this, &AssetDatas]()
+	auto SetPackagePathCache = [this, &AssetDatas, bForkRequested]()
 	{
 		CachedAssetsByPath.Empty();
 #if !UE_ASSETREGISTRY_INDIRECT_ASSETDATA_POINTERS
@@ -3568,10 +3642,17 @@ void FAssetRegistryState::SetAssetDatas(TConstArrayView<FAssetData*> AssetDatas,
 				return true;
 			});
 #endif
-		ShrinkMultimap(CachedAssetsByPath);
+		if (bForkRequested)
+		{
+			ReserveForkHeadroom(CachedAssetsByPath);
+		}
+		else
+		{
+			ShrinkMultimap(CachedAssetsByPath);
+		}
 	};
 
-	auto SetClassAndTagCaches = [this, &AssetDatas]()
+	auto SetClassAndTagCaches = [this, &AssetDatas, bForkRequested]()
 	{
 		CachedAssetsByClass.Empty();
 #if !UE_ASSETREGISTRY_INDIRECT_ASSETDATA_POINTERS
@@ -3589,7 +3670,14 @@ void FAssetRegistryState::SetAssetDatas(TConstArrayView<FAssetData*> AssetDatas,
 				return true;
 			});
 #endif
-		ShrinkMultimap(CachedAssetsByClass);
+		if (bForkRequested)
+		{
+			ReserveForkHeadroom(CachedAssetsByClass);
+		}
+		else
+		{
+			ShrinkMultimap(CachedAssetsByClass);
+		}
 
 #if UE_ASSETREGISTRY_CACHEDASSETSBYTAG
 		CachedAssetsByTag.Empty();
@@ -3615,10 +3703,17 @@ void FAssetRegistryState::SetAssetDatas(TConstArrayView<FAssetData*> AssetDatas,
 				return true;
 			});
 #endif
-		AssetsByTag.Shrink();
-		for (auto& Pair : AssetsByTag)
+		if (bForkRequested)
 		{
-			Pair.Value.Shrink();
+			ReserveForkHeadroom(AssetsByTag);
+		}
+		else
+		{
+			AssetsByTag.Shrink();
+			for (auto& Pair : AssetsByTag)
+			{
+				Pair.Value.Shrink();
+			}
 		}
 #else
 		CachedClassesByTag.Empty();
@@ -3633,10 +3728,17 @@ void FAssetRegistryState::SetAssetDatas(TConstArrayView<FAssetData*> AssetDatas,
 			}
 		}
 
-		CachedClassesByTag.Shrink();
-		for (TPair<FName, TSet<FTopLevelAssetPath>>& Pair : CachedClassesByTag)
+		if (bForkRequested)
 		{
-			Pair.Value.Shrink();
+			ReserveForkHeadroom(CachedClassesByTag);
+		}
+		else
+		{
+			CachedClassesByTag.Shrink();
+			for (TPair<FName, TSet<FTopLevelAssetPath>>& Pair : CachedClassesByTag)
+			{
+				Pair.Value.Shrink();
+			}
 		}
 #endif
 	};
