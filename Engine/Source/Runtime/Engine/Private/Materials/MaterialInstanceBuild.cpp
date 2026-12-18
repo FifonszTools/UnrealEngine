@@ -1184,6 +1184,11 @@ void FMaterialInstanceEngineExtension::ClearFinalStash()
 bool FMaterialInstanceEngineExtension::SetMaterialUsageEditor(int32 Usage)
 {
 	UMaterialInstance& UsageTarget = GetOwner();
+
+	// No Modify or PreEditChange runs on this path, and the pending caches of the instance and of the instances derived from
+	// it read the usage flag written below.
+	FMaterialAsyncCacheTracker::Get().CancelForEdit(UsageTarget);
+
 	// Open a material update context so this material can be modified safely.
 	{
 		FMaterialUpdateScope UpdateContext(

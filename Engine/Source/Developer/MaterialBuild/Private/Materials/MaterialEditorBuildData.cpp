@@ -6,6 +6,7 @@
 #include "DataDrivenShaderPlatformInfo.h"
 #include "Engine/Texture.h"
 #include "HAL/IConsoleManager.h"
+#include "MaterialAsyncCacheTracker.h"
 #include "MaterialCachedData.h"
 #include "MaterialShared.h"
 #include "Materials/IMaterialHost.h"
@@ -313,6 +314,10 @@ uint64 FMaterialBuildData::GetForceRecompileTextureIdsHash() const
 void FMaterialBuildData::UpdateMaterialShaderCacheAndTextureReferences()
 {
 	UMaterial& Owner = GetOwner();
+
+	// The pending caches of the instances of the material were begun under the state id replaced below.
+	FMaterialAsyncCacheTracker::Get().CancelForEdit(Owner);
+
 	//Cancel any current compilation jobs that are in flight for this material.
 	Owner.CancelOutstandingCompilation();
 

@@ -2041,6 +2041,10 @@ bool FMaterialEngineExtension::SetMaterialUsageEditor(int32 UsageInt)
 			UE_LOGF(LogMaterial, Display, "Material %ls needed to set usage flag %ls", *Material.GetPathName(), *Material.GetUsageName(Usage));
 		}
 
+		// No Modify or PreEditChange runs on this path, and the pending caches of the material and of its instances read the
+		// cached expression data, the usage flag and the state id written below.
+		FMaterialAsyncCacheTracker::Get().CancelForEdit(Material);
+
 		// Scripted graph edits (MaterialEditingLibrary) don't run PostEditChange, so the cached
 		// expression data can be stale here — and it feeds the shader map id we're about to compile against.
 		Material.UpdateCachedExpressionData();

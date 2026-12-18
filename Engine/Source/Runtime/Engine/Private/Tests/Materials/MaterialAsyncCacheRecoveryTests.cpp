@@ -3570,14 +3570,40 @@ bool FMaterialCacheAttemptRejectionRecoveryTest::RunTest(const FString& Paramete
 	return bAllRan;
 }
 
+namespace MaterialAsyncCacheRecoveryTests
+{
+	/** A change of a material that runs no Modify and no PreEditChange. */
+	enum class EUnnotifiedEdit : uint8
+	{
+		/** The first use of the base material with a new mesh type. */
+		UsageOfBase,
+		/** The first use of the child instance with a new mesh type. */
+		UsageOfChild,
+		/** The recache of the base material after an edit of a texture it reads. */
+		TextureRecache,
+	};
+
+	static const TCHAR* LexToString(EUnnotifiedEdit Edit)
+	{
+		switch (Edit)
+		{
+		case EUnnotifiedEdit::UsageOfBase: return TEXT("asked of the base");
+		case EUnnotifiedEdit::UsageOfChild: return TEXT("asked of the child");
+		case EUnnotifiedEdit::TextureRecache: return TEXT("texture recache");
+		}
+		return TEXT("unknown");
+	}
+}
+
 // The first use of a material with a new mesh type sets the usage flag on the base material and renews its state id, with no Modify and
-// no PreEditChange, whether it is asked of the base or of an instance. A child instance with its own static permutation whose cache is
-// pending after load was begun under the base's old state id, so it must not be finished as that attempt: no stale attempt is rejected,
-// and the child ends with a shader map.
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialAsyncCacheUsageFlagTest,
-	"System.Engine.Materials.AsyncCacheRecovery.UsageFlagWhilePending",
+// no PreEditChange, whether it is asked of the base or of an instance. The recache after an edit of a texture the material reads renews
+// the state id the same way. A child instance with its own static permutation whose cache is pending after load was begun under the
+// base's old state id, so the tracker must be told of the change and the child must not be finished as that attempt: no stale attempt
+// is rejected, and the child ends with a shader map.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialAsyncCacheUnnotifiedEditTest,
+	"System.Engine.Materials.AsyncCacheRecovery.UnnotifiedEditWhilePending",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
-bool FMaterialAsyncCacheUsageFlagTest::RunTest(const FString& Parameters)
+bool FMaterialAsyncCacheUnnotifiedEditTest::RunTest(const FString& Parameters)
 {
 	using namespace MaterialAsyncCacheRecoveryTests;
 	// The tracked paths only run with the feature on: keep it on whatever the configured value.
@@ -3587,9 +3613,9 @@ bool FMaterialAsyncCacheUsageFlagTest::RunTest(const FString& Parameters)
 
 	FMaterialAsyncCacheTracker& Tracker = FMaterialAsyncCacheTracker::Get();
 
-	auto RunVariant = [this, &Tracker](bool bThroughChild) -> bool
+	auto RunVariant = [this, &Tracker](EUnnotifiedEdit Edit) -> bool
 	{
-		const TCHAR* VariantName = bThroughChild ? TEXT("asked of the child") : TEXT("asked of the base");
+		const TCHAR* VariantName = LexToString(Edit);
 
 		const int32 RejectionsBefore = CountStaleAttemptRejections(ExecutionInfo);
 
@@ -3628,27 +3654,46 @@ bool FMaterialAsyncCacheUsageFlagTest::RunTest(const FString& Parameters)
 		UTEST_TRUE(TEXT("The child's resource is pending on its translation lookup"), Tracker.IsPending(*Resource));
 		UTEST_FALSE(TEXT("The usage flag starts unset"), Base.Material->GetUsageByFlag(MATUSAGE_SkeletalMesh));
 		const FGuid OldBaseStateId = Base.Material->StateId;
+		const uint64 OldEditGeneration = Tracker.GetEditGeneration();
 
-		UMaterialInterface& Asked = bThroughChild ? static_cast<UMaterialInterface&>(*Child) : static_cast<UMaterialInterface&>(*Base.Material);
-		const bool bUsable = Asked.CheckMaterialUsage(MATUSAGE_SkeletalMesh);
+		if (Edit == EUnnotifiedEdit::TextureRecache)
+		{
+			Base.Material->GetPartial<FMaterialBuildData>().UpdateMaterialShaderCacheAndTextureReferences();
+			TestTrue(FString::Printf(TEXT("%s: the base's state id is renewed"), VariantName), Base.Material->StateId != OldBaseStateId);
+		}
+		else
+		{
+			const bool bThroughChild = Edit == EUnnotifiedEdit::UsageOfChild;
+			UMaterialInterface& Asked = bThroughChild ? static_cast<UMaterialInterface&>(*Child) : static_cast<UMaterialInterface&>(*Base.Material);
+			const bool bUsable = Asked.CheckMaterialUsage(MATUSAGE_SkeletalMesh);
+			TestTrue(FString::Printf(TEXT("%s: the material can be used with the mesh type"), VariantName), bUsable);
+		}
 
-		TestTrue(FString::Printf(TEXT("%s: the material can be used with the mesh type"), VariantName), bUsable);
-		if (bThroughChild)
+		TestTrue(FString::Printf(TEXT("%s: the tracker is told of the change"), VariantName), Tracker.GetEditGeneration() != OldEditGeneration);
+
+		if (Edit == EUnnotifiedEdit::UsageOfChild)
 		{
 			// An instance with its own static permutation keeps its own usage flags.
 			AddInfo(FString::Printf(TEXT("%s: the base %s the usage flag and its state id is %s."), VariantName,
 				Base.Material->GetUsageByFlag(MATUSAGE_SkeletalMesh) ? TEXT("has") : TEXT("does not have"),
 				Base.Material->StateId != OldBaseStateId ? TEXT("renewed") : TEXT("unchanged")));
 		}
-		else
+		else if (Edit == EUnnotifiedEdit::UsageOfBase)
 		{
 			TestTrue(FString::Printf(TEXT("%s: the base has the usage flag"), VariantName), Base.Material->GetUsageByFlag(MATUSAGE_SkeletalMesh));
 			TestTrue(FString::Printf(TEXT("%s: the base's state id is renewed"), VariantName), Base.Material->StateId != OldBaseStateId);
 		}
 
 		FMaterialResource* ResourceAfter = Child->GetMaterialResource(ShaderPlatform);
-		AddInfo(FString::Printf(TEXT("%s: after the usage flag is set, the child's resource is %s."), VariantName,
+		AddInfo(FString::Printf(TEXT("%s: after the change, the child's resource is %s."), VariantName,
 			ResourceAfter && Tracker.IsPending(*ResourceAfter) ? TEXT("pending") : TEXT("not pending")));
+
+		if (Edit == EUnnotifiedEdit::TextureRecache)
+		{
+			// The recache leaves the instances to the update scope its caller opens afterwards. A getter that needs the child
+			// before then finishes it.
+			Tracker.FinishPendingFor(*Child);
+		}
 
 		TestTrue(FString::Printf(TEXT("%s: the child's cache finishes"), VariantName), TickUntilNotPending(*Child, ShaderPlatform));
 		TestEqual(FString::Printf(TEXT("%s: stale attempts rejected"), VariantName), CountStaleAttemptRejections(ExecutionInfo) - RejectionsBefore, 0);
@@ -3660,8 +3705,11 @@ bool FMaterialAsyncCacheUsageFlagTest::RunTest(const FString& Parameters)
 	};
 
 	// The return values only report fatal fixture failures; non-fatal checks are recorded on the test.
-	bool bAllRan = RunVariant(false);
-	bAllRan &= RunVariant(true);
+	bool bAllRan = true;
+	for (const EUnnotifiedEdit Edit : { EUnnotifiedEdit::UsageOfBase, EUnnotifiedEdit::UsageOfChild, EUnnotifiedEdit::TextureRecache })
+	{
+		bAllRan &= RunVariant(Edit);
+	}
 	return bAllRan;
 }
 
