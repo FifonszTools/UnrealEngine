@@ -5,7 +5,7 @@
 #include "Engine/Engine.h"
 #include "NiagaraDebugShaders.h"
 
-#include "CanvasTypes.h"
+#include "CanvasDrawPass.h"
 #include "CommonRenderResources.h"
 #include "Engine/Font.h"
 #include "RHI.h"

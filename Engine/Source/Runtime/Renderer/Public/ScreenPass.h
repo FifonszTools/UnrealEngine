@@ -3,7 +3,6 @@
 
 #pragma once
 
-#include "CanvasTypes.h"
 #include "CommonRenderResources.h"
 #include "GlobalShader.h"
 #include "PipelineStateCache.h"
@@ -704,26 +703,6 @@ void RENDERER_API AddDrawTexturePass(
 	FScreenPassViewInfo ViewInfo,
 	FScreenPassTextureSlice Input,
 	FScreenPassRenderTarget Output);
-
-RENDERER_API FCanvas& CreateCanvasForRenderTarget(FRDGBuilder& GraphBuilder, const FSceneView& View, const FScreenPassRenderTarget& RenderTarget);
-
-template <typename TFunction>
-inline void AddDrawCanvasPass(
-	FRDGBuilder& GraphBuilder,
-	FRDGEventName&& PassName,
-	const FSceneView& View,
-	FScreenPassRenderTarget Output,
-	TFunction Function)
-{
-	check(Output.IsValid());
-
-	FCanvas& Canvas = CreateCanvasForRenderTarget(GraphBuilder, View, Output);
-
-	Function(Canvas);
-
-	const bool bFlush = false;
-	Canvas.Flush_RenderThread(GraphBuilder, bFlush);
-}
 
 enum class EDownsampleDepthFilter
 {
