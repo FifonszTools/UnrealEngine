@@ -684,17 +684,18 @@ bool FSceneGraphMassEditorHiddenMeshTypedElementTest::RunTest(const FString& Par
 		UTEST_TRUE(TEXT("AutoISM hidden mesh turned visible: becomes an ISM candidate"), VisibleView.HasTag<FMassRenderISMCandidateTag>());
 		const FMassRenderISMInstanceFragment* InstanceFragment = VisibleView.GetFragmentDataPtr<FMassRenderISMInstanceFragment>();
 		const FMassRenderISMLinkFragment* LinkFragment = VisibleView.GetConstSharedFragmentDataPtr<FMassRenderISMLinkFragment>();
-		UTEST_TRUE(TEXT("AutoISM hidden mesh turned visible: batched into an ISM group")
-			, InstanceFragment != nullptr && LinkFragment != nullptr);
+		UTEST_NOT_NULL(TEXT("AutoISM hidden mesh turned visible: has ISM instance fragment"), InstanceFragment);
+		UTEST_NOT_NULL(TEXT("AutoISM hidden mesh turned visible: has ISM link fragment"), LinkFragment);
 		const FMassRenderISMFragment& ISMFragment = FMassEntityView(*Fixture.EntityManager, LinkFragment->LinkedEntityHandle)
 			.GetFragmentData<FMassRenderISMFragment>();
-		UTEST_TRUE(TEXT("AutoISM hidden mesh turned visible: ISM group owns a per-instance hit proxy")
-			, ISMFragment.PerInstanceHitProxy.IsValidIndex(InstanceFragment->HitProxyIndex)
-			&& ISMFragment.PerInstanceHitProxy[InstanceFragment->HitProxyIndex] != nullptr);
+		UTEST_TRUE(TEXT("AutoISM hidden mesh turned visible: ISM group has a hit proxy slot for the instance")
+			, ISMFragment.PerInstanceHitProxy.IsValidIndex(InstanceFragment->HitProxyIndex));
+		const HHitProxy* PerInstanceHitProxy = ISMFragment.PerInstanceHitProxy[InstanceFragment->HitProxyIndex].GetReference();
+		UTEST_NOT_NULL(TEXT("AutoISM hidden mesh turned visible: ISM group owns a per-instance hit proxy"), PerInstanceHitProxy);
 		const FTypedElementHandle EntityElement = UE::EntityTypedElementSupport::AcquireTypedElementHandle(ISMChild, /*bAllowCreate*/false);
 		UTEST_TRUE(TEXT("AutoISM hidden mesh turned visible: entity element exists"), EntityElement.IsSet());
 		UTEST_TRUE(TEXT("AutoISM hidden mesh turned visible: per-instance hit proxy resolves entity element")
-			, ISMFragment.PerInstanceHitProxy[InstanceFragment->HitProxyIndex]->GetElementHandle() == EntityElement);
+			, PerInstanceHitProxy->GetElementHandle() == EntityElement);
 	}
 
 	UTEST_TRUE(TEXT("Destroying the world succeeds"), Fixture.WorldWrapper.DestroyTestWorld(false));
