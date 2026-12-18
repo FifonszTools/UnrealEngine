@@ -89,6 +89,11 @@ void FMeshEntityComponentImpl_Mass::AddToWorld()
 		FMassStaticMeshFragment StaticMeshFragment(StaticMesh);
 		UE::SceneGraphAPI::Mass::AddConstFragmentToShare(Entity, FInstancedStruct::Make(StaticMeshFragment));
 
+#if WITH_EDITOR
+		// Publish at world entry regardless of visibility so a mesh that starts hidden already carries the entity's typed element when shown.
+		UE::SceneGraphMass::EditorPresentation::PublishTypedElement(Entity);
+#endif // WITH_EDITOR
+
 		if (UE::SceneGraph::MeshVisualization::ShouldPublishMassVisualization(*Component))
 		{
 			// The creation reads the fragments, so there is no change to signal.
@@ -96,10 +101,6 @@ void FMeshEntityComponentImpl_Mass::AddToWorld()
 
 #if WITH_EDITOR
 			SetupEditorVisualizationMeshFragment(Entity);
-			if (Component->IsVisible())
-			{
-				UE::SceneGraphMass::EditorPresentation::PublishTypedElement(Entity);
-			}
 #endif // WITH_EDITOR
 		}
 	}
@@ -218,9 +219,9 @@ void FMeshEntityComponentImpl_Mass::OnVisualPropertyChanged()
 	}
 	else
 	{
-		// A mesh that is invisible and neither casts a hidden shadow nor affects indirect lighting carries no visualization fragments,
-		// matching the composition AddToWorld builds for one.
-		// Their removal dispatches the render-state destroy observers, so nothing is left to signal.
+		// Strip the mesh visualization fragments when invisible without hidden shadow or hidden indirect lighting.
+		// Entity-owned FMassTypeElementFragment and any FMassEditorVisualizationFragment stay on the entity.
+		// Removing the visualization fragments dispatches the render-state destroy observers, so nothing is left to signal.
 		UE::SceneGraphAPI::Mass::RemoveElements<FMassVisualizationMeshFragment, FMassOverrideMaterialsFragment>(Entity);
 	}
 

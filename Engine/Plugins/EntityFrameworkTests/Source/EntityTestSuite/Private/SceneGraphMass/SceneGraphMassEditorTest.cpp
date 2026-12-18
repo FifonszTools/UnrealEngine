@@ -9,16 +9,21 @@
 #include "CapsuleLightEntityComponent.h"
 #include "DragAndDrop/Widgets/PreviewWidgetDropHandler.h"
 #include "Editor.h"
+#include "Elements/Framework/TypedElementHandle.h"
 #include "Engine/World.h"
 #include "Entity.h"
 #include "EntityMassHelper.h"
+#include "EntityTypedElementSupport.h"
 #include "FileHelpers.h"
 #include "HAL/IConsoleManager.h"
+#include "HitProxies.h"
 #include "Light/MassEngineLightFragments.h"
 #include "LightEntityComponent.h"
 #include "Mass/EntityView.h"
 #include "Mesh/MassEngineMeshFragments.h"
+#include "Mesh/MassPrimitiveRenderStateHelper.h"
 #include "MeshEntityComponent.h"
+#include "Misc/App.h"
 #include "Misc/Optional.h"
 #include "Misc/ScopeExit.h"
 #include "Misc/PackageName.h"
@@ -27,6 +32,8 @@
 #include "SceneGraphTestFixtures.h"
 #include "SphereLightEntityComponent.h"
 #include "SpotLightEntityComponent.h"
+#include "StaticMeshSceneProxyDesc.h"
+#include "Templates/RefCounting.h"
 #include "TransformEntityComponent.h"
 #include "UObject/Package.h"
 #include "UObject/UObjectIterator.h"
@@ -441,6 +448,256 @@ bool FSceneGraphMassEditorDropPreviewHoldsEditorTickTest::RunTest(const FString&
 	}
 	UTEST_FALSE(TEXT("Destroying a holding handler releases its hold"), ThrottleManager.IsAllowingExpensiveTasks());
 
+	return true;
+}
+
+// A Mass mesh_component publishes its entity's typed element at world entry even when it starts hidden.
+// Viewport hit proxies resolve the entity once visible, and the fragment stays on the entity across visibility toggles.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSceneGraphMassEditorHiddenMeshTypedElementTest
+	, "System.Engine.SceneGraph.Mass.Editor.HiddenMeshHasTypedElementAndBecomingVisibleIsSelectable", SceneGraphTestFixtures::EditorWorldTestFlags)
+bool FSceneGraphMassEditorHiddenMeshTypedElementTest::RunTest(const FString& Parameters)
+{
+	using namespace SceneGraphTestFixtures;
+
+	const FScopedBoolCVar EnableMassRendering{UE::SceneGraphConfig::MassRenderingEnabledCVarName, true};
+	const FScopedBoolCVar DisableAutoISM{UE::SceneGraphConfig::MassAutoISMRenderingEnabledCVarName, false};
+	FSceneGraphGameWorldFixture Fixture;
+	if (!Fixture.Initialize(*this, EWorldType::Editor))
+	{
+		return false;
+	}
+
+	UMassProcessor* SetupProcessor = CreateProcessorByPath(*this, Fixture, TEXT("/Script/MassEngine.MassSetupRenderStateProcessor"));
+	UMassProcessor* DirtyUpdateProcessor = CreateProcessorByPath(*this, Fixture, TEXT("/Script/MassEngine.MassRenderStateDirtyUpdateProcessor")
+		, Fixture.WorldWrapper.GetTestWorld());
+	UMassProcessor* CreateProcessor = CreateProcessorByPath(*this, Fixture, TEXT("/Script/MassEngine.MassCreateRenderStateProcessor"));
+	if (!SetupProcessor || !DirtyUpdateProcessor || !CreateProcessor)
+	{
+		return false;
+	}
+
+	const auto RunRenderStatePasses = [&Fixture, SetupProcessor, DirtyUpdateProcessor, CreateProcessor]()
+	{
+		RunProcessor(Fixture, SetupProcessor);
+		RunProcessor(Fixture, DirtyUpdateProcessor);
+		RunProcessor(Fixture, CreateProcessor);
+	};
+
+	const auto GetHelper = [](const TNotNull<verse::entity*> Entity) -> FMassPrimitiveRenderStateHelper*
+	{
+		const FMassEntityView View = UE::SceneGraphAPI::Mass::GetEntityView(Entity);
+		FMassPrimitiveRenderStateFragment* RenderStateFragment = View.IsValid()
+			? View.GetFragmentDataPtr<FMassPrimitiveRenderStateFragment>()
+			: nullptr;
+		return RenderStateFragment != nullptr && RenderStateFragment->HasRenderStateHelper()
+			? &RenderStateFragment->GetRenderStateHelper<FMassPrimitiveRenderStateHelper>()
+			: nullptr;
+	};
+
+	const auto CheckTypedElementFragment = [this](const TNotNull<verse::entity*> Entity, const TCHAR* Context) -> bool
+	{
+		const FMassEntityView View = UE::SceneGraphAPI::Mass::GetEntityView(Entity);
+		UTEST_TRUE(FString::Printf(TEXT("%s: Mass entity is valid"), Context), View.IsValid());
+		const FMassTypeElementFragment* TypeElementFragment = View.GetFragmentDataPtr<FMassTypeElementFragment>();
+		UTEST_NOT_NULL(FString::Printf(TEXT("%s: typed element fragment is published"), Context), TypeElementFragment);
+
+		const FTypedElementHandle EntityElement = UE::EntityTypedElementSupport::AcquireTypedElementHandle(Entity, /*bAllowCreate*/false);
+		UTEST_TRUE(FString::Printf(TEXT("%s: entity typed element handle exists"), Context), EntityElement.IsSet());
+		UTEST_TRUE(FString::Printf(TEXT("%s: fragment handle matches entity element"), Context)
+			, TypeElementFragment->TypeElementHandle == EntityElement);
+		return true;
+	};
+
+	const auto CheckTypedElementAndHitProxy = [this, &GetHelper, &CheckTypedElementFragment](
+		const TNotNull<verse::entity*> Entity, const TCHAR* Context) -> bool
+	{
+		if (!CheckTypedElementFragment(Entity, Context))
+		{
+			return false;
+		}
+		const FTypedElementHandle EntityElement = UE::EntityTypedElementSupport::AcquireTypedElementHandle(Entity, /*bAllowCreate*/false);
+		FMassPrimitiveRenderStateHelper* Helper = GetHelper(Entity);
+		UTEST_NOT_NULL(FString::Printf(TEXT("%s: render state helper exists"), Context), Helper);
+		TArray<TRefCountPtr<HHitProxy>> HitProxies;
+		HHitProxy* HitProxy = Helper->CreatePrimitiveHitProxies(HitProxies);
+		UTEST_NOT_NULL(FString::Printf(TEXT("%s: helper creates a hit proxy"), Context), HitProxy);
+		UTEST_TRUE(FString::Printf(TEXT("%s: hit proxy resolves entity typed element"), Context), HitProxy->GetElementHandle() == EntityElement);
+		return true;
+	};
+
+	// Case 1: mesh enters the world hidden without hidden shadow or indirect lighting, then toggles visible -> hidden -> visible.
+	{
+		verse::entity* Child = nullptr;
+		verse::mesh_component* MeshComponent = Fixture.CreateDetachedMeshChild(*this, Child);
+		if (!MeshComponent)
+		{
+			return false;
+		}
+		MeshComponent->SetIsVisible(Eaccessor{}, false);
+		UTEST_TRUE(TEXT("Hidden mesh: adding entity to scene succeeds"), Fixture.RootEntity->AddEntitiesNative({ Child }));
+
+		{
+			const FMassEntityView HiddenView = UE::SceneGraphAPI::Mass::GetEntityView(Child);
+			UTEST_TRUE(TEXT("Hidden mesh: Mass entity is valid"), HiddenView.IsValid());
+			UTEST_NULL(TEXT("Hidden mesh: no visualization fragment while hidden")
+				, HiddenView.GetConstSharedFragmentDataPtr<FMassVisualizationMeshFragment>());
+		}
+		if (!CheckTypedElementFragment(Child, TEXT("Hidden mesh at world entry")))
+		{
+			return false;
+		}
+
+		MeshComponent->SetIsVisible(Eaccessor{}, true);
+		RunRenderStatePasses();
+		if (!CheckTypedElementAndHitProxy(Child, TEXT("Hidden mesh turned visible")))
+		{
+			return false;
+		}
+
+		// Repeated toggles: hiding strips mesh visualization while keeping the entity-owned typed element for later picking.
+		MeshComponent->SetIsVisible(Eaccessor{}, false);
+		Fixture.EntityManager->FlushCommands();
+		{
+			const FMassEntityView RehiddenView = UE::SceneGraphAPI::Mass::GetEntityView(Child);
+			UTEST_NULL(TEXT("Hidden mesh re-hidden: visualization fragment removed")
+				, RehiddenView.GetConstSharedFragmentDataPtr<FMassVisualizationMeshFragment>());
+		}
+		if (!CheckTypedElementFragment(Child, TEXT("Hidden mesh re-hidden")))
+		{
+			return false;
+		}
+
+		MeshComponent->SetIsVisible(Eaccessor{}, true);
+		RunRenderStatePasses();
+		if (!CheckTypedElementAndHitProxy(Child, TEXT("Hidden mesh shown again")))
+		{
+			return false;
+		}
+	}
+
+	// Case 2: mesh enters the world hidden with CastHiddenShadow and HiddenInGame, so its render state exists while hidden.
+	// Turning visible leaves HiddenInGame unchanged, so only FMassEditorVisualizationFragment drives the proxy rebuild.
+	{
+		verse::entity* ShadowChild = nullptr;
+		verse::mesh_component* ShadowMesh = Fixture.CreateDetachedMeshChild(*this, ShadowChild);
+		if (!ShadowMesh)
+		{
+			return false;
+		}
+		ShadowMesh->SetIsVisible(Eaccessor{}, false);
+		ShadowMesh->SetCastHiddenShadow(true);
+		ShadowMesh->SetHiddenInGame(true);
+		UTEST_TRUE(TEXT("Hidden-shadow mesh: adding entity to scene succeeds"), Fixture.RootEntity->AddEntitiesNative({ ShadowChild }));
+		RunRenderStatePasses();
+
+		{
+			const FMassEntityView HiddenView = UE::SceneGraphAPI::Mass::GetEntityView(ShadowChild);
+			UTEST_NOT_NULL(TEXT("Hidden-shadow mesh: visualization fragment exists while hidden")
+				, HiddenView.GetConstSharedFragmentDataPtr<FMassVisualizationMeshFragment>());
+			const FMassEditorVisualizationFragment* EditorFragment = HiddenView.GetConstSharedFragmentDataPtr<FMassEditorVisualizationFragment>();
+			UTEST_NOT_NULL(TEXT("Hidden-shadow mesh: editor visualization fragment exists while hidden"), EditorFragment);
+			UTEST_TRUE(TEXT("Hidden-shadow mesh: marked hidden in editor while invisible"), EditorFragment->bHiddenInEditor != 0);
+
+			FMassPrimitiveRenderStateHelper* Helper = GetHelper(ShadowChild);
+			UTEST_NOT_NULL(TEXT("Hidden-shadow mesh: render state helper exists while hidden"), Helper);
+			const FMassRenderStaticMeshFragment* RenderMeshFragment = HiddenView.GetFragmentDataPtr<FMassRenderStaticMeshFragment>();
+			UTEST_TRUE(TEXT("Hidden-shadow mesh: proxy desc hidden in editor while invisible")
+				, RenderMeshFragment != nullptr
+				&& RenderMeshFragment->StaticMeshSceneProxyDesc.IsValid()
+				&& !RenderMeshFragment->StaticMeshSceneProxyDesc->bIsVisibleEditor);
+			if (FApp::CanEverRender())
+			{
+				UTEST_TRUE(TEXT("Hidden-shadow mesh: live proxy exists while hidden"), Helper->IsRenderStateCreated());
+			}
+		}
+		if (!CheckTypedElementFragment(ShadowChild, TEXT("Hidden-shadow mesh at world entry")))
+		{
+			return false;
+		}
+
+		ShadowMesh->SetIsVisible(Eaccessor{}, true);
+		RunProcessor(Fixture, SetupProcessor);
+		RunProcessor(Fixture, DirtyUpdateProcessor);
+		{
+			const FMassEntityView DirtyView = UE::SceneGraphAPI::Mass::GetEntityView(ShadowChild);
+			const FMassEditorVisualizationFragment* EditorFragment = DirtyView.GetConstSharedFragmentDataPtr<FMassEditorVisualizationFragment>();
+			UTEST_NOT_NULL(TEXT("Hidden-shadow mesh turned visible: editor visualization fragment exists"), EditorFragment);
+			UTEST_FALSE(TEXT("Hidden-shadow mesh turned visible: no longer hidden in editor"), EditorFragment->bHiddenInEditor != 0);
+
+			FMassPrimitiveRenderStateHelper* Helper = GetHelper(ShadowChild);
+			UTEST_NOT_NULL(TEXT("Hidden-shadow mesh turned visible: render state helper exists"), Helper);
+			const FMassRenderStaticMeshFragment* RenderMeshFragment = DirtyView.GetFragmentDataPtr<FMassRenderStaticMeshFragment>();
+			UTEST_TRUE(TEXT("Hidden-shadow mesh turned visible: dirty pass updated proxy desc editor visibility")
+				, RenderMeshFragment != nullptr
+				&& RenderMeshFragment->StaticMeshSceneProxyDesc.IsValid()
+				&& RenderMeshFragment->StaticMeshSceneProxyDesc->bIsVisibleEditor);
+			if (FApp::CanEverRender())
+			{
+				UTEST_FALSE(TEXT("Hidden-shadow mesh turned visible: dirty pass tore down stale proxy"), Helper->IsRenderStateCreated());
+				UTEST_FALSE(TEXT("Hidden-shadow mesh turned visible: dirty pass cleared created tag"), DirtyView.HasTag<FMassSceneProxyCreatedTag>());
+			}
+		}
+
+		RunProcessor(Fixture, CreateProcessor);
+		if (FApp::CanEverRender())
+		{
+			FMassPrimitiveRenderStateHelper* Helper = GetHelper(ShadowChild);
+			UTEST_TRUE(TEXT("Hidden-shadow mesh turned visible: create pass rebuilt live proxy")
+				, Helper != nullptr && Helper->IsRenderStateCreated());
+		}
+		if (!CheckTypedElementAndHitProxy(ShadowChild, TEXT("Hidden-shadow mesh turned visible")))
+		{
+			return false;
+		}
+	}
+
+	// Case 3: hidden mesh under AutoISM turns visible and batches into an ISM group whose per-instance hit proxy resolves its typed element.
+	{
+		const FScopedBoolCVar EnableAutoISM{UE::SceneGraphConfig::MassAutoISMRenderingEnabledCVarName, true};
+		UMassProcessor* BatchingProcessor = CreateProcessorByPath(*this, Fixture
+			, TEXT("/Script/MassEngine.MassInstantiateStaticMeshAndCreateISMRenderStateProcessor"));
+		if (!BatchingProcessor)
+		{
+			return false;
+		}
+
+		verse::entity* ISMChild = nullptr;
+		verse::mesh_component* ISMMesh = Fixture.CreateDetachedMeshChild(*this, ISMChild);
+		if (!ISMMesh)
+		{
+			return false;
+		}
+		ISMMesh->SetIsVisible(Eaccessor{}, false);
+		UTEST_TRUE(TEXT("AutoISM hidden mesh: adding entity to scene succeeds"), Fixture.RootEntity->AddEntitiesNative({ ISMChild }));
+		{
+			const FMassEntityView HiddenView = UE::SceneGraphAPI::Mass::GetEntityView(ISMChild);
+			UTEST_FALSE(TEXT("AutoISM hidden mesh: not an ISM candidate while hidden"), HiddenView.HasTag<FMassRenderISMCandidateTag>());
+		}
+		if (!CheckTypedElementFragment(ISMChild, TEXT("AutoISM hidden mesh at world entry")))
+		{
+			return false;
+		}
+
+		ISMMesh->SetIsVisible(Eaccessor{}, true);
+		RunProcessor(Fixture, BatchingProcessor);
+		const FMassEntityView VisibleView = UE::SceneGraphAPI::Mass::GetEntityView(ISMChild);
+		UTEST_TRUE(TEXT("AutoISM hidden mesh turned visible: becomes an ISM candidate"), VisibleView.HasTag<FMassRenderISMCandidateTag>());
+		const FMassRenderISMInstanceFragment* InstanceFragment = VisibleView.GetFragmentDataPtr<FMassRenderISMInstanceFragment>();
+		const FMassRenderISMLinkFragment* LinkFragment = VisibleView.GetConstSharedFragmentDataPtr<FMassRenderISMLinkFragment>();
+		UTEST_TRUE(TEXT("AutoISM hidden mesh turned visible: batched into an ISM group")
+			, InstanceFragment != nullptr && LinkFragment != nullptr);
+		const FMassRenderISMFragment& ISMFragment = FMassEntityView(*Fixture.EntityManager, LinkFragment->LinkedEntityHandle)
+			.GetFragmentData<FMassRenderISMFragment>();
+		UTEST_TRUE(TEXT("AutoISM hidden mesh turned visible: ISM group owns a per-instance hit proxy")
+			, ISMFragment.PerInstanceHitProxy.IsValidIndex(InstanceFragment->HitProxyIndex)
+			&& ISMFragment.PerInstanceHitProxy[InstanceFragment->HitProxyIndex] != nullptr);
+		const FTypedElementHandle EntityElement = UE::EntityTypedElementSupport::AcquireTypedElementHandle(ISMChild, /*bAllowCreate*/false);
+		UTEST_TRUE(TEXT("AutoISM hidden mesh turned visible: entity element exists"), EntityElement.IsSet());
+		UTEST_TRUE(TEXT("AutoISM hidden mesh turned visible: per-instance hit proxy resolves entity element")
+			, ISMFragment.PerInstanceHitProxy[InstanceFragment->HitProxyIndex]->GetElementHandle() == EntityElement);
+	}
+
+	UTEST_TRUE(TEXT("Destroying the world succeeds"), Fixture.WorldWrapper.DestroyTestWorld(false));
 	return true;
 }
 

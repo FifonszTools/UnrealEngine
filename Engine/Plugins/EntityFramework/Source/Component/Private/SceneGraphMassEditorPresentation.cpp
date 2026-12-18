@@ -18,6 +18,10 @@ namespace UE::SceneGraphMass::EditorPresentation
 	{
 		FMassTypeElementFragment TypeElementFragment;
 		TypeElementFragment.TypeElementHandle = UE::EntityTypedElementSupport::AcquireTypedElementHandle(Entity, /*bAllowCreate*/true);
+		if (!TypeElementFragment.TypeElementHandle.IsSet())
+		{
+			return;
+		}
 
 		// Not AddInitializationFragment: that only stages into the pending composition, and a component added to an entity
 		// already in the scene finds it built, where the staged value would never be consumed.
