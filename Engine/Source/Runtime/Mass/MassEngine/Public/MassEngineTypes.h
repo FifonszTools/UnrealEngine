@@ -17,7 +17,7 @@ namespace UE::Mass::Signals
 	 * Consumers of a render pose read it again.
 	 * A consumer of the simulated pose alone has no use for it.
 	 * The render state pass takes it for every kind.
-	 * A light, a decal or a sprite follows the render offset, so it applies an unchanged transform again when only a mesh's override changed.
+	 * A light or a decal follows the render offset, so it applies an unchanged transform again when only a mesh's override changed.
 	 */
 	inline const FName RenderTransformChanged = FName(TEXT("RenderTransformChanged"));
 } // UE::Mass::Signals

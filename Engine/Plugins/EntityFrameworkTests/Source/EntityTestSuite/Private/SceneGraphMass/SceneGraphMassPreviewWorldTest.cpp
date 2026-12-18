@@ -10,6 +10,7 @@
 #include "Entity.h"
 #include "EntityMassHelper.h"
 #include "Light/MassEngineLightFragments.h"
+#include "LightEntityComponent.h"
 #include "Mass/EntityFragments.h"
 #include "Mass/EntityManager.h"
 #include "Mass/EntityView.h"
@@ -36,7 +37,8 @@
 
 /**
  * An editor preview world (an asset editor viewport, a thumbnail scene) hosts the Mass core by world type.
- * A mesh and a light there take the Mass presentation, and one send of the world's end-of-frame updates builds their render state.
+ * Meshes there take the Mass presentation, and lights do too when UE::SceneGraphLights::UsesEditorLightIcon is true.
+ * One send of the world's end-of-frame updates builds their render state.
  * That send is all a thumbnail draw gives its world, which never ticks.
  * The processing pipeline stays out of it: the presentation runs from the end-of-frame pass alone.
  */
@@ -114,7 +116,9 @@ public:
 
 protected:
 	/**
-	 * Tears an editor preview world down with a mesh and a light still in its scene, then collects its entities.
+	 * Tears an editor preview world down with Mass-presented entities still in its scene, then collects its entities.
+	 * A light is added alongside the mesh when UsesEditorLightIcon is true; without it the light falls back to ALightProxyActor,
+	 * whose teardown under FTestWorldWrapper logs "World has no context" because the fixture destroys the world context before the world.
 	 * An asset editor that closes, or a thumbnail scene that is evicted, leaves its world that way.
 	 * A process that cannot render builds no render state on the send, so both variants run the same teardown there.
 	 * @param bSendEndOfFrameUpdatesFirst whether the world was drawn, which is what builds the render state the teardown then has to release
@@ -138,21 +142,29 @@ protected:
 			}
 
 			verse::entity* MeshChild = nullptr;
-			verse::entity* LightChild = nullptr;
-			if (!Fixture.CreateDetachedMeshChild(*this, MeshChild) || !Fixture.CreateDetachedChildWith<verse::sphere_light_component>(*this, LightChild))
+			if (!Fixture.CreateDetachedMeshChild(*this, MeshChild))
 			{
 				return false;
 			}
 			UTEST_TRUE(TEXT("Adding the mesh entity to the scene succeeds"), Fixture.RootEntity->AddEntitiesNative({ MeshChild }));
-			UTEST_TRUE(TEXT("Adding the light entity to the scene succeeds"), Fixture.RootEntity->AddEntitiesNative({ LightChild }));
 			UTEST_TRUE(TEXT("The mesh entity has a Mass representation"), UE::SceneGraphAPI::Mass::GetEntityView(MeshChild).IsValid());
-			UTEST_TRUE(TEXT("The light entity has a Mass representation"), UE::SceneGraphAPI::Mass::GetEntityView(LightChild).IsValid());
+
+			if (UE::SceneGraphLights::UsesEditorLightIcon(ESceneGraphLightType::Sphere))
+			{
+				verse::entity* LightChild = nullptr;
+				if (!Fixture.CreateDetachedChildWith<verse::sphere_light_component>(*this, LightChild))
+				{
+					return false;
+				}
+				UTEST_TRUE(TEXT("Adding the light entity to the scene succeeds"), Fixture.RootEntity->AddEntitiesNative({ LightChild }));
+				UTEST_TRUE(TEXT("The light entity has a Mass representation"), UE::SceneGraphAPI::Mass::GetEntityView(LightChild).IsValid());
+			}
 
 			if (bSendEndOfFrameUpdatesFirst)
 			{
 				Fixture.WorldWrapper.GetTestWorld()->SendAllEndOfFrameUpdates();
 			}
-			// Both stay in the scene, and the fixture destroys the world as it goes out of scope.
+			// Live entities stay in the scene, and the fixture destroys the world as it goes out of scope.
 		}
 
 		CollectGarbageAndDestroyReleasedElements();
@@ -204,9 +216,9 @@ bool FSceneGraphMassEditorPreviewWorldPresentsMeshThroughMassTest::RunTest(const
 	return bSuccess;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSceneGraphMassEditorPreviewWorldPresentsLightThroughMassTest, UE_TEST_NAME_ROOT ".EditorPreviewWorldPresentsLightThroughMass"
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSceneGraphMassEditorPreviewWorldLightPresentationTest, UE_TEST_NAME_ROOT ".EditorPreviewWorldLightPresentation"
 	, SceneGraphTestFixtures::EditorWorldTestFlags)
-bool FSceneGraphMassEditorPreviewWorldPresentsLightThroughMassTest::RunTest(const FString& Parameters)
+bool FSceneGraphMassEditorPreviewWorldLightPresentationTest::RunTest(const FString& Parameters)
 {
 	using namespace SceneGraphTestFixtures;
 
@@ -225,10 +237,18 @@ bool FSceneGraphMassEditorPreviewWorldPresentsLightThroughMassTest::RunTest(cons
 	}
 	UTEST_TRUE(TEXT("Adding the light entity to the scene succeeds"), Fixture.RootEntity->AddEntitiesNative({ Child }));
 
-	UTEST_NULL(TEXT("The light has no proxy actor component"), Light->GetProxyLightComponent());
 	const FMassEntityView View = UE::SceneGraphAPI::Mass::GetEntityView(Child);
 	UTEST_TRUE(TEXT("The entity has a Mass representation"), View.IsValid());
-	UTEST_NOT_NULL(TEXT("The light fragment is contributed"), View.GetFragmentDataPtr<FMassLightFragment>());
+	if (UE::SceneGraphLights::UsesEditorLightIcon(ESceneGraphLightType::Sphere))
+	{
+		UTEST_NULL(TEXT("The light has no proxy actor component"), Light->GetProxyLightComponent());
+		UTEST_NOT_NULL(TEXT("The light fragment is contributed"), View.GetFragmentDataPtr<FMassLightFragment>());
+	}
+	else
+	{
+		UTEST_NOT_NULL(TEXT("Without the editor light icon the preview light uses a proxy actor component"), Light->GetProxyLightComponent());
+		UTEST_NULL(TEXT("Without the editor light icon no light fragment is contributed"), View.GetFragmentDataPtr<FMassLightFragment>());
+	}
 
 	return TestTrue(TEXT("Removing the entity from the scene succeeds"), Child->RemoveFromParentNative());
 }
@@ -320,6 +340,12 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSceneGraphMassEditorPreviewWorldEndOfFrameSend
 bool FSceneGraphMassEditorPreviewWorldEndOfFrameSendCreatesLightProxyTest::RunTest(const FString& Parameters)
 {
 	using namespace SceneGraphTestFixtures;
+
+	if (!UE::SceneGraphLights::UsesEditorLightIcon(ESceneGraphLightType::Sphere))
+	{
+		AddInfo(TEXT("Editor light icon is off, so preview-world lights use the proxy actor path: skipped"));
+		return true;
+	}
 
 	FScopedBoolCVar EnableMassLights{UE::SceneGraphConfig::MassLightsRenderingEnabledCVarName, true};
 	FSceneGraphGameWorldFixture Fixture;

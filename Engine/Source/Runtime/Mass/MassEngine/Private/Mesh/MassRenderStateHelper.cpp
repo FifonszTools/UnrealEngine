@@ -12,7 +12,6 @@
 #include "MassEngineTypes.h"
 #include "MassRenderStateCreatedTagCommands.h"
 #include "Mesh/MassEngineMeshFragments.h"
-#include "Sprite/MassEngineSpriteFragments.h"
 
 // ----------------------------------------------------------------------//
 // FMassRenderStateFragmentBase
@@ -192,7 +191,6 @@ namespace UE::MassEngine::RenderState
 #if WITH_EDITOR
 					{ UE::Mass::Signals::SelectionChanged, EMassRenderStateChange::Selection },
 					{ UE::Mass::Signals::LevelEditingStateChanged, EMassRenderStateChange::LevelEditingState },
-					{ UE::Mass::Signals::EditorSpriteVisualizationChanged, EMassRenderStateChange::EditorSpriteVisualization },
 #endif // WITH_EDITOR
 					{ UE::Mass::Signals::RenderStateDirty, EMassRenderStateChange::RenderStateDirty },
 					{ UE::Mass::Signals::LightDynamicPropertyChanged, EMassRenderStateChange::LightDynamicProperty },

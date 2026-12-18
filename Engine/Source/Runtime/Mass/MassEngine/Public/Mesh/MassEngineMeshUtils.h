@@ -25,17 +25,6 @@ class UMaterialInterface;
 
 #define UE_API MASSENGINE_API
 
-/**
- * The editor visualization flags a primitive scene proxy desc takes, independent of which fragment a render kind stores them in.
- * Built with designated initializers, so a publisher names only the flags it drives and any flag added later stays off for it.
- */
-struct FMassEditorPrimitiveVisualizationState
-{
-	bool bShouldRenderSelected = false;
-	bool bHiddenInEditor = false;
-	bool bLevelInstanceEditingState = false;
-};
-
 namespace UE::MassEngine::Mesh
 {
 	/**
@@ -114,12 +103,6 @@ namespace UE::MassEngine::Mesh
 	 * @param PrimitiveSceneProxyDesc scene proxy desc to initialize
 	 */
 	void InitializePrimitiveSceneProxyDescFromEditorFragment(const FMassEditorVisualizationFragment& EditorMeshFragment, FPrimitiveSceneProxyDesc& PrimitiveSceneProxyDesc);
-
-	/**
-	 * Writes the editor visualization flags into the scene proxy desc,
-	 * for a render kind whose visualization state does not come from FMassEditorVisualizationFragment.
-	 */
-	void InitializePrimitiveSceneProxyDescFromEditorState(const FMassEditorPrimitiveVisualizationState& State, FPrimitiveSceneProxyDesc& PrimitiveSceneProxyDesc);
 #endif // WITH_EDITOR
 
 	/**

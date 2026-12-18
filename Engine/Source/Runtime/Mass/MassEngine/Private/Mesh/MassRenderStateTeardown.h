@@ -17,7 +17,7 @@ namespace UE::MassEngine::Mesh
 	 * Proxies must leave the scene before it is deleted, because its destructor checks that no primitive remains.
 	 * It must also run before entity manager deinitialization, which discards pending commands without running observers.
 	 * Covers in particular the ISM group entities created by UMassInstantiateStaticMeshAndCreateISMRenderStateProcessor, which no gameplay teardown path owns.
-	 * Every kind in the binding table is swept (lights and editor sprites included),
+	 * Every kind in the binding table is swept (meshes, lights and decals included),
 	 * since their proxies must leave the scene before it is deleted too.
 	 * The internal flushes are load-bearing: instance entities must be destroyed and their deferred commands drained before the linked group entities go away.
 	 * Sequencing is owned by UMassRenderStateTeardownSubsystem below; call this directly only from a context that can prove the same ordering.

@@ -17,7 +17,7 @@ struct FMassEntityView;
 /**
  * How far from its simulated pose a client presents the entity.
  * The simulated pose is FTransformFragment, and the render pose is the simulated pose moved by this offset.
- * Meshes, lights, sounds, decals and editor sprites follow the render pose.
+ * Meshes, lights, sounds and decals follow the render pose.
  * A mesh with FMassMeshRenderTransformOverrideFragment has a pose of its own.
  * Whatever simulates the entity reads FTransformFragment alone.
  * Present only while the two poses differ.

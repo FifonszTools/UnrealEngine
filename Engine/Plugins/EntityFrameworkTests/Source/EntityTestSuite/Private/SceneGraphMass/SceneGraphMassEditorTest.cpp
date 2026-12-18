@@ -27,7 +27,6 @@
 #include "SceneGraphTestFixtures.h"
 #include "SphereLightEntityComponent.h"
 #include "SpotLightEntityComponent.h"
-#include "Sprite/MassEngineSpriteFragments.h"
 #include "TransformEntityComponent.h"
 #include "UObject/Package.h"
 #include "UObject/UObjectIterator.h"
@@ -38,7 +37,7 @@
  * which removes and re-adds the entity and recreates its Mass entity each time.
  * The level is then replaced with the entity still in it.
  * FScene's destructor checks that no primitive remains,
- * so under a rendering RHI a leaked primitive proxy (mesh or sprite) is fatal within the next frames.
+ * so under a rendering RHI a leaked primitive proxy is fatal within the next frames.
  * NullRHI never creates a proxy.
  */
 namespace SceneGraphMassEditorTests
@@ -58,7 +57,7 @@ namespace SceneGraphMassEditorTests
 		StaticMesh,
 		/** A static mesh through the automatic instanced static mesh path. */
 		AutoISMMesh,
-		/** A primitive proxy, a light proxy and the editor sprite on one entity. */
+		/** A primitive proxy and a light proxy on one entity. */
 		MeshAndSphereLight,
 		Num,
 	};
@@ -76,26 +75,21 @@ namespace SceneGraphMassEditorTests
 	};
 	static_assert(UE_ARRAY_COUNT(EntityKindNames) == static_cast<SIZE_T>(EEntityKind::Num), "Every entity kind needs a test case name");
 
-	static bool CarriesLight(const EEntityKind Kind)
-	{
-		return Kind != EEntityKind::StaticMesh && Kind != EEntityKind::AutoISMMesh;
-	}
-
-	/** Whether a Mass light carries the editor sprite. */
-	static bool CarriesSprite(const EEntityKind Kind)
+	/** Whether this kind presents a light through Mass in an editor world. */
+	static bool PresentsLightThroughMass(const EEntityKind Kind)
 	{
 		switch (Kind)
 		{
 		case EEntityKind::LevelLight:
 		case EEntityKind::SphereLight:
 		case EEntityKind::MeshAndSphereLight:
-			return !UE::SceneGraphLights::UsesEditorLightIcon(ESceneGraphLightType::Sphere);
+			return UE::SceneGraphLights::UsesEditorLightIcon(ESceneGraphLightType::Sphere);
 		case EEntityKind::SpotLight:
-			return !UE::SceneGraphLights::UsesEditorLightIcon(ESceneGraphLightType::Spot);
+			return UE::SceneGraphLights::UsesEditorLightIcon(ESceneGraphLightType::Spot);
 		case EEntityKind::RectLight:
-			return !UE::SceneGraphLights::UsesEditorLightIcon(ESceneGraphLightType::Rect);
+			return UE::SceneGraphLights::UsesEditorLightIcon(ESceneGraphLightType::Rect);
 		case EEntityKind::CapsuleLight:
-			return !UE::SceneGraphLights::UsesEditorLightIcon(ESceneGraphLightType::Capsule);
+			return UE::SceneGraphLights::UsesEditorLightIcon(ESceneGraphLightType::Capsule);
 		default:
 			return false;
 		}
@@ -217,19 +211,14 @@ namespace SceneGraphMassEditorTests
 			return false;
 		}
 		bool bCreated = true;
-		if (CarriesLight(Kind) && !View.HasTag<FMassLightSceneProxyCreatedTag>())
+		if (PresentsLightThroughMass(Kind) && !View.HasTag<FMassLightSceneProxyCreatedTag>())
 		{
 			Test.AddError(TEXT("The light's create pass has not run after the editor moves"));
 			bCreated = false;
 		}
-		if (CarriesSprite(Kind) && !View.HasTag<FMassEditorSpriteSceneProxyCreatedTag>())
+		if (!PresentsLightThroughMass(Kind) && View.HasTag<FMassLightSceneProxyCreatedTag>())
 		{
-			Test.AddError(TEXT("The sprite's create pass has not run after the editor moves"));
-			bCreated = false;
-		}
-		if (!CarriesSprite(Kind) && View.HasTag<FMassEditorSpriteSceneProxyCreatedTag>())
-		{
-			Test.AddError(TEXT("A sprite was created for an entity that carries none"));
+			Test.AddError(TEXT("A Mass light proxy was created when the entity should not present a light through Mass"));
 			bCreated = false;
 		}
 		if ((Kind == EEntityKind::StaticMesh || Kind == EEntityKind::MeshAndSphereLight) && !View.HasTag<FMassSceneProxyCreatedTag>())

@@ -22,12 +22,12 @@ namespace UE::MassEngine::RenderState
 	 * so they cannot follow the binding table's size at runtime.
 	 * The processors check the table fits.
 	 */
-	inline constexpr int32 MaxBindings = 4;
+	inline constexpr int32 MaxBindings = 3;
 }
 
 /**
  * The render-state pipeline,
- * generic over every kind of render state MassEngine presents (static meshes, lights, editor sprites).
+ * generic over every kind of render state MassEngine presents (static meshes, lights, decals).
  *
  * Setup builds a kind's derived render-state fragment from the fragments an entity authors.
  * From then on the create, dirty and destroy passes work through the FMassRenderStateHelper that fragment holds

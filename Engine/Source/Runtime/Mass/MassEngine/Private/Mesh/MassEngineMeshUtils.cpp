@@ -215,24 +215,16 @@ namespace UE::MassEngine::Mesh
 #if WITH_EDITOR
 	void InitializePrimitiveSceneProxyDescFromEditorFragment(const FMassEditorVisualizationFragment& EditorMeshFragment, FPrimitiveSceneProxyDesc& PrimitiveSceneProxyDesc)
 	{
-		InitializePrimitiveSceneProxyDescFromEditorState(
-			{
-				.bShouldRenderSelected = static_cast<bool>(EditorMeshFragment.bShouldRenderSelected),
-				.bHiddenInEditor = static_cast<bool>(EditorMeshFragment.bHiddenInEditor),
-				.bLevelInstanceEditingState = static_cast<bool>(EditorMeshFragment.bLevelInstanceEditingState),
-			}, PrimitiveSceneProxyDesc);
+		const bool bShouldRenderSelected = static_cast<bool>(EditorMeshFragment.bShouldRenderSelected);
+		const bool bHiddenInEditor = static_cast<bool>(EditorMeshFragment.bHiddenInEditor);
+		PrimitiveSceneProxyDesc.bShouldRenderSelected = bShouldRenderSelected;
+		PrimitiveSceneProxyDesc.bSelected = bShouldRenderSelected;
+		PrimitiveSceneProxyDesc.bIndividuallySelected = false;
+		PrimitiveSceneProxyDesc.bIsHiddenEd = bHiddenInEditor;
+		PrimitiveSceneProxyDesc.bIsVisibleEditor = !bHiddenInEditor;
+		PrimitiveSceneProxyDesc.bLevelInstanceEditingState = static_cast<bool>(EditorMeshFragment.bLevelInstanceEditingState);
 		PrimitiveSceneProxyDesc.OverlayColor = EditorMeshFragment.OverlayColor;
 		PrimitiveSceneProxyDesc.bWantsEditorEffects = EditorMeshFragment.OverlayColor.A != 0;
-	}
-
-	void InitializePrimitiveSceneProxyDescFromEditorState(const FMassEditorPrimitiveVisualizationState& State, FPrimitiveSceneProxyDesc& PrimitiveSceneProxyDesc)
-	{
-		PrimitiveSceneProxyDesc.bShouldRenderSelected = State.bShouldRenderSelected;
-		PrimitiveSceneProxyDesc.bSelected = State.bShouldRenderSelected;
-		PrimitiveSceneProxyDesc.bIndividuallySelected = false;
-		PrimitiveSceneProxyDesc.bIsHiddenEd = State.bHiddenInEditor;
-		PrimitiveSceneProxyDesc.bIsVisibleEditor = !State.bHiddenInEditor;
-		PrimitiveSceneProxyDesc.bLevelInstanceEditingState = State.bLevelInstanceEditingState;
 	}
 #endif // WITH_EDITOR
 

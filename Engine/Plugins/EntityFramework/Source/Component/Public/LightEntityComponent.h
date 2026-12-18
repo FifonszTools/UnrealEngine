@@ -27,7 +27,6 @@ class ULightComponent;
 class ULightComponentBase;
 class UMaterialInterface;
 class UTextureLightProfile;
-struct FMassEditorSpriteVisualizationFragment;
 struct FMassLightAssetsFragment;
 struct FMassLightFragment;
 struct FMassLightInfluenceFragment;
@@ -82,8 +81,8 @@ class transform_component;
  * A light presents either through a transient proxy actor carrying a ULightComponent,
  * or through MassEngine's light fragments on the owning entity when SceneGraph.Mass.Rendering.Lights.Enabled is set.
  * The path is chosen once, at initialization.
- * On the Mass path in an editor build the light also publishes an editor sprite, which is what a viewport click hits,
- * since the light itself rasterizes no primitive.
+ * In editor worlds the Mass path is gated on UE::SceneGraphLights::UsesEditorLightIcon, since the editor's persistent
+ * visualizer draws the light icon and handles viewport selection without a proxy actor.
  */
 class light_component : public component
 {
@@ -276,31 +275,11 @@ protected:
 private:
 
 	/**
-	 * Whether the light should present through Mass, from the console variable, the light type
-	 * and whether the world it initializes in hosts Mass entities (see UE::SceneGraphMass::DoesWorldHostMassEntities).
+	 * Whether the light should present through Mass, from the console variable, the light type,
+	 * whether the world it initializes in hosts Mass entities (see UE::SceneGraphMass::DoesWorldHostMassEntities),
+	 * and in editor worlds whether the editor draws its own light icon (UE::SceneGraphLights::UsesEditorLightIcon).
 	 */
 	bool ShouldPresentThroughMass() const;
-
-#if WITH_EDITOR
-	/**
-	 * Publish the editor-only fragments a Mass light needs to be picked in a viewport: the entity's typed element handle,
-	 * the sprite carrying the light class's icon and the sprite's own visualization state.
-	 * The icon is the light's only primitive, so it is also the only thing a viewport click can hit.
-	 * Only the typed element handle is published when UE::SceneGraphLights::UsesEditorLightIcon is true.
-	 * Routed through UE::SceneGraphMass::EditorPresentation, the same helper the Mass mesh path publishes through.
-	 */
-	void PublishEditorFragments();
-
-	/**
-	 * Republish the sprite's visualization state and raise SignalName once the entity is in the scene.
-	 * The Mass path's answer to dirtying the proxy actor's render state.
-	 * A no-op when the editor draws the light icon, since no sprite was published.
-	 */
-	void PublishEditorVisualizationFragment(FName SignalName);
-
-	/** The sprite's visualization state, from the editor's hidden and selected state as last set. */
-	FMassEditorSpriteVisualizationFragment MakeEditorVisualizationFragment() const;
-#endif // WITH_EDITOR
 
 	/**
 	 * Hand the fragments named by ChangedFragments, built from the authored state, to the Mass bridge.
@@ -347,7 +326,9 @@ private:
 #if WITH_EDITORONLY_DATA
 	/**
 	 * The editor's hidden and selected state as last set, kept across scene removals so a re-added light comes back as it left.
-	 * Hidden also folds into FMassLightFragment::bAffectsWorld on the Mass path, as hiding the proxy actor stops its light component rendering.
+	 * Hidden folds into FMassLightFragment::bAffectsWorld on the Mass path, as hiding the proxy actor stops its light component rendering.
+	 * Selection is pushed onto the proxy actor when the light takes the actor path.
+	 * On the Mass path the editor's visualizer tracks selection.
 	 */
 	bool bHiddenInEditor = false;
 	bool bRenderAsSelected = false;

@@ -72,25 +72,16 @@ public:
 		return GetTransform();
 	}
 
-	/**
-	 * The bounds, visibility and custom data the primitive publishes.
-	 * Lives on the entity for the mesh kinds.
-	 * A kind that must not share the entity's one FMassRenderPrimitiveFragment
-	 * (the editor sprite beside a mesh) owns its copy and overrides both, and the EntityView overload.
-	 */
-	UE_API virtual const FMassRenderPrimitiveFragment& GetRenderPrimitiveFragment() const;
-	UE_API virtual FMassRenderPrimitiveFragment& GetMutableRenderPrimitiveFragment();
+	/** The bounds, visibility and custom data the primitive publishes on the entity. */
+	UE_API const FMassRenderPrimitiveFragment& GetRenderPrimitiveFragment() const;
+	UE_API FMassRenderPrimitiveFragment& GetMutableRenderPrimitiveFragment();
 
 #if WITH_EDITOR
 	UE_API virtual void NotifyRenderStateChanged();
 	void UpdateSelection();
 	void UpdateLevelInstanceEditingState();
-	/**
-	 * Whether the entity's publisher hid this primitive in the editor, read from the entity on every visibility update.
-	 * The mesh kinds read FMassEditorVisualizationFragment.
-	 * A kind with its own visualization fragment (the editor sprite) overrides this to read it.
-	 */
-	UE_API virtual bool IsHiddenInEditor() const;
+	/** Whether the entity's publisher hid this primitive in the editor, read from FMassEditorVisualizationFragment. */
+	UE_API bool IsHiddenInEditor() const;
 #endif // WITH_EDITOR
 	bool IsDrawnInGame() const;
 	bool CheckPSOPrecachingAndBoostPriority(EPSOPrecachePriority NewPSOPrecachePriority = EPSOPrecachePriority::High);
@@ -212,7 +203,7 @@ protected:
 	UE_API virtual FMassPrimitiveRenderPose GetRenderPose(const FMassEntityView& EntityView) const;
 
 	/** GetMutableRenderPrimitiveFragment read through EntityView, for a caller that already resolved the entity. */
-	UE_API virtual FMassRenderPrimitiveFragment& GetMutableRenderPrimitiveFragment(const FMassEntityView& EntityView);
+	UE_API FMassRenderPrimitiveFragment& GetMutableRenderPrimitiveFragment(const FMassEntityView& EntityView);
 
 	//~ Begin FMassRenderStateHelper interface
 	/**

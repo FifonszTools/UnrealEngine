@@ -9,7 +9,6 @@
 #include "EntityMassHelper.h"
 #include "EntityTypedElementSupport.h"
 #include "Mesh/MassEngineMeshFragments.h"
-#include "Sprite/MassEngineSpriteFragments.h"
 #include "StructUtils/InstancedStruct.h"
 #include "StructUtils/StructView.h"
 
@@ -44,16 +43,6 @@ namespace UE::SceneGraphMass::EditorPresentation
 		{
 			UE::SceneGraphAPI::Mass::Signal(Entity, SignalName);
 		}
-	}
-
-	void PublishSprite(const TNotNull<verse::entity*> Entity, UTexture2D* const Sprite, const float SpriteScale, const FName SpriteCategory)
-	{
-		FMassEditorSpriteFragment SpriteFragment;
-		SpriteFragment.Sprite = Sprite;
-		SpriteFragment.SpriteScale = SpriteScale;
-		SpriteFragment.SpriteCategory = SpriteCategory;
-
-		UE::SceneGraphAPI::Mass::AddConstFragmentToShare(Entity, FInstancedStruct::Make(SpriteFragment));
 	}
 }
 

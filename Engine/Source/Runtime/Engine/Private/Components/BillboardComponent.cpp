@@ -18,12 +18,16 @@
 #include "Engine/Engine.h"
 #include "GameFramework/ActorPrimitiveColorHandler.h"
 #include "GameFramework/PrimitiveComponentUtilities.h"
-#include "SpriteSceneProxyDesc.h"
 #include "StateStream/Annotation/AnnotationComponents.h"
 #include "StateStream/StateStreamSceneProxyUtils.h"
 #include "TextureResource.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(BillboardComponent)
+
+namespace BillboardConstants
+{
+	constexpr float DefaultScreenSize = 0.0025f;
+}
 
 #if WITH_EDITORONLY_DATA
 float UBillboardComponent::EditorScale = 1.0f;
@@ -40,37 +44,66 @@ public:
 	}
 
 	/** Initialization constructor. */
-	explicit FSpriteSceneProxy(const FSpriteSceneProxyDesc& InDesc)
-		: FPrimitiveSceneProxy(InDesc)
-		, ScreenSize(InDesc.ScreenSize)
-		, Texture(InDesc.Sprite)
-		, U(InDesc.U)
-		// UL and VL only mean anything against a texture.
-		// Without one the sizing branch in GetDynamicMeshElements never runs.
-		, ComponentUL(InDesc.Sprite ? InDesc.UL : 0.0f)
-		, V(InDesc.V)
-		, ComponentVL(InDesc.Sprite ? InDesc.VL : 0.0f)
-		, OpacityMaskRefVal(InDesc.OpacityMaskRefVal)
-		, Color(InDesc.Color)
-		, bIsScreenSizeScaled(InDesc.bIsScreenSizeScaled)
-		, bIsActorLocked(InDesc.bIsActorLocked)
+	FSpriteSceneProxy(const UBillboardComponent* InComponent, float SpriteScale)
+		: FPrimitiveSceneProxy(InComponent)
+		, ScreenSize(InComponent->ScreenSize)
+		, U(InComponent->U)
+		, V(InComponent->V)
+		, Color(FLinearColor::White)
+		, bIsScreenSizeScaled(InComponent->bIsScreenSizeScaled)
+		, bIsActorLocked(false)
 #if WITH_EDITORONLY_DATA
-		, bUseInEditorScaling(InDesc.bUseInEditorScaling)
-		, EditorScale(InDesc.EditorScale)
+		, bUseInEditorScaling(InComponent->bUseInEditorScaling)
+		, EditorScale(InComponent->EditorScale)
 #endif
 	{
 #if WITH_EDITOR
-		// Extract the sprite category from the description if in the editor
-		if ( GIsEditor )
+		// Extract the sprite category from the component if in the editor
+		if (GIsEditor && GEngine)
 		{
-			SpriteCategoryIndex = GEngine->GetSpriteCategoryIndex( InDesc.SpriteCategory );
+			SpriteCategoryIndex = GEngine->GetSpriteCategoryIndex(InComponent->SpriteInfo.Category);
 		}
-#endif //WITH_EDITOR
+#endif // WITH_EDITOR
 
 		bWillEverBeLit = false;
 
 		// Calculate the scale factor for the sprite.
-		Scale = InDesc.TransformScale * InDesc.SpriteScale * 0.25f;
+		Scale = InComponent->GetComponentTransform().GetMaximumAxisScale() * SpriteScale * 0.25f;
+
+		OpacityMaskRefVal = InComponent->OpacityMaskRefVal;
+
+		if (InComponent->Sprite)
+		{
+			Texture = InComponent->Sprite;
+
+			// Set UL and VL to the size of the texture if they are set to 0.0, otherwise use the given value
+			ComponentUL = InComponent->UL;
+			ComponentVL = InComponent->VL;
+		}
+		else
+		{
+			Texture = nullptr;
+			ComponentUL = ComponentVL = 0.0f;
+		}
+
+		if (const AActor* Owner = InComponent->GetOwner())
+		{
+			// If the owner of this sprite component is an ALight, tint the sprite
+			// to match the lights color.
+			if (const ALight* Light = Cast<ALight>(Owner))
+			{
+				if (Light->GetLightComponent())
+				{
+					Color = Light->GetLightComponent()->LightColor.ReinterpretAsLinear();
+					Color.A = 1.0f;
+				}
+			}
+
+			// Save off override states
+#if WITH_EDITORONLY_DATA
+			bIsActorLocked = InComponent->bShowLockedLocation && Owner->IsLockLocation();
+#endif // WITH_EDITORONLY_DATA
+		}
 	}
 
 	// FPrimitiveSceneProxy interface.
@@ -222,68 +255,6 @@ private:
 #endif // #if WITH_EDITORONLY_DATA
 };
 
-FSpriteSceneProxyDesc::FSpriteSceneProxyDesc(const UBillboardComponent* InComponent)
-{
-	InitializeFromBillboardComponent(InComponent);
-}
-
-void FSpriteSceneProxyDesc::InitializeFromBillboardComponent(const UBillboardComponent* InComponent)
-{
-	InitializeFromPrimitiveComponent(InComponent);
-
-	Sprite = InComponent->Sprite;
-	U = InComponent->U;
-	UL = InComponent->UL;
-	V = InComponent->V;
-	VL = InComponent->VL;
-	ScreenSize = InComponent->ScreenSize;
-	OpacityMaskRefVal = InComponent->OpacityMaskRefVal;
-	bIsScreenSizeScaled = InComponent->bIsScreenSizeScaled != 0;
-	// The component uses absolute scale, so this is the sprite's own scale and not its attach parent's.
-	TransformScale = InComponent->GetComponentTransform().GetMaximumAxisScale();
-
-#if WITH_EDITORONLY_DATA
-	SpriteCategory = InComponent->SpriteInfo.Category;
-	bUseInEditorScaling = InComponent->bUseInEditorScaling;
-	EditorScale = UBillboardComponent::EditorScale;
-#endif // WITH_EDITORONLY_DATA
-
-	// Named OwnerActor because Owner would shadow FPrimitiveSceneProxyDesc::Owner,
-	// which the preflight compiler treats as an error.
-	if (const AActor* OwnerActor = InComponent->GetOwner())
-	{
-#if WITH_EDITOR
-		SpriteScale = OwnerActor->SpriteScale;
-#endif // WITH_EDITOR
-
-		// If the owner of this sprite component is an ALight, tint the sprite to match the light's color.
-		if (const ALight* Light = Cast<ALight>(OwnerActor))
-		{
-			if (Light->GetLightComponent())
-			{
-				Color = Light->GetLightComponent()->LightColor.ReinterpretAsLinear();
-				Color.A = 255;
-			}
-		}
-
-		// Save off override states.
-#if WITH_EDITORONLY_DATA
-		bIsActorLocked = InComponent->bShowLockedLocation && OwnerActor->IsLockLocation();
-#endif // WITH_EDITORONLY_DATA
-	}
-}
-
-void FSpriteSceneProxyDesc::GetUsedMaterials(TArray<UMaterialInterface*>& OutMaterials, const bool bGetDebugMaterials) const
-{
-	// Like every other desc, this only adds to the caller's list.
-	// A sprite has nothing to add.
-}
-
-FPrimitiveSceneProxy* CreateSpriteSceneProxy(const FSpriteSceneProxyDesc& InDesc)
-{
-	return new FSpriteSceneProxy(InDesc);
-}
-
 UBillboardComponent::UBillboardComponent(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
@@ -310,7 +281,7 @@ UBillboardComponent::UBillboardComponent(const FObjectInitializer& ObjectInitial
 	SetUsingAbsoluteScale(true);
 
 	bIsScreenSizeScaled = false;
-	ScreenSize = UE::Sprite::DefaultScreenSize;
+	ScreenSize = BillboardConstants::DefaultScreenSize;
 	U = 0;
 	V = 0;
 	UL = 0;
@@ -471,7 +442,14 @@ FPrimitiveSceneProxy* UBillboardComponent::CreateSceneProxy()
 
 	if (!UE::BillboardAnnotation::UsesAnnotation())
 	{
-		return CreateSpriteSceneProxy(FSpriteSceneProxyDesc(this));
+		float SpriteScale = 1.0f;
+#if WITH_EDITOR
+		if (const AActor* Owner = GetOwner())
+		{
+			SpriteScale = Owner->SpriteScale;
+		}
+#endif // WITH_EDITOR
+		return new FSpriteSceneProxy(this, SpriteScale);
 	}
 
 	if (AnnotationHandle.IsHandleValid())

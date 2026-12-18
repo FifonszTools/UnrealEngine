@@ -32,10 +32,7 @@
 #include "SceneGraphTestFixtures.h"
 #include "SceneInterface.h"
 #include "SphereLightEntityComponent.h"
-#include "Sprite/MassEngineSpriteFragments.h"
-#include "StateStream/Annotation/AnnotationEntity.h"
 #include "StaticMeshCompiler.h"
-#include "StructUtils/StructView.h"
 
 #define UE_TEST_NAME_ROOT "System.Engine.SceneGraph.Mass.Editor"
 
@@ -95,7 +92,7 @@ namespace SceneGraphMassSceneRecreateTests
 		}
 	};
 
-	/** One entity per kind of render state the binding table drives: a static mesh primitive, and a sphere light carrying the editor sprite. */
+	/** Scene-graph entities exercising the mesh and, when Mass presents lights in this editor world, light render-state bindings. */
 	struct FScenario
 	{
 		/** Pinned so the mesh takes the per-entity primitive path, whose create pass leaves a tag the test can observe. */
@@ -107,7 +104,7 @@ namespace SceneGraphMassSceneRecreateTests
 		verse::entity* MeshEntity = nullptr;
 		verse::entity* LightEntity = nullptr;
 
-		/** Editor world with both entities in the scene and both passes ready to run, reporting and returning false on failure. */
+		/** Editor world with the mesh, the light when Mass presents it, and both passes ready to run, returning false on failure. */
 		bool Initialize(FAutomationTestBase& Test)
 		{
 			if (!Fixture.Initialize(Test, EWorldType::Editor))
@@ -119,11 +116,21 @@ namespace SceneGraphMassSceneRecreateTests
 			{
 				return false;
 			}
-			if (!Fixture.CreateDetachedChildWith<verse::sphere_light_component>(Test, LightEntity))
+			TArray<TNotNull<verse::entity*>, TInlineAllocator<2>> EntitiesToAdd = { MeshEntity };
+			// Add a light only when Mass presents it, since HasCreatedTags and SweepClearedTags assert on FMassLightSceneProxyCreatedTag.
+			if (LightPresentsThroughMass())
 			{
-				return false;
+				if (!Fixture.CreateDetachedChildWith<verse::sphere_light_component>(Test, LightEntity))
+				{
+					return false;
+				}
+				EntitiesToAdd.Add(LightEntity);
 			}
-			if (!Fixture.RootEntity->AddEntitiesNative({ MeshEntity, LightEntity }))
+			else
+			{
+				Test.AddInfo(TEXT("Editor light icon is off: sphere light uses proxy actor and is omitted from Mass render-state checks"));
+			}
+			if (!Fixture.RootEntity->AddEntitiesNative(EntitiesToAdd))
 			{
 				Test.AddError(TEXT("Adding the entities to the scene failed"));
 				return false;
@@ -152,35 +159,45 @@ namespace SceneGraphMassSceneRecreateTests
 			Passes.Run(Fixture);
 		}
 
-		/** Whether the light carries the editor sprite. */
-		static bool CarriesSprite()
+		/** Whether the light presents through Mass in this editor world. */
+		static bool LightPresentsThroughMass()
 		{
-			return !UE::SceneGraphLights::UsesEditorLightIcon(ESceneGraphLightType::Sphere);
+			return UE::SceneGraphLights::UsesEditorLightIcon(ESceneGraphLightType::Sphere);
 		}
 
 		/** Whether every kind's create pass has tagged its entity, which is all NullRHI lets the test observe. */
 		bool HasCreatedTags() const
 		{
 			const FMassEntityView MeshView = UE::SceneGraphAPI::Mass::GetEntityView(MeshEntity);
+			if (!MeshView.IsValid() || !MeshView.HasTag<FMassSceneProxyCreatedTag>())
+			{
+				return false;
+			}
+			if (LightEntity == nullptr)
+			{
+				return true;
+			}
 			const FMassEntityView LightView = UE::SceneGraphAPI::Mass::GetEntityView(LightEntity);
-			return MeshView.IsValid() && LightView.IsValid()
-				&& MeshView.HasTag<FMassSceneProxyCreatedTag>()
-				&& LightView.HasTag<FMassLightSceneProxyCreatedTag>()
-				&& CarriesSprite() == LightView.HasTag<FMassEditorSpriteSceneProxyCreatedTag>();
+			return LightView.IsValid() && LightView.HasTag<FMassLightSceneProxyCreatedTag>();
 		}
 
-		/** Whether both entities are live in Mass with no kind's created tag, the state a skipped create pass leaves them in. */
+		/** Whether the active entities are live in Mass with no kind's created tag, the state a skipped create pass leaves them in. */
 		bool HasNoCreatedTags() const
 		{
 			const FMassEntityView MeshView = UE::SceneGraphAPI::Mass::GetEntityView(MeshEntity);
+			if (!MeshView.IsValid() || MeshView.HasTag<FMassSceneProxyCreatedTag>())
+			{
+				return false;
+			}
+			if (LightEntity == nullptr)
+			{
+				return true;
+			}
 			const FMassEntityView LightView = UE::SceneGraphAPI::Mass::GetEntityView(LightEntity);
-			return MeshView.IsValid() && LightView.IsValid()
-				&& !MeshView.HasTag<FMassSceneProxyCreatedTag>()
-				&& !LightView.HasTag<FMassLightSceneProxyCreatedTag>()
-				&& !LightView.HasTag<FMassEditorSpriteSceneProxyCreatedTag>();
+			return LightView.IsValid() && !LightView.HasTag<FMassLightSceneProxyCreatedTag>();
 		}
 
-		/** The Mass entities behind the two scene-graph entities at the time of the call. */
+		/** The Mass entities behind the active scene-graph entities at the time of the call. */
 		struct FMassHandles
 		{
 			FMassEntityHandle Mesh;
@@ -194,7 +211,10 @@ namespace SceneGraphMassSceneRecreateTests
 		 */
 		FMassHandles CaptureMassHandles() const
 		{
-			return { UE::SceneGraphAPI::Mass::GetEntityView(MeshEntity).GetEntity(), UE::SceneGraphAPI::Mass::GetEntityView(LightEntity).GetEntity() };
+			const FMassEntityHandle LightHandle = LightEntity != nullptr
+				? UE::SceneGraphAPI::Mass::GetEntityView(LightEntity).GetEntity()
+				: FMassEntityHandle();
+			return { UE::SceneGraphAPI::Mass::GetEntityView(MeshEntity).GetEntity(), LightHandle };
 		}
 
 		/**
@@ -206,13 +226,16 @@ namespace SceneGraphMassSceneRecreateTests
 		bool SweepClearedTags(const FMassHandles& Handles) const
 		{
 			const FMassEntityView MeshView = FMassEntityView::TryMakeView(*Fixture.EntityManager, Handles.Mesh);
-			const FMassEntityView LightView = FMassEntityView::TryMakeView(*Fixture.EntityManager, Handles.Light);
-			if (!MeshView.IsSet() || !LightView.IsSet() || LightView.HasTag<FMassLightSceneProxyCreatedTag>())
+			if (!MeshView.IsSet() || MeshView.HasTag<FMassSceneProxyCreatedTag>())
 			{
 				return false;
 			}
-			return !MeshView.HasTag<FMassSceneProxyCreatedTag>()
-				&& (!CarriesSprite() || !LightView.HasTag<FMassEditorSpriteSceneProxyCreatedTag>());
+			if (LightEntity == nullptr)
+			{
+				return true;
+			}
+			const FMassEntityView LightView = FMassEntityView::TryMakeView(*Fixture.EntityManager, Handles.Light);
+			return LightView.IsSet() && !LightView.HasTag<FMassLightSceneProxyCreatedTag>();
 		}
 	};
 } // namespace SceneGraphMassSceneRecreateTests
@@ -682,83 +705,6 @@ bool FSceneGraphMassRebuildOfUntaggedEntityTest::RunTest(const FString& Paramete
 
 	EntityManager.DestroyEntity(Entity);
 	UTEST_TRUE(TEXT("Destroying the world succeeds"), Fixture.WorldWrapper.DestroyTestWorld(false));
-	return true;
-}
-
-namespace SceneGraphMassSceneRecreateTests
-{
-	/**
-	 * The editor sprite's helper on the light's current Mass entity, seen through the primitive base it derives from.
-	 * The sprite's render-state fragment is private to MassEngine, so it is found by name.
-	 */
-	static FMassPrimitiveRenderStateHelper* FindSpriteHelper(FMassEntityManager& EntityManager, verse::entity* LightEntity)
-	{
-		static const UScriptStruct* SpriteFragmentType = FindObject<UScriptStruct>(nullptr, TEXT("/Script/MassEngine.MassEditorSpriteRenderStateFragment"));
-		const FMassEntityHandle Entity = UE::SceneGraphAPI::Mass::GetEntityView(LightEntity).GetEntity();
-		if (SpriteFragmentType == nullptr || !EntityManager.IsEntityValid(Entity))
-		{
-			return nullptr;
-		}
-		const FStructView FragmentView = EntityManager.GetFragmentDataStruct(Entity, SpriteFragmentType);
-		if (!FragmentView.IsValid())
-		{
-			return nullptr;
-		}
-		FMassRenderStateFragmentBase& Fragment = FragmentView.Get<FMassRenderStateFragmentBase>();
-		return Fragment.HasRenderStateHelper() ? &Fragment.GetRenderStateHelper<FMassPrimitiveRenderStateHelper>() : nullptr;
-	}
-}
-
-/**
- * With scene annotations on, the editor sprite renders as an annotation entity that FMassSpriteRenderStateHelper::CreatePrimitiveRenderState creates.
- * FMassRenderStateHelper::TryCreateRenderState answers a live annotation as created,
- * and FMassPrimitiveRenderStateHelper clears the gated-out and rebuild-pending states before calling that hook,
- * so the sprite is tagged, with no scene proxy and no rebuild pending, before and after a global sweep releases and recreates it.
- */
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSceneGraphMassSpriteAnnotationCreateHookTest, UE_TEST_NAME_ROOT ".SpriteAnnotationGoesThroughTheCreateHook"
-	, SceneGraphTestFixtures::EditorWorldTestFlags)
-bool FSceneGraphMassSpriteAnnotationCreateHookTest::RunTest(const FString& Parameters)
-{
-	using namespace SceneGraphMassSceneRecreateTests;
-
-	// NullRHI gates every primitive out before the hook, and the annotation path needs the state stream subsystem a rendering RHI brings.
-	if (!FApp::CanEverRender() || !UE::StateStream::Annotation::IsEnabled() || !FScenario::CarriesSprite())
-	{
-		AddInfo(TEXT("Needs a rendering RHI, r.SceneAnnotations and the editor light icon: skipped"));
-		return true;
-	}
-
-	FScenario Scenario;
-	if (!Scenario.Initialize(*this))
-	{
-		return false;
-	}
-
-	auto CheckAnnotationState = [this, &Scenario](const TCHAR* When)
-	{
-		const FMassPrimitiveRenderStateHelper* Helper = FindSpriteHelper(*Scenario.Fixture.EntityManager, Scenario.LightEntity);
-		const FMassEntityView LightView = UE::SceneGraphAPI::Mass::GetEntityView(Scenario.LightEntity);
-		TestTrue(FString::Printf(TEXT("%s: the light carries a sprite helper"), When), Helper != nullptr);
-		TestTrue(FString::Printf(TEXT("%s: the sprite is tagged"), When), LightView.IsValid() && LightView.HasTag<FMassEditorSpriteSceneProxyCreatedTag>());
-		if (Helper)
-		{
-			TestTrue(FString::Printf(TEXT("%s: the annotation counts as created"), When), Helper->IsRenderStateCreated());
-			TestNull(FString::Printf(TEXT("%s: the annotation path builds no scene proxy"), When), Helper->GetSceneProxy());
-			TestFalse(FString::Printf(TEXT("%s: no rebuild is pending"), When), Helper->IsRenderStateDirty());
-		}
-	};
-
-	Scenario.RunCreatePasses();
-	CheckAnnotationState(TEXT("First create pass"));
-
-	{
-		FGlobalComponentReregisterContext ReregisterContext;
-	}
-	FlushRenderingCommands();
-	Scenario.RunCreatePasses();
-	CheckAnnotationState(TEXT("After a global sweep"));
-
-	UTEST_TRUE(TEXT("Destroying the world succeeds"), Scenario.Fixture.WorldWrapper.DestroyTestWorld(false));
 	return true;
 }
 

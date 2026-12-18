@@ -63,7 +63,7 @@ namespace UE::MassEngine::Mesh
 		EntityManager.FlushCommands();
 
 		// Then everything still holding render state of any kind:
-		// the ISM group entities, any non-gameplay-owned primitive entity, the lights and the editor sprites.
+		// the ISM group entities, any non-gameplay-owned primitive entity, the lights and the decals.
 		DestroyMatchingEntities([](FMassEntityQuery& Query)
 		{
 			for (const FMassRenderStateBinding& Binding : UE::MassEngine::RenderState::GetBindings())

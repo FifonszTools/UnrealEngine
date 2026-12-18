@@ -482,7 +482,7 @@ void UMassRenderStateDirtyUpdateProcessor::ConfigureQueries(const TSharedRef<FMa
 			Query.AddRequirement<FMassRenderISMFragment>(EMassFragmentAccess::None, EMassFragmentPresence::None);
 		}
 		// As in the create pass: the helpers read the transform with checked accessors,
-		// and the light and sprite kinds keep their render state past a transform removal until their own fragments go.
+		// and the light and decal kinds keep their render state past a transform removal until their own fragments go.
 		UE::MassEngine::RenderPose::AddRequirements(Query);
 		UE::MassEngine::Mesh::AddMeshRenderTransformOverrideRequirement(Query);
 	}
@@ -558,7 +558,7 @@ void UMassDestroyRenderStateProcessor::Execute(FMassEntityManager& EntityManager
 
 	// The scene keeps a raw pointer to each primitive helper's PrimitiveSceneData until a later FScene::Update consumes the proxy removal, so the helpers must outlive it.
 	// They move to the release queue below, whose deferred-cleanup fence deletes them on the game thread once the render thread has caught up.
-	// Light and sprite helpers ride the same fence.
+	// Light and decal helpers ride the same fence.
 	// The delay costs them nothing.
 	TArray<TSharedPtr<FMassRenderStateHelper>> HelpersPendingRelease;
 
@@ -568,7 +568,7 @@ void UMassDestroyRenderStateProcessor::Execute(FMassEntityManager& EntityManager
 
 	// The observer runs once per batch however many of its observed types the operation removes,
 	// so only the fragment types actually leaving are released.
-	// An entity losing its light state keeps its sprite state, and the other way round.
+	// An entity losing its light state keeps its mesh and decal state, and the other way round.
 	const TConstArrayView<const UScriptStruct*> TypesInOperation = GetTypesInOperation(ExecutionContext);
 	const TConstArrayView<FMassRenderStateBinding> Bindings = UE::MassEngine::RenderState::GetBindings();
 	for (int32 BindingIndex = 0; BindingIndex < Bindings.Num(); ++BindingIndex)

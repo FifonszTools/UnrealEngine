@@ -143,7 +143,7 @@ void FMeshEntityComponentImpl_Mass::RemoveFromWorld()
 		, FMassCustomPrimitiveDataFragment::StaticStruct()
 		, FMassMeshRenderTransformOverrideFragment::StaticStruct()
 #if WITH_EDITOR
-		// Not the typed element fragment: it is the entity's, and a light on the same entity carries its hit proxy through it too.
+		// Not the typed element fragment: it is the entity's, and a light on the same entity publishes it on initialization too.
 		, FMassEditorVisualizationFragment::StaticStruct()
 #endif // WITH_EDITOR
 		, FMassRenderISMCandidateTag::StaticStruct()

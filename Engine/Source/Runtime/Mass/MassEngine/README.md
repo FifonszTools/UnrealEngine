@@ -10,7 +10,7 @@ Five independent fragment/processor surfaces, each letting an entity participate
 
 - **Mesh** (`Public/Mesh/`) - drives the renderer from public fragments (`FMassStaticMeshFragment`, `FMassRenderStaticMeshFragment`, `FMassRenderISMFragment`, `FMassRenderPrimitiveFragment`); the render-state machinery (`FMassRenderStateFragmentBase` and its per-kind fragments, the `FMassRenderStateHelper` hierarchy and the binding table in `Private/MassRenderStateBindings.cpp`) is private.
 - **Light** (`Public/Light/`) - point, spot and rect `FLightSceneProxy`s from `FMassLightFragment`, `FMassLightRadianceFragment`, `FMassLightInfluenceFragment` and the optional const shared `FMassLightAssetsFragment`; only the fragments and the signals are public, the render-state fragment, helper and desc utilities are private. Experimental; see Status.
-- **Sprite** (`Public/Sprite/`, `WITH_EDITOR`) - the editor icon an entity draws so it can be picked in a viewport when it renders no primitive of its own, from `FMassEditorSpriteFragment` and `FMassEditorSpriteVisualizationFragment`.
+- **Decal** (`Public/Decal/`) - deferred decals from `FMassDecalInstanceFragment` and the const shared `FMassDecalFragment`.
 - **Physics** (`Public/Physics/`) - batched `FBodyInstance` creation/teardown for Chaos.
 - **AI** (`Public/AI/`) - registers entities as `FNavigationElement`s so they affect navmesh generation.
 
@@ -20,7 +20,7 @@ The surfaces share only the module's signal/group-name vocabulary in `MassEngine
 
 Experimental: the entity-driven render-state representation (the `FMassRenderStateHelper` storage and casting scheme) is expected to change. Do not build external code on the render-state helper being held as a `TSharedPtr` or reached via `static_cast`.
 
-The light surface is a proof of concept and deliberately short of parity with `ULightComponent`: local light types only (no directional or sky), dynamic/movable only (no static lighting or shadow-depth maps), and no PSO precaching for light-function materials. A light proxy carries no hit proxy, so in the editor a light is picked through its sprite. Its shape - its own render-state fragment, one proxy builder per light type - is intended to survive; its coverage is not final.
+The light surface is a proof of concept and deliberately short of parity with `ULightComponent`: local light types only (no directional or sky), dynamic/movable only (no static lighting or shadow-depth maps), and no PSO precaching for light-function materials. A MassEngine light carries no hit proxy and is not pickable on its own; a publisher such as SceneGraph supplies its own editor icon and selection (for example, through an ITF persistent visualizer). Its shape - its own render-state fragment, one proxy builder per light type - is intended to survive; its coverage is not final.
 
 ## Usage Notes
 
@@ -35,7 +35,7 @@ The light surface is a proof of concept and deliberately short of parity with `U
 
 ## Testing
 
-In-tree, world-free: `System.Engine.Mass.MassEngine.Light.*` (desc parity against the light components, the proxy builder), `System.Engine.Mass.MassEngine.Sprite.*` (desc and bounds) and `System.Engine.Mass.MassEngine.RenderState.Lifecycle.*` (the lifecycle rules of `FMassRenderStateHelper`, driven through its entry points on a fake kind). The passes themselves are covered by the SceneGraph suites in `EntityFrameworkTests` and end-to-end by consuming projects; the editor (`WITH_EDITOR` hit-proxy/visualization) and cooked paths are structurally different and need separate validation.
+In-tree, world-free: `System.Engine.Mass.MassEngine.Light.*` (desc parity against the light components, the proxy builder) and `System.Engine.Mass.MassEngine.RenderState.Lifecycle.*` (the lifecycle rules of `FMassRenderStateHelper`, driven through its entry points on a fake kind). The passes themselves are covered by the SceneGraph suites in `EntityFrameworkTests` and end-to-end by consuming projects; the editor (`WITH_EDITOR` hit-proxy/visualization) and cooked paths are structurally different and need separate validation.
 
 ## Dependencies
 
@@ -57,5 +57,5 @@ In-tree, world-free: `System.Engine.Mass.MassEngine.Light.*` (desc parity agains
 
 - `FMassRenderStateHelper` subclasses stand in for a `UPrimitiveComponent` that is never created, as plain (non-`UObject`) types implementing `IPrimitiveComponent`/`IStaticMeshComponent`. Reason: per-entity scene-component objects are exactly the cost this module exists to avoid.
 - `FMassRenderStateFragmentBase` holds a `TSharedPtr<FMassRenderStateHelper>` retrieved via a `static_cast` constrained to `FMassRenderStateHelper` derivatives rather than `FInstancedStruct`. Reason: the helper hierarchy carries `std::atomic` members (in `FMassPrimitiveRenderStateHelper`) that instanced structs cannot hold.
-- Each kind has its own render-state fragment type (`FMassPrimitiveRenderStateFragment`, `FMassLightRenderStateFragment`, `FMassEditorSpriteRenderStateFragment`, none adding members to the base) and its own created tag, instead of one shared pair. Reason: an entity can carry a mesh, a light and an editor sprite at once, Mass allows one instance per fragment type, and a shared tag would let whichever create pass runs first hide the entity from the other kinds' create queries. The light helper implements `FMassRenderStateHelper` directly rather than the primitive base, which is the scene-primitive contract (PSO precaching, hit proxies) a light has no use for.
+- Each kind has its own render-state fragment type (`FMassPrimitiveRenderStateFragment`, `FMassLightRenderStateFragment`, `FMassDecalRenderStateFragment`, none adding members to the base) and its own created tag, instead of one shared pair. Reason: an entity can carry a mesh, a light and a decal at once, Mass allows one instance per fragment type, and a shared tag would let whichever create pass runs first hide the entity from the other kinds' create queries. The light helper implements `FMassRenderStateHelper` directly rather than the primitive base, which is the scene-primitive contract (PSO precaching, hit proxies) a light has no use for.
 - Fragments holding a `TSharedPtr` to a render-state helper opt out of the trivial-copyability check via `TMassFragmentTraits<T>::AuthorAcceptsItsNotTriviallyCopyable`. Reason: the shared pointer makes them formally non-trivially copyable, but a raw memcpy still relocates them correctly because the control block lives on the heap.

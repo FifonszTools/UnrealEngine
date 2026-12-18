@@ -12,7 +12,7 @@
  * Derived render state of one decal entity: holds an FMassDecalRenderStateHelper.
  *
  * Private on purpose: only the decal binding's setup builds it, from FMassDecalFragment and FMassDecalInstanceFragment.
- * Its own fragment type so a decal coexists with a mesh, a light and an editor sprite on one entity.
+ * Its own fragment type so a decal coexists with a mesh and a light on one entity.
  */
 USTRUCT()
 struct FMassDecalRenderStateFragment : public FMassRenderStateFragmentBase

@@ -57,9 +57,8 @@ enum class EMassRenderStateChange : uint16
 	RenderStateDirty = 1 << 5,
 	LightDynamicProperty = 1 << 6,
 	LightRenderStateInvalidated = 1 << 7,
-	EditorSpriteVisualization = 1 << 8,
-	DecalVisualProperty = 1 << 9,
-	DecalRenderStateInvalidated = 1 << 10,
+	DecalVisualProperty = 1 << 8,
+	DecalRenderStateInvalidated = 1 << 9,
 };
 ENUM_CLASS_FLAGS(EMassRenderStateChange);
 
@@ -106,7 +105,7 @@ enum class EMassRenderStateApplyResult : uint8
 /**
  * Base of the fragments through which an entity carries render state.
  * Never added to an entity itself: each kind of render state derives its own fragment type,
- * which is how kinds coexist on one entity (a SceneGraph entity can carry a mesh, a light and, in the editor, a sprite)
+ * which is how kinds coexist on one entity (an entity can carry a mesh, a light and a decal)
  * and how the generic passes query one kind at a time.
  * Nothing queries this base type and no derived type adds a member, which each derived type asserts on its size.
  * The C++ inheritance only shares the helper pointer and its accessors, and lets a pass view any kind's column through this type.
@@ -298,7 +297,7 @@ public:
 
 	/**
 	 * The changes this kind acts on.
-	 * The dirty pass hands a helper only these bits, so a light's radiance change never touches the sprite beside it.
+	 * The dirty pass hands a helper only these bits, so a light's radiance change never touches a mesh beside it.
 	 */
 	virtual EMassRenderStateChange GetHandledChanges() const = 0;
 

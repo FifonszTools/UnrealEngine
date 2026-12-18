@@ -8,7 +8,6 @@
 #include "Misc/NotNull.h"
 #include "UObject/NameTypes.h"
 
-class UTexture2D;
 struct FInstancedStruct;
 
 namespace verse
@@ -24,9 +23,8 @@ namespace verse
  * - The typed element handle is the entity's.
  *   Any publisher may add it, none removes it: it lives until the entity's Mass state is destroyed.
  * - Visualization state (selected, hidden) is per publisher, in a fragment type per render kind
- *   (FMassEditorVisualizationFragment for a mesh, FMassEditorSpriteVisualizationFragment for a sprite).
- *   The editor selects and hides components individually, so a light and a mesh on one entity must be able to disagree,
- *   and each publisher strips only its own fragment on removal.
+ *   (FMassEditorVisualizationFragment for a mesh).
+ *   Each publisher strips only its own fragment on removal.
  * Publishers route through here so the composition and republish rules stay identical across component kinds.
  */
 namespace UE::SceneGraphMass::EditorPresentation
@@ -49,12 +47,6 @@ namespace UE::SceneGraphMass::EditorPresentation
 	 * Before scene entry the entity has no Mass state to signal, and its creation consumes the fragment as just published.
 	 */
 	void RepublishVisualizationState(TNotNull<verse::entity*> Entity, FInstancedStruct&& State, FName SignalName);
-
-	/**
-	 * Publishes the editor icon fragment for an entity that draws no primitive of its own.
-	 * The icon is fixed per component class, so callers publish it once at initialization and never republish it.
-	 */
-	void PublishSprite(TNotNull<verse::entity*> Entity, UTexture2D* Sprite, float SpriteScale, FName SpriteCategory);
 }
 
 #endif // WITH_EDITOR

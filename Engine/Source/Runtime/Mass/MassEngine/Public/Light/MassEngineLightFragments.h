@@ -380,8 +380,7 @@ struct FMassLightSceneProxyCreatedTag : public FMassTag
  * UMassSetupRenderStateProcessor logs once and adds it,
  * so the entity leaves the setup query instead of being retried and re-logged every frame.
  * Removing the tag after fixing the light type lets the setup pass retry.
- * Light-specific on purpose: an unsupported light type must not keep the same entity's other kinds,
- * the editor sprite for one, from being set up.
+ * Light-specific on purpose: an unsupported light type must not keep the same entity's other kinds from being set up.
  */
 USTRUCT()
 struct FMassLightUnsupportedTag : public FMassTag
