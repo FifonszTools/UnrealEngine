@@ -33,7 +33,7 @@ void FQueryRecordTable::AddMemoryStats(FQueryMemoryStats& Stats) const
 	for (int32 Index = 1; Index < Records.Num(); ++Index)
 	{
 		const FExecutionRecord& Record = Records[Index];
-		Stats.RecordArgumentBytes += Record.Request.Arguments.GetAllocatedSize() + Record.Request.InputHandleDependencies.GetAllocatedSize() + Record.InputHandles.GetAllocatedSize();
+		Stats.RecordArgumentBytes += Record.Request.Arguments.GetAllocatedSize() + Record.InputHandles.GetAllocatedSize();
 	}
 }
 

@@ -829,9 +829,9 @@ FQueryMemoryStats FQuerySession::GetMemoryStats() const
 	return Stats;
 }
 
-FQueryHash FQuerySession::FindOrAddQuery(FQueryRegistration& Registration, FQueryRequest&& Query)
+FQueryHash FQuerySession::FindOrAddQuery(FQueryRegistration& Registration, const FQueryHash& Identity, FMemoryView Arguments, TConstArrayView<FQueryHash> InputHandles)
 {
-	const FQueryIndex ExistingIndex = ExecutionRecords.Find(Query.Identity);
+	const FQueryIndex ExistingIndex = ExecutionRecords.Find(Identity);
 	if (ExistingIndex.IsValid())
 	{
 		const FExecutionRecord& Existing = ExecutionRecords[ExistingIndex];
@@ -856,20 +856,25 @@ FQueryHash FQuerySession::FindOrAddQuery(FQueryRegistration& Registration, FQuer
 		return Handles[Existing.OutputHandle].Identity;
 	}
 
-	const FQueryHash OutputIdentity = MakeHandleIdentity(Query.Identity, 0);
+	// Only a new query keeps the bytes of its request
+	FQueryRequest Query;
+	Query.Identity = Identity;
+	Query.BaseIdentity = Registration.BaseIdentity;
+	Query.Arguments.SetNumUninitialized(static_cast<int64>(Arguments.GetSize()));
+	FMemory::Memcpy(Query.Arguments.GetData(), Arguments.GetData(), Arguments.GetSize());
+
+	const FQueryHash OutputIdentity = MakeHandleIdentity(Identity, 0);
 	const FQueryIndex QueryIndex = ExecutionRecords.Add(MoveTemp(Query));
 
 	FExecutionRecord& Record = ExecutionRecords[QueryIndex];
 	Record.Registration = &Registration;
 	Record.OutputHandle = Handles.Add(OutputIdentity, QueryIndex);
 
-	TArray<FQueryHash>& InputIdentities = Record.Request.InputHandleDependencies;
-	Record.InputHandles.Reserve(InputIdentities.Num());
-	for (const FQueryHash& InputIdentity : InputIdentities)
+	Record.InputHandles.Reserve(InputHandles.Num());
+	for (const FQueryHash& InputIdentity : InputHandles)
 	{
 		Record.InputHandles.Add(Handles.FindChecked(InputIdentity));
 	}
-	InputIdentities.Empty();
 
 	return OutputIdentity;
 }

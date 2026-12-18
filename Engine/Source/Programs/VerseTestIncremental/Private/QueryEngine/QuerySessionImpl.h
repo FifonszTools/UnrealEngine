@@ -62,7 +62,7 @@ protected:
 	virtual FQueryRegistration& AddQueryRegistration(TUniquePtr<FQueryRegistration>&& Registration) override;
 	virtual FQueryRegistration* ReinitializeQueryRegistration(UPTRINT Function, const ANSICHAR* Name) override;
 	virtual FQueryRegistration& FindQueryRegistrationByAddress(UPTRINT Function) override;
-	virtual FQueryHash FindOrAddQuery(FQueryRegistration& Registration, FQueryRequest&& Query) override;
+	virtual FQueryHash FindOrAddQuery(FQueryRegistration& Registration, const FQueryHash& Identity, FMemoryView Arguments, TConstArrayView<FQueryHash> InputHandles) override;
 
 private:
 	// Calls the function of every FQueryRegistrar, then finalizes every registration. Can be called again.
