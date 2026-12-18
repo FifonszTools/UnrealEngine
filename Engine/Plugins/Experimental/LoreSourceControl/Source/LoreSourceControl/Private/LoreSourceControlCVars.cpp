@@ -43,6 +43,12 @@ TAutoConsoleVariable<bool> CVarLoreRevisionControlInitialScanEnable(
 	gInitialScanEnable,
 	TEXT("Enables scanning the whole repository for changes on disk in the initial status, instead of only reporting the staged and dirty files."));
 
+static int32 gOverflowRescanScope = 2;
+TAutoConsoleVariable<int32> CVarLoreRevisionControlOverflowRescanScope(
+	TEXT("Lore.OverflowRescan.Scope"),
+	gOverflowRescanScope,
+	TEXT("What the refresh after a directory watcher overflow scans: 0 = every repository root, 1 = every source control location, 2 = only the directories whose watcher overflowed (default)."));
+
 static bool gOptimizeLockStatus = true;
 TAutoConsoleVariable<bool> CVarLoreRevisionControlOptimizeLockStatus(
 	TEXT("Lore.Optimize.LockStatus"),

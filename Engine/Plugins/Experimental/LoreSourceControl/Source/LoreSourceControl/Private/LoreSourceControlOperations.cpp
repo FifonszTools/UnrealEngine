@@ -4473,7 +4473,23 @@ bool FLoreUpdateStatusWorker::ExecuteRepository(const FRepositoryInputContext& I
 	const bool bCheckAllFiles = Operation->ShouldCheckAllFiles();
 	if (bCheckAllFiles)
 	{
-		RequestedDirectories.Add(InContext.RepositoryRoot);
+		// Checking all files scans every file below the requested directories, or the whole repository when none (or the root) is requested.
+		for (const FString& File : InputFiles)
+		{
+			if (Operation->IsDirectoryPath(File))
+			{
+				if (FPaths::IsSamePath(File, InContext.RepositoryRoot))
+				{
+					RequestedDirectories.Reset();
+					break;
+				}
+				RequestedDirectories.Add(File);
+			}
+		}
+		if (RequestedDirectories.IsEmpty())
+		{
+			RequestedDirectories.Add(InContext.RepositoryRoot);
+		}
 	}
 	else
 	{

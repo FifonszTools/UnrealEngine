@@ -8,6 +8,7 @@
 #include "LoreSourceControlAPI.h"
 #include "LoreSourceControlUtils.h"
 #include "LoreSourceControlCached.h"
+#include "LoreSourceControlCVars.h"
 #include "ISourceControlModule.h"
 #include "IDirectoryWatcher.h"
 #include "DirectoryWatcherModule.h"
@@ -18,6 +19,7 @@
 #include "HAL/FileManager.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "Misc/PathViews.h"
 
 static FString GetTriggerFileRootUrc(const FString& ProjectDirectory)
 {
@@ -103,7 +105,24 @@ void FLoreSourceControlClientInfo::Tick()
 					Operation->SetForceUpdate(true);
 					Operation->SetCheckingAllFiles(true);
 
-					TArray<FString> Filenames = LoreSourceControlUtils::GetSourceControlLocations();
+					// Checking all files scans every directory given, so the scope is the set of directories passed.
+					const int32 Scope = LoreSourceControlCVars::CVarLoreRevisionControlOverflowRescanScope.GetValueOnGameThread();
+					TArray<FString> Filenames;
+					if (Scope >= 2 && OverflowedDirectories.Num() > 0)
+					{
+						Filenames = OverflowedDirectories.Array();
+					}
+					else if (Scope >= 1)
+					{
+						Filenames = LoreSourceControlUtils::GetSourceControlLocations();
+					}
+					else
+					{
+						Filenames = LoreSourceControlUtils::GetSourceControlRepositories();
+					}
+					OverflowedDirectories.Reset();
+
+					UE_LOGF(LogSourceControl, Log, "Hard refresh scans %d director%ls (Lore.OverflowRescan.Scope=%d).", Filenames.Num(), Filenames.Num() == 1 ? TEXT("y") : TEXT("ies"), Scope);
 
 					FLoreSourceControlModule::Get().GetProvider().Execute(Operation, Filenames, EConcurrency::Asynchronous,
 						FSourceControlOperationComplete::CreateLambda(
@@ -185,6 +204,7 @@ void FLoreSourceControlClientInfo::UpdateProjectDirectory(const FString& NewProj
 		SecondsLastDirectoryChange = 0;
 		bHardRefreshRequested = false;
 		bHardRefreshInFlight = false;
+		OverflowedDirectories.Empty();
 		ProjectChanges.Empty();
 	}
 }
@@ -334,6 +354,31 @@ void FLoreSourceControlClientInfo::OnProjectRootChanged(const TArray<FFileChange
 
 		for (const FFileChangeData& Change : InChanges)
 		{
+			if (Change.Action == FFileChangeData::FCA_RescanRequired)
+			{
+				// The root watcher lost events: folders may have been added without a watcher, and files directly in the root changed.
+				IFileManager::Get().IterateDirectory(*Change.Filename,
+					[this, &TriggerRootUrc, &TriggerRootLore, DirectoryWatcher](const TCHAR* Pathname, bool bIsDirectory) -> bool
+					{
+						FString Directory(Pathname);
+						FPaths::NormalizeDirectoryName(Directory);
+						if (bIsDirectory && !OnDirectoryChangedHandles.Contains(Directory))
+						{
+							const uint32 Flags = (Directory == TriggerRootUrc || Directory == TriggerRootLore) ? IDirectoryWatcher::IgnoreChangesInSubtree : 0;
+							FDelegateHandle OnSubFolderChangedHandle;
+							DirectoryWatcher->Get()->RegisterDirectoryChangedCallback_Handle(
+								Directory,
+								IDirectoryWatcher::FDirectoryChanged::CreateRaw(this, &FLoreSourceControlClientInfo::OnProjectSubFolderChanged),
+								OnSubFolderChangedHandle, Flags);
+							OnDirectoryChangedHandles.Add(Directory, OnSubFolderChangedHandle);
+						}
+						return true;
+					}
+				);
+				FileChanges.Emplace(Change);
+				continue;
+			}
+
 			FString Directory = Change.Filename;
 			FPaths::NormalizeDirectoryName(Directory);
 
@@ -420,8 +465,32 @@ void FLoreSourceControlClientInfo::OnProjectSubFolderChanged(const TArray<FFileC
 		}
 		else
 		{
-			bIsOverflowChange = true;
 			bIsTriggerChange = true;
+
+			// The watcher reports the overflow against the directory it watches; that's what the hard refresh has to scan.
+			// An empty name arrives as the process's base directory (FFileChangeData standardizes it), so a directory outside
+			// every source control location falls back to scanning all of them.
+			FString OverflowedDirectory = FPaths::ConvertRelativePathToFull(Change.Filename);
+			FPaths::NormalizeDirectoryName(OverflowedDirectory);
+
+			// Lore's own data folder holds no files to report; only its trigger file needs checking.
+			const bool bIsDataFolder =
+				OverflowedDirectory.EndsWith(TEXT("/.urc")) || OverflowedDirectory.Contains(TEXT("/.urc/")) ||
+				OverflowedDirectory.EndsWith(TEXT("/.lore")) || OverflowedDirectory.Contains(TEXT("/.lore/"));
+			if (!bIsDataFolder)
+			{
+				const TArray<FString> Locations = LoreSourceControlUtils::GetSourceControlLocations();
+				const bool bIsInLocation = Algo::AnyOf(Locations, [&OverflowedDirectory](const FString& Location) { return FPathViews::IsParentPathOf(Location, OverflowedDirectory); });
+				if (bIsInLocation)
+				{
+					OverflowedDirectories.Add(MoveTemp(OverflowedDirectory));
+				}
+				else
+				{
+					OverflowedDirectories.Append(Locations);
+				}
+				bIsOverflowChange = true;
+			}
 		}
 	}
 
@@ -432,7 +501,7 @@ void FLoreSourceControlClientInfo::OnProjectSubFolderChanged(const TArray<FFileC
 	}
 	if (bIsOverflowChange)
 	{
-		// Requires a full scan.
+		// Requires a scan of the overflowed directories.
 		bHardRefreshRequested = true;
 	}
 

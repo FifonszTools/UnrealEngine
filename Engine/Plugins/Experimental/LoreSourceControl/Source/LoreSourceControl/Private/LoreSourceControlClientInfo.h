@@ -63,6 +63,9 @@ protected:
 	/** ProjectDirectoryChange Timer */
 	double SecondsLastDirectoryChange;
 
+	/** Directories whose watcher overflowed since the last hard refresh */
+	TSet<FString> OverflowedDirectories;
+
 	/** Hard refresh */
 	bool bHardRefreshRequested;
 	bool bHardRefreshInFlight;

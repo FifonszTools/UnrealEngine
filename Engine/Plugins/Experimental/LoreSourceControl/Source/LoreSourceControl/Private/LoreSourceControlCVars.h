@@ -27,6 +27,9 @@ extern TAutoConsoleVariable<bool> CVarLoreRevisionControlForceCheckInEnable;
 // Is scanning the whole repository for changes on disk in the initial status enabled or not?
 extern TAutoConsoleVariable<bool> CVarLoreRevisionControlInitialScanEnable;
 
+// What the refresh after a directory watcher overflow scans: 0 = every repository root, 1 = every source control location, 2 = only the overflowed directories.
+extern TAutoConsoleVariable<int32> CVarLoreRevisionControlOverflowRescanScope;
+
 // Is the support for in-place lock status updates enabled or not?
 extern TAutoConsoleVariable<bool> CVarLoreRevisionControlOptimizeLockStatus;
 
@@ -36,4 +39,4 @@ extern TAutoConsoleVariable<bool> CVarLoreRevisionControlRemoteBranchesEnable;
 // Do newly created or downloaded repositories use the shared store?
 extern TAutoConsoleVariable<bool> CVarLoreRevisionControlSharedStoreEnable;
 
-}
+}

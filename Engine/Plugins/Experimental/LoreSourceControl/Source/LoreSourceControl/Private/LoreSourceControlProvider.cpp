@@ -839,9 +839,12 @@ void FLoreSourceControlProvider::Tick()
 				{
 					TSharedRef<FUpdateStatus, ESPMode::ThreadSafe> Operation = ISourceControlOperation::Create<FUpdateStatus>();
 					Operation->SetForceUpdate(true);
-					Operation->SetCheckingAllFiles(LoreSourceControlCVars::CVarLoreRevisionControlInitialScanEnable.GetValueOnGameThread());
+					const bool bInitialScan = LoreSourceControlCVars::CVarLoreRevisionControlInitialScanEnable.GetValueOnGameThread();
+					Operation->SetCheckingAllFiles(bInitialScan);
 
-					if (Execute(Operation, Entry.Value, EConcurrency::Asynchronous) == ECommandResult::Succeeded)
+					// The initial scan covers the whole repository, not only the source control locations.
+					const TArray<FString> Paths = bInitialScan ? TArray<FString>{ Entry.Key } : Locations;
+					if (Execute(Operation, Paths, EConcurrency::Asynchronous) == ECommandResult::Succeeded)
 					{
 						InitialStatusPerformed.Append(Locations);
 						InitialStatusScheduled.Remove(Entry.Key);
