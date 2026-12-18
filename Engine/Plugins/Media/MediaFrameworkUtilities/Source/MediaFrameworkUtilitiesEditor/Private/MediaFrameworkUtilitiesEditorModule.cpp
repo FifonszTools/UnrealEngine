@@ -9,6 +9,7 @@
 #include "PropertyEditorModule.h"
 
 #include "AssetEditor/MediaProfileCommands.h"
+#include "AssetEditor/MediaProfileEditor.h"
 #include "CaptureTab/SMediaFrameworkCapture.h"
 #include "MediaBundleActorDetails.h"
 #include "MediaBundleActorBase.h"
@@ -99,6 +100,8 @@ public:
 			}
 
 			UE::MediaFrameworkUtilities::Menus::ExtendMediaProfileDropdownMenu();
+
+			MediaItemRemovingHandle = UMediaProfile::OnMediaItemRemoving().AddStatic(&FMediaProfileEditor::RemoveCapturesOfRemovedMediaOutput);
 		}
 	}
 
@@ -106,6 +109,8 @@ public:
 	{
 		if (!IsEngineExitRequested() && GEditor && UObjectInitialized())
 		{
+			UMediaProfile::OnMediaItemRemoving().Remove(MediaItemRemovingHandle);
+
 			FLevelEditorModule* LevelEditorModule = FModuleManager::GetModulePtr<FLevelEditorModule>("LevelEditor");
 			if (LevelEditorModule != nullptr)
 			{
@@ -149,6 +154,7 @@ private:
 
 	TStrongObjectPtr<UActorFactoryMediaBundle> ActorFactoryMediaBundle;
 	TUniquePtr<FMediaFrameworkUtilitiesPlacement> Placement;
+	FDelegateHandle MediaItemRemovingHandle;
 };
 
 

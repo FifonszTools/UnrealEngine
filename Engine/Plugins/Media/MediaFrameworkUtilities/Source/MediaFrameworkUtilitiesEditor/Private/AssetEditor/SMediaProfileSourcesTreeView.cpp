@@ -11,7 +11,6 @@
 #include "ScopedTransaction.h"
 #include "SlateOptMacros.h"
 #include "SPositiveActionButton.h"
-#include "SSettingsEditorCheckoutNotice.h"
 #include "UnrealExporter.h"
 #include "CaptureTab/SMediaFrameworkCapture.h"
 #include "DragAndDrop/DecoratedDragDropOp.h"
@@ -25,8 +24,10 @@
 #include "MediaAssets/ProxyMediaSource.h"
 #include "Misc/MessageDialog.h"
 #include "Misc/StringOutputDevice.h"
+#include "Profile/IMediaProfileManager.h"
 #include "Profile/MediaProfile.h"
 #include "Profile/MediaProfileSettings.h"
+#include "Profile/MediaProfileSettingsSave.h"
 #include "Styling/SlateIconFinder.h"
 #include "Widgets/Input/SComboButton.h"
 
@@ -36,30 +37,6 @@ const FLazyName SMediaProfileSourcesTreeView::Column_Index(TEXT("Column_Index"))
 const FLazyName SMediaProfileSourcesTreeView::Column_ItemLabel(TEXT("Column_ItemLabel"));
 const FLazyName SMediaProfileSourcesTreeView::Column_ItemType(TEXT("Column_ItemType"));
 const FLazyName SMediaProfileSourcesTreeView::Column_Configuration(TEXT("Column_Configuration"));
-
-namespace MediaSourcesTreeView
-{
-	/** Attempts to saves the media profile settings to the project's config files */
-	void TrySaveMediaProfileSettings()
-	{
-		// This will log a warning if the default file was read-only
-		const bool bUpdated = GetMutableDefault<UMediaProfileSettings>()->TryUpdateDefaultConfigFile();
-
-		// If the default settings could not be updated, try once to make the default config file writable, then try updating it again
-		if (!bUpdated)
-		{
-			const FString RelativeConfigFilePath = GetMutableDefault<UMediaProfileSettings>()->GetDefaultConfigFilename();
-			const FString TargetFilePath = FPaths::ConvertRelativePathToFull(RelativeConfigFilePath);
-
-			constexpr bool bForceSourceControlUpdate = false;
-			constexpr bool bShowErrorInNotification = true;
-			if (SettingsHelpers::CheckOutOrAddFile(TargetFilePath, bForceSourceControlUpdate, bShowErrorInNotification))
-			{
-				GetMutableDefault<UMediaProfileSettings>()->TryUpdateDefaultConfigFile();
-			}
-		}
-	}
-}
 
 /** Slate widget for the individual rows of the media tree view */
 class SMediaTreeItemRow : public SMultiColumnTableRow<SMediaProfileSourcesTreeView::FMediaTreeItemPtr>
@@ -630,7 +607,6 @@ private:
 void SMediaProfileSourcesTreeView::Construct(const FArguments& InArgs, UMediaProfile* InMediaProfile)
 {
 	MediaProfile = InMediaProfile;
-	OnMediaItemDeleted = InArgs._OnMediaItemDeleted;
 	OnSelectedMediaItemsChanged = InArgs._OnSelectedMediaItemsChanged;
 
 	CommandList = MakeShared<FUICommandList>();
@@ -691,13 +667,13 @@ void SMediaProfileSourcesTreeView::Construct(const FArguments& InArgs, UMediaPro
 	}
 	
 	FCoreUObjectDelegates::OnObjectPropertyChanged.AddSP(this, &SMediaProfileSourcesTreeView::OnObjectPropertyChanged);
-	GEditor->RegisterForUndo(this);
+	UMediaProfile::OnMediaItemsChanged().AddSP(this, &SMediaProfileSourcesTreeView::OnMediaItemsChanged);
 }
 
 SMediaProfileSourcesTreeView::~SMediaProfileSourcesTreeView()
 {
 	FCoreUObjectDelegates::OnObjectPropertyChanged.RemoveAll(this);
-	GEditor->UnregisterForUndo(this);
+	UMediaProfile::OnMediaItemsChanged().RemoveAll(this);
 }
 
 FReply SMediaProfileSourcesTreeView::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent)
@@ -708,19 +684,6 @@ FReply SMediaProfileSourcesTreeView::OnKeyDown(const FGeometry& MyGeometry, cons
 	}
 	
 	return FReply::Unhandled();
-}
-
-void SMediaProfileSourcesTreeView::PostUndo(bool bSuccess)
-{
-	// If the list of sources or outputs has changed in the media profile from the undo, update the media profile settings config
-	constexpr bool bSilent = true;
-	GetMutableDefault<UMediaProfileSettings>()->FillDefaultMediaSourceProxies(MediaProfile->NumMediaSources(), bSilent);
-	GetMutableDefault<UMediaProfileSettings>()->FillDefaultMediaOutputProxies(MediaProfile->NumMediaOutputs(), bSilent);
-}
-
-void SMediaProfileSourcesTreeView::PostRedo(bool bSuccess)
-{
-	PostUndo(bSuccess);
 }
 
 void SMediaProfileSourcesTreeView::BindCommands()
@@ -861,19 +824,22 @@ void SMediaProfileSourcesTreeView::PasteSelectedMedia()
 		++NumOutputsAdded;
 	}
 
-	// Now, update the media profile project settings so that the proxy media slots match
-	constexpr bool bSilent = true;
-	if (NumSourcesAdded > 0)
+	// Now, update the media profile project settings so that the proxy media slots match. The proxies follow the current media profile only
+	if (IMediaProfileManager::Get().GetCurrentMediaProfile() == MediaProfile.Get())
 	{
-		GetMutableDefault<UMediaProfileSettings>()->FillDefaultMediaSourceProxies(MediaProfile->NumMediaSources(), bSilent);
+		constexpr bool bSilent = true;
+		if (NumSourcesAdded > 0)
+		{
+			GetMutableDefault<UMediaProfileSettings>()->FillDefaultMediaSourceProxies(MediaProfile->NumMediaSources(), bSilent);
+		}
+
+		if (NumOutputsAdded > 0)
+		{
+			GetMutableDefault<UMediaProfileSettings>()->FillDefaultMediaOutputProxies(MediaProfile->NumMediaOutputs(), bSilent);
+		}
+
+		UE::MediaProfile::TrySaveMediaProfileSettings();
 	}
-	
-	if (NumOutputsAdded > 0)
-	{
-		GetMutableDefault<UMediaProfileSettings>()->FillDefaultMediaOutputProxies(MediaProfile->NumMediaOutputs(), bSilent);
-	}
-	
-	MediaSourcesTreeView::TrySaveMediaProfileSettings();
 
 	FillMediaTree();
 }
@@ -940,49 +906,18 @@ void SMediaProfileSourcesTreeView::DeleteSelectedMedia()
 	FScopedTransaction Transaction(LOCTEXT("DeleteMediaTransaction", "Delete Media"));
 	MediaProfile->Modify();
 
-	// First, remove the media from the profile, to ensure that the correct media is moved into the correct slots
 	// Reverse iterate through the indices for proper removal
 	SourcesToRemove.Sort();
 	for (int32 Index = SourcesToRemove.Num() - 1; Index >= 0; --Index)
 	{
-		OnMediaItemDeleted.ExecuteIfBound(UMediaSource::StaticClass(), SourcesToRemove[Index]);
-		MediaProfile->RemoveMediaSource(SourcesToRemove[Index]);
+		MediaProfile->RemoveMediaSourceWithUndo(SourcesToRemove[Index]);
 	}
 
-	UMediaProfileEditorCaptureSettings* MediaCaptureSettings = FMediaProfileEditor::GetMediaFrameworkCaptureSettings();
-
-	auto RemoveMediaCaptures = [MediaCaptureSettings](UMediaOutput* MediaOutput)
-	{
-		if (MediaCaptureSettings && MediaOutput)
-		{
-			MediaCaptureSettings->ViewportCaptures.RemoveAll([MediaOutput](const FMediaFrameworkCaptureCameraViewportCameraOutputInfo& ViewportOutputInfo)
-			{
-				return ViewportOutputInfo.MediaOutput == MediaOutput;
-			});
-
-			MediaCaptureSettings->RenderTargetCaptures.RemoveAll([MediaOutput](const FMediaFrameworkCaptureRenderTargetCameraOutputInfo& RenderTargetOutputInfo)
-			{
-				return RenderTargetOutputInfo.MediaOutput == MediaOutput;
-			});
-
-			MediaCaptureSettings->SaveConfig();
-		}
-	};
-	
 	OutputsToRemove.Sort();
 	for (int32 Index = OutputsToRemove.Num() - 1; Index >= 0; --Index)
 	{
-		OnMediaItemDeleted.ExecuteIfBound(UMediaOutput::StaticClass(), OutputsToRemove[Index]);
-		RemoveMediaCaptures(MediaProfile->GetMediaOutput(Index));
-		MediaProfile->RemoveMediaOutput(OutputsToRemove[Index]);
+		MediaProfile->RemoveMediaOutputWithUndo(OutputsToRemove[Index]);
 	}
-
-	// Then, update the media profile project settings so that the proxy media slots match
-	constexpr bool bSilent = true;
-	GetMutableDefault<UMediaProfileSettings>()->FillDefaultMediaSourceProxies(MediaProfile->NumMediaSources(), bSilent);
-	GetMutableDefault<UMediaProfileSettings>()->FillDefaultMediaOutputProxies(MediaProfile->NumMediaOutputs(), bSilent);
-	
-	MediaSourcesTreeView::TrySaveMediaProfileSettings();
 
 	FillMediaTree();
 }
@@ -1005,20 +940,13 @@ void SMediaProfileSourcesTreeView::AddNewMediaSource()
 	if (MediaProfile.IsValid())
 	{
 		const int32 NumSources = MediaProfile->NumMediaSources();
-		if (NumSources >= 16)
+		if (NumSources >= UMediaProfile::MaxNumMediaItems)
 		{
 			FMessageDialog::Open(EAppMsgType::Ok, LOCTEXT("MaxMediaSourcesMessage", "Media profile only supports having up to 16 media sources"));
 			return;
 		}
-		
-		// TODO: Future proofing for when the media profile settings are reworked to fill from the active media profile sources/outputs instead of the other way around
-		FScopedTransaction AddMediaSourceTransaction(LOCTEXT("AddMediaSourceTransaction", "Add new Media Source"));
-		MediaProfile->Modify();
-		MediaProfile->AddMediaSource(nullptr);
 
-		GetMutableDefault<UMediaProfileSettings>()->FillDefaultMediaSourceProxies(NumSources + 1);
-
-		MediaSourcesTreeView::TrySaveMediaProfileSettings();
+		MediaProfile->AddMediaSourceWithUndo(nullptr);
 
 		TOptional<TArray<int32>> MediaSourcesToSelect = TArray<int32> { NumSources };
 		TOptional<TArray<int32>> MediaOutputsToSelect = TOptional<TArray<int32>>(); 
@@ -1031,20 +959,13 @@ void SMediaProfileSourcesTreeView::AddNewMediaOutput()
 	if (MediaProfile.IsValid())
 	{
 		const int32 NumOutputs = MediaProfile->NumMediaOutputs();
-		if (NumOutputs >= 16)
+		if (NumOutputs >= UMediaProfile::MaxNumMediaItems)
 		{
 			FMessageDialog::Open(EAppMsgType::Ok, LOCTEXT("MaxMediaOutputsMessage", "Media profile only supports having up to 16 media outputs"));
 			return;
 		}
-		
-		// TODO: Future proofing for when the media profile settings are reworked to fill from the active media profile sources/outputs instead of the other way around
-		FScopedTransaction AddMediaOutputTransaction(LOCTEXT("AddMediaOutputTransaction", "Add new Media Output"));
-		MediaProfile->Modify();
-		MediaProfile->AddMediaOutput(nullptr);
 
-		GetMutableDefault<UMediaProfileSettings>()->FillDefaultMediaOutputProxies(NumOutputs + 1);
-
-		MediaSourcesTreeView::TrySaveMediaProfileSettings();
+		MediaProfile->AddMediaOutputWithUndo(nullptr);
 
 		TOptional<TArray<int32>> MediaSourcesToSelect = TOptional<TArray<int32>>(); 
 		TOptional<TArray<int32>> MediaOutputsToSelect = TArray<int32> { NumOutputs };
@@ -1325,6 +1246,14 @@ void SMediaProfileSourcesTreeView::OnFilterChanged()
 	}
 }
 
+void SMediaProfileSourcesTreeView::OnMediaItemsChanged(UMediaProfile* InMediaProfile)
+{
+	if (MediaProfile.IsValid() && MediaProfile.Get() == InMediaProfile)
+	{
+		FillMediaTree();
+	}
+}
+
 void SMediaProfileSourcesTreeView::OnMoveMediaItem(TSharedPtr<FMediaTreeItem> InTreeItem, int32 InIndex)
 {
 	if (!MediaProfile.IsValid())
@@ -1333,19 +1262,22 @@ void SMediaProfileSourcesTreeView::OnMoveMediaItem(TSharedPtr<FMediaTreeItem> In
 	}
 	
 	const bool bIsMediaSource = InTreeItem->BackingClass->IsChildOf<UMediaSource>();
-	const FText TransactionText = bIsMediaSource ? LOCTEXT("MoveMediaSourceTransaction", "Move Media Source") : LOCTEXT("MoveMediaOutputTransaction", "Move Media Output");
-	
-	FScopedTransaction MoveMediaItemTransaction(TransactionText);
-	MediaProfile->Modify();
+
+	// The last item dropped below itself has nowhere to go
+	const int32 NumItems = bIsMediaSource ? MediaProfile->NumMediaSources() : MediaProfile->NumMediaOutputs();
+	if (InIndex < 0 || InIndex >= NumItems)
+	{
+		return;
+	}
 
 	bool bSuccessful = false;
 	if (bIsMediaSource)
 	{
-		bSuccessful =MediaProfile->MoveMediaSource(InTreeItem->Index, InIndex);
+		bSuccessful = MediaProfile->MoveMediaSourceWithUndo(InTreeItem->Index, InIndex);
 	}
 	else
 	{
-		bSuccessful = MediaProfile->MoveMediaOutput(InTreeItem->Index, InIndex);
+		bSuccessful = MediaProfile->MoveMediaOutputWithUndo(InTreeItem->Index, InIndex);
 	}
 
 	FillMediaTree();

@@ -6,10 +6,15 @@
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 
 #include "Blueprint/ScriptExceptionCapture.h"
+#include "Containers/Array.h"
+#include "Delegates/IDelegateInstance.h"
 #include "Editor.h"
 #include "FileMediaOutput.h"
 #include "FileMediaSource.h"
+#include "MediaOutput.h"
 #include "MediaPlayer.h"
+#include "MediaSource.h"
+#include "Misc/ScopeExit.h"
 #include "Profile/MediaProfile.h"
 #include "Profile/MediaProfilePlaybackManager.h"
 #include "Templates/Function.h"
@@ -165,6 +170,182 @@ bool FMediaProfileScriptPlaybackTest::RunTest(const FString& Parameters)
 	RaisedErrors = CaptureRaisedErrors([Manager, OtherSource]() { Manager->GetSourceMediaPlayerForScript(OtherSource); });
 	TestTrue(TEXT("Asking for the media player of a source that is not in the profile raises"), RaisedErrors.Contains(OtherSource->GetName()));
 	TestTrue(TEXT("A source that is not in the profile has no media texture"), Manager->GetSourceMediaTexture(OtherSource) == nullptr);
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMediaProfileScriptListsTest, "Plugins.MediaProfile.ScriptLists", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMediaProfileScriptListsTest::RunTest(const FString& Parameters)
+{
+	using namespace UE::MediaProfile::Tests;
+
+	// A raised script error is also logged.
+	AddExpectedErrorPlain(TEXT("is out of range: the media profile has"), EAutomationExpectedErrorFlags::Contains, 5);
+	AddExpectedErrorPlain(TEXT("the most it can have."), EAutomationExpectedErrorFlags::Contains, 2);
+
+	// Transactional, as a profile asset is, so that its changes can be undone.
+	const TStrongObjectPtr<UMediaProfile> Profile(NewObject<UMediaProfile>(GetTransientPackage(), NAME_None, RF_Transactional));
+	UFileMediaSource* SourceA = NewObject<UFileMediaSource>(Profile.Get(), TEXT("SourceA"));
+	UFileMediaSource* SourceB = NewObject<UFileMediaSource>(Profile.Get(), TEXT("SourceB"));
+	UFileMediaSource* SourceC = NewObject<UFileMediaSource>(Profile.Get(), TEXT("SourceC"));
+	UFileMediaOutput* OutputA = NewObject<UFileMediaOutput>(Profile.Get(), TEXT("OutputA"));
+	UFileMediaOutput* OutputB = NewObject<UFileMediaOutput>(Profile.Get(), TEXT("OutputB"));
+
+	struct FRemovedItem
+	{
+		UClass* Type = nullptr;
+		int32 Index = INDEX_NONE;
+		UObject* Item = nullptr;
+	};
+	TArray<FRemovedItem> RemovedItems;
+	const FDelegateHandle RemovingHandle = UMediaProfile::OnMediaItemRemoving().AddLambda([&RemovedItems, &Profile](UMediaProfile* InProfile, UClass* InType, int32 InIndex)
+	{
+		if (InProfile == Profile.Get())
+		{
+			UObject* Item = InType == UMediaSource::StaticClass() ? static_cast<UObject*>(InProfile->GetMediaSource(InIndex)) : InProfile->GetMediaOutput(InIndex);
+			RemovedItems.Add({ InType, InIndex, Item });
+		}
+	});
+	int32 NumChangesAnnounced = 0;
+	const FDelegateHandle ChangedHandle = UMediaProfile::OnMediaItemsChanged().AddLambda([&NumChangesAnnounced, &Profile](UMediaProfile* InProfile)
+	{
+		NumChangesAnnounced += InProfile == Profile.Get() ? 1 : 0;
+	});
+	ON_SCOPE_EXIT
+	{
+		UMediaProfile::OnMediaItemRemoving().Remove(RemovingHandle);
+		UMediaProfile::OnMediaItemsChanged().Remove(ChangedHandle);
+	};
+
+	const bool bCanUndo = GEditor != nullptr && GEditor->Trans != nullptr;
+	if (!bCanUndo)
+	{
+		AddInfo(TEXT("No transaction buffer: undo is not checked."));
+	}
+	const auto SourcesAre = [&Profile](std::initializer_list<UMediaSource*> InExpected)
+	{
+		int32 Index = 0;
+		for (const UMediaSource* Expected : InExpected)
+		{
+			if (Profile->GetMediaSource(Index++) != Expected)
+			{
+				return false;
+			}
+		}
+		return Profile->NumMediaSources() == Index;
+	};
+
+	// Add
+	TestEqual(TEXT("A new profile has no source"), Profile->NumMediaSources(), 0);
+	FString RaisedErrors = CaptureRaisedErrors([this, &Profile, SourceA, SourceB, SourceC]()
+	{
+		TestEqual(TEXT("The first source is added at index 0"), Profile->AddMediaSourceWithUndo(SourceA), 0);
+		TestEqual(TEXT("The next one at index 1"), Profile->AddMediaSourceWithUndo(SourceB), 1);
+		TestEqual(TEXT("and the next at index 2"), Profile->AddMediaSourceWithUndo(SourceC), 2);
+	});
+	TestTrue(TEXT("Adding sources raises nothing"), RaisedErrors.IsEmpty());
+	TestEqual(TEXT("Each add was announced"), NumChangesAnnounced, 3);
+	TestTrue(TEXT("The sources are in the order they were added"), SourcesAre({ SourceA, SourceB, SourceC }));
+	TestEqual(TEXT("An added source is labelled with its name"), Profile->GetLabelForMediaSource(1), SourceB->GetName());
+
+	TestEqual(TEXT("Adding no source adds an empty slot"), Profile->AddMediaSourceWithUndo(nullptr), 3);
+	TestTrue(TEXT("The empty slot is the last one"), SourcesAre({ SourceA, SourceB, SourceC, nullptr }));
+	if (bCanUndo)
+	{
+		TestTrue(TEXT("Adding can be undone"), GEditor->UndoTransaction());
+	}
+	else
+	{
+		Profile->RemoveMediaSource(3);
+	}
+	TestTrue(TEXT("Undo takes the added slot away"), SourcesAre({ SourceA, SourceB, SourceC }));
+
+	// Move
+	Profile->SetLabelForMediaSourceWithUndo(0, TEXT("Camera"));
+	TestTrue(TEXT("Moving the first source to the end says it moved"), Profile->MoveMediaSourceWithUndo(0, 2));
+	TestTrue(TEXT("The sources after it moved up by one"), SourcesAre({ SourceB, SourceC, SourceA }));
+	TestEqual(TEXT("The label moved with its source"), Profile->GetLabelForMediaSource(2), FString(TEXT("Camera")));
+	if (bCanUndo)
+	{
+		TestTrue(TEXT("Moving can be undone"), GEditor->UndoTransaction());
+	}
+	else
+	{
+		Profile->MoveMediaSource(2, 0);
+	}
+	TestTrue(TEXT("Undo puts the order back"), SourcesAre({ SourceA, SourceB, SourceC }));
+
+	// Remove
+	Profile->RemoveMediaSourceWithUndo(1);
+	TestTrue(TEXT("The removed source is gone and the next one took its index"), SourcesAre({ SourceA, SourceC }));
+	if (RemovedItems.Num() == 1)
+	{
+		TestTrue(TEXT("The removal was announced with the type, the index and the source still in place"),
+			RemovedItems[0].Type == UMediaSource::StaticClass() && RemovedItems[0].Index == 1 && RemovedItems[0].Item == SourceB);
+	}
+	else
+	{
+		AddError(FString::Printf(TEXT("One removal should have been announced, not %d."), RemovedItems.Num()));
+	}
+	if (bCanUndo)
+	{
+		TestTrue(TEXT("Removing can be undone"), GEditor->UndoTransaction());
+		TestTrue(TEXT("Undo puts the removed source back at its index"), SourcesAre({ SourceA, SourceB, SourceC }));
+		TestEqual(TEXT("and its label"), Profile->GetLabelForMediaSource(1), SourceB->GetName());
+	}
+
+	// Refusals
+	const int32 NumSources = Profile->NumMediaSources();
+	NumChangesAnnounced = 0;
+	Profile->MoveMediaSourceWithUndo(0, 1);
+	Profile->RemoveMediaSourceWithUndo(1);
+	Profile->AddMediaSourceWithUndo(SourceA);
+	TestEqual(TEXT("A move, a remove and an add were each announced"), NumChangesAnnounced, 3);
+	NumChangesAnnounced = 0;
+	RaisedErrors = CaptureRaisedErrors([&Profile, NumSources]() { Profile->RemoveMediaSourceWithUndo(NumSources); });
+	TestTrue(TEXT("Removing a source past the end raises"), RaisedErrors.Contains(TEXT("is out of range")));
+	RaisedErrors = CaptureRaisedErrors([this, &Profile, NumSources]()
+	{
+		TestFalse(TEXT("Moving a source past the end says it did not move"), Profile->MoveMediaSourceWithUndo(0, NumSources));
+	});
+	TestTrue(TEXT("Moving a source past the end raises"), RaisedErrors.Contains(TEXT("is out of range")));
+	RaisedErrors = CaptureRaisedErrors([&Profile]() { Profile->MoveMediaSourceWithUndo(-1, 0); });
+	TestTrue(TEXT("Moving a source from a negative index raises"), RaisedErrors.Contains(TEXT("is out of range")));
+	TestEqual(TEXT("A refused change leaves the sources as they were"), Profile->NumMediaSources(), NumSources);
+	TestEqual(TEXT("A refused change is not announced"), NumChangesAnnounced, 0);
+
+	for (int32 Slot = Profile->NumMediaSources(); Slot < UMediaProfile::MaxNumMediaItems; ++Slot)
+	{
+		Profile->AddMediaSourceWithUndo(nullptr);
+	}
+	RaisedErrors = CaptureRaisedErrors([this, &Profile]()
+	{
+		TestEqual(TEXT("Adding to a full profile gives no index"), Profile->AddMediaSourceWithUndo(nullptr), static_cast<int32>(INDEX_NONE));
+	});
+	TestTrue(TEXT("Adding a source to a full profile raises"), RaisedErrors.Contains(TEXT("the most it can have")));
+	TestEqual(TEXT("A full profile stays at the maximum"), Profile->NumMediaSources(), UMediaProfile::MaxNumMediaItems);
+
+	// Outputs: the same functions on the other list
+	RemovedItems.Reset();
+	TestEqual(TEXT("The first output is added at index 0"), Profile->AddMediaOutputWithUndo(OutputA), 0);
+	TestEqual(TEXT("The next one at index 1"), Profile->AddMediaOutputWithUndo(OutputB), 1);
+	TestTrue(TEXT("Moving the second output to the front says it moved"), Profile->MoveMediaOutputWithUndo(1, 0));
+	TestTrue(TEXT("The outputs changed places"), Profile->GetMediaOutput(0) == OutputB && Profile->GetMediaOutput(1) == OutputA);
+	Profile->RemoveMediaOutputWithUndo(0);
+	TestTrue(TEXT("The removed output is gone"), Profile->NumMediaOutputs() == 1 && Profile->GetMediaOutput(0) == OutputA);
+	TestTrue(TEXT("The output removal was announced"),
+		RemovedItems.Num() == 1 && RemovedItems[0].Type == UMediaOutput::StaticClass() && RemovedItems[0].Index == 0 && RemovedItems[0].Item == OutputB);
+	RaisedErrors = CaptureRaisedErrors([&Profile]() { Profile->RemoveMediaOutputWithUndo(1); });
+	TestTrue(TEXT("Removing an output past the end raises"), RaisedErrors.Contains(TEXT("is out of range")));
+	RaisedErrors = CaptureRaisedErrors([&Profile]() { Profile->MoveMediaOutputWithUndo(0, 1); });
+	TestTrue(TEXT("Moving an output past the end raises"), RaisedErrors.Contains(TEXT("is out of range")));
+	for (int32 Slot = Profile->NumMediaOutputs(); Slot < UMediaProfile::MaxNumMediaItems; ++Slot)
+	{
+		Profile->AddMediaOutputWithUndo(nullptr);
+	}
+	RaisedErrors = CaptureRaisedErrors([&Profile]() { Profile->AddMediaOutputWithUndo(nullptr); });
+	TestTrue(TEXT("Adding an output to a full profile raises"), RaisedErrors.Contains(TEXT("the most it can have")));
 
 	return true;
 }

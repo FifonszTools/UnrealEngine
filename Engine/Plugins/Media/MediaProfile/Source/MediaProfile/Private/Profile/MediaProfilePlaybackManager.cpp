@@ -1692,6 +1692,7 @@ void UMediaProfilePlaybackManager::ChangeMediaSourceIndex(int32 InOriginalMediaS
 		// The media source was removed, and the map no longer holds its player for CloseSourceFromIndex to close
 		MediaPlayer->Close();
 		SourceConsumers.Remove(MediaPlayer);
+		ScriptOpens.Remove(MediaPlayer);
 	}
 
 	MediaSourcePlayers = MoveTemp(ShiftedMediaSourcePlayers);

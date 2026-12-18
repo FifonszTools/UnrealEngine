@@ -13,11 +13,16 @@
 #include "Engine/TimecodeProvider.h"
 #include "MediaAssets/ProxyMediaOutput.h"
 #include "MediaAssets/ProxyMediaSource.h"
+#include "MediaOutput.h"
+#include "MediaSource.h"
+#include "Misc/PackageName.h"
 #include "Profile/IMediaProfileManager.h"
 #include "Profile/MediaProfilePlaybackManager.h"
 
 #if WITH_EDITOR
 #include "EngineAnalytics.h"
+#include "Profile/MediaProfileSettings.h"
+#include "Profile/MediaProfileSettingsSave.h"
 #include "ScopedTransaction.h"
 #endif
 
@@ -93,6 +98,36 @@ namespace MediaProfileAnalytics
 
 namespace UE::MediaProfile::Private
 {
+	/**
+	 * True when the project's proxies follow a change to InProfile's number of media sources or media outputs. They follow
+	 * the current media profile: a change to another profile leaves them, and the current profile, as they are.
+	 */
+	bool AreProjectProxiesFollowing(const UMediaProfile& InProfile)
+	{
+		return IMediaProfileManager::Get().GetCurrentMediaProfile() == &InProfile;
+	}
+
+	/** Raises a script error and returns false when the plugin content that holds the default proxies is not mounted. */
+	bool RaiseIfDefaultProxiesAreMissing()
+	{
+		if (FPackageName::MountPointExists(TEXT("/MediaFrameworkUtilities/")))
+		{
+			return true;
+		}
+		UKismetSystemLibrary::RaiseScriptError(TEXT("The default media proxies cannot be loaded: the Media Framework Utilities plugin is not enabled."));
+		return false;
+	}
+
+	/** Saves the Media Profile project settings after the proxies changed, and raises a script error when that failed. */
+	void SaveProjectProxies(const TCHAR* InWhatWasDone)
+	{
+		if (!UE::MediaProfile::TrySaveMediaProfileSettings())
+		{
+			UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("%s, but the Media Profile project settings could not be saved: %s could not be written."),
+				InWhatWasDone, *GetDefault<UMediaProfileSettings>()->GetDefaultConfigFilename()));
+		}
+	}
+
 	/**
 	 * Returns InDesiredName, followed by the first free number when another item has that name.
 	 * The name at InIgnoredIndex, the item being named, does not count as taken.
@@ -352,6 +387,118 @@ void UMediaProfile::SetLabelForMediaSourceWithUndo(int32 Index, const FString& N
 	const FScopedProfileEdit Edit(*this, NSLOCTEXT("MediaProfile", "SetLabelForMediaSource", "Set Media Profile Source Label"));
 	SetLabelForMediaSource(Index, NewLabel);
 }
+
+UMediaProfile::FOnMediaItemRemoving& UMediaProfile::OnMediaItemRemoving()
+{
+	static FOnMediaItemRemoving Delegate;
+	return Delegate;
+}
+
+UMediaProfile::FOnMediaItemsChanged& UMediaProfile::OnMediaItemsChanged()
+{
+	static FOnMediaItemsChanged Delegate;
+	return Delegate;
+}
+
+void UMediaProfile::PostEditUndo()
+{
+	Super::PostEditUndo();
+
+	// If the list of sources or outputs has changed in the media profile from the undo, update the media profile settings config.
+	// An undo that leaves their number as it was leaves the project's proxies as they are
+	if (UE::MediaProfile::Private::AreProjectProxiesFollowing(*this) && FPackageName::MountPointExists(TEXT("/MediaFrameworkUtilities/")))
+	{
+		UMediaProfileSettings* Settings = GetMutableDefault<UMediaProfileSettings>();
+		constexpr bool bSilent = true;
+		if (Settings->LoadMediaSourceProxies().Num() != MediaSources.Num())
+		{
+			Settings->FillDefaultMediaSourceProxies(MediaSources.Num(), bSilent);
+		}
+		if (Settings->LoadMediaOutputProxies().Num() != MediaOutputs.Num())
+		{
+			Settings->FillDefaultMediaOutputProxies(MediaOutputs.Num(), bSilent);
+		}
+	}
+}
+
+int32 UMediaProfile::AddMediaSourceWithUndo(UMediaSource* MediaSource)
+{
+	const int32 NumSources = MediaSources.Num();
+	if (NumSources >= MaxNumMediaItems)
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("The media profile has %d media sources, the most it can have."), NumSources));
+		return INDEX_NONE;
+	}
+
+	const bool bUpdateProjectProxies = UE::MediaProfile::Private::AreProjectProxiesFollowing(*this);
+	if (bUpdateProjectProxies && !UE::MediaProfile::Private::RaiseIfDefaultProxiesAreMissing())
+	{
+		return INDEX_NONE;
+	}
+
+	{
+		const UE::MediaProfile::Private::FScopedProfileEdit Edit(*this, NSLOCTEXT("MediaProfile", "AddMediaSource", "Add new Media Source"));
+		AddMediaSource(MediaSource);
+	}
+
+	// TODO: Future proofing for when the media profile settings are reworked to fill from the active media profile sources/outputs instead of the other way around
+	if (bUpdateProjectProxies)
+	{
+		GetMutableDefault<UMediaProfileSettings>()->FillDefaultMediaSourceProxies(NumSources + 1);
+		UE::MediaProfile::Private::SaveProjectProxies(TEXT("The media source was added"));
+	}
+
+	OnMediaItemsChanged().Broadcast(this);
+	return NumSources;
+}
+
+void UMediaProfile::RemoveMediaSourceWithUndo(int32 Index)
+{
+	using namespace UE::MediaProfile::Private;
+	if (!RaiseIfOutOfRange(Index, MediaSources.Num(), TEXT("media source")))
+	{
+		return;
+	}
+
+	const bool bUpdateProjectProxies = AreProjectProxiesFollowing(*this);
+	if (bUpdateProjectProxies && !RaiseIfDefaultProxiesAreMissing())
+	{
+		return;
+	}
+
+	{
+		const FScopedProfileEdit Edit(*this, NSLOCTEXT("MediaProfile", "RemoveMediaSource", "Delete Media"));
+		OnMediaItemRemoving().Broadcast(this, UMediaSource::StaticClass(), Index);
+		RemoveMediaSource(Index);
+	}
+
+	// Update the media profile project settings so that the proxy media slots match
+	if (bUpdateProjectProxies)
+	{
+		constexpr bool bSilent = true;
+		GetMutableDefault<UMediaProfileSettings>()->FillDefaultMediaSourceProxies(MediaSources.Num(), bSilent);
+		SaveProjectProxies(TEXT("The media source was removed"));
+	}
+
+	OnMediaItemsChanged().Broadcast(this);
+}
+
+bool UMediaProfile::MoveMediaSourceWithUndo(int32 CurrentIndex, int32 DestIndex)
+{
+	using namespace UE::MediaProfile::Private;
+	if (!RaiseIfOutOfRange(CurrentIndex, MediaSources.Num(), TEXT("media source")) || !RaiseIfOutOfRange(DestIndex, MediaSources.Num(), TEXT("media source")))
+	{
+		return false;
+	}
+
+	const FScopedProfileEdit Edit(*this, NSLOCTEXT("MediaProfile", "MoveMediaSource", "Move Media Source"));
+	const bool bMoved = MoveMediaSource(CurrentIndex, DestIndex);
+	if (bMoved)
+	{
+		OnMediaItemsChanged().Broadcast(this);
+	}
+	return bMoved;
+}
 #endif //WITH_EDITOR
 
 void UMediaProfile::SetMediaOutputWithUndo(int32 Index, UMediaOutput* MediaOutput)
@@ -397,6 +544,87 @@ void UMediaProfile::SetLabelForMediaOutputWithUndo(int32 Index, const FString& N
 
 	const FScopedProfileEdit Edit(*this, NSLOCTEXT("MediaProfile", "SetLabelForMediaOutput", "Set Media Profile Output Label"));
 	SetLabelForMediaOutput(Index, NewLabel);
+}
+
+int32 UMediaProfile::AddMediaOutputWithUndo(UMediaOutput* MediaOutput)
+{
+	const int32 NumOutputs = MediaOutputs.Num();
+	if (NumOutputs >= MaxNumMediaItems)
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("The media profile has %d media outputs, the most it can have."), NumOutputs));
+		return INDEX_NONE;
+	}
+
+	const bool bUpdateProjectProxies = UE::MediaProfile::Private::AreProjectProxiesFollowing(*this);
+	if (bUpdateProjectProxies && !UE::MediaProfile::Private::RaiseIfDefaultProxiesAreMissing())
+	{
+		return INDEX_NONE;
+	}
+
+	{
+		const UE::MediaProfile::Private::FScopedProfileEdit Edit(*this, NSLOCTEXT("MediaProfile", "AddMediaOutput", "Add new Media Output"));
+		AddMediaOutput(MediaOutput);
+	}
+
+	// TODO: Future proofing for when the media profile settings are reworked to fill from the active media profile sources/outputs instead of the other way around
+	if (bUpdateProjectProxies)
+	{
+		GetMutableDefault<UMediaProfileSettings>()->FillDefaultMediaOutputProxies(NumOutputs + 1);
+		UE::MediaProfile::Private::SaveProjectProxies(TEXT("The media output was added"));
+	}
+
+	OnMediaItemsChanged().Broadcast(this);
+	return NumOutputs;
+}
+
+void UMediaProfile::RemoveMediaOutputWithUndo(int32 Index)
+{
+	using namespace UE::MediaProfile::Private;
+	if (!RaiseIfOutOfRange(Index, MediaOutputs.Num(), TEXT("media output")))
+	{
+		return;
+	}
+
+	const bool bUpdateProjectProxies = AreProjectProxiesFollowing(*this);
+	if (bUpdateProjectProxies && !RaiseIfDefaultProxiesAreMissing())
+	{
+		return;
+	}
+
+	{
+		const FScopedProfileEdit Edit(*this, NSLOCTEXT("MediaProfile", "RemoveMediaOutput", "Delete Media"));
+		// The playback manager keeps a capture by the index of its output, and would leave it running
+		PlaybackManager->CloseOutputFromIndex(Index);
+		OnMediaItemRemoving().Broadcast(this, UMediaOutput::StaticClass(), Index);
+		RemoveMediaOutput(Index);
+	}
+
+	// Update the media profile project settings so that the proxy media slots match
+	if (bUpdateProjectProxies)
+	{
+		constexpr bool bSilent = true;
+		GetMutableDefault<UMediaProfileSettings>()->FillDefaultMediaOutputProxies(MediaOutputs.Num(), bSilent);
+		SaveProjectProxies(TEXT("The media output was removed"));
+	}
+
+	OnMediaItemsChanged().Broadcast(this);
+}
+
+bool UMediaProfile::MoveMediaOutputWithUndo(int32 CurrentIndex, int32 DestIndex)
+{
+	using namespace UE::MediaProfile::Private;
+	if (!RaiseIfOutOfRange(CurrentIndex, MediaOutputs.Num(), TEXT("media output")) || !RaiseIfOutOfRange(DestIndex, MediaOutputs.Num(), TEXT("media output")))
+	{
+		return false;
+	}
+
+	const FScopedProfileEdit Edit(*this, NSLOCTEXT("MediaProfile", "MoveMediaOutput", "Move Media Output"));
+	const bool bMoved = MoveMediaOutput(CurrentIndex, DestIndex);
+	if (bMoved)
+	{
+		OnMediaItemsChanged().Broadcast(this);
+	}
+	return bMoved;
 }
 #endif //WITH_EDITOR
 

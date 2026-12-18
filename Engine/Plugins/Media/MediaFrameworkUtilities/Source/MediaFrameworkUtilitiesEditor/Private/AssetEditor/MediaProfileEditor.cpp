@@ -304,6 +304,7 @@ void FMediaProfileEditor::Initialize(const EToolkitMode::Type Mode, const TShare
 	FEditorDelegates::OnAssetsDeleted.AddSP(this, &FMediaProfileEditor::OnAssetsDeleted);
 	FCoreUObjectDelegates::OnPreObjectPropertyChanged.AddSP(this, &FMediaProfileEditor::OnObjectPreEditChange);
 	FCoreUObjectDelegates::OnObjectPropertyChanged.AddSP(this, &FMediaProfileEditor::OnObjectPropertyChanged);
+	UMediaProfile::OnMediaItemRemoving().AddSP(this, &FMediaProfileEditor::OnMediaItemRemoving);
 	
 	const TSharedRef<FTabManager::FLayout> StandaloneDefaultLayout = GetDefaultLayout();
 
@@ -330,12 +331,7 @@ void FMediaProfileEditor::Initialize(const EToolkitMode::Type Mode, const TShare
 	}
 	
 	// TODO: Not sure this is the best place for this, but for now, when we open a media profile, automatically make it the active media profile
-	// First, update the media profile settings config to match the media profile's source and output count.
-	// Need to clear out current media profile first so that the change in proxy count does not propagate to whatever current media profile is configured
-	IMediaProfileManager::Get().SetCurrentMediaProfile(nullptr);
-	GetMutableDefault<UMediaProfileSettings>()->FillDefaultMediaSourceProxies(InMediaProfile->NumMediaSources());
-	GetMutableDefault<UMediaProfileSettings>()->FillDefaultMediaOutputProxies(InMediaProfile->NumMediaOutputs());
-	IMediaProfileManager::Get().SetCurrentMediaProfile(InMediaProfile);
+	MakeCurrentMediaProfile();
 	
 	if (const UMediaProfileEditorUserSettings* UserSettings = GetDefault<UMediaProfileEditorUserSettings>())
 	{
@@ -349,6 +345,7 @@ void FMediaProfileEditor::Initialize(const EToolkitMode::Type Mode, const TShare
 FMediaProfileEditor::~FMediaProfileEditor()
 {
 	GEditor->OnLevelViewportClientListChanged().RemoveAll(this);
+	UMediaProfile::OnMediaItemRemoving().RemoveAll(this);
 	FCoreUObjectDelegates::OnObjectPropertyChanged.RemoveAll(this);
 	FCoreUObjectDelegates::OnPreObjectPropertyChanged.RemoveAll(this);
 	FEditorDelegates::OnAssetsDeleted.RemoveAll(this);
@@ -623,6 +620,29 @@ UMediaProfileEditorCaptureSettings* FMediaProfileEditor::GetMediaFrameworkCaptur
 	return GetMutableDefault<UMediaProfileEditorCaptureSettings>();
 }
 
+void FMediaProfileEditor::RemoveCapturesOfRemovedMediaOutput(UMediaProfile* InMediaProfile, UClass* InMediaType, int32 InMediaItemIndex)
+{
+	UMediaOutput* MediaOutput = InMediaProfile && InMediaType->IsChildOf<UMediaOutput>() ? InMediaProfile->GetMediaOutput(InMediaItemIndex) : nullptr;
+	UMediaProfileEditorCaptureSettings* MediaCaptureSettings = GetMediaFrameworkCaptureSettings();
+	if (MediaCaptureSettings && MediaOutput)
+	{
+		int32 NumRemoved = MediaCaptureSettings->ViewportCaptures.RemoveAll([MediaOutput](const FMediaFrameworkCaptureCameraViewportCameraOutputInfo& ViewportOutputInfo)
+		{
+			return ViewportOutputInfo.MediaOutput == MediaOutput;
+		});
+
+		NumRemoved += MediaCaptureSettings->RenderTargetCaptures.RemoveAll([MediaOutput](const FMediaFrameworkCaptureRenderTargetCameraOutputInfo& RenderTargetOutputInfo)
+		{
+			return RenderTargetOutputInfo.MediaOutput == MediaOutput;
+		});
+
+		if (NumRemoved > 0)
+		{
+			MediaCaptureSettings->SaveConfig();
+		}
+	}
+}
+
 TSharedRef<FTabManager::FLayout> FMediaProfileEditor::GetDefaultLayout() const
 {
 	// A dot, so the name can't be one of a saved layout's, whose names only keep letters, digits and underscores
@@ -686,7 +706,6 @@ TSharedRef<SDockTab> FMediaProfileEditor::SpawnTab_MediaTree(const FSpawnTabArgs
 		.Label(LOCTEXT("MediaTreeTabLabel", "Media"))
 		[
 			SNew(SMediaProfileSourcesTreeView, MediaProfileBeingEdited)
-			.OnMediaItemDeleted(this, &FMediaProfileEditor::OnMediaItemDeleted)
 			.OnSelectedMediaItemsChanged(this, &FMediaProfileEditor::OnSelectedMediaItemsChanged)
 		];
 }
@@ -1070,6 +1089,11 @@ TSharedRef<SWidget> FMediaProfileEditor::CreateCurrentProfileMenu()
 
 void FMediaProfileEditor::MakeCurrentMediaProfile()
 {
+	// First, update the media profile settings config to match the media profile's source and output count.
+	// Need to clear out current media profile first so that the change in proxy count does not propagate to whatever current media profile is configured
+	IMediaProfileManager::Get().SetCurrentMediaProfile(nullptr);
+	GetMutableDefault<UMediaProfileSettings>()->FillDefaultMediaSourceProxies(MediaProfileBeingEdited->NumMediaSources());
+	GetMutableDefault<UMediaProfileSettings>()->FillDefaultMediaOutputProxies(MediaProfileBeingEdited->NumMediaOutputs());
 	IMediaProfileManager::Get().SetCurrentMediaProfile(MediaProfileBeingEdited);
 }
 
@@ -1411,8 +1435,13 @@ void FMediaProfileEditor::OnPersistLayout(const TSharedRef<FTabManager::FLayout>
 	FLayoutSaveRestore::SaveToConfig(GEditorLayoutIni, LayoutToSave);
 }
 
-void FMediaProfileEditor::OnMediaItemDeleted(UClass* InMediaType, int32 InMediaItemIndex)
+void FMediaProfileEditor::OnMediaItemRemoving(UMediaProfile* InMediaProfile, UClass* InMediaType, int32 InMediaItemIndex)
 {
+	if (InMediaProfile != MediaProfileBeingEdited)
+	{
+		return;
+	}
+
 	if (InMediaType->IsChildOf<UMediaSource>())
 	{
 		UMediaProfilePlaybackManager::FCloseSourceArgs Args;
@@ -1421,10 +1450,6 @@ void FMediaProfileEditor::OnMediaItemDeleted(UClass* InMediaType, int32 InMediaI
 		Args.bForceClose = true;
 		
 		MediaProfileBeingEdited->GetPlaybackManager()->CloseSourceFromIndex(InMediaItemIndex, Args);
-	}
-	else if (InMediaType->IsChildOf<UMediaOutput>())
-	{
-		MediaProfileBeingEdited->GetPlaybackManager()->CloseOutputFromIndex(InMediaItemIndex);
 	}
 
 	if (ViewportPanel.IsValid())

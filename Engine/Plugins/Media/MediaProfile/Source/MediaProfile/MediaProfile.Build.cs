@@ -33,6 +33,7 @@ namespace UnrealBuildTool.Rules
 						"EditorViewport",
 						"LevelEditor",
 						"MediaPlayerEditor",
+						"SharedSettingsWidgets",
 						"Slate",
 						"SlateCore",
 						"Settings",

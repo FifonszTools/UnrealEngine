@@ -28,6 +28,28 @@ class UMediaProfile : public UObject
 public:
 	UE_API UMediaProfile(const FObjectInitializer& ObjectInitializer);
 
+	/** The most media sources, and the most media outputs, a media profile can have. */
+	static constexpr int32 MaxNumMediaItems = 16;
+
+#if WITH_EDITOR
+	DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnMediaItemRemoving, UMediaProfile* /* MediaProfile */, UClass* /* MediaItemType */, int32 /* MediaItemIndex */);
+
+	/**
+	 * Called before RemoveMediaSourceWithUndo or RemoveMediaOutputWithUndo removes an item, with UMediaSource or
+	 * UMediaOutput as the type.
+	 */
+	UE_API static FOnMediaItemRemoving& OnMediaItemRemoving();
+
+	DECLARE_MULTICAST_DELEGATE_OneParam(FOnMediaItemsChanged, UMediaProfile* /* MediaProfile */);
+
+	/** Called after one of the add, remove and move functions with undo changed a profile's media sources or media outputs. */
+	UE_API static FOnMediaItemsChanged& OnMediaItemsChanged();
+
+	//~ Begin UObject interface
+	UE_API virtual void PostEditUndo() override;
+	//~ End UObject interface
+#endif
+
 protected:
 
 	/** Media sources. */
@@ -166,6 +188,34 @@ public:
 	 */
 	UFUNCTION(meta = (PythonCallable, ScriptName = "SetLabelForMediaSource"), Category = "Media Profile")
 	UE_API void SetLabelForMediaSourceWithUndo(int32 Index, const FString& NewLabel);
+
+	/**
+	 * Adds a media source at the end of the profile's list, as the Add button of the Media Profile editor does: one undo
+	 * step. No media source adds an empty slot. Create the source with the profile as its outer, so that it is saved with
+	 * it. When the profile is the current media profile, the project's media source proxies follow its number of media
+	 * sources and the Media Profile project settings are saved; another profile takes its proxies when it becomes the
+	 * current one. Returns the index of the new slot. A script error when the profile already has MaxNumMediaItems
+	 * media sources, or when the project settings could not be saved. Editor only.
+	 */
+	UFUNCTION(meta = (PythonCallable, ScriptName = "AddMediaSource"), Category = "Media Profile")
+	UE_API int32 AddMediaSourceWithUndo(UMediaSource* MediaSource);
+
+	/**
+	 * Removes the media source at an index, as Delete in the Media Profile editor does: one undo step, and a source that is open is closed.
+	 * When the profile is the current media profile, the project's media source proxies follow its number of media
+	 * sources and the Media Profile project settings are saved. A script error for an index that is not one of the
+	 * profile's media sources, or when the project settings could not be saved. Editor only.
+	 */
+	UFUNCTION(meta = (PythonCallable, ScriptName = "RemoveMediaSource"), Category = "Media Profile")
+	UE_API void RemoveMediaSourceWithUndo(int32 Index);
+
+	/**
+	 * Moves the media source at an index to another index, as a drag in the Media Profile editor does: one undo step.
+	 * The media sources between the two indexes shift by one. Returns false, with a script error, when either index is
+	 * not one of the profile's media sources. Editor only.
+	 */
+	UFUNCTION(meta = (PythonCallable, ScriptName = "MoveMediaSource"), Category = "Media Profile")
+	UE_API bool MoveMediaSourceWithUndo(int32 CurrentIndex, int32 DestIndex);
 #endif //WITH_EDITOR
 	
 	/**
@@ -259,6 +309,34 @@ public:
 	 */
 	UFUNCTION(meta = (PythonCallable, ScriptName = "SetLabelForMediaOutput"), Category = "Media Profile")
 	UE_API void SetLabelForMediaOutputWithUndo(int32 Index, const FString& NewLabel);
+
+	/**
+	 * Adds a media output at the end of the profile's list, as the Add button of the Media Profile editor does: one undo
+	 * step. No media output adds an empty slot. Create the output with the profile as its outer, so that it is saved with
+	 * it. When the profile is the current media profile, the project's media output proxies follow its number of media
+	 * outputs and the Media Profile project settings are saved; another profile takes its proxies when it becomes the
+	 * current one. Returns the index of the new slot. A script error when the profile already has MaxNumMediaItems
+	 * media outputs, or when the project settings could not be saved. Editor only.
+	 */
+	UFUNCTION(meta = (PythonCallable, ScriptName = "AddMediaOutput"), Category = "Media Profile")
+	UE_API int32 AddMediaOutputWithUndo(UMediaOutput* MediaOutput);
+
+	/**
+	 * Removes the media output at an index, as Delete in the Media Profile editor does: one undo step, and a capture of the output is stopped.
+	 * When the profile is the current media profile, the project's media output proxies follow its number of media
+	 * outputs and the Media Profile project settings are saved. A script error for an index that is not one of the
+	 * profile's media outputs, or when the project settings could not be saved. Editor only.
+	 */
+	UFUNCTION(meta = (PythonCallable, ScriptName = "RemoveMediaOutput"), Category = "Media Profile")
+	UE_API void RemoveMediaOutputWithUndo(int32 Index);
+
+	/**
+	 * Moves the media output at an index to another index, as a drag in the Media Profile editor does: one undo step.
+	 * The media outputs between the two indexes shift by one. Returns false, with a script error, when either index is
+	 * not one of the profile's media outputs. Editor only.
+	 */
+	UFUNCTION(meta = (PythonCallable, ScriptName = "MoveMediaOutput"), Category = "Media Profile")
+	UE_API bool MoveMediaOutputWithUndo(int32 CurrentIndex, int32 DestIndex);
 #endif //WITH_EDITOR
 	
 	/**

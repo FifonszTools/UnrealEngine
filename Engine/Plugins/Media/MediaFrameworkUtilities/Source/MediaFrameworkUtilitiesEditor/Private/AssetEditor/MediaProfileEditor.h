@@ -84,6 +84,9 @@ public:
 	/** Gets the media capture settings config object */
 	static UMediaProfileEditorCaptureSettings* GetMediaFrameworkCaptureSettings();
 
+	/** Removes a media output that is about to be removed from a media profile from the saved capture settings */
+	static void RemoveCapturesOfRemovedMediaOutput(UMediaProfile* InMediaProfile, UClass* InMediaType, int32 InMediaItemIndex);
+
 	/** Gets the delegate that is raised when the capture method is changed through the details panel for a media output */
 	FOnCaptureMethodChanged& GetOnCaptureMethodChanged() { return OnCaptureMethodChanged; }
 	
@@ -177,7 +180,8 @@ private:
 	/** Raised when the tab manager for this editor tries to save the current tab layout to config */
 	void OnPersistLayout(const TSharedRef<FTabManager::FLayout>& LayoutToSave);
 
-	void OnMediaItemDeleted(UClass* InMediaType, int32 InMediaItemIndex);
+	/** Closes and clears what this editor shows of an item that is about to be removed from its media profile */
+	void OnMediaItemRemoving(UMediaProfile* InMediaProfile, UClass* InMediaType, int32 InMediaItemIndex);
 	void OnSelectedMediaItemsChanged(const TArray<int32>& SelectedMediaSources, const TArray<int32>& SelectedMediaOutputs);
 	
 	void OnMapChange(uint32 InMapFlags);
