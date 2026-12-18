@@ -10,6 +10,8 @@ public class ConsoleVariablesEditor : ModuleRules
 	{
 		PCHUsage = ModuleRules.PCHUsageMode.UseExplicitOrSharedPCHs;
 
+		AutoRTFM.DefaultMode = AutoRTFMMode.Enabled;
+
 		PrivateIncludePathModuleNames.AddRange(
 			new string[]
 			{
