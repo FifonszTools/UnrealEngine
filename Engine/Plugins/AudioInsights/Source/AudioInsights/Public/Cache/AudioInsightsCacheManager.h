@@ -62,7 +62,12 @@ namespace UE::Audio::Insights
 
 		UE_API float GetCacheDuration() const;
 		UE_API double GetCacheStartTimeStamp() const;
+
+		// Returns the timestamp of the newest cached message
 		UE_API double GetCacheEndTimeStamp() const;
+
+		// True from the oldest to the newest cached message
+		UE_API bool IsTimestampWithinCache(const double InTimestamp) const;
 
 		// Returns the total used memory size of the cache in bytes
 		UE_API uint32 GetUsedCacheSize() const;
@@ -77,6 +82,7 @@ namespace UE::Audio::Insights
 		UE_API uint32 GetNumUsedChunks() const;
 
 		// Tries to find the number of chunks from the start of the cache for a specific timestamp, where lower indexed chunks contain older messages
+		// A timestamp between two chunks counts as the earlier chunk
 		// If the timestamp does not exist within the current cache, the returned result will be unset
 		UE_API TOptional<uint32> TryGetNumChunksFromStartForTimestamp(const double Timestamp) const;
 
@@ -84,7 +90,7 @@ namespace UE::Audio::Insights
 		// e.g. NumChunksFromStart = 0u will return the chunk with the earliest messages in the cache
 		UE_API const FAudioCachedMessageChunk* const GetChunk(const uint32 NumChunksFromStart) const;
 
-		// Returns true if the cache is full and the timestamp falls within the oldest chunk (next to be overwritten)
+		// Returns true if the cache is full and the timestamp falls within the oldest chunk (next to be overwritten) or the gap after it
 		UE_API bool IsTimestampMarkedForDeletion(const double Timestamp) const;
 
 		// Returns one representative message per FName, collected as messages flow into the cache.
@@ -93,6 +99,7 @@ namespace UE::Audio::Insights
 
 		// Find the closest message to a timestamp in the cache for a specific message type and where predicate returns true.
 		// Will look backwards from the chosen timestamp until a message is found
+		// Returns nullptr when Timestamp is outside the cache or no matching message is at or before Timestamp
 		// @param Predicate: A callable that returns a BooleanTestable value.
 		//					 E.g. [](const T& InMessage){ return InMessage.GetID() == 10; }
 		// @param BackOutTimestamp: When iterating backwards, if a chunk is detected with an end timestamp less than
@@ -100,26 +107,20 @@ namespace UE::Audio::Insights
 		template<TIsCacheableMessage T, typename Predicate>
 		const T* FindClosestMessageByPredicate(const FName& MessageID, const double Timestamp, Predicate Pred, const double BackOutTimestamp = -1.0) const
 		{
-			uint32 ReadIndex = INDEX_NONE;
-			for (uint32 Index = 0u; Index < Cache.Capacity(); ++Index)
-			{
-				const FAudioCachedMessageChunk& Chunk = Cache[Index];
-
-				if (Chunk.TimestampIsInChunkRange(Timestamp))
-				{
-					ReadIndex = Index;
-					break;
-				}
-			}
-
-			if (ReadIndex == INDEX_NONE)
+			if (!IsTimestampWithinCache(Timestamp))
 			{
 				// No chunks contain data from the current timestamp - return null
 				return nullptr;
 			}
 
+			const TOptional<uint32> ChunkIndex = TryGetChunkIndexForTimestamp(Timestamp);
+			if (!ChunkIndex.IsSet())
+			{
+				return nullptr;
+			}
+
 			// Iterate backwards until we find a matching message
-			for (uint32 Index = ReadIndex; ; )
+			for (uint32 Index = ChunkIndex.GetValue(); ; )
 			{
 				const FAudioCachedMessageChunk& Chunk = Cache[Index];
 				if (Chunk.GetChunkTimeRangeEnd() <= BackOutTimestamp)
@@ -150,6 +151,7 @@ namespace UE::Audio::Insights
 
 		// Find the closest message to a timestamp in the cache for a specific message type
 		// Will look backwards from the chosen timestamp until a message is found
+		// Returns nullptr when Timestamp is outside the cache or no matching message is at or before Timestamp
 		// @param ID: When overloaded, the search algorithm will only return messages that have a matching ID.
 		//			  If left at INDEX_NONE, the search algorithm will return the closest message irrespective of ID
 		// @param BackOutTimestamp: When iterating backwards, if a chunk is detected with an end timestamp less than
@@ -270,6 +272,9 @@ namespace UE::Audio::Insights
 		void OnCacheSizeSettingsChanged();
 
 		void ProcessPendingMessages(float DeltaTime);
+
+		// Returns the ring index of the newest chunk that starts at or before InTimestamp
+		UE_API TOptional<uint32> TryGetChunkIndexForTimestamp(const double InTimestamp) const;
 
 		TraceServices::FSlabAllocator Allocator;
 

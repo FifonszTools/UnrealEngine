@@ -38,6 +38,7 @@ namespace UE::Audio::Insights
 
 		// Finds the closest message to a specific timestamp and where predicate returns true.
 		// Will iterate backwards from param Timestamp until the first message of type MessageID is found
+		// Returns nullptr when no matching message of type MessageID is at or before Timestamp in this chunk
 		// @param Predicate: A callable that returns a BooleanTestable value.
 		//					 E.g. [](const T& InMessage){ return InMessage.GetID() == 10; }
 		template<TIsCacheableMessage T, typename Predicate>
@@ -50,14 +51,16 @@ namespace UE::Audio::Insights
 			}
 
 			const TCachePagedArray& MessagesArray = *(MessageCache->Get());
-			const int32 ClosestMessageToTimeStampIndex = TraceServices::PagedArrayAlgo::BinarySearchClosestBy(MessagesArray, Timestamp,
-			[](const TSharedPtr<class IAudioCachedMessage>& Msg) 
+			const SIZE_T NumMessagesAtOrBeforeTimestamp = TraceServices::PagedArrayAlgo::UpperBoundBy(MessagesArray, Timestamp, &FAudioCachedMessageChunk::GetMessageTimestamp);
+
+			// Every message is after Timestamp, so the caller searches the previous chunk
+			if (NumMessagesAtOrBeforeTimestamp == 0u)
 			{
-				return Msg.IsValid() ? Msg->Timestamp : INVALID_TIMESTAMP;
-			});
+				return nullptr;
+			}
 
 			// Iterate backwards from TimeMarker until we find a valid message and where the predicate returns true
-			for (auto MessageItr = MessagesArray.GetIteratorFromItem(ClosestMessageToTimeStampIndex); MessageItr; --MessageItr)
+			for (auto MessageItr = MessagesArray.GetIteratorFromItem(NumMessagesAtOrBeforeTimestamp - 1u); MessageItr; --MessageItr)
 			{
 				const T* Message = static_cast<const T*>((*MessageItr).Get());
 
@@ -72,6 +75,7 @@ namespace UE::Audio::Insights
 
 		// Finds the closest message to a specific timestamp
 		// Will iterate backwards from param Timestamp until the first message of type MessageID is found
+		// Returns nullptr when no matching message of type MessageID is at or before Timestamp in this chunk
 		// Param ID can be overriden to filter the results further
 		template<TIsCacheableMessage T>
 		T* FindClosestMessage(const FName& MessageID, const double Timestamp, const uint64 ID = INDEX_NONE) const
@@ -86,6 +90,11 @@ namespace UE::Audio::Insights
 
 	private:
 		static constexpr double INVALID_TIMESTAMP = -1.0;
+
+		static double GetMessageTimestamp(const TSharedPtr<class IAudioCachedMessage>& InMessage)
+		{
+			return InMessage.IsValid() ? InMessage->Timestamp : INVALID_TIMESTAMP;
+		}
 
 		TMap<FName, TSharedPtr<TCachePagedArray>> Messages;
 

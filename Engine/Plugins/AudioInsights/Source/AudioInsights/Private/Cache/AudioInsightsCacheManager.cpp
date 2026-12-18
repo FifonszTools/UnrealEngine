@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 #include "Cache/AudioInsightsCacheManager.h"
 
+#include "AudioInsightsLog.h"
 #include "AudioInsightsModule.h"
 #include "AudioInsightsSettings.h"
 #include "AudioInsightsTimingViewExtender.h"
@@ -143,24 +144,50 @@ namespace UE::Audio::Insights
 
 	TOptional<uint32> FAudioInsightsCacheManager::TryGetNumChunksFromStartForTimestamp(const double Timestamp) const
 	{
-		uint32 ReadIndex = StartIndex;
-		for (uint32 Index = 0u; Index < Cache.Capacity(); ++Index)
+		if (!IsTimestampWithinCache(Timestamp))
 		{
-			if (Cache[ReadIndex].TimestampIsInChunkRange(Timestamp))
+			return NullOpt;
+		}
+
+		const TOptional<uint32> ChunkIndex = TryGetChunkIndexForTimestamp(Timestamp);
+		if (!ChunkIndex.IsSet())
+		{
+			return NullOpt;
+		}
+
+		const uint32 Capacity = Cache.Capacity();
+
+		return (ChunkIndex.GetValue() + Capacity - StartIndex) % Capacity;
+	}
+
+	TOptional<uint32> FAudioInsightsCacheManager::TryGetChunkIndexForTimestamp(const double InTimestamp) const
+	{
+		uint32 Index = WriteIndex;
+		for (uint32 NumVisited = 0u; NumVisited < Cache.Capacity(); ++NumVisited)
+		{
+			const FAudioCachedMessageChunk& Chunk = Cache[Index];
+			if (!Chunk.HasAnyData())
+			{
+				break;
+			}
+
+			if (Chunk.GetChunkTimeRangeStart() <= InTimestamp)
 			{
 				return Index;
 			}
-			else
+			else if (Index == StartIndex)
 			{
-				ReadIndex = Cache.GetNextIndex(ReadIndex);
-				if (ReadIndex >= Cache.Capacity())
-				{
-					break;
-				}
+				break;
+			}
+
+			Index = Cache.GetPreviousIndex(Index);
+			if (Index == INDEX_NONE)
+			{
+				break;
 			}
 		}
 
-		return TOptional<uint32>();
+		return NullOpt;
 	}
 
 	const FAudioCachedMessageChunk* const FAudioInsightsCacheManager::GetChunk(const uint32 NumChunksFromStart) const
@@ -201,6 +228,11 @@ namespace UE::Audio::Insights
 		return NumChunksFromStart.IsSet() && (NumChunksFromStart.GetValue() == 0u);
 	}
 
+	bool FAudioInsightsCacheManager::IsTimestampWithinCache(const double InTimestamp) const
+	{
+		return Cache[WriteIndex].HasAnyData() && InTimestamp >= GetCacheStartTimeStamp() && InTimestamp <= GetCacheEndTimeStamp();
+	}
+
 	void FAudioInsightsCacheManager::CreateCache()
 	{
 		Cache.ResetCache(Allocator, NumChunks);
@@ -224,7 +256,24 @@ namespace UE::Audio::Insights
 				MessageTypeRegistry.Emplace(MessageName, Message);
 			}
 
-			if (Chunk->IsChunkFull())
+			const double MessageTimestamp = Message->Timestamp;
+
+			// A message older than the write chunk's start goes to the earlier chunk it belongs to, or is dropped if older than the cache
+			// Only messages stamped on other threads just before the last rollover arrive this late, so an earlier chunk grows only slightly past its size
+			if (Chunk->HasAnyData() && MessageTimestamp < Chunk->GetChunkTimeRangeStart())
+			{
+				const TOptional<uint32> ChunkIndex = TryGetChunkIndexForTimestamp(MessageTimestamp);
+				if (ChunkIndex.IsSet())
+				{
+					Cache[ChunkIndex.GetValue()].AddMessageToChunk(Message);
+				}
+				else
+				{
+					UE_LOGF(LogAudioInsights, Verbose, "Dropped cache message '%ls' at %f, older than the cache start (%f)", *MessageName.ToString(), MessageTimestamp, GetCacheStartTimeStamp());
+				}
+			}
+			// Rolling over only on a message after the write chunk's newest message keeps every time in exactly one chunk
+			else if (Chunk->IsChunkFull() && MessageTimestamp > Chunk->GetChunkTimeRangeEnd())
 			{
 				const uint32 NextWriteIndex = Cache.GetNextIndex(WriteIndex);
 

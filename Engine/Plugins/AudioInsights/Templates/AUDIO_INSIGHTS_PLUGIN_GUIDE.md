@@ -1528,7 +1528,7 @@ The scaffold provides a working implementation. The pattern is:
 1. **Clear** the device data map
 2. **Replay Created** messages up to the time marker (populates entries)
 3. **Replay Destroyed** messages up to the time marker (removes entries destroyed before that time)
-4. **For surviving entries**, find the closest Value message at the given timestamp
+4. **For surviving entries**, find the newest Value message at or before the given timestamp
 5. **Call parent** `FTraceProviderBase::OnTimingViewTimeMarkerChanged(TimeMarker)` to update `LastMessageId`
 
 Key API methods for cache replay:
@@ -1536,7 +1536,7 @@ Key API methods for cache replay:
 // Iterate all messages of type T up to a timestamp:
 CacheManager.IterateTo<T>(MessageName, TimeMarker, [](const T& Msg) { ... });
 
-// Find the closest message for a specific entry ID:
+// Find the newest message at or before a timestamp for a specific entry ID (nullptr outside the cached range):
 CacheManager.FindClosestMessage<T>(MessageName, TimeMarker, EntryID);
 ```
 
@@ -1932,7 +1932,7 @@ Available field types: `Uint8`, `Uint16`, `Uint32`, `Uint64`, `Int8`, `Int16`, `
 | Method | Purpose |
 |--------|---------|
 | `IterateTo<T>(MessageName, TimeMarker, Callback)` | Replay all messages of type T up to a timestamp |
-| `FindClosestMessage<T>(MessageName, TimeMarker, ID)` | Find nearest message for a given entry ID |
+| `FindClosestMessage<T>(MessageName, TimeMarker, ID)` | Find the newest message at or before a timestamp for a given entry ID; nullptr outside the cached range |
 
 ---
 

@@ -16,20 +16,26 @@ namespace UE::Audio::Insights
 		TSharedPtr<TraceServices::TPagedArray<TSharedPtr<IAudioCachedMessage>>>& CachedMessages = Messages.FindOrAdd(Message->GetMessageName(), MakeShared<TraceServices::TPagedArray<TSharedPtr<IAudioCachedMessage>>>(Allocator, 4096));
 		if (CachedMessages->Num() == 0 || CachedMessages->Last()->Timestamp <= MessageTimestamp)
 		{
-			if (RangeStartTimestamp == INVALID_TIMESTAMP)
-			{
-				RangeStartTimestamp = MessageTimestamp;
-			}
-
-			if (RangeEndTimestamp < MessageTimestamp)
-			{
-				RangeEndTimestamp = MessageTimestamp;
-			}
-
-			CurrentChunkSize += Message->GetSizeOf();
-
 			CachedMessages->EmplaceBack(Message);
 		}
+		else
+		{
+			// One message type sent from two threads can arrive slightly out of order, so it goes after the messages at or before its time
+			const uint64 InsertIndex = TraceServices::PagedArrayAlgo::UpperBoundBy(*CachedMessages, MessageTimestamp, &FAudioCachedMessageChunk::GetMessageTimestamp);
+			CachedMessages->Insert(InsertIndex) = Message;
+		}
+
+		if (RangeStartTimestamp == INVALID_TIMESTAMP)
+		{
+			RangeStartTimestamp = MessageTimestamp;
+		}
+
+		if (RangeEndTimestamp < MessageTimestamp)
+		{
+			RangeEndTimestamp = MessageTimestamp;
+		}
+
+		CurrentChunkSize += Message->GetSizeOf();
     }
 
 	void FAudioCachedMessageChunk::ClearChunk()
@@ -63,7 +69,7 @@ namespace UE::Audio::Insights
 
 	bool FAudioCachedMessageChunk::TimestampIsInChunkRange(const double Timestamp) const
 	{
-		return FMath::IsWithin(Timestamp, RangeStartTimestamp, RangeEndTimestamp);
+		return FMath::IsWithinInclusive(Timestamp, RangeStartTimestamp, RangeEndTimestamp);
 	}
 
 	double FAudioCachedMessageChunk::GetChunkTimeRangeStart() const
