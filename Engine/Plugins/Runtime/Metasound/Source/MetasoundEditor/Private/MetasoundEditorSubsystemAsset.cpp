@@ -126,6 +126,62 @@ namespace UE::Audio::MetaSoundEditorSubsystemAsset::Private
 		FScopedTransaction Transaction;
 	};
 
+	FString MakeMissingParentError(const UObject& MetaSound)
+	{
+		return FString::Printf(TEXT("'%s' is a preset, but its parent is missing"), *ToDisplayPath(&MetaSound));
+	}
+
+	TValueOrError<void, FString> CheckPresetCanFollowParent(const UObject& MetaSound, const FMetaSoundFrontendDocumentBuilder& DocBuilder)
+	{
+		using namespace Metasound::Frontend;
+
+		const FPresetTemplate* PresetTemplate = DocBuilder.GetConstTemplateAs<FPresetTemplate>();
+		UObject* ParentObject = PresetTemplate ? PresetTemplate->Parent.GetObject() : nullptr;
+		const FMetasoundAssetBase* ParentAsset = ParentObject ? IMetaSoundAssetManager::GetChecked().GetAsAsset(*ParentObject) : nullptr;
+		if (!ParentAsset)
+		{
+			return MakeError(MakeMissingParentError(MetaSound));
+		}
+		if (ParentObject == &MetaSound)
+		{
+			return MakeError(FString::Printf(TEXT("'%s' can't follow its parent: it is its own parent"), *ToDisplayPath(&MetaSound)));
+		}
+		const UClass& BaseClass = DocBuilder.GetConstDocumentInterfaceChecked().GetBaseMetaSoundUClass();
+		if (!ParentObject || !ParentObject->IsA(&BaseClass))
+		{
+			return MakeError(FString::Printf(TEXT("'%s' can't follow its parent: a %s preset needs a %s parent"),
+				*ToDisplayPath(&MetaSound), *BaseClass.GetName(), *BaseClass.GetName()));
+		}
+		static const IConsoleVariable* EnforceReferenceable = IConsoleManager::Get().FindConsoleVariable(TEXT("au.MetaSound.EnforcePresetParentReferenceable"));
+		const bool bIsReferenceable = EnumHasAnyFlags(ParentAsset->GetConstDocumentChecked().RootGraph.Metadata.GetAccessFlags(), EMetasoundFrontendClassAccessFlags::Referenceable);
+		if (EnforceReferenceable && EnforceReferenceable->GetBool() && !bIsReferenceable)
+		{
+			return MakeError(FString::Printf(TEXT("'%s' can't follow its parent: the parent doesn't have the %s access flag, and au.MetaSound.EnforcePresetParentReferenceable is on"),
+				*ToDisplayPath(&MetaSound), *LexToString(EMetasoundFrontendClassAccessFlags::Referenceable)));
+		}
+		return MakeValue();
+	}
+
+	void SyncPresetWithParent(const UObject& MetaSound, FMetaSoundFrontendDocumentBuilder& DocBuilder, TSet<const UObject*>& SyncedPresets)
+	{
+		using namespace Metasound::Frontend;
+
+		bool bAlreadySynced = false;
+		SyncedPresets.Add(&MetaSound, &bAlreadySynced);
+		if (bAlreadySynced || !DocBuilder.IsPreset() || CheckPresetCanFollowParent(MetaSound, DocBuilder).HasError())
+		{
+			return;
+		}
+		UObject* ParentObject = DocBuilder.GetConstTemplateAs<FPresetTemplate>()->Parent.GetObject();
+		const FMetasoundFrontendDocument& ParentDocument = IMetaSoundAssetManager::GetChecked().GetAsAsset(*ParentObject)->GetConstDocumentChecked();
+		const UScriptStruct* ParentTemplateStruct = ParentDocument.Template.GetScriptStruct();
+		if (ParentTemplateStruct && ParentTemplateStruct->IsChildOf(FPresetTemplate::StaticStruct()) && ParentObject->IsAsset())
+		{
+			SyncPresetWithParent(*ParentObject, Metasound::Engine::FDocumentBuilderRegistry::GetChecked().FindOrBeginBuilding(*ParentObject).GetBuilder(), SyncedPresets);
+		}
+		DocBuilder.ConfigureDocument();
+	}
+
 	UMetaSoundBuilderBase* FindAssetBuilder(const TCHAR* FunctionName, UObject* MetaSound, EAssetAccess Access)
 	{
 		if (!MetaSound)
@@ -178,6 +234,11 @@ namespace UE::Audio::MetaSoundEditorSubsystemAsset::Private
 			RaiseError(FunctionName, FString::Printf(TEXT("'%s' uses the %s template; its graph is rebuilt from the template, so it can't be edited"),
 				*ToDisplayPath(MetaSound), *TemplateStruct->GetDisplayNameText().ToString()));
 			return nullptr;
+		}
+		if (bIsPreset)
+		{
+			TSet<const UObject*> SyncedPresets;
+			SyncPresetWithParent(*MetaSound, Builder.GetBuilder(), SyncedPresets);
 		}
 		return &Builder;
 	}
@@ -322,38 +383,6 @@ namespace UE::Audio::MetaSoundEditorSubsystemAsset::Private
 			return MakeError(FString::Printf(TEXT("'%s' stores no default value, so it always follows the parent"), *Input.Name.ToString()));
 		}
 		return MakeValue(Metadata);
-	}
-
-	FString MakeMissingParentError(const UObject& MetaSound)
-	{
-		return FString::Printf(TEXT("'%s' is a preset, but its parent is missing"), *ToDisplayPath(&MetaSound));
-	}
-
-	TValueOrError<void, FString> CheckPresetCanFollowParent(const UObject& MetaSound, const FMetaSoundFrontendDocumentBuilder& DocBuilder)
-	{
-		using namespace Metasound::Frontend;
-
-		const FPresetTemplate* PresetTemplate = DocBuilder.GetConstTemplateAs<FPresetTemplate>();
-		UObject* ParentObject = PresetTemplate ? PresetTemplate->Parent.GetObject() : nullptr;
-		const FMetasoundAssetBase* ParentAsset = ParentObject ? IMetaSoundAssetManager::GetChecked().GetAsAsset(*ParentObject) : nullptr;
-		if (!ParentAsset)
-		{
-			return MakeError(MakeMissingParentError(MetaSound));
-		}
-		const UClass& BaseClass = DocBuilder.GetConstDocumentInterfaceChecked().GetBaseMetaSoundUClass();
-		if (!ParentObject || !ParentObject->IsA(&BaseClass))
-		{
-			return MakeError(FString::Printf(TEXT("'%s' can't follow its parent: a %s preset needs a %s parent"),
-				*ToDisplayPath(&MetaSound), *BaseClass.GetName(), *BaseClass.GetName()));
-		}
-		static const IConsoleVariable* EnforceReferenceable = IConsoleManager::Get().FindConsoleVariable(TEXT("au.MetaSound.EnforcePresetParentReferenceable"));
-		const bool bIsReferenceable = EnumHasAnyFlags(ParentAsset->GetConstDocumentChecked().RootGraph.Metadata.GetAccessFlags(), EMetasoundFrontendClassAccessFlags::Referenceable);
-		if (EnforceReferenceable && EnforceReferenceable->GetBool() && !bIsReferenceable)
-		{
-			return MakeError(FString::Printf(TEXT("'%s' can't follow its parent: the parent doesn't have the %s access flag, and au.MetaSound.EnforcePresetParentReferenceable is on"),
-				*ToDisplayPath(&MetaSound), *LexToString(EMetasoundFrontendClassAccessFlags::Referenceable)));
-		}
-		return MakeValue();
 	}
 
 	TValueOrError<void, FString> SetPresetInputOverridesDefault(UObject& MetaSound, FMetaSoundFrontendDocumentBuilder& DocBuilder, FName InputName, bool bOverridesDefault)

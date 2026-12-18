@@ -7,6 +7,7 @@
 
 #include "Algo/Count.h"
 #include "Algo/IsSorted.h"
+#include "Algo/Transform.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AudioEditorScriptingUtils.h"
 #include "Blueprint/ScriptExceptionCapture.h"
@@ -277,6 +278,7 @@ BEGIN_DEFINE_SPEC(
 	// A preset references its parent, so it goes first.
 	void DestroySavedSource()
 	{
+		DestroySavedAsset(PresetOfPresetPackage, PresetOfPreset);
 		DestroySavedAsset(PresetPackage, Preset);
 		DestroySavedAsset(Package, MetaSound);
 	}
@@ -602,27 +604,34 @@ BEGIN_DEFINE_SPEC(
 
 	TStrongObjectPtr<UPackage> PresetPackage;
 	TStrongObjectPtr<UObject> Preset;
+	TStrongObjectPtr<UPackage> PresetOfPresetPackage;
+	TStrongObjectPtr<UObject> PresetOfPreset;
 
-	void CreateSavedPreset()
+	void CreateSavedPresetOf(UObject* Parent, TStrongObjectPtr<UPackage>& OutPackage, TStrongObjectPtr<UObject>& OutPreset)
 	{
 		EMetaSoundBuilderResult Result = EMetaSoundBuilderResult::Failed;
 		UMetaSoundSourceBuilder* PresetBuilder = UMetaSoundBuilderSubsystem::GetChecked().CreateSourcePresetBuilder(
-			"MetaSoundEditorSubsystemAssetPresetTest", TScriptInterface<IMetaSoundDocumentInterface>(MetaSound.Get()), Result);
+			"MetaSoundEditorSubsystemAssetPresetTest", TScriptInterface<IMetaSoundDocumentInterface>(Parent), Result);
 		if (!TestNotNull(TEXT("Preset builder"), PresetBuilder))
 		{
 			return;
 		}
 
 		const FName AssetName(FString::Printf(TEXT("AssetPreset_%s"), *FGuid::NewGuid().ToString()));
-		PresetPackage.Reset(CreatePackage(*FString::Printf(TEXT("/Temp/MetaSoundEditorSubsystemAssetTest/%s"), *AssetName.ToString())));
-		Preset.Reset(NewObject<UMetaSoundSource>(PresetPackage.Get(), AssetName, RF_Public | RF_Standalone | RF_Transactional));
+		OutPackage.Reset(CreatePackage(*FString::Printf(TEXT("/Temp/MetaSoundEditorSubsystemAssetTest/%s"), *AssetName.ToString())));
+		OutPreset.Reset(NewObject<UMetaSoundSource>(OutPackage.Get(), AssetName, RF_Public | RF_Standalone | RF_Transactional));
 
 		FMetaSoundBuilderOptions Options;
 		Options.Name = AssetName;
-		Options.ExistingMetaSound = Preset.Get();
+		Options.ExistingMetaSound = OutPreset.Get();
 		Options.bForceUniqueClassName = true;
 		Options.bAddToRegistry = true;
 		PresetBuilder->Build(Options);
+	}
+
+	void CreateSavedPreset()
+	{
+		CreateSavedPresetOf(MetaSound.Get(), PresetPackage, Preset);
 	}
 
 	void SetRandomizerTemplate()
@@ -669,6 +678,18 @@ BEGIN_DEFINE_SPEC(
 	void RebuildPreset()
 	{
 		Metasound::Engine::FDocumentBuilderRegistry::GetChecked().FindOrBeginBuilding(*Preset).GetBuilder().ConfigureDocument();
+	}
+
+	static const FMetasoundFrontendClassInput* FindPresetDocumentInput(UObject& Asset, FName Name)
+	{
+		return Metasound::Engine::FDocumentBuilderRegistry::GetChecked().FindOrBeginBuilding(Asset).GetConstBuilder().FindGraphInput(Name);
+	}
+
+	TArray<FString> ReadPresetNodeRefs()
+	{
+		TArray<FString> Refs;
+		Algo::Transform(UMetaSoundEditorSubsystem::GetNodes(Preset.Get(), DefaultPage), Refs, [](const FMetaSoundNodeInstance& Node) { return Node.Ref; });
+		return Refs;
 	}
 
 	void SetPresetParent(UObject* Parent)
@@ -1861,19 +1882,19 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 
 			UObject* TempPreset = nullptr;
 			UObject* GamePreset = nullptr;
-			UObject* PresetOfPreset = nullptr;
-			ExpectNoRaise([this, &TempPreset, &GamePreset, &PresetOfPreset]()
+			UObject* NestedPreset = nullptr;
+			ExpectNoRaise([this, &TempPreset, &GamePreset, &NestedPreset]()
 			{
 				TempPreset = TrackCreated(UMetaSoundEditorSubsystem::CreateMetaSoundPreset(CreateFolder, MakeCreateAssetName(), MetaSound.Get()));
 				UMetaSoundSource* GameParent = TrackCreated(UMetaSoundEditorSubsystem::CreateMetaSoundSource(CreateFolder, MakeCreateAssetName()));
 				UMetaSoundEditorSubsystem::SetMetaSoundAccessFlags(GameParent, { EMetasoundFrontendClassAccessFlags::Referenceable });
 				GamePreset = TrackCreated(UMetaSoundEditorSubsystem::CreateMetaSoundPreset(CreateFolder, MakeCreateAssetName(), GameParent));
 				UMetaSoundEditorSubsystem::SetMetaSoundAccessFlags(GamePreset, { EMetasoundFrontendClassAccessFlags::Referenceable });
-				PresetOfPreset = TrackCreated(UMetaSoundEditorSubsystem::CreateMetaSoundPreset(CreateFolder, MakeCreateAssetName(), GamePreset));
+				NestedPreset = TrackCreated(UMetaSoundEditorSubsystem::CreateMetaSoundPreset(CreateFolder, MakeCreateAssetName(), GamePreset));
 			});
 			TestNotNull(TEXT("Preset of a Temp parent"), TempPreset);
 			TestNotNull(TEXT("Preset of a Game parent"), GamePreset);
-			TestNotNull(TEXT("Preset of a preset"), PresetOfPreset);
+			TestNotNull(TEXT("Preset of a preset"), NestedPreset);
 		});
 
 		It(TEXT("CreateMetaSoundPreset raises on a parent that is None, not a MetaSound, or not an asset"), [this]()
@@ -2319,6 +2340,16 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 			TestTrue(TEXT("Preset keeps its inputs"), HasMember(UMetaSoundEditorSubsystem::GetGraphInputs(Preset.Get()), InputName));
 		});
 
+		It(TEXT("SetGraphInputOverridesDefault False raises when the preset is its own parent"), [this]()
+		{
+			SetPresetOverridesDefault(InputName, true);
+			SetPresetParent(Preset.Get());
+			ExpectRaise(TEXT("can't follow its parent: it is its own parent"),
+				[this]() { UMetaSoundEditorSubsystem::SetGraphInputOverridesDefault(Preset.Get(), InputName, false); });
+			TestTrue(TEXT("Still overrides"), PresetOverridesDefault(InputName));
+			TestTrue(TEXT("Preset keeps its inputs"), HasMember(UMetaSoundEditorSubsystem::GetGraphInputs(Preset.Get()), InputName));
+		});
+
 		It(TEXT("RemoveGraphInputPageDefault on an overriding preset input removes the page and keeps the override"), [this]()
 		{
 			SetPresetDefault(LowPage, 3.0f);
@@ -2383,6 +2414,137 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 		{
 			ClearPresetParent();
 			ExpectRaise(TEXT("is a preset, but its parent is missing"), [this]() { UMetaSoundEditorSubsystem::GetMetaSoundPresetParent(Preset.Get()); });
+		});
+	});
+
+	Describe(TEXT("Preset re-sync"), [this]()
+	{
+		const FName NewInput = "ReverbWet";
+
+		BeforeEach([this]()
+		{
+			CreateSavedPreset();
+		});
+
+		It(TEXT("A read on a preset picks up an input the parent gained"), [this, NewInput]()
+		{
+			ExpectNoRaise([this, NewInput]() { UMetaSoundEditorSubsystem::CreateGraphInput(MetaSound.Get(), NewInput, "Float"); });
+			TestNull(TEXT("Preset is behind its parent before the call"), FindPresetDocumentInput(*Preset, NewInput));
+			Preset->GetPackage()->SetDirtyFlag(false);
+			TestTrue(TEXT("Listed"), HasMember(UMetaSoundEditorSubsystem::GetGraphInputs(Preset.Get()), NewInput));
+			TestFalse(TEXT("Preset package stays clean"), Preset->GetPackage()->IsDirty());
+			const TArray<FString> Refs = ReadPresetNodeRefs();
+			TestEqual(TEXT("Refs on the next call"), ReadPresetNodeRefs(), Refs);
+		});
+
+		It(TEXT("A write on a preset picks up an input the parent gained"), [this, NewInput]()
+		{
+			ExpectNoRaise([this, NewInput]() { UMetaSoundEditorSubsystem::CreateGraphInput(MetaSound.Get(), NewInput, "Float"); });
+			TestNull(TEXT("Preset is behind its parent before the call"), FindPresetDocumentInput(*Preset, NewInput));
+			ExpectNoRaise([this, NewInput]() { UMetaSoundEditorSubsystem::SetGraphInputPageDefault(Preset.Get(), DefaultPage, NewInput, TEXT("0.3")); });
+			const TArray<FMetaSoundGraphInputPageDefault> Defaults = UMetaSoundEditorSubsystem::GetGraphInputPageDefaults(Preset.Get(), NewInput);
+			if (TestEqual(TEXT("Pages"), Defaults.Num(), 1))
+			{
+				TestEqual(TEXT("Value"), FloatOf(Defaults[0].Value), 0.3f);
+			}
+		});
+
+		It(TEXT("A read on a preset picks up a parent input's new type"), [this]()
+		{
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::SetGraphInputDataType(MetaSound.Get(), InputName, "Int32"); });
+			const FMetasoundFrontendClassInput* StaleInput = FindPresetDocumentInput(*Preset, InputName);
+			TestTrue(TEXT("Preset is behind its parent before the call"), StaleInput && StaleInput->TypeName == "Float");
+			TestEqual(TEXT("Type"), ReadMember(UMetaSoundEditorSubsystem::GetGraphInputs(Preset.Get()), InputName).DataType, FName("Int32"));
+		});
+
+		It(TEXT("A read on a preset picks up a parent input's constructor flag"), [this]()
+		{
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::SetGraphInputIsConstructor(MetaSound.Get(), InputName, true); });
+			const FMetasoundFrontendClassInput* StaleInput = FindPresetDocumentInput(*Preset, InputName);
+			TestTrue(TEXT("Preset is behind its parent before the call"), StaleInput && StaleInput->AccessType != EMetasoundFrontendVertexAccessType::Value);
+			TestTrue(TEXT("Constructor"), ReadMember(UMetaSoundEditorSubsystem::GetGraphInputs(Preset.Get()), InputName).bIsConstructor);
+		});
+
+		It(TEXT("A read on a preset picks up an output the parent gained"), [this]()
+		{
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::CreateGraphOutput(MetaSound.Get(), "Tail", "Float"); });
+			TestNull(TEXT("Preset is behind its parent before the call"), Metasound::Engine::FDocumentBuilderRegistry::GetChecked().FindOrBeginBuilding(*Preset).GetConstBuilder().FindGraphOutput("Tail"));
+			TestTrue(TEXT("Listed"), HasMember(UMetaSoundEditorSubsystem::GetGraphOutputs(Preset.Get()), "Tail"));
+		});
+
+		It(TEXT("A read on a preset picks up a parent input's display data"), [this]()
+		{
+			ExpectNoRaise([this]()
+			{
+				UMetaSoundEditorSubsystem::SetGraphInputDisplayName(MetaSound.Get(), InputName, INVTEXT("Gain (dB)"));
+				UMetaSoundEditorSubsystem::SetGraphInputDescription(MetaSound.Get(), InputName, INVTEXT("Output level"));
+				UMetaSoundEditorSubsystem::SetGraphInputSortOrder(MetaSound.Get(), InputName, 42);
+				UMetaSoundEditorSubsystem::SetGraphInputAdvancedDisplay(MetaSound.Get(), InputName, true);
+			});
+			const FMetasoundFrontendClassInput* StaleInput = FindPresetDocumentInput(*Preset, InputName);
+			TestTrue(TEXT("Preset is behind its parent before the call"), StaleInput && StaleInput->Metadata.SortOrderIndex != 42);
+			const FMetaSoundGraphMember Input = ReadMember(UMetaSoundEditorSubsystem::GetGraphInputs(Preset.Get()), InputName);
+			TestEqual(TEXT("Display name"), Input.DisplayName.ToString(), FString(TEXT("Gain (dB)")));
+			TestEqual(TEXT("Description"), Input.Description.ToString(), FString(TEXT("Output level")));
+			TestEqual(TEXT("Sort order"), Input.SortOrder, 42);
+			TestTrue(TEXT("Advanced display"), Input.bIsAdvancedDisplay);
+			const TArray<FString> Refs = ReadPresetNodeRefs();
+			TestEqual(TEXT("Refs on the next call"), ReadPresetNodeRefs(), Refs);
+		});
+
+		It(TEXT("A read on a preset picks up a parent output's display data"), [this]()
+		{
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::CreateGraphOutput(MetaSound.Get(), "Tail", "Float"); });
+			TestTrue(TEXT("Listed"), HasMember(UMetaSoundEditorSubsystem::GetGraphOutputs(Preset.Get()), "Tail"));
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::SetGraphOutputDisplayName(MetaSound.Get(), "Tail", INVTEXT("Reverb Tail")); });
+			TestEqual(TEXT("Display name"), ReadMember(UMetaSoundEditorSubsystem::GetGraphOutputs(Preset.Get()), "Tail").DisplayName.ToString(), FString(TEXT("Reverb Tail")));
+		});
+
+		It(TEXT("A read on a preset picks up a parent default that it inherits"), [this]()
+		{
+			SetDefault(DefaultPage, 2.0f);
+			SetDefault(LowPage, 3.0f);
+			const FMetasoundFrontendClassInput* StaleInput = FindPresetDocumentInput(*Preset, InputName);
+			const FMetasoundFrontendLiteral* StaleDefault = StaleInput ? StaleInput->FindConstDefault(Metasound::Frontend::DefaultPageID) : nullptr;
+			TestTrue(TEXT("Preset is behind its parent before the call"), StaleDefault && *StaleDefault == FloatLiteral(1.0f));
+			TestEqual(TEXT("Parent's new value"), ReadPresetDefault(DefaultPage), 2.0f);
+			TestEqual(TEXT("Parent's Low value"), ReadPresetDefault(LowPage), 3.0f);
+			const TArray<FString> Refs = ReadPresetNodeRefs();
+			TestEqual(TEXT("Refs on the next call"), ReadPresetNodeRefs(), Refs);
+			SetPresetOverridesDefault(InputName, true);
+			TestEqual(TEXT("Override keeps the parent's new value"), ReadPresetDefault(DefaultPage), 2.0f);
+		});
+
+		It(TEXT("A re-sync keeps a preset's override"), [this, NewInput]()
+		{
+			SetPresetDefault(DefaultPage, 5.0f);
+			ExpectNoRaise([this, NewInput]() { UMetaSoundEditorSubsystem::CreateGraphInput(MetaSound.Get(), NewInput, "Float"); });
+			TestNull(TEXT("Preset is behind its parent before the call"), FindPresetDocumentInput(*Preset, NewInput));
+			TestTrue(TEXT("Listed"), HasMember(UMetaSoundEditorSubsystem::GetGraphInputs(Preset.Get()), NewInput));
+			TestTrue(TEXT("Overrides"), PresetOverridesDefault(InputName));
+			TestEqual(TEXT("Own value"), ReadPresetDefault(DefaultPage), 5.0f);
+		});
+
+		It(TEXT("A read on a preset of a preset picks up an input the source gained"), [this, NewInput]()
+		{
+			CreateSavedPresetOf(Preset.Get(), PresetOfPresetPackage, PresetOfPreset);
+			ExpectNoRaise([this, NewInput]() { UMetaSoundEditorSubsystem::CreateGraphInput(MetaSound.Get(), NewInput, "Float"); });
+			TestNull(TEXT("Middle preset is behind its parent before the call"), FindPresetDocumentInput(*Preset, NewInput));
+			TestTrue(TEXT("Listed"), HasMember(UMetaSoundEditorSubsystem::GetGraphInputs(PresetOfPreset.Get()), NewInput));
+		});
+
+		It(TEXT("A read on a preset that is its own parent returns"), [this]()
+		{
+			SetPresetParent(Preset.Get());
+			TestTrue(TEXT("Listed"), HasMember(UMetaSoundEditorSubsystem::GetGraphInputs(Preset.Get()), InputName));
+		});
+
+		It(TEXT("Script calls keep a preset's node refs while its parent's interface is unchanged"), [this]()
+		{
+			const TArray<FString> Refs = ReadPresetNodeRefs();
+			TestTrue(TEXT("Has canvas input refs"), Refs.ContainsByPredicate([](const FString& Ref) { return Ref.StartsWith(TEXT("Input_")); }));
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::CreateGraphVariable(MetaSound.Get(), DefaultPage, "Pitch", "Float"); });
+			TestEqual(TEXT("Refs after a parent graph edit"), ReadPresetNodeRefs(), Refs);
 		});
 	});
 
