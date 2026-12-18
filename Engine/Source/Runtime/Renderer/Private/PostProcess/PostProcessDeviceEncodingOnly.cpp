@@ -114,6 +114,8 @@ BEGIN_SHADER_PARAMETER_STRUCT(FDeviceEncodingOnlyParameters, )
 	SHADER_PARAMETER_SAMPLER(SamplerState, ColorSampler)
 	SHADER_PARAMETER(float, EditorNITLevel)
 	SHADER_PARAMETER(float, TotalSceneColorMultiplier)
+	SHADER_PARAMETER(float, ToneScaleMaxLuminance)
+	SHADER_PARAMETER(float, PaperWhiteDisplayScale)
 END_SHADER_PARAMETER_STRUCT()
 
 class FDeviceEncodingOnlyPS : public FGlobalShader
@@ -242,9 +244,21 @@ FScreenPassTexture AddDeviceEncodingOnlyPass(FRDGBuilder& GraphBuilder, const FV
 	// never record into the same graph for a view.
 	UE::Color::ACES::FTransformContexts* TransformContexts =
 		View.ViewState ? View.ViewState->GetACESTransformContexts() : nullptr;
+
+	const EDisplayOutputFormat OutputDeviceValue = static_cast<EDisplayOutputFormat>(CommonParameters.OutputDevice.OutputDevice);
+	const bool bOutputDeviceIsHDR =
+		OutputDeviceValue == EDisplayOutputFormat::HDR_ST2084 ||
+		OutputDeviceValue == EDisplayOutputFormat::HDR_ACES_2000nit_ST2084_DEPRECATED ||
+		OutputDeviceValue == EDisplayOutputFormat::HDR_scRGB ||
+		OutputDeviceValue == EDisplayOutputFormat::HDR_ACES_2000nit_ScRGB_DEPRECATED;
+	const FHDRPaperWhiteScale PaperWhiteScale = GetHDRPaperWhiteScale(
+		ViewFamily.RenderTargetHDRPaperWhiteInNits / UE_HDR_REFERENCE_WHITE_NITS,
+		CommonParameters.OutputDevice.OutputMaxLuminance,
+		bOutputDeviceIsHDR);
+
 	UE::Color::ACES::GetTransformResources(
 		GraphBuilder,
-		CommonParameters.OutputDevice.OutputMaxLuminance,
+		PaperWhiteScale.ToneScaleMaxLuminance,
 		LimitingColorSpace,
 		TransformContexts,
 		CommonParameters.ACESTonemapParameters.ACESReachTable,
@@ -255,8 +269,9 @@ FScreenPassTexture AddDeviceEncodingOnlyPass(FRDGBuilder& GraphBuilder, const FV
 	CommonParameters.ColorSampler = BilinearClampSampler;
 	CommonParameters.EditorNITLevel = EditorNITLevel;
 
-	const float HDRPaperWhiteRatio = ViewFamily.RenderTargetHDRPaperWhiteInNits / UE_HDR_REFERENCE_WHITE_NITS;
-	CommonParameters.TotalSceneColorMultiplier = HDRPaperWhiteRatio * CommonParameters.ACESTonemapParameters.ACESSceneColorMultiplier;
+	CommonParameters.TotalSceneColorMultiplier = PaperWhiteScale.SceneScale * CommonParameters.ACESTonemapParameters.ACESSceneColorMultiplier;
+	CommonParameters.ToneScaleMaxLuminance = PaperWhiteScale.ToneScaleMaxLuminance;
+	CommonParameters.PaperWhiteDisplayScale = PaperWhiteScale.DisplayScale;
 
 	// Generate permutation vector for the desktop tonemapper.
 	DeviceEncodingOnlyPermutation::FDesktopDomain DesktopPermutationVector;

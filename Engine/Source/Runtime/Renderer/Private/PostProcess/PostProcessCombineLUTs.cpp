@@ -289,6 +289,8 @@ BEGIN_SHADER_PARAMETER_STRUCT(FInnerLUTParameters, )
 	SHADER_PARAMETER(FVector3f, LimitingXYZToRgb2)
 	SHADER_PARAMETER(float, TotalSceneColorMultiplier)
 	SHADER_PARAMETER(float, FilmicHDRPaperWhiteRatio)
+	SHADER_PARAMETER(float, ToneScaleMaxLuminance)
+	SHADER_PARAMETER(float, PaperWhiteDisplayScale)
 	SHADER_PARAMETER(uint32, TonemappingMethod)
 	SHADER_PARAMETER_STRUCT_INCLUDE(FTonemapperOutputDeviceParameters, OutputDevice)
 END_SHADER_PARAMETER_STRUCT()
@@ -347,6 +349,25 @@ ETonemappingMethod GetTonemappingMethod(const FPostProcessSettings& Settings)
 	// Anything else, including Project Default arriving from a CVar, falls back to Filmic.
 	return TonemappingMethodInt == static_cast<int32>(ETonemappingMethod::StandardACES) ?
 		ETonemappingMethod::StandardACES : ETonemappingMethod::Filmic;
+}
+
+FHDRPaperWhiteScale GetHDRPaperWhiteScale(float PaperWhiteRatio, float OutputMaxLuminance, bool bOutputDeviceIsHDR)
+{
+	FHDRPaperWhiteScale Scale;
+	Scale.SceneScale = PaperWhiteRatio;
+	Scale.ToneScaleMaxLuminance = OutputMaxLuminance;
+
+	if (bOutputDeviceIsHDR && PaperWhiteRatio > 0.f && OutputMaxLuminance > 0.f)
+	{
+		// The tone scale is defined for peaks from the SDR reference to the PQ maximum; paper white that would push its target outside that range stays scene-referred.
+		const float MinToneScaleLuminance = FMath::Min(OutputMaxLuminance, UE_BT1886_WHITE_NITS);
+		const float MaxToneScaleLuminance = FMath::Max(OutputMaxLuminance, UE_PQ_WHITE_NITS);
+		Scale.ToneScaleMaxLuminance = FMath::Clamp(OutputMaxLuminance / PaperWhiteRatio, MinToneScaleLuminance, MaxToneScaleLuminance);
+		Scale.DisplayScale = OutputMaxLuminance / Scale.ToneScaleMaxLuminance;
+		Scale.SceneScale = PaperWhiteRatio / Scale.DisplayScale;
+	}
+
+	return Scale;
 }
 
 uint32 GetTonemappingSDRInvEOTF(const FPostProcessSettings& Settings)
@@ -685,6 +706,16 @@ struct FCachedInnerLUTSettings
 
 		const bool bSDRSceneInHDROutput = IsSDRSceneInHDROutput(ViewFamily);
 		const UE::Color::FColorSpace& LimitingColorSpace = bSDRSceneInHDROutput ? UE::Color::FColorSpace::GetSRGB() : ViewFamily.RenderTarget->GetLimitingColorSpace();
+
+		// AddSDRSceneToHDRPass applies paper white to the SDR image.
+		const float HDRPaperWhiteRatio = bSDRSceneInHDROutput ? 1.f : ViewFamily.RenderTargetHDRPaperWhiteInNits / UE_HDR_REFERENCE_WHITE_NITS;
+		const FHDRPaperWhiteScale PaperWhiteScale = GetHDRPaperWhiteScale(
+			HDRPaperWhiteRatio,
+			TonemapperOutputDeviceParameters.OutputMaxLuminance,
+			TonemapperOutputDeviceParameters.bOutputDeviceIsHDR != 0);
+		UPDATE_CACHE_SETTINGS(Parameters.ToneScaleMaxLuminance, PaperWhiteScale.ToneScaleMaxLuminance, bHasChanged);
+		UPDATE_CACHE_SETTINGS(Parameters.PaperWhiteDisplayScale, PaperWhiteScale.DisplayScale, bHasChanged);
+
 		const FMatrix44d& LimitingRgbToXYZ = LimitingColorSpace.GetRgbToXYZ();
 		UPDATE_CACHE_SETTINGS(Parameters.LimitingRgbToXYZ0, FVector3f(LimitingRgbToXYZ.GetColumn(0)), bHasChanged);
 		UPDATE_CACHE_SETTINGS(Parameters.LimitingRgbToXYZ1, FVector3f(LimitingRgbToXYZ.GetColumn(1)), bHasChanged);
@@ -712,7 +743,7 @@ struct FCachedInnerLUTSettings
 				View.ViewState ? View.ViewState->GetACESTransformContexts() : nullptr;
 			UE::Color::ACES::GetTransformResources(
 				GraphBuilder,
-				TonemapperOutputDeviceParameters.OutputMaxLuminance,
+				PaperWhiteScale.ToneScaleMaxLuminance,
 				LimitingColorSpace,
 				TransformContexts,
 				Parameters.ACESTonemapParameters.ACESReachTable,
@@ -726,10 +757,8 @@ struct FCachedInnerLUTSettings
 			Parameters.ACESTonemapParameters.ACESGamutTable = GBlackTextureWithSRV->ShaderResourceViewRHI;
 		}
 
-		// AddSDRSceneToHDRPass applies paper white to the SDR image.
-		const float HDRPaperWhiteRatio = bSDRSceneInHDROutput ? 1.f : ViewFamily.RenderTargetHDRPaperWhiteInNits / UE_HDR_REFERENCE_WHITE_NITS;
-		UPDATE_CACHE_SETTINGS(Parameters.TotalSceneColorMultiplier, HDRPaperWhiteRatio * TonemapperParams.ACESSceneColorMultiplier, bHasChanged);
-		UPDATE_CACHE_SETTINGS(Parameters.FilmicHDRPaperWhiteRatio, HDRPaperWhiteRatio, bHasChanged);
+		UPDATE_CACHE_SETTINGS(Parameters.TotalSceneColorMultiplier, PaperWhiteScale.SceneScale * TonemapperParams.ACESSceneColorMultiplier, bHasChanged);
+		UPDATE_CACHE_SETTINGS(Parameters.FilmicHDRPaperWhiteRatio, PaperWhiteScale.SceneScale, bHasChanged);
 
 		// See FCachedLUTSettings::UpdateCachedValues: the tone curve always comes from the view.
 		UPDATE_CACHE_SETTINGS(Parameters.TonemappingMethod, static_cast<uint32>(TonemappingMethod), bHasChanged);

@@ -45,6 +45,9 @@ uint bOutputDeviceIsHDR;
 
 float TotalSceneColorMultiplier;
 float FilmicHDRPaperWhiteRatio;
+// Paper white scales the tone scale's output; the adjusted tone scale peak keeps the result at OutputMaxLuminance.
+float ToneScaleMaxLuminance;
+float PaperWhiteDisplayScale;
 
 uint GetOutputDevice()
 {
@@ -65,14 +68,14 @@ float3 ComputeOutputACES(
 	float3 ODTColor = ACESOutputTransform(
 		GradedColor * TotalSceneColorMultiplier,
 		(float3x3)WorkingColorSpace.ToAP0,
-		OutputMaxLuminance,
+		ToneScaleMaxLuminance,
 		ACESReachTable,
 		ACESGamutTable,
 		bScaleWhite,
 		LimitingRgbToXYZ,
 		LimitingXYZToRgb,
 		GetColorSpace(OutputGamut));
-	return ODTColor;
+	return ODTColor * PaperWhiteDisplayScale;
 #else
 	FACESTonemapParams AcesParams = ComputeACESTonemapParams(ACESMinMaxData, ACESMidData, ACESCoefsLow_0, ACESCoefsHigh_0, ACESCoefsLow_4, ACESCoefsHigh_4, ACESSceneColorMultiplier, ACESGamutCompression);
 	float3 ODTColor = ACESOutputTransform( GradedColor, (float3x3)WorkingColorSpace.ToAP0, AcesParams);
@@ -90,15 +93,15 @@ float ComputeFilmicHDRLuminance(float FilmLevel, float SDRPeakLuminance)
 	}
 
 	TSParams SDRParams = init_TSParams(SDRPeakLuminance);
-	TSParams HDRParams = init_TSParams(OutputMaxLuminance);
+	TSParams HDRParams = init_TSParams(ToneScaleMaxLuminance);
 	// The inverse takes luminance normalized to 100 nits; the forward returns nits.
 	float SceneLevel = tonescale_inv(min(FilmLevel, SDRPeakLuminance) / SDRParams.n_r, SDRParams);
-	// The ACES scene multiplier cancels between inverse and forward; only paper white remains.
+	// The ACES scene multiplier cancels between inverse and forward; only residual paper white exposure remains.
 	SceneLevel *= FilmicHDRPaperWhiteRatio;
 	// Match the scene-linear AP1 clamp in aces_to_JMh for a neutral input.
-	float SceneLimit = 8. * (128. + 768. * (log(OutputMaxLuminance / 100.) / log(10000. / 100.)));
+	float SceneLimit = 8. * (128. + 768. * (log(ToneScaleMaxLuminance / 100.) / log(10000. / 100.)));
 	SceneLevel = clamp(SceneLevel, 0., SceneLimit);
-	return min(tonescale_fwd(SceneLevel, HDRParams), OutputMaxLuminance);
+	return min(tonescale_fwd(SceneLevel, HDRParams) * PaperWhiteDisplayScale, OutputMaxLuminance);
 }
 
 float4 MethodLUTsCommon(float3 LUTEncodedColor)

@@ -29,6 +29,9 @@ uint OutputGamut;
 float OutputMaxLuminance;
 
 float TotalSceneColorMultiplier;
+// Paper white scales the tone scale's output; the adjusted tone scale peak keeps the result at OutputMaxLuminance.
+float ToneScaleMaxLuminance;
+float PaperWhiteDisplayScale;
 
 float4 ACESMinMaxData;
 float4 ACESMidData;
@@ -102,13 +105,13 @@ float4 DeviceEncodingOnlyCommonPS(
 		float3 ODTColor = ACESOutputTransform(
 			FilmColor * TotalSceneColorMultiplier,
 			(float3x3)WorkingColorSpace.ToAP0,
-			OutputMaxLuminance,
+			ToneScaleMaxLuminance,
 			ACESReachTable,
 			ACESGamutTable,
 			bScaleWhite,
 			LimitingColorSpace.RGBtoXYZ,
 			LimitingColorSpace.XYZtoRGB,
-			EncodingColorSpace);
+			EncodingColorSpace) * PaperWhiteDisplayScale;
 #else
 		FACESTonemapParams AcesParams = ComputeACESTonemapParams(ACESMinMaxData, ACESMidData, ACESCoefsLow_0, ACESCoefsHigh_0, ACESCoefsLow_4, ACESCoefsHigh_4, ACESSceneColorMultiplier, ACESGamutCompression);
 		float3 ODTColor = ACESOutputTransform( FilmColor, (float3x3)WorkingColorSpace.ToAP0, AcesParams);
@@ -128,13 +131,13 @@ float4 DeviceEncodingOnlyCommonPS(
 		float3 ODTColor = ACESOutputTransform(
 			FilmColor * TotalSceneColorMultiplier,
 			(float3x3)WorkingColorSpace.ToAP0,
-			OutputMaxLuminance,
+			ToneScaleMaxLuminance,
 			ACESReachTable,
 			ACESGamutTable,
 			bScaleWhite,
 			LimitingColorSpace.RGBtoXYZ,
 			LimitingColorSpace.XYZtoRGB,
-			GetColorSpace(TONEMAPPER_GAMUT_sRGB_D65));
+			GetColorSpace(TONEMAPPER_GAMUT_sRGB_D65)) * PaperWhiteDisplayScale;
 		OutDeviceColor = ODTColor / UE_SCRGB_WHITE_NITS;
 #else
 		FACESTonemapParams AcesParams = ComputeACESTonemapParams(ACESMinMaxData, ACESMidData, ACESCoefsLow_0, ACESCoefsHigh_0, ACESCoefsLow_4, ACESCoefsHigh_4, ACESSceneColorMultiplier, ACESGamutCompression);
