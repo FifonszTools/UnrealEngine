@@ -14,6 +14,7 @@
 #include "Materials/MaterialProxyTracing.h"
 #include "Materials/MaterialUniformBuffer.h"
 #include "Misc/MemStack.h"
+#include "ProfilingDebugging/CountersTrace.h"
 #include "RenderCore.h"
 #include "RenderGraphBuilder.h"
 #include "RenderingThread.h"
@@ -38,6 +39,15 @@ FAutoConsoleVariableRef CVarUniformExpressionCacheAsyncUpdates(
 	GUniformExpressionCacheAsyncUpdates,
 	TEXT("Whether to allow async updates of uniform expression caches."),
 	ECVF_RenderThreadSafe);
+
+// Running totals. Uniform expressions are evaluated on several threads, so they are counted here and emitted from the render thread,
+// which keeps the traced values in order.
+TRACE_DECLARE_INT_COUNTER(VTMaterialStacksKept, TEXT("VirtualTexturing/Materials/StacksKept"));
+TRACE_DECLARE_INT_COUNTER(VTMaterialStacksAllocated, TEXT("VirtualTexturing/Materials/StacksAllocated"));
+#if COUNTERSTRACE_ENABLED
+static std::atomic<int64> GNumVTStacksKept = 0;
+static std::atomic<int64> GNumVTStacksAllocated = 0;
+#endif
 
 int32 GForceRefreshTextureStacksOnMaterialRecache = 0;
 FAutoConsoleVariableRef CVarVTForceRefreshOnMaterialRecache(
@@ -647,12 +657,21 @@ void FMaterialRenderProxy::EvaluateUniformExpressions(FRHICommandListBase& RHICm
 				{
 					AllocatedVT = PreviousOwnedAllocatedVTs[PreviousIndex];
 					PreviousOwnedAllocatedVTs.RemoveAtSwap(PreviousIndex, EAllowShrinking::No);
+#if COUNTERSTRACE_ENABLED
+					GNumVTStacksKept.fetch_add(1, std::memory_order_relaxed);
+#endif
 				}
 				else
 				{
 					FVTAllocationFallback Fallback;
 					AllocatedVT = UE::Materials::GetMaterialHost().TryAllocateVirtualTexture(RHICmdList, VTDesc, Fallback);
-					if (AllocatedVT == nullptr)
+					if (AllocatedVT != nullptr)
+					{
+#if COUNTERSTRACE_ENABLED
+						GNumVTStacksAllocated.fetch_add(1, std::memory_order_relaxed);
+#endif
+					}
+					else
 					{
 						// The virtual texture update is running, so the stack can't be allocated yet. The uniforms are filled with its fallback colors until the retry below.
 						OutUniformExpressionCache.VTAllocationFallbacks.SetNum(VTStacks.Num());
@@ -1185,6 +1204,12 @@ static void EvaluateUniformExpressionsForActiveFeatureLevels(FRHICommandListBase
 void FMaterialRenderProxy::UpdateDeferredCachedUniformExpressions(FRHICommandListBase& RHICmdList, UE::Tasks::FTask* TaskIfAsync)
 {
 	LLM_SCOPE(ELLMTag::Materials);
+
+#if COUNTERSTRACE_ENABLED
+	// The totals up to the previous call. The evaluations below can run in a task, and the next call, one frame later, emits them.
+	TRACE_COUNTER_SET_ALWAYS(VTMaterialStacksKept, GNumVTStacksKept.load(std::memory_order_relaxed));
+	TRACE_COUNTER_SET_ALWAYS(VTMaterialStacksAllocated, GNumVTStacksAllocated.load(std::memory_order_relaxed));
+#endif
 
 	const bool bAllowAsyncUpdate = RHICmdList.IsImmediate() && GUniformExpressionCacheAsyncUpdateTask.IsEnabled();
 

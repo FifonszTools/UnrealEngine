@@ -1126,7 +1126,7 @@ static FGatherRequestsStats GatherPageRequests(FUpdateContext const& InContext, 
 	INC_DWORD_STAT_BY(STAT_NumPageVisibleNotResident, Stats.NumNonResidentPages);
 	INC_DWORD_STAT_BY(STAT_NumPagePrefetch, Stats.NumPrefetchPages);
 
-	TRACE_COUNTER_SET(VTGatherPagesCut, Stats.NumPagesCut);
+	TRACE_COUNTER_SET_ALWAYS(VTGatherPagesCut, Stats.NumPagesCut);
 	return Stats;
 }
 
@@ -1200,7 +1200,7 @@ FSubmitRequestsStats SubmitRequests(
 		InContext.System->MapNewAllocatedVTs();
 	}
 
-	TRACE_COUNTER_SET(VTSubmitDeadlineSkipped, SubmitStats.NumPagesDeadlineSkipped);
+	TRACE_COUNTER_SET_ALWAYS(VTSubmitDeadlineSkipped, SubmitStats.NumPagesDeadlineSkipped);
 	const uint64 TotalCycles = FPlatformTime::Cycles64() - StartCycles;
 	SubmitStats.EssentialSeconds = (float)FPlatformTime::ToSeconds64(TotalCycles > SubmitStats.DeferrableCycles ? TotalCycles - SubmitStats.DeferrableCycles : 0u);
 	return SubmitStats;
@@ -1596,9 +1596,9 @@ static void AddPendingProduceRequests(FUpdateContext const& InContext, FVirtualT
 		}
 	}
 
-	TRACE_COUNTER_SET(VTPendingProduceTiles, InContext.PendingProduceTiles->Num());
-	TRACE_COUNTER_SET(VTPendingProduceAdded, NumAdded);
-	TRACE_COUNTER_SET(VTPendingProduceDropped, NumDropped);
+	TRACE_COUNTER_SET_ALWAYS(VTPendingProduceTiles, InContext.PendingProduceTiles->Num());
+	TRACE_COUNTER_SET_ALWAYS(VTPendingProduceAdded, NumAdded);
+	TRACE_COUNTER_SET_ALWAYS(VTPendingProduceDropped, NumDropped);
 }
 
 /** Produces mapped tiles that ask for a continuous update again, up to what is left of the page budget for runtime generated pages. */
@@ -1805,10 +1805,10 @@ void GatherAndSubmitFeedbackRequests(FUpdateContext const& InContext, FRHIComman
 		BudgetState.SubmitEssentialSeconds = SmoothValue(BudgetState.SubmitEssentialSeconds, SubmitStats.EssentialSeconds, BudgetState.bHasSubmitEssentialSeconds);
 		BudgetState.bHasSubmitEssentialSeconds = true;
 
-		TRACE_COUNTER_SET(VTSubmitReserveMs, (InUpdater.WindowEndSeconds - InUpdater.GatherEndSeconds) * 1000.0);
-		TRACE_COUNTER_SET(VTSubmitEssentialMs, SubmitStats.EssentialSeconds * 1000.0f);
-		TRACE_COUNTER_SET(VTGeneratedPagesBudget, InUpdater.GeneratedPageBudget);
-		TRACE_COUNTER_SET(VTGeneratedPagesUsed, InUpdater.GeneratedPageBudget - InUpdater.PageUploadBudgetRVT);
+		TRACE_COUNTER_SET_ALWAYS(VTSubmitReserveMs, (InUpdater.WindowEndSeconds - InUpdater.GatherEndSeconds) * 1000.0);
+		TRACE_COUNTER_SET_ALWAYS(VTSubmitEssentialMs, SubmitStats.EssentialSeconds * 1000.0f);
+		TRACE_COUNTER_SET_ALWAYS(VTGeneratedPagesBudget, InUpdater.GeneratedPageBudget);
+		TRACE_COUNTER_SET_ALWAYS(VTGeneratedPagesUsed, InUpdater.GeneratedPageBudget - InUpdater.PageUploadBudgetRVT);
 	}
 
 	// Reset the request list for the gather in GatherAndSubmitFrameRequests.
@@ -1817,7 +1817,7 @@ void GatherAndSubmitFeedbackRequests(FUpdateContext const& InContext, FRHIComman
 	if (bFrameRequestsInTask)
 	{
 		const int32 NumContinuousUpdates = ProduceContinuousUpdates(InContext, InRHICmdList, InUpdater);
-		TRACE_COUNTER_SET(VTContinuousUpdatesUsed, NumContinuousUpdates);
+		TRACE_COUNTER_SET_ALWAYS(VTContinuousUpdatesUsed, NumContinuousUpdates);
 	}
 
 	const bool bResetContinousUpdates = bFrameRequestsInTask;
@@ -1847,7 +1847,7 @@ void GatherAndSubmitFrameRequests(FUpdateContext const& InContext, FRHICommandLi
 	if (!bFrameRequestsInTask)
 	{
 		const int32 NumContinuousUpdates = ProduceContinuousUpdates(InContext, InRHICmdList, InUpdater);
-		TRACE_COUNTER_SET(VTContinuousUpdatesUsed, NumContinuousUpdates);
+		TRACE_COUNTER_SET_ALWAYS(VTContinuousUpdatesUsed, NumContinuousUpdates);
 	}
 	// In window mode this Submit runs on the render thread after the wait and takes what arrived during the frame, so it has no deadline to drop work by.
 	const FSubmitDeadline Deadline = InUpdater.WindowEndSeconds > 0.0 ? FSubmitDeadline() : MakeLegacySubmitDeadline(InUpdater.Settings, &InUpdater.bEarlyOutRequested);

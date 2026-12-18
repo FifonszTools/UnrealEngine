@@ -345,6 +345,7 @@ const FVTUploadTileHandle* FVirtualTextureTranscodeCache::AcquireTaskResult(FVTT
 
 	RemoveFromList(TaskIndex);
 	AddToList(LIST_FREE, TaskIndex);
+	--NumLiveTasks;
 
 	++TaskEntry.Magic;
 	verify(TaskLookup.Remove(FFlatHashMapKey64(TaskEntry.Key)));
@@ -384,6 +385,7 @@ FVTTranscodeTileHandle FVirtualTextureTranscodeCache::SubmitTask(
 	TaskEntry.Key = InKey.Key;
 	TaskEntry.PackedProducerHandle = InProducerHandle.PackedValue;
 	TaskEntry.FrameSubmitted = GFrameNumberRenderThread;
+	++NumLiveTasks;
 	FMemory::Memzero(TaskEntry.StageTileHandle);
 
 	TaskEntry.Status->bDecodeFailed = false;
@@ -526,6 +528,7 @@ void FVirtualTextureTranscodeCache::RetireTaskInternal(FRHICommandListBase& RHIC
 	// release task entry back to free list
 	RemoveFromList(TaskIndex);
 	AddToList(LIST_FREE, TaskIndex);
+	--NumLiveTasks;
 	verify(TaskLookup.Remove(FFlatHashMapKey64(TaskEntry.Key)));
 	ProducerToTaskIndex.Remove(MurmurFinalize32(TaskEntry.PackedProducerHandle), TaskIndex);
 }

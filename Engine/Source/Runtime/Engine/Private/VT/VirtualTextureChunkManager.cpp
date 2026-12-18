@@ -3,6 +3,7 @@
 
 #include "VirtualTextureChunkManager.h"
 
+#include "ProfilingDebugging/CountersTrace.h"
 #include "RHI.h"
 #include "RHICommandList.h"
 #include "RenderUtils.h"
@@ -25,6 +26,11 @@ static FAutoConsoleVariableRef CVarVirtualTextureRetryFailedTileReads(
 	TEXT("When disabled, a failed tile is uploaded as an error colour and never retried."),
 	ECVF_RenderThreadSafe
 );
+
+TRACE_DECLARE_FLOAT_COUNTER(VTPipelineUploadMemoryMB, TEXT("VirtualTexturing/Pipeline/UploadMemoryMB"));
+TRACE_DECLARE_INT_COUNTER(VTPipelinePendingUpload, TEXT("VirtualTexturing/Pipeline/PendingUpload"));
+TRACE_DECLARE_INT_COUNTER(VTPipelinePendingRelease, TEXT("VirtualTexturing/Pipeline/PendingRelease"));
+TRACE_DECLARE_INT_COUNTER(VTPipelineTranscodeTasks, TEXT("VirtualTexturing/Pipeline/TranscodeTasks"));
 
 FVirtualTextureChunkStreamingManager::FVirtualTextureChunkStreamingManager()
 {
@@ -60,6 +66,11 @@ void FVirtualTextureChunkStreamingManager::UpdateResourceStreaming(float DeltaTi
 #endif // WITH_EDITOR
 				StreamingManager->TranscodeCache.RetireOldTasks(RHICmdList, StreamingManager->UploadCache);
 				StreamingManager->UploadCache.UpdateFreeList(RHICmdList);
+
+				TRACE_COUNTER_SET_ALWAYS(VTPipelineUploadMemoryMB, (double)StreamingManager->UploadCache.GetAllocatedBytes() / (1024.0 * 1024.0));
+				TRACE_COUNTER_SET_ALWAYS(VTPipelinePendingUpload, StreamingManager->UploadCache.GetNumPendingUpload());
+				TRACE_COUNTER_SET_ALWAYS(VTPipelinePendingRelease, StreamingManager->UploadCache.GetNumPendingRelease());
+				TRACE_COUNTER_SET_ALWAYS(VTPipelineTranscodeTasks, StreamingManager->TranscodeCache.GetNumLiveTasks());
 
 				FVirtualTextureCodec::RetireOldCodecs();
 			});

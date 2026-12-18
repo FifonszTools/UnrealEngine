@@ -43,6 +43,7 @@ TRACE_DECLARE_INT_COUNTER(VTUpdateOverWindow, TEXT("VirtualTexturing/Update/Over
 TRACE_DECLARE_INT_COUNTER(VTUpdateLateLockedTiles, TEXT("VirtualTexturing/Update/LateLockedTiles"));
 TRACE_DECLARE_INT_COUNTER(VTUpdateLatePackedTiles, TEXT("VirtualTexturing/Update/LatePackedTiles"));
 TRACE_DECLARE_FLOAT_COUNTER(VTUpdateEndSubmitMs, TEXT("VirtualTexturing/Update/EndSubmitMs"));
+TRACE_DECLARE_INT_COUNTER(VTRegistryAllocationsDeferred, TEXT("VirtualTexturing/Registry/AllocationsDeferred"));
 
 DECLARE_CYCLE_STAT(TEXT("VirtualTextureSystem Update"), STAT_VirtualTextureSystem_Update, STATGROUP_VirtualTexturing);
 
@@ -407,6 +408,7 @@ void FVirtualTextureSystem::AllocateDeferredDescriptions()
 {
 	// Allocate what was deferred and release it at once. It stays on the pending delete list for a while, where a request for the same
 	// description during the update finds it. This covers a proxy that only lives for one frame and so is never called back.
+	TRACE_COUNTER_SET_ALWAYS(VTRegistryAllocationsDeferred, DeferredAllocationDescriptions.Num());
 	if (DeferredAllocationDescriptions.IsEmpty())
 	{
 		return;
@@ -645,8 +647,11 @@ void FVirtualTextureSystem::WaitForTasks(FVirtualTextureUpdater* Updater)
 		return;
 	}
 
-	SampleUpdateInterval(*Updater);
-	WaitForUpdateTask(*Updater);
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(FVirtualTextureSystem::WaitForTasks);
+		SampleUpdateInterval(*Updater);
+		WaitForUpdateTask(*Updater);
+	}
 
 	bUpdating = false;
 }
@@ -668,6 +673,7 @@ void FVirtualTextureSystem::EndUpdate(FRDGBuilder& GraphBuilder, TUniquePtr<FVir
 
 	if (Updater->bAsyncTaskAllowed)
 	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(FVirtualTextureSystem::EndUpdate_Wait);
 		SampleUpdateInterval(*Updater);
 		WaitForUpdateTask(*Updater);
 	}
@@ -681,10 +687,10 @@ void FVirtualTextureSystem::EndUpdate(FRDGBuilder& GraphBuilder, TUniquePtr<FVir
 	{
 		if (Updater->bIntervalSampled)
 		{
-			TRACE_COUNTER_SET(VTUpdateLaunchToEndMs, Updater->IntervalSeconds * 1000.0);
+			TRACE_COUNTER_SET_ALWAYS(VTUpdateLaunchToEndMs, Updater->IntervalSeconds * 1000.0);
 		}
-		TRACE_COUNTER_SET(VTUpdateWindowMs, Updater->WindowSeconds * 1000.0);
-		TRACE_COUNTER_SET(VTUpdateOverWindow, Updater->TaskEndSeconds > Updater->WindowEndSeconds ? 1 : 0);
+		TRACE_COUNTER_SET_ALWAYS(VTUpdateWindowMs, Updater->WindowSeconds * 1000.0);
+		TRACE_COUNTER_SET_ALWAYS(VTUpdateOverWindow, Updater->TaskEndSeconds > Updater->WindowEndSeconds ? 1 : 0);
 
 		// A gather cut before its first page requests no new streaming. Many in a row mean the window is too short for the work that comes
 		// before the gather (feedback analysis, sort), or that the task starts late.
@@ -708,9 +714,9 @@ void FVirtualTextureSystem::EndUpdate(FRDGBuilder& GraphBuilder, TUniquePtr<FVir
 	UE::VirtualTextureUpdate::GatherAndSubmitFrameRequests(MakeUpdateContext(), GraphBuilder.RHICmdList, *Updater);
 	if (Updater->Settings.bAdaptiveUpdateWindow && Updater->LaunchSeconds > 0.0)
 	{
-		TRACE_COUNTER_SET(VTUpdateLateLockedTiles, LateLockedTiles);
-		TRACE_COUNTER_SET(VTUpdateLatePackedTiles, LatePackedTiles);
-		TRACE_COUNTER_SET(VTUpdateEndSubmitMs, FPlatformTime::ToMilliseconds64(FPlatformTime::Cycles64() - FrameSubmitStartCycles));
+		TRACE_COUNTER_SET_ALWAYS(VTUpdateLateLockedTiles, LateLockedTiles);
+		TRACE_COUNTER_SET_ALWAYS(VTUpdateLatePackedTiles, LatePackedTiles);
+		TRACE_COUNTER_SET_ALWAYS(VTUpdateEndSubmitMs, FPlatformTime::ToMilliseconds64(FPlatformTime::Cycles64() - FrameSubmitStartCycles));
 	}
 
 	GrowPhysicalPools();
