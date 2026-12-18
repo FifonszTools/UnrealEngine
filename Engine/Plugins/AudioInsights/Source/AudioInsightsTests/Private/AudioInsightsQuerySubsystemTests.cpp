@@ -124,6 +124,7 @@ namespace UE::Audio::Insights::QuerySubsystemTestsPrivate
 			GET_FUNCTION_NAME_CHECKED(UAudioInsightsQuerySubsystem, GetOutputLoudnessHistory),
 			GET_FUNCTION_NAME_CHECKED(UAudioInsightsQuerySubsystem, FindAudioEvents),
 			GET_FUNCTION_NAME_CHECKED(UAudioInsightsQuerySubsystem, FindSignalFlow),
+			GET_FUNCTION_NAME_CHECKED(UAudioInsightsQuerySubsystem, FindSignalFlowAtTime),
 			GET_FUNCTION_NAME_CHECKED(UAudioInsightsQuerySubsystem, StopAnalysis),
 		};
 	}
@@ -166,6 +167,7 @@ void FAudioInsightsQuerySubsystemSpec::Define()
 		AddExpectedMessagePlain(TEXT("Audio is disabled"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, -1);
 		AddExpectedMessagePlain(TEXT("Audio Insights isn't available in this editor"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, -1);
 		AddExpectedMessagePlain(TEXT("Audio Insights cache has no data yet"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, -1);
+		AddExpectedMessagePlain(TEXT("is outside the cached range"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, -1);
 	});
 
 	Describe("while analysis is not running", [this]()
@@ -336,6 +338,43 @@ void FAudioInsightsQuerySubsystemSpec::Define()
 				IFileManager::Get().Delete(*FilePath);
 			}
 		});
+
+		It("reads the signal flow graph at a time within the cache, ends included, and raises outside it", [this]()
+		{
+			if (Subsystem == nullptr || !Subsystem->IsAnalysisActive())
+			{
+				AddInfo(TEXT("Skipped: trace analysis is not running."));
+
+				return;
+			}
+
+			if (SkipWhereEditorHidesTab())
+			{
+				return;
+			}
+
+			const FAudioInsightsTimeInfo TimeInfo = Subsystem->GetTimeInfo();
+			if (!TimeInfo.bHasCachedData)
+			{
+				AddInfo(TEXT("Skipped: the cache is empty."));
+
+				return;
+			}
+
+			const FName Function = GET_FUNCTION_NAME_CHECKED(UAudioInsightsQuerySubsystem, FindSignalFlowAtTime);
+			auto CallAtTime = [this, Function](const double InTime)
+			{
+				return CallCapturingScriptError(Subsystem, Function, [InTime](UFunction& InFunction, uint8* InParams)
+				{
+					SetDoubleParam(InFunction, InParams, TEXT("Time"), InTime);
+				});
+			};
+
+			TestEqual(TEXT("cache start raises nothing"), CallAtTime(TimeInfo.CacheStartTime), FString());
+			TestEqual(TEXT("cache end raises nothing"), CallAtTime(TimeInfo.CacheEndTime), FString());
+			TestTrue(TEXT("before the cache raises"), IsErrorFrom(CallAtTime(TimeInfo.CacheStartTime - 10.0), Function, TEXT("is outside the cached range")));
+			TestTrue(TEXT("after the cache raises"), IsErrorFrom(CallAtTime(TimeInfo.CacheEndTime + 10.0), Function, TEXT("is outside the cached range")));
+		});
 	});
 
 	Describe("cache controls", [this]()
@@ -419,7 +458,7 @@ void FAudioInsightsQuerySubsystemSpec::Define()
 	// Tests run sorted by display name, and this Describe name sorts last because it clears the cache the cache controls tests need
 	Describe("with an empty cache", [this]()
 	{
-		It("raises from pause and stop", [this]()
+		It("raises from pause, stop and FindSignalFlowAtTime", [this]()
 		{
 			if (Subsystem == nullptr || !Subsystem->IsAnalysisActive() || Subsystem->GetTimeInfo().bIsCachePaused)
 			{
@@ -450,6 +489,9 @@ void FAudioInsightsQuerySubsystemSpec::Define()
 				TestTrue(FString::Printf(TEXT("%s raises"), *Control.ToString()), IsErrorFrom(Error, Control, TEXT("has no data yet")));
 				TestFalse(FString::Printf(TEXT("%s leaves the cache unpaused"), *Control.ToString()), Subsystem->GetTimeInfo().bIsCachePaused);
 			}
+
+			const FName AtTimeQuery = GET_FUNCTION_NAME_CHECKED(UAudioInsightsQuerySubsystem, FindSignalFlowAtTime);
+			TestTrue(TEXT("FindSignalFlowAtTime raises"), IsErrorFrom(CallCapturingScriptError(Subsystem, AtTimeQuery), AtTimeQuery, TEXT("has no data yet")));
 		});
 	});
 
@@ -505,6 +547,7 @@ void FAudioInsightsQuerySubsystemSpec::Define()
 				GET_FUNCTION_NAME_CHECKED(UAudioInsightsQuerySubsystem, GetOutputLoudnessHistory),
 				GET_FUNCTION_NAME_CHECKED(UAudioInsightsQuerySubsystem, FindAudioEvents),
 				GET_FUNCTION_NAME_CHECKED(UAudioInsightsQuerySubsystem, FindSignalFlow),
+				GET_FUNCTION_NAME_CHECKED(UAudioInsightsQuerySubsystem, FindSignalFlowAtTime),
 			};
 
 			for (const FName Query : Queries)

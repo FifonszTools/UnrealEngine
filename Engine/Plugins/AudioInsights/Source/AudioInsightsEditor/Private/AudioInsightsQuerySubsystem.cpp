@@ -17,6 +17,7 @@
 #include "IAudioInsightsModule.h"
 #include "Insights/IUnrealInsightsModule.h"
 #include "Kismet/KismetSystemLibrary.h"
+#include "Math/UnrealMathUtility.h"
 #include "Messages/BookmarkTraceMessages.h"
 #include "Misc/NamePermissionList.h"
 #include "Modules/ModuleManager.h"
@@ -76,6 +77,23 @@ namespace UE::Audio::Insights::QuerySubsystemPrivate
 		if (IAudioInsightsModule::GetChecked().GetCacheManager().GetNumUsedChunks() == 0u)
 		{
 			UAudioInsightsQuerySubsystem::RaiseQueryError(InFunctionName, TEXT("The Audio Insights cache has no data yet. Play audio while analysis is running, then try again."));
+
+			return false;
+		}
+
+		return true;
+	}
+
+	// Call after RequireCachedData, so the cache bounds are valid
+	bool RequireTimeInCache(const TCHAR* InFunctionName, const double InTime)
+	{
+		const FAudioInsightsCacheManager& CacheManager = IAudioInsightsModule::GetChecked().GetCacheManager();
+		if (!CacheManager.IsTimestampWithinCache(InTime))
+		{
+			// The bounds round inward to whole microseconds, so a printed bound passed back as Time is in the cache
+			const double StartTime = FMath::CeilToDouble(CacheManager.GetCacheStartTimeStamp() * 1.0e6) / 1.0e6;
+			const double EndTime = FMath::FloorToDouble(CacheManager.GetCacheEndTimeStamp() * 1.0e6) / 1.0e6;
+			UAudioInsightsQuerySubsystem::RaiseQueryError(InFunctionName, FString::Printf(TEXT("Time (%.6f) is outside the cached range (%.6f to %.6f)."), InTime, StartTime, EndTime));
 
 			return false;
 		}
@@ -521,6 +539,20 @@ FAudioInsightsSignalFlowGraph UAudioInsightsQuerySubsystem::FindSignalFlow(const
 	}
 
 	return UE::Audio::Insights::Queries::FindSignalFlow(Filter);
+}
+
+FAudioInsightsSignalFlowGraph UAudioInsightsQuerySubsystem::FindSignalFlowAtTime(const FAudioInsightsSignalFlowFilter& Filter, double Time) const
+{
+	using namespace UE::Audio::Insights::QuerySubsystemPrivate;
+
+	const TCHAR* const FunctionName = GET_FUNCTION_NAME_STRING_CHECKED(UAudioInsightsQuerySubsystem, FindSignalFlowAtTime);
+
+	if (!RequireAudioInsightsAvailable(FunctionName) || !RequireDeviceIdInRange(FunctionName, Filter.DeviceId) || !RequireAnalysisActive(FunctionName) || !RequireCachedData(FunctionName) || !RequireTimeInCache(FunctionName, Time))
+	{
+		return {};
+	}
+
+	return UE::Audio::Insights::Queries::FindSignalFlowAtTime(Filter, Time);
 }
 
 void UAudioInsightsQuerySubsystem::RaiseQueryError(const TCHAR* InFunctionName, const FString& InReason)

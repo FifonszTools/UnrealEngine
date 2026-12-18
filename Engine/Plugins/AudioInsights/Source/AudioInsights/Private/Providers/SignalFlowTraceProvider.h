@@ -27,6 +27,9 @@ namespace UE::Audio::Insights
 		// Nodes InFilter matches on the device it selects, the nodes directly connected to them, and the connections that touch a matched node.
 		FAudioInsightsSignalFlowGraph FindSignalFlow(const FAudioInsightsSignalFlowFilter& InFilter) const;
 
+		// The same selection over the graph at InTime, rebuilt from the cache without changing the live graph.
+		FAudioInsightsSignalFlowGraph FindSignalFlowAtTime(const FAudioInsightsSignalFlowFilter& InFilter, const double InTime) const;
+
 		DECLARE_MULTICAST_DELEGATE(FOnRequestGraphRefresh);
 		FOnRequestGraphRefresh OnRequestGraphRefresh;
 

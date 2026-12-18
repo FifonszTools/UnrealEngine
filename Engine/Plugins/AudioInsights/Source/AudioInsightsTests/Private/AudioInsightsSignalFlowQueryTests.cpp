@@ -4,6 +4,7 @@
 #include "Containers/UnrealString.h"
 #include "Math/NumericLimits.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/Optional.h"
 #include "Queries/AudioInsightsQueryTypes.h"
 #include "Queries/AudioInsightsSignalFlowQueryUtils.h"
 
@@ -170,6 +171,127 @@ void FAudioInsightsSignalFlowQuerySpec::Define()
 			
 			TestTrue(TEXT("no nodes"), Graph.Nodes.IsEmpty());
 			TestTrue(TEXT("no connections"), Graph.Connections.IsEmpty());
+		});
+	});
+
+	Describe("MakeSignalFlowNode", [this]()
+	{
+		It("names a node with an object path after its asset", [this]()
+		{
+			const FAudioInsightsSignalFlowNode Node = MakeSignalFlowNode(0, EAudioInsightsSignalFlowNodeType::Submix, 100, MusicSubmixPath);
+
+			TestEqual(TEXT("node id"), Node.NodeId, MusicSubmixNodeId);
+			TestEqual(TEXT("entry id"), Node.EntryId, int64(100));
+			TestEqual(TEXT("asset path"), Node.AssetPath, MusicSubmixPath);
+			TestEqual(TEXT("display name"), Node.DisplayName, FString(TEXT("SM_Music")));
+		});
+
+		It("uses any other name as is", [this]()
+		{
+			const FAudioInsightsSignalFlowNode Node = MakeSignalFlowNode(0, EAudioInsightsSignalFlowNodeType::OwnerObject, 1, TEXT("BP_Radio_C_1"));
+
+			TestTrue(TEXT("no asset path"), Node.AssetPath.IsEmpty());
+			TestEqual(TEXT("display name"), Node.DisplayName, FString(TEXT("BP_Radio_C_1")));
+		});
+	});
+
+	Describe("FSignalFlowGraphBuilder", [this]()
+	{
+		It("keeps a node seen alive at or after its latest stop, whatever the call order", [this]()
+		{
+			FSignalFlowGraphBuilder Builder(0);
+			Builder.StopNode(EAudioInsightsSignalFlowNodeType::AudioBus, 5, 1.0);
+			Builder.AddNode(EAudioInsightsSignalFlowNodeType::AudioBus, 5, TEXT("MusicSidechainBus"), 1.5);
+			Builder.AddNode(EAudioInsightsSignalFlowNodeType::AudioDevice, 0, TEXT("Audio Device 0"), 2.0);
+
+			TestEqual(TEXT("nodes"), GetNodeIds(Builder.Build(FAudioInsightsSignalFlowFilter())), TArray<int64>{ BusNodeId, DeviceNodeId });
+		});
+
+		It("drops a node stopped after it was last seen alive, whatever the call order", [this]()
+		{
+			FSignalFlowGraphBuilder Builder(0);
+			Builder.StopNode(EAudioInsightsSignalFlowNodeType::SoundSource, 1, 1.5);
+			Builder.AddNode(EAudioInsightsSignalFlowNodeType::SoundSource, 1, MusicSourcePath, 1.0);
+			Builder.StopNode(EAudioInsightsSignalFlowNodeType::SoundSource, 1, 0.5);
+			Builder.AddNode(EAudioInsightsSignalFlowNodeType::Submix, 100, MusicSubmixPath, 1.0);
+
+			TestEqual(TEXT("nodes"), GetNodeIds(Builder.Build(FAudioInsightsSignalFlowFilter())), TArray<int64>{ MusicSubmixNodeId });
+		});
+
+		It("returns nodes by type, then entry id, whatever the call order", [this]()
+		{
+			FSignalFlowGraphBuilder Builder(0);
+			Builder.AddNode(EAudioInsightsSignalFlowNodeType::AudioDevice, 0, TEXT("Audio Device 0"), 1.0);
+			Builder.AddNode(EAudioInsightsSignalFlowNodeType::Submix, 200, MainSubmixPath, 1.0);
+			Builder.AddNode(EAudioInsightsSignalFlowNodeType::Submix, 100, MusicSubmixPath, 1.0);
+			Builder.AddNode(EAudioInsightsSignalFlowNodeType::SoundSource, 1, MusicSourcePath, 1.0);
+			Builder.AddNode(EAudioInsightsSignalFlowNodeType::OwnerObject, 1, TEXT("BP_Radio_C_1"), 1.0);
+
+			TestEqual(TEXT("nodes"), GetNodeIds(Builder.Build(FAudioInsightsSignalFlowFilter())), TArray<int64>{ OwnerNodeId, SourceNodeId, MusicSubmixNodeId, MainSubmixNodeId, DeviceNodeId });
+		});
+
+		It("keeps the name of the latest alive message", [this]()
+		{
+			FSignalFlowGraphBuilder Builder(0);
+			Builder.AddNode(EAudioInsightsSignalFlowNodeType::AudioBus, 5, TEXT("Resolved"), 2.0);
+			Builder.AddNode(EAudioInsightsSignalFlowNodeType::AudioBus, 5, TEXT("Traced"), 1.0);
+
+			const FAudioInsightsSignalFlowGraph Graph = Builder.Build(FAudioInsightsSignalFlowFilter());
+			if (TestEqual(TEXT("nodes"), Graph.Nodes.Num(), 1))
+			{
+				TestEqual(TEXT("display name"), Graph.Nodes[0].DisplayName, FString(TEXT("Resolved")));
+			}
+		});
+
+		It("drops connections to nodes that don't exist and merges repeated connections", [this]()
+		{
+			FSignalFlowGraphBuilder Builder(0);
+			Builder.AddNode(EAudioInsightsSignalFlowNodeType::Submix, 200, MainSubmixPath, 1.0);
+			Builder.AddNode(EAudioInsightsSignalFlowNodeType::AudioDevice, 0, TEXT("Audio Device 0"), 1.0);
+			Builder.AddConnection(MainSubmixNodeId, DeviceNodeId, EAudioInsightsSignalFlowConnectionType::Output, NullOpt);
+			Builder.AddConnection(MainSubmixNodeId, DeviceNodeId, EAudioInsightsSignalFlowConnectionType::Output, 0.75f);
+			Builder.AddConnection(MainSubmixNodeId, DeviceNodeId, EAudioInsightsSignalFlowConnectionType::Output, NullOpt);
+			Builder.AddConnection(MusicSubmixNodeId, MainSubmixNodeId, EAudioInsightsSignalFlowConnectionType::Output, 1.0f);
+
+			const FAudioInsightsSignalFlowGraph Graph = Builder.Build(FAudioInsightsSignalFlowFilter());
+			if (TestEqual(TEXT("connections"), Graph.Connections.Num(), 1))
+			{
+				TestTrue(TEXT("send level kept"), Graph.Connections[0].bHasSendLevel);
+				TestEqual(TEXT("send level value"), Graph.Connections[0].SendLevel, 0.75f);
+			}
+		});
+
+		It("returns an empty graph when only the device node exists", [this]()
+		{
+			FSignalFlowGraphBuilder Builder(0);
+			Builder.AddNode(EAudioInsightsSignalFlowNodeType::AudioDevice, 0, TEXT("Audio Device 0"), 1.0);
+			Builder.AddNode(EAudioInsightsSignalFlowNodeType::Submix, 100, MusicSubmixPath, 1.0);
+			Builder.StopNode(EAudioInsightsSignalFlowNodeType::Submix, 100, 1.5);
+
+			TestTrue(TEXT("no nodes"), Builder.Build(FAudioInsightsSignalFlowFilter()).Nodes.IsEmpty());
+		});
+
+		It("applies the filter like SelectSignalFlow", [this]()
+		{
+			FSignalFlowGraphBuilder Builder(0);
+			for (const FAudioInsightsSignalFlowNode& Node : Nodes)
+			{
+				Builder.AddNode(Node.NodeType, static_cast<uint32>(Node.EntryId), Node.AssetPath.IsEmpty() ? Node.DisplayName : Node.AssetPath, 1.0);
+			}
+
+			for (const FAudioInsightsSignalFlowConnection& Connection : Connections)
+			{
+				const TOptional<float> SendLevel = Connection.bHasSendLevel ? TOptional<float>(Connection.SendLevel) : TOptional<float>();
+				Builder.AddConnection(Connection.FromNodeId, Connection.ToNodeId, Connection.ConnectionType, SendLevel);
+			}
+
+			FAudioInsightsSignalFlowFilter Filter;
+			Filter.EntryIds = { 1 };
+
+			const FAudioInsightsSignalFlowGraph Graph = Builder.Build(Filter);
+
+			TestEqual(TEXT("nodes"), GetNodeIds(Graph), TArray<int64>{ OwnerNodeId, SourceNodeId, MusicSubmixNodeId });
+			TestEqual(TEXT("connections"), Graph.Connections.Num(), 2);
 		});
 	});
 }

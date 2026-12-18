@@ -20,7 +20,7 @@ class UAsyncFunctionResultVoid;
 
 // Script entry point for Audio Insights queries. Plugins attach their own queries as ScriptMethod functions that take this subsystem first.
 // Queries read the running trace analysis on the game thread, and the cache controls pause, stop and resume its cache.
-// Methods raise script errors where the editor hides the Audio Insights tab (UEFN), for caller mistakes (reversed time range, unknown device), while analysis is not running and from cache controls while the cache is empty, never for an empty query result.
+// Methods raise script errors where the editor hides the Audio Insights tab (UEFN), for caller mistakes (reversed time range, unknown device, time outside the cache), while analysis is not running and from cache controls while the cache is empty, never for an empty query result.
 // SaveCacheSnapshot also raises when it can't save the snapshot, e.g. on an empty cache.
 UCLASS(MinimalAPI)
 class UAudioInsightsQuerySubsystem : public UEditorSubsystem
@@ -137,6 +137,13 @@ public:
 	// An empty filter returns the whole graph of the device.
 	UFUNCTION(meta = (PythonCallable), Category = "Audio Insights|Queries")
 	UE_API FAudioInsightsSignalFlowGraph FindSignalFlow(const FAudioInsightsSignalFlowFilter& Filter) const;
+
+	// The signal flow graph of the filter's device at Time, rebuilt from the cache, with the same filter rules as FindSignalFlow.
+	// Raises while the cache has no data yet and when Time is outside the cached range.
+	// Within 2 seconds of CacheStartTime, nodes can be missing because their last alive ping is no longer cached.
+	// Sounds that keep playing while the game is not ticking, such as in paused PIE, are missing more than 2 seconds into the pause because they stop sending alive pings.
+	UFUNCTION(meta = (PythonCallable), Category = "Audio Insights|Queries")
+	UE_API FAudioInsightsSignalFlowGraph FindSignalFlowAtTime(const FAudioInsightsSignalFlowFilter& Filter, double Time) const;
 
 	// Raises a script error reading "<InFunctionName>: <InReason>".
 	UE_API static void RaiseQueryError(const TCHAR* InFunctionName, const FString& InReason);

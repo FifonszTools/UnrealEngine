@@ -7,13 +7,13 @@
 #include "AudioInsightsTraceModule.h"
 #include "Cache/AudioInsightsCacheManager.h"
 #include "Containers/Array.h"
+#include "Containers/Map.h"
 #include "Containers/Set.h"
 #include "IAudioInsightsModule.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "Providers/AudioBusTraceProvider.h"
 #include "Queries/AudioInsightsQueryUtils.h"
 #include "Queries/AudioInsightsSignalFlowQueryUtils.h"
-#include "UObject/SoftObjectPath.h"
 
 #define LOCTEXT_NAMESPACE "AudioInsights"
 
@@ -94,16 +94,48 @@ namespace UE::Audio::Insights
 		// Names follow FSignalFlowDashboardEntry::GetDisplayName; owner objects (actor labels), devices and code-generated buses are not named by object path.
 		FAudioInsightsSignalFlowNode MakeSignalFlowNode(const FSignalFlowEntryKey& InEntryKey, const FSignalFlowDashboardEntry& InEntry)
 		{
-			const FSoftObjectPath ObjectPath(InEntry.Name);
-			const FString AssetName = ObjectPath.GetAssetName();
+			return Queries::MakeSignalFlowNode(static_cast<int64>(InEntryKey.DeviceID), ToNodeType(InEntryKey.EntryType), InEntryKey.EntryID, InEntry.Name);
+		}
 
-			return FAudioInsightsSignalFlowNode{
-				.NodeId      = MakeNodeId(InEntryKey),
-				.EntryId     = static_cast<int64>(InEntryKey.EntryID),
-				.DeviceId    = static_cast<int64>(InEntryKey.DeviceID),
-				.NodeType    = ToNodeType(InEntryKey.EntryType),
-				.AssetPath   = ObjectPath.IsValid() ? InEntry.Name : FString(),
-				.DisplayName = AssetName.IsEmpty() ? InEntry.Name : AssetName };
+		FString MakeAudioDeviceName(const ::Audio::FDeviceId InDeviceId)
+		{
+			return FText::Format(LOCTEXT("SignalFlow_AudioDevice", "Audio Device {0}"), static_cast<uint32>(InDeviceId)).ToString();
+		}
+
+		// Prefer the asset-resolved name held by the audio-bus provider over the trace message's name.
+		FString GetAudioBusName(const FAudioBusStartMessage& InMessage)
+		{
+#if WITH_EDITOR
+			const FTraceModule& TraceModule = static_cast<FTraceModule&>(IAudioInsightsModule::GetChecked().GetTraceModule());
+			const TSharedPtr<FAudioBusTraceProvider> AudioBusProvider = TraceModule.FindAudioTraceProvider<FAudioBusTraceProvider>();
+
+			return AudioBusProvider.IsValid() ? AudioBusProvider->GetResolvedBusName(InMessage.DeviceId, InMessage.AudioBusId, InMessage.Name) : InMessage.Name;
+#else
+			return InMessage.Name;
+#endif // WITH_EDITOR
+		}
+
+		// Latest send of each sender on InDeviceId within [InStartTime, InEndTime], keyed by sender id.
+		template <typename MessageType>
+		TMap<uint32, const MessageType*> FindLatestSends(
+			const FAudioInsightsCacheManager& InCacheManager,
+			const FName& InMessageName,
+			const ::Audio::FDeviceId InDeviceId,
+			const double InStartTime,
+			const double InEndTime)
+		{
+			TMap<uint32, const MessageType*> LatestSends;
+
+			// Messages arrive oldest first, so a later send replaces an earlier one
+			InCacheManager.IterateOverRange<MessageType>(InMessageName, InStartTime, InEndTime, [InDeviceId, &LatestSends](const MessageType& InMessage)
+			{
+				if (InMessage.DeviceId == InDeviceId)
+				{
+					LatestSends.Add(InMessage.SenderID, &InMessage);
+				}
+			});
+
+			return LatestSends;
 		}
 
 		TArray<FAudioInsightsSignalFlowNode> MakeSignalFlowNodes(const FSignalFlowTraceProvider::FDeviceData& InDeviceData)
@@ -491,6 +523,190 @@ namespace UE::Audio::Insights
 		}
 
 		return SelectSignalFlow(InFilter, MakeSignalFlowNodes(*DeviceData), MakeSignalFlowConnections(*DeviceData));
+	}
+
+	FAudioInsightsSignalFlowGraph FSignalFlowTraceProvider::FindSignalFlowAtTime(const FAudioInsightsSignalFlowFilter& InFilter, const double InTime) const
+	{
+		using namespace FSignalFlowTraceProviderPrivate;
+		using namespace Queries;
+
+		using ENodeType = EAudioInsightsSignalFlowNodeType;
+		using EConnectionType = EAudioInsightsSignalFlowConnectionType;
+
+		TRACE_CPUPROFILER_EVENT_SCOPE(FSignalFlowTraceProvider::FindSignalFlowAtTime);
+
+		if (!IsAudioDeviceIdInRange(InFilter.DeviceId))
+		{
+			return {};
+		}
+
+		const FAudioInsightsCacheManager& CacheManager = IAudioInsightsModule::GetChecked().GetCacheManager();
+		if (!CacheManager.IsTimestampWithinCache(InTime))
+		{
+			return {};
+		}
+
+		const ::Audio::FDeviceId DeviceId = ResolveDeviceId(*this, InFilter.DeviceId);
+
+		// Alive pings arrive once a second while the game ticks; looking back two seconds finds the nodes still pinging at InTime, as the live rebuild does
+		constexpr double AlivePingLookbackSeconds = 2.0;
+		const double LookbackStartTime = InTime - AlivePingLookbackSeconds;
+
+		FSignalFlowGraphBuilder Builder(static_cast<int64>(DeviceId));
+		Builder.AddNode(ENodeType::AudioDevice, DeviceId, MakeAudioDeviceName(DeviceId), InTime);
+
+		TSet<uint32> SourceIds;
+		TSet<uint32> SubmixIds;
+
+		CacheManager.IterateOverRange<FAudioBusStartMessage>(AudioBusMessageNames::Start, LookbackStartTime, InTime, [DeviceId, &Builder](const FAudioBusStartMessage& InMessage)
+		{
+			if (InMessage.DeviceId == DeviceId)
+			{
+				Builder.AddNode(ENodeType::AudioBus, InMessage.AudioBusId, GetAudioBusName(InMessage), InMessage.Timestamp);
+			}
+		});
+
+		CacheManager.IterateOverRange<FAudioBusStopMessage>(AudioBusMessageNames::Stop, LookbackStartTime, InTime, [DeviceId, &Builder](const FAudioBusStopMessage& InMessage)
+		{
+			if (InMessage.DeviceId == DeviceId)
+			{
+				Builder.StopNode(ENodeType::AudioBus, InMessage.AudioBusId, InMessage.Timestamp);
+			}
+		});
+
+		auto AddSubmix = [DeviceId, &Builder, &SubmixIds](const FSubmixLoadedMessage& InMessage)
+		{
+			if (InMessage.DeviceId != DeviceId)
+			{
+				return;
+			}
+
+			Builder.AddNode(ENodeType::Submix, InMessage.SubmixId, InMessage.Name, InMessage.Timestamp);
+			SubmixIds.Add(InMessage.SubmixId);
+
+			if (InMessage.bIsMainSubmix)
+			{
+				Builder.AddConnection(MakeSignalFlowNodeId(ENodeType::Submix, InMessage.SubmixId), MakeSignalFlowNodeId(ENodeType::AudioDevice, DeviceId), EConnectionType::Output, NullOpt);
+			}
+		};
+
+		CacheManager.IterateOverRange<FSubmixLoadedMessage>(SubmixMessageNames::Loaded, LookbackStartTime, InTime, AddSubmix);
+		CacheManager.IterateOverRange<FSubmixAlivePingMessage>(SubmixMessageNames::IsAlivePing, LookbackStartTime, InTime, AddSubmix);
+
+		CacheManager.IterateOverRange<FSubmixUnloadedMessage>(SubmixMessageNames::Unloaded, LookbackStartTime, InTime, [DeviceId, &Builder](const FSubmixUnloadedMessage& InMessage)
+		{
+			if (InMessage.DeviceId == DeviceId)
+			{
+				Builder.StopNode(ENodeType::Submix, InMessage.SubmixId, InMessage.Timestamp);
+			}
+		});
+
+		auto AddSoundWave = [DeviceId, &Builder, &SourceIds](const FSoundWaveStartMessage& InMessage)
+		{
+			if (InMessage.DeviceId != DeviceId)
+			{
+				return;
+			}
+
+			Builder.AddNode(ENodeType::SoundSource, InMessage.WaveInstancePlayOrder, InMessage.Name, InMessage.Timestamp);
+			Builder.AddNode(ENodeType::OwnerObject, InMessage.ActiveSoundPlayOrder, InMessage.ActorLabel, InMessage.Timestamp);
+			SourceIds.Add(InMessage.WaveInstancePlayOrder);
+
+			const int64 SourceNodeId = MakeSignalFlowNodeId(ENodeType::SoundSource, InMessage.WaveInstancePlayOrder);
+			Builder.AddConnection(MakeSignalFlowNodeId(ENodeType::OwnerObject, InMessage.ActiveSoundPlayOrder), SourceNodeId, EConnectionType::Output, NullOpt);
+
+			if (InMessage.SourceBusID != INDEX_NONE)
+			{
+				Builder.AddConnection(MakeSignalFlowNodeId(ENodeType::AudioBus, static_cast<uint32>(InMessage.SourceBusID)), SourceNodeId, EConnectionType::SourceBus, NullOpt);
+			}
+		};
+
+		CacheManager.IterateOverRange<FSoundWaveStartMessage>(SoundMessageNames::SoundWaveStart, LookbackStartTime, InTime, AddSoundWave);
+		CacheManager.IterateOverRange<FSoundWaveIsAlivePingMessage>(SoundMessageNames::SoundWaveIsAlivePing, LookbackStartTime, InTime, AddSoundWave);
+
+		CacheManager.IterateOverRange<FSoundWaveStopMessage>(SoundMessageNames::SoundWaveStop, LookbackStartTime, InTime, [DeviceId, &Builder](const FSoundWaveStopMessage& InMessage)
+		{
+			if (InMessage.DeviceId == DeviceId)
+			{
+				Builder.StopNode(ENodeType::SoundSource, InMessage.WaveInstancePlayOrder, InMessage.Timestamp);
+			}
+		});
+
+		CacheManager.IterateOverRange<FSoundStopMessage>(SoundMessageNames::SoundStop, LookbackStartTime, InTime, [DeviceId, &Builder](const FSoundStopMessage& InMessage)
+		{
+			if (InMessage.DeviceId == DeviceId)
+			{
+				Builder.StopNode(ENodeType::OwnerObject, InMessage.ActiveSoundPlayOrder, InMessage.Timestamp);
+			}
+		});
+
+		// Only Output sends carry a level; the live graph reports none for bus patches and submix-to-bus sends
+		auto AddSends = [&Builder](const FSignalFlowSendMessageBase& InMessage, const ENodeType InSenderType, const ENodeType InReceiverType, const EConnectionType InConnectionType)
+		{
+			const int64 FromNodeId = MakeSignalFlowNodeId(InSenderType, InMessage.SenderID);
+			for (const FSignalFlowSendMessageBase::FSendInfoPair& SendInfo : InMessage.SendInfos)
+			{
+				const TOptional<float> SendLevel = InConnectionType == EConnectionType::Output ? TOptional<float>(SendInfo.SendLevel) : TOptional<float>();
+				Builder.AddConnection(FromNodeId, MakeSignalFlowNodeId(InReceiverType, SendInfo.ReceiverID), InConnectionType, SendLevel);
+			}
+		};
+
+		const TMap<uint32, const FSoundToBusSendMessage*> SoundToBusSends = FindLatestSends<FSoundToBusSendMessage>(CacheManager, SignalFlowMessageNames::SoundWaveToBusSend, DeviceId, LookbackStartTime, InTime);
+		const TMap<uint32, const FSoundToSubmixSendMessage*> SoundToSubmixSends = FindLatestSends<FSoundToSubmixSendMessage>(CacheManager, SignalFlowMessageNames::SoundWaveToSubmixSend, DeviceId, LookbackStartTime, InTime);
+
+		for (const uint32 SourceId : SourceIds)
+		{
+			const FSoundToBusSendMessage* const* const BusSend = SoundToBusSends.Find(SourceId);
+			if (BusSend)
+			{
+				AddSends(**BusSend, ENodeType::SoundSource, ENodeType::AudioBus, EConnectionType::Output);
+			}
+
+			const FSoundToSubmixSendMessage* const* const SubmixSend = SoundToSubmixSends.Find(SourceId);
+			if (SubmixSend)
+			{
+				AddSends(**SubmixSend, ENodeType::SoundSource, ENodeType::Submix, EConnectionType::Output);
+			}
+		}
+
+		const TMap<uint32, const FSubmixToSubmixSendMessage*> SubmixToSubmixSends = FindLatestSends<FSubmixToSubmixSendMessage>(CacheManager, SignalFlowMessageNames::SubmixToSubmixSend, DeviceId, LookbackStartTime, InTime);
+		const TMap<uint32, const FSubmixToBusSendMessage*> SubmixToBusSends = FindLatestSends<FSubmixToBusSendMessage>(CacheManager, SignalFlowMessageNames::SubmixToBusSend, DeviceId, LookbackStartTime, InTime);
+
+		for (const uint32 SubmixId : SubmixIds)
+		{
+			const FSubmixToSubmixSendMessage* const* const SubmixSend = SubmixToSubmixSends.Find(SubmixId);
+			if (SubmixSend)
+			{
+				// The last submix of the chain sends to the device
+				const ENodeType ReceiverType = (*SubmixSend)->bIsFinalStage ? ENodeType::AudioDevice : ENodeType::Submix;
+				Builder.AddConnection(MakeSignalFlowNodeId(ENodeType::Submix, SubmixId), MakeSignalFlowNodeId(ReceiverType, (*SubmixSend)->ReceiverID), EConnectionType::Output, (*SubmixSend)->SendLevel);
+			}
+
+			const FSubmixToBusSendMessage* const* const BusSend = SubmixToBusSends.Find(SubmixId);
+			if (BusSend)
+			{
+				AddSends(**BusSend, ENodeType::Submix, ENodeType::AudioBus, EConnectionType::SubmixToBus);
+			}
+		}
+
+		// Active bus patches are traced again every second, like alive pings
+		CacheManager.IterateOverRange<FBusPatchWriterConnectedMessage>(SignalFlowMessageNames::BusPatchWriterConnected, LookbackStartTime, InTime, [DeviceId, &AddSends](const FBusPatchWriterConnectedMessage& InMessage)
+		{
+			if (InMessage.DeviceId == DeviceId)
+			{
+				AddSends(InMessage, ENodeType::SoundSource, ENodeType::AudioBus, EConnectionType::BusPatch);
+			}
+		});
+
+		CacheManager.IterateOverRange<FBusPatchReaderConnectedMessage>(SignalFlowMessageNames::BusPatchReaderConnected, LookbackStartTime, InTime, [DeviceId, &AddSends](const FBusPatchReaderConnectedMessage& InMessage)
+		{
+			if (InMessage.DeviceId == DeviceId)
+			{
+				AddSends(InMessage, ENodeType::AudioBus, ENodeType::SoundSource, EConnectionType::BusPatch);
+			}
+		});
+
+		return Builder.Build(InFilter);
 	}
 
 	bool FSignalFlowTraceProvider::ProcessMessages()
@@ -1282,7 +1498,7 @@ namespace UE::Audio::Insights
 		TSharedPtr<FSignalFlowDashboardEntry>* AudioDeviceEntry = CreateEntry(Msg, DeviceID, ESignalFlowEntryType::AudioDevice, DeviceID, OutActiveEntriesTracker);
 		if (AudioDeviceEntry && AudioDeviceEntry->IsValid())
 		{
-			(*AudioDeviceEntry)->Name = FText::Format(LOCTEXT("SignalFlow_AudioDevice", "Audio Device {0}"), static_cast<uint32>(DeviceID)).ToString();
+			(*AudioDeviceEntry)->Name = FSignalFlowTraceProviderPrivate::MakeAudioDeviceName(DeviceID);
 			(*AudioDeviceEntry)->IconName = FSignalFlowTraceProviderPrivate::AudioDeviceIconName;
 		}
 
@@ -1339,18 +1555,7 @@ namespace UE::Audio::Insights
 		if (OutEntry && OutEntry->IsValid())
 		{
 			FSignalFlowDashboardEntry& EntryRef = *OutEntry->Get();
-
-#if WITH_EDITOR
-			// Prefer the asset-resolved name held by the audio-bus provider over the trace message's name.
-			const FTraceModule& TraceModule = static_cast<FTraceModule&>(IAudioInsightsModule::GetChecked().GetTraceModule());
-			const TSharedPtr<FAudioBusTraceProvider> AudioBusProvider = TraceModule.FindAudioTraceProvider<FAudioBusTraceProvider>();
-
-			EntryRef.Name = AudioBusProvider.IsValid() ? AudioBusProvider->GetResolvedBusName(Msg.DeviceId, Msg.AudioBusId, Msg.Name)
-													   : Msg.Name;
-#else
-			EntryRef.Name = Msg.Name;
-#endif // WITH_EDITOR
-
+			EntryRef.Name = FSignalFlowTraceProviderPrivate::GetAudioBusName(Msg);
 			EntryRef.IconName = FSignalFlowTraceProviderPrivate::AudioBusIconName;
 			EntryRef.Timestamp = Msg.Timestamp;
 

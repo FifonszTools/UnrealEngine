@@ -302,4 +302,20 @@ namespace UE::Audio::Insights::Queries
 
 		return SignalFlowProvider->FindSignalFlow(InFilter);
 	}
+
+	FAudioInsightsSignalFlowGraph FindSignalFlowAtTime(const FAudioInsightsSignalFlowFilter& InFilter, const double InTime)
+	{
+		using namespace QueriesPrivate;
+
+		check(IsInGameThread());
+		TRACE_CPUPROFILER_EVENT_SCOPE(UE::Audio::Insights::Queries::FindSignalFlowAtTime);
+
+		const TSharedPtr<const FSignalFlowTraceProvider> SignalFlowProvider = FindProvider<FSignalFlowTraceProvider>();
+		if (!SignalFlowProvider.IsValid())
+		{
+			return {};
+		}
+
+		return SignalFlowProvider->FindSignalFlowAtTime(InFilter, InTime);
+	}
 } // namespace UE::Audio::Insights::Queries

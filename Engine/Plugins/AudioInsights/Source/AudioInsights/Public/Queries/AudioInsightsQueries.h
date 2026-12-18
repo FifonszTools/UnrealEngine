@@ -53,6 +53,10 @@ namespace UE::Audio::Insights::Queries
 	// Signal flow nodes InFilter matches plus the nodes directly connected to them, with the connections that touch a matched node. An empty
 	// filter returns the whole graph of the device.
 	UE_API FAudioInsightsSignalFlowGraph FindSignalFlow(const FAudioInsightsSignalFlowFilter& InFilter);
+
+	// FindSignalFlow over the graph at InTime, read from the cache.
+	// Empty when InTime is outside the cached range.
+	UE_API FAudioInsightsSignalFlowGraph FindSignalFlowAtTime(const FAudioInsightsSignalFlowFilter& InFilter, const double InTime);
 } // namespace UE::Audio::Insights::Queries
 
 #undef UE_API
