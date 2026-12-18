@@ -27,6 +27,7 @@
 #include "Editor/IEditorMeshBuilderProvider.h"
 #include "Interfaces/ITargetPlatform.h"
 #include "Serialization/CompactBinary.h"
+#include "StaticMeshBuild/IStaticMeshBuildHost.h"
 #include "StaticMeshBuild/StaticMeshBuildEvents.h"
 #include "StaticMeshBuildParameters.h"
 #include "StaticMeshDescriptionCache.h"
@@ -221,7 +222,7 @@ bool UE::StaticMesh::Private::CacheRenderDataBuild(FStaticMeshRenderData& Render
 	if (Owner->IsNaniteAssembly() && !NaniteAssembliesSupported())
 	{
 		// Pop up a notification to warn the user about assembly support
-		ShowNaniteAssembliesDisabledWarningNotification();
+		IStaticMeshBuildHost::Get().ShowNaniteAssembliesDisabledWarning();
 	}
 
 	check(RenderData.NaniteData.IsValid());
