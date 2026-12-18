@@ -1,0 +1,8 @@
+{
+"valuePaths": [],
+"components": [
+{"id":"root","component":"Column","children":["message","about"]},
+{"id":"message","component":"Text","variant":"caption","text":{"path":"/message"}},
+{"id":"about","component":"Text","text":"The Verse Class Editor is made of features, each with tabs drawn from its own components, and spaces that lay those tabs out. a2ui_features and a2ui_spaces list them; a2ui_feature reads a feature's components."}
+]
+}

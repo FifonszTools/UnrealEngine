@@ -1,0 +1,8 @@
+{
+	"components": [
+		{"id":"root","component":"Column","spacing":6,"children":["title","where","errors"]},
+		{"id":"title","component":"Text","font":"bold","text":{"call":"concat","args":{"values":["No layout for ",{"path":"/className"}]}}},
+		{"id":"where","component":"Text","wrap":true,"text":{"call":"concat","args":{"values":["Write ",{"path":"/layout/expectedFile"},", or one named for a supertype beside its source. ",{"path":"/message"}]}}},
+		{"id":"errors","component":"ErrorText","text":{"path":"/layoutErrorText"}}
+	]
+}

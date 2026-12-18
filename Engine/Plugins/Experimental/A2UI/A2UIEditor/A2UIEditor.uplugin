@@ -1,0 +1,56 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "1.0",
+	"FriendlyName": "A2UI Editor",
+	"Description": "Draws A2UI surfaces natively in the editor: a JSON layout over a data model that a surface provider builds, with native and Python actions and a dockable window per surface; the A2UIEditorMCP plugin serves the surfaces to agents and web clients over MCP. Python is used when the PythonScriptPlugin is enabled. A2UIVerse binds layouts to Verse classes through the Verse Code Model: values and shape rows as data, edited by stock actions with no script. A2UIVerseDebuggerPanel shows the layout of a class in the Verse Code Model Debugger's class view. Surfaces come from plugins that list a Surface.json folder under [A2UIEditor] Surfaces in their Editor ini.",
+	"Category": "Editor",
+	"CreatedBy": "Epic Games, Inc.",
+	"CreatedByURL": "",
+	"DocsURL": "",
+	"MarketplaceURL": "",
+	"SupportURL": "",
+	"CanContainContent": false,
+	"IsBetaVersion": false,
+	"IsExperimentalVersion": true,
+	"Installed": false,
+	"EnabledByDefault": false,
+	"Modules": [
+		{
+			"Name": "A2UITestSupport",
+			"Type": "Editor",
+			"LoadingPhase": "Default"
+		},
+		{
+			"Name": "A2UISlate",
+			"Type": "Editor",
+			"LoadingPhase": "Default"
+		},
+		{
+			"Name": "A2UIEditor",
+			"Type": "Editor",
+			"LoadingPhase": "Default"
+		},
+		{
+			"Name": "A2UIVerse",
+			"Type": "Editor",
+			"LoadingPhase": "Default"
+		},
+		{
+			"Name": "A2UIVerseDebuggerPanel",
+			"Type": "Editor",
+			"LoadingPhase": "Default"
+		}
+	],
+	"Plugins": [
+		{
+			"Name": "VerseCodeModel",
+			"Enabled": true
+		},
+		{
+			"Name": "PythonScriptPlugin",
+			"Enabled": true,
+			"Optional": true
+		}
+	]
+}

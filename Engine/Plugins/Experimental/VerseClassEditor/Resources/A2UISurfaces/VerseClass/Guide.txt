@@ -1,0 +1,337 @@
+Verse class A2UI surface: authoring guide for agents
+
+One surface, id "verse_class", basic catalog https://a2ui.org/specification/v0_9/catalogs/basic/catalog.json; its key is a
+class's Verse path. a2ui_surface {surfaceId: "verse_class", key} returns its data model, which every component below binds
+to, and a2ui_action runs its actions.
+
+The editor window is made of features and spaces, which are two separate things.
+
+Features. Each file of Resources/A2UISurfaces/VerseClass/Features is one editor feature (a Feature Orchestrator feature
+factory): {id, displayName, available, relevant, contextualTabs, tabs, menus, toolbar, components}. Its tabs
+[{id, title, tooltip, icon, root, placement}] each draw one root of the feature's own components for the class; menus are a
+MenuBar's [{label, tooltip, items | toolMenu}], added to the window's menu bar, the ToolMenus menu "VerseClassEditor.MainMenu"
+(a Window menu only places the window's own); toolbar {<location>: [items] | {section, label, insert: {name, position},
+items}} holds ToolBar items for each toolbar they go in, a ToolMenus menu by that name; items for a toolbar the window
+doesn't draw aren't shown. The window has one, "VerseClassEditor.Toolbar", whose own entries are two sections: Navigation
+(Open Tabs, then back, forward and the breadcrumbs, taking the free width) and Spaces (the layout picker, always last). insert places the feature's section against one of them: position before or after the name, or first or last;
+without insert it goes between Navigation and Spaces. available is a literal or a binding against the data model: a feature that resolves false isn't in the window
+for that class. relevant, with contextualTabs, opens those tabs while it resolves true. placement {relativeTo: center, left,
+right, bottom or a tab id, position: before, after, left, right, above or below} is where a tab first opens in a space that
+doesn't place it. The shipped features: VerseClass.Class (the Outliner, Class Settings and Code tabs, the File, Edit, Asset,
+Window, Tools and Help menus, and Save and Compile Verse before the navigation), VerseClass.Members (the Variables and
+Functions tabs), VerseClass.MeshPreview (available /mesh/bIsMeshComponent: the Preview tab VerseClass.Preview.Mesh) and
+VerseClass.MaterialPreview (available /material/bIsMaterial: the Preview tab VerseClass.Preview.Material).
+a2ui_features {surfaceId, key} lists them (with key, whether each is available for that class), a2ui_feature {surfaceId, id}
+reads one, and a2ui_publish_feature {surfaceId, id, definition} replaces one for every class; open windows redraw it at once.
+It is kept under the project's Saved/A2UIFeatures and stands in for the shipped file until it is published without a
+definition. A new feature id only reaches windows opened afterwards. Each tab's root must be one of the feature's
+components; component ids only need to be unique within a feature. The editor reloads a feature file whenever it is saved.
+
+Spaces. Each file of Resources/A2UISurfaces/VerseClass/Spaces is one space: a named layout of the features' tabs, which the
+window offers in its layout picker and under Window > Layouts. {id, displayName, tooltip, icon, priority, canCustomize,
+layout, optional, contextual}: icon is a brush of any registered style, and every space should have its own, as the picker
+shows it next to the name (the spaces saved from it keep it); layout is the editor's own tab layout JSON (any arrangement: floating windows, nested splits,
+sidebars) or the shorthand {orientation, tabs: [{tab, stack, size, paneSize, active, state, optional}]}. In the shorthand,
+entries naming the same stack share one tab well, entries without a stack share the unnamed one, and "outer/inner" splits
+the outer stack into panes across the orientation, sized by paneSize; a stack takes the largest size among its entries,
+relative to the other stacks, 1 by default; active puts that tab in front of its well (else the first); orientation
+vertical, the default, stacks top to bottom and horizontal left to right; state is "open" (the default), "closed" (placed,
+but not opened until opened from the Window menu) or "contextual" (placed for when the tab becomes relevant). optional and
+contextual list tab ids too. A space is offered only when the class has every tab it opens, so list a tab only some classes
+have (a preview) as optional. A tab the space places but the class doesn't have keeps its place, closed; one it doesn't
+place is still in the Window menu. The shipped space, VerseClass.Default ("Verse Class"), puts Outliner over Class Settings
+on the left, Code and Preview in the middle with Preview in front, and Variables over Functions on the right.
+When the user rearranges the tabs, the space shows as modified; Window > Layouts > Revert puts them back, and saving keeps
+the arrangement as a space of the user's or the project's. a2ui_spaces {surfaceId} lists the spaces, a2ui_space
+{surfaceId, id, location} reads one, and a2ui_publish_space {surfaceId, location: user | projectLocal | projectShared,
+space} saves one (with only id, removes it); a space whose basedOn names a built-in's id is that built-in's customization.
+
+a2ui://verse_class still serves the surface's own default layout, and a2ui_publish_surface still replaces it per class, but
+the editor window never draws it: it only shows the features and spaces.
+
+Data model
+  /classPath        string, the class shown
+  /revision         number, the editor's change counter when this data was built; it moves on every code model
+                    edit, save and build, on undo and redo and on layout publish, and a2ui_revision returns the
+                    current one, so a renderer polls that cheap tool and refetches the surface only when the
+                    number changed
+  /message          string, the last refusal or ""
+  /newDeclaration   string, free text for add_field
+  /class            {versePath, name, kind, supertypes, superclass {name, versePath} (empty object when none), superclassPath,
+                    superclassOptions (the superclass as a one-entry picker list), interfaces [{name, versePath}],
+                    interfaceSummary ("2 Array elements"), supertypeSummary ("12 supertypes"), bIsModified, modifiedMarker ("*" or ""),
+                    sourceText (the class's declaration as Verse source, unsaved edits included; empty when it cannot be printed),
+                    bCanInstantiate, bIsSourceEditable, sourceFilePath, access (Public Internal Protected Private Scoped
+                    EpicInternal), bIsAccessExplicit, bIsAccessEditable, accessOptions [{label, value}] (what set_class_access
+                    accepts), constructorAccess ("" when the class macro states none), constructorAccessOptions ("" = Not Specified)}
+  /ui               {filter, functionFilter, showInherited, pickedInterface, editing, hovered, materialPreviewMesh, compileOnSave,
+                    pendingField {active, name, typeText, typePath, typeModule, access, storage}}: client state a renderer
+                    writes and keeps across refreshes (editing and hovered are described with the components below;
+                    materialPreviewMesh is the object path of the shape the material Preview tab dresses, the editor's sphere
+                    at first; compileOnSave is the Verse editor preference "Compile Verse on Asset Editor Save": while on, Save
+                    also requests a Verse build and the header hides the Compile Verse button, as the asset editors do)
+  /fields           array, one object per member the class declares itself:
+                    name, valuePath (what set_value takes as name), newName (seeded with name; what rename_field reads),
+                    kind (Logic Int Float Rational String Char8 Char32 Archetype Array Option Tuple Map Asset Expression), elementKind (what an
+                    Array's elements or an Option's value hold, same names; Tuple for a Map, whose entries are tuples), bIsSet (on an Option only: whether it holds a value; what set_option
+                    reads as set),
+                    declaredTypeText (int, float, logic, string, color, []float, ?int, ...), valueText (Verse source),
+                    archetypeClassVersePath (the class an Archetype value instantiates, "" otherwise), valueClassVersePath
+                    (the class whose members the value shows: an archetype's class when it is not the declared type, as
+                    M_Rock for `Surface:material = M_Rock{}`, or the class the asset reflection declares for a material
+                    asset; "" otherwise), typeLabel (declaredTypeText, followed by the value class's name in parentheses
+                    when there is one: "material (M_Rock)"),
+                    value (typed: boolean for logic, number for int and float, plain string for string, the Verse spelling
+                    for a char or a char32, as valueText: 'a', 0o00, 0u1F600, a whole number or N/D as a string for a
+                    rational, whose valueText spells a fraction as Verse source, 2/3 or 0; absent otherwise),
+                    bIsNew (true on exactly one response: the member a script's newFieldName just named, so a renderer can
+                    open its rename box once; the plugin's add_field.py names none, so a new row stays collapsed),
+                    access, storage, origin, bIsInherited, bIsModified, bIsDeclarationRemoved (an override cleared this
+                    session, inherited again once saved), bIsOverride (declared here with <override> and not removed; such a
+                    member is listed under the supertype that first declares it, not under /fields),
+                    elements (archetype members, array entries, a tuple's elements named 0, 1, a map's entries and the one
+                    value a set option holds, named Value, each shaped like a field with a dotted valuePath such as
+                    FrontColor.DiffuseColor.R or Limit.Value and its own elements; a map's entry is a Tuple row named by its
+                    index, bIsMapEntry on it, whose two elements are named key and value and addressed as Scores.0.0 and
+                    Scores.0.1; present on Archetype, Array, Option, Tuple and Map fields, three levels deep;
+                    members an archetype does not write (kind UnknownDefault, as inherited ones) are left out; under a
+                    value with a value class, the members it sets are followed by the others that class declares beyond
+                    the declared type, with the class's values, and the members it sets: editable even under an inherited
+                    value, which set_value overrides first, then gives such a member a value of the archetype's own;
+                    read-only (bIsInherited) under a material asset;
+                    also present on a field of kind Expression whose initializer is a call, as
+                    Tilt:rotation = MakeRotationFromYawPitchRollDegrees(45.0, 0.0, 0.0): one element per argument, named by
+                    its position, [0], [1]. A literal argument is shaped like any value, its valuePath going on into the call,
+                    Tilt.0, which set_value takes. An argument that is an archetype or a call is a row of kind Expression
+                    with no declared type, its valueText the text it spells, its typeLabel the archetype's type or the
+                    callee, and its own elements under it, an archetype's named after its members and addressed as
+                    Spin.0.Up; its valuePath names no value, so set_value refuses it. Any other argument, a name or
+                    arithmetic, is such a row without elements),
+                    bIsStorageEditable (var can be toggled), bIsAccessEditable, accessOptions [{label, value}] (what
+                    set_field_access accepts for this class), newTypePath (seeded "", what change_field_type reads),
+                    category (the @category argument, "" when none)
+  /inheritedGroups  array of {type, typeVersePath, fields}, one per supertype that declares members: the inherited members
+                    (no elements, except under a value with a value class) and this class's overrides of them (bIsOverride). set_value on an inherited member is
+                    refused unless the action carries override: true, which makes the class override it first.
+  /memberGroups     the same inherited members and overrides as the Verse Code Model Debug UI lists them: [{title, typeVersePath,
+                    variant, expanded, indent, fields}], one heading per supertype (class or interface) that declares members,
+                    nearest supertype first, with every member it declares, valued or not.
+  /functions        array of {name, signatureText, parametersText, parameters [{name, typeText, typeKind, typeTerminalKind, typeVersePath,
+                    index, functionName, signature, parametersText}], returnTypeText, access, bIsInherited, rowKey, ...}, the
+                    functions the class declares itself
+  /functionGroups   array of {type, typeVersePath, functions}, one per supertype that declares functions, each function
+                    shaped like an entry of /functions
+  /mesh             {bIsMeshComponent, state: mesh | skeletalMesh | none, assetPath, materials}: bIsMeshComponent when
+                    mesh_component is among the class's supertypes (the Preview tab is offered only then); the static mesh
+                    (state mesh) or skeletal mesh (state skeletalMesh) the Mesh field declares (own or inherited), as an
+                    object path the MeshViewport component takes; state none when the
+                    class has no mesh or the asset is missing; materials [{slot, material, parameters {name: number or
+                    {r, g, b}}}], one per material slot the class values (own or inherited), the material its archetype
+                    names and the parameters it sets, so the preview shows the class's materials, not the mesh's
+  /material         {bIsMaterial, state: material | none, assetPath, materials}: bIsMaterial when material is among the
+                    class's supertypes (the material Preview tab is offered only then); the material asset the MaterialPath
+                    member names (own or inherited); state none when the class names no material or the asset is missing;
+                    materials [{material, parameters}], one entry without a slot, so the MeshViewport dresses every slot of
+                    the preview shape with the material and the parameter values the class sets (own or inherited)
+  /sourceControl    {bIsAvailable, bHasFile, bIsWritable, bIsSourceControlled, bCanCheckOut, bIsCheckedOut, bCanAdd, bCanRevert,
+                    bCanCheckIn, bIsCurrent, bIsCheckedOutOther, checkedOutOther}: the revision control state of the class's
+                    .verse file, from the provider's cached state, for the Asset menu's Revision Control items
+  /outline          {name, versePath, kind (Class Interface Struct), bIsModified, fields [{name, typeText, storage, bIsOverride, kind, elementKind, declaredTypeVersePath}]
+                    (the fields the class declares, overrides included), functions [{name, signature, parametersText, returnTypeText, rowKey}] (own functions only)}:
+                    the shown class as the Outliner tab's tree, from the same rows as /fields and /functions.
+  /typeCatalog      {module: the class's own module path}. What a type picker offers comes from the python function
+                    {"call": "python", "args": {"script": "type_catalog.py", "classPath": {"path": "/classPath"}, "include":
+                    "classes" | "interfaces" | "all", "literals": [...]}}: [{name, versePath, module, kind}], the literal types
+                    first (kind Logic Int Float String Void) then every class, struct and interface the program declares
+                    (kind Class Struct Interface); bind a SearchPicker's items to it, and it is only read when the picker opens.
+                    list_classes.py {} answers [{name, versePath, module}] for a SearchPicker over the program's classes.
+  A color member (declaredTypeText "color") also carries color {r, g, b} as numbers 0..1, for a ColorPicker.
+  /values/<path>    one object per entry of the valuePaths given to a2ui_publish_surface, keyed by the dotted path
+                    itself, e.g. /values/FrontColor.DiffuseColor.R: kind, declaredTypeText, valueText, value (typed).
+Inside a template that iterates /fields or elements, bind with relative paths: "name", "valueText", "value", "valuePath".
+
+Actions
+  Every edit action is run_python {script, description, classPath, ...}. It runs Resources/A2UISurfaces/VerseClass/Actions/<script>, a .py
+  file of the plugin, with the whole resolved context as the dict `context`; the script edits the class through
+  unreal.VerseCodeModelTools and may set result = {"message": ..., "newFieldName": ..., "clipboard": ...} (newFieldName opens
+  that member for editing, clipboard is copied to the system clipboard). An exception becomes the message. With a classPath and a description the run is one undo step named by
+  description. An unknown script is an error. Editing or adding a script needs no build. The plugin's scripts:
+  set_value.py {classPath, name: {"path": "valuePath"}, value: {"path": "value"} or {"path": "valueText"}, override: {"path": "bIsInherited"}}
+              a string is Verse source (a bare string is quoted for a string field); a boolean or a number is spelled
+              for the value's kind, so CheckBox and Slider bind to "value"
+  add_field.py {classPath, declaration}   one member declaration, e.g. Count<public>:int = 3; a class from another
+              module needs a using line first: "using { /verse.org/SceneGraph }\nX<public>:entity = entity{}"
+  add_function.py {classPath, declaration}  one function declaration with its body, e.g. NewFunction<public>():void = {};
+              with no declaration, an empty NewFunction under a free name
+  rename_field.py {classPath, name, newName}  references elsewhere are not updated
+  remove_field.py {classPath, name}       a member the class declares itself; an override is dropped by toggle_override.py
+  toggle_override.py {classPath, name, origin: {"path": "origin"}, declarationRemoved: {"path": "bIsDeclarationRemoved"}}
+              drops a live override, restoring the supertype's value; otherwise makes the class override the member
+  save_class.py {classPath}                rewrites the .verse file; does not build; give it no description
+  set_field_access.py {classPath, name, access}     one of the row's accessOptions values
+  set_field_storage.py {classPath, name, storage}   Var or Value; refused for overrides and struct members
+  change_field_type.py {classPath, name, typeVersePath}  logic, int, float, rational, string, char, char32 or a class Verse path, [] in front for an array,
+              ? in front for an option
+  duplicate_field.py {classPath, name}     declares a copy of the member under a suffixed name
+  add_interface.py / remove_interface.py {classPath, typeVersePath}   edits the class's super list
+  clear_interfaces.py {classPath}          removes every interface from the super list, keeping the superclass
+  set_class_access.py {classPath, access}  one of /class/accessOptions values
+  set_constructor_access.py {classPath, access}  one of /class/constructorAccessOptions values; "" clears it
+  The Compile Verse button is not an action but a ToolMenuEntry component (see the components below): the Level Editor's own
+              toolbar button, with its live state icon, tooltip and progress dialog.
+  The one action that is not a script is show {classPath}: the editor shows that class (navigation, no edit). A show
+  from any tab switches the header and every tab; File > Open Verse Class... reaches the same through open_surface.
+  navigate {path} is the other: it navigates the window to a Verse path (a class, interface or struct), as a navigation button does,
+  where the window's navigation settings place it, and fails, opening nothing, when the path names none. A script does
+  the same with unreal.A2UIEditorLibrary.navigate_to(path) -> bool, in the window of the action that ran it, or in a new
+  window when no window's action ran it. The navigation buttons (a borderless Button with icon Icons.ArrowRight, its
+  tooltip "Go to <path>", shown only when the flag is true) use it with the paths the model marks navigable: /class/superclass and
+  /class/interfaces[] {versePath, bIsNavigable}, /memberGroups[] and /functionGroups[] {typeVersePath, bIsNavigable},
+  fields' typeNavigationPath and bIsTypeNavigable (the value's class, else the archetype's, else the declared type),
+  assetClassVersePath and bIsAssetClassNavigable (an asset value's class), and /outline/fields[] bIsTypeNavigable.
+  copy_field.py / copy_value.py {classPath, name}  put the member's declaration or the value on the clipboard; no description
+  paste_value.py {classPath, name, clipboard: {"call": "clipboard"}}  replaces the value with the Verse source on the clipboard
+  paste_member.py {classPath, clipboard: {"call": "clipboard"}}  declares the member or function the clipboard spells
+  can_paste_value.py {classPath, name, clipboard} / can_paste_member.py {classPath, clipboard}  checks for the python
+              function: result["value"] says whether paste_value.py / paste_member.py would take the clipboard
+  add_array_element.py {classPath, name}  appends a default element to the array at the value path name
+  remove_array_element.py {classPath, name}  removes the array element at name (e.g. Counts.0); later ones move down
+  set_option.py {classPath, name, set: {"path": "bIsSet"}, override: {"path": "bIsInherited"}}  set makes the option at the
+              value path name hold its value type's default, edited at <name>.Value; otherwise the option holds none
+  add_map_entry.py {classPath, name}  appends an entry to the map at the value path name, its key and its value at their
+              types' defaults, set by set_value at <entry>.0 and <entry>.1; the new key may equal another's until it is set
+  remove_map_entry.py {classPath, name}  removes the map entry at name (e.g. Scores.0); later ones move down
+  A char or a char32 is set by set_value.py: one character is the value itself, anything longer its Verse source ('\n',
+              0o0A, 0u1F600). A tuple has no script of its own: its elements are set by set_value.py at <name>.0, <name>.1.
+  A rational is set by set_value.py: a whole number, or a fraction as the text N/D, which is held in lowest terms. A zero
+              denominator is refused. A save writes a whole number as an integer literal and any other fraction as
+              N/D or 0, the form in which a division is an initializer.
+  Function scripts take {classPath, name, signature: {"path": "signature"}, parametersText: {"path": "parametersText"}, ...}
+  (the signature tells overloads apart; parametersText stands in until a Verse build fills signature):
+  rename_function.py {..., newName}   set_function_access.py {..., access: Public | Protected | Private | Internal}
+  set_function_return_type.py {..., typeVersePath}  void, a literal, or a type path, [] in front for an array
+  remove_function.py / duplicate_function.py {...}   copy_function.py {...}  puts the declaration on the clipboard
+  toggle_function_override.py {..., inherited: true} overrides; {..., origin: {"path": "origin"}} clears an override
+  add_parameter.py {...} on a function row appends NewParam:int; on a parameter row (scope /functions/.../parameters)
+  rename_parameter.py / set_parameter_type.py / remove_parameter.py take {classPath, functionName, signature,
+  parametersText, index} from the entry plus newName or typeVersePath. A parameter edit answers newFieldName with the
+  function's new "fn:" + name + parametersText key, which keeps its edit pane open. function_text.py is the helper the function and access scripts share.
+  rename_parameter.py renames references in the body too (not member accesses such as Other.Name).
+  set_function_body.py {..., bodyText: {"path": "bodyText"}}  replaces the body with bodyText (statements, no indentation);
+              a row's bodyText is empty for a native or abstract function (implementation is then not Declared)
+
+Components
+  Text {text, variant: h1 h2 h3 h4 h5 caption body, wrap (false keeps one line with an ellipsis), color (subdued accentBlue
+  accentYellow warning error recessed foreground or #RRGGBB), action (draws it as a hyperlink that fires the action when
+  clicked), link (a boolean, true by default: false draws the text plain, without its action)}   List {children}
+  Row / Column {children, justify, align, spacing (padding around each child, 2 by default)}; a Row child may take
+  alignSelf (start center end stretch) to override align for itself.
+  Card {child}   Tabs {tabs: [{title, child, icon, visible}]} (icon: a brush of any registered style; visible: a literal or a
+  binding against the data model, and a tab resolving false is not offered, so the set of tabs can follow the class)
+  Modal {trigger, content}
+  A tab's root component (and the panel's root) may say scroll: false to fill the panel instead of scrolling, for
+  content with its own scrollbars such as a longText
+  Divider {orientation: horizontal | vertical, thickness, color}
+  Box {child, padding (a number, [x, y] or [left, top, right, bottom]), background (a brush name), color (tints the
+  background), fill (a color: draws a filled rectangle instead, rounded by cornerRadius), align / valign (start center end
+  stretch), width, height, minWidth, clip, hover: {path, value}}: a container; with hover it writes value into path while
+  the pointer is over it and clears it on leave, waiting for any menu opened from inside to close.
+  Collapsible {header, children, expanded, indent, background, headerPadding, showEmpty}: header (a component id) with a
+  chevron that expands children under it, indented by indent pixels (16 by default), on an optional background brush
+  such as DetailsView.CategoryTop; just the header when there are no children, unless showEmpty is true.
+  Switch {value, cases: {"<value>": "<component id>", ...}, default}: builds only the case matching value.
+  Image {icon, iconSize}: a brush from any registered style.
+  Shortcut {key ("Ctrl+V", "Shift+Delete", "F2", ...), enabled, set, action}: draws nothing; while the surface or anything
+  in it has keyboard focus, the key runs set and action like a Button click, when enabled is true at that moment. A
+  text box that handles the key itself keeps it. Clicking an empty part of the surface gives it focus.
+  Button {child or label, icon (a brush name from any registered style, such as Icons.Plus or SolarisEditor.EditIcon), iconSize,
+  tooltip, action, variant: default primary positive borderless, set: {path, value} or a list of them, written into the
+  data model in order on click before any action, for client state such as /ui/pendingField/active}
+  Menu {icon, tooltip, children}: an icon button opening a menu with one entry per child Button (label, icon, visible,
+  enabled, set, action); picking an entry closes the menu and runs that Button's set and action. Each entry's enabled is
+  read once, when the menu opens. A Text child is a section heading and a Divider child a separator.
+  TextField {label, hint (placeholder text), value, variant: shortText longText number search, readOnly, action (fired
+  when a commit changed the text: on Enter, or on any commit with actionOn: commit), autoFocus}; longText
+  also takes wrap (default true) and syntax: verse, which colours it like VS Code's Verse grammar
+  CodeText {text, syntax: verse, wrap (default false)}  a read-only, selectable snippet that sits in a row like a Text.
+  syntaxColors {Normal, LineComment, BlockComment, Path, DeclarationKeyword, ControlKeyword, LogicalOperator, Type,
+  Definition, Variable, Punctuation, Number, Character, Unit, String, Escape, Invalid, Brace, Bracket, Parenthesis,
+  Operator: colour} recolours token classes over the editor's SyntaxHighlight.Verse.* defaults
+  CheckBox {label, value: boolean, action fired after a change}   Slider {label, min, max, value: number}
+  ChoicePicker {label, options: [{label, value}], value: [string] or a string, enabled, action fired after a pick,
+  variant: segmented (one button per option) or a drop-down by default}
+  SearchPicker {items, label, detail, color, filter, toggles, set, action, child or icon, tooltip, width, maxHeight}: a
+  button (child names its content, icon a brush, Icons.Plus by default) opening a searchable list. items is an array of
+  objects or JSON text of one, such as the type_catalog.py python call. label, detail (small text at the right), color
+  (a dot) and filter (keeps the item when true) are resolved per item in the picker's own scope, where item/<field> is
+  the item and toggles/<id> a toggle; toggles [{id, label, default}] are checkboxes under the list whose state persists
+  under /ui/pickers, default resolved in the picker's scope the first time. Picking runs set [{path, value}], path
+  relative to the picker's scope and value resolved in the item scope, then action.
+  MeshViewport {asset (an object path), materials ([{slot, material, parameters}], instanced onto the mesh's slots; an entry
+              without a slot dresses every slot), stats (false drops the statistics overlay), toolbar: mesh | material |
+              skeletalMesh, height}: a static or skeletal mesh in the editor's advanced preview scene (floor, sky, grid),
+              orbited with the usual viewport controls, with the Static Mesh Editor's statistics overlay (Nanite, LOD, screen
+              size, triangles, vertices, UV channels, size, collision, disk size) and, by default, its toolbar (camera, view modes,
+              show flags, LOD, scalability, preview scene profile; no transforms or snapping, as the mesh cannot be moved); toolbar material is the Material Editor's
+              (camera, view modes, scalability, preview scene profile) with its preview shape buttons (sphere, cylinder, plane, cube,
+              shader ball, the static mesh selected in the Content Browser), which write the chosen shape back through the asset
+              binding when it is one. A skeletal mesh is shown in its reference pose with the Skeletal Mesh Editor's overlay
+              (LOD, screen size, triangles, vertices, UV channels, size); toolbar skeletalMesh is that editor's in its order
+              (camera, view modes, show flags, the Skeletal Mesh menu that draws the bones and their local rotation axes, LOD,
+              preview scene profile), the engine's show flags and LOD menus standing in for Persona's own. The mesh follows the bound path. Fills its parent unless height is set.
+              The material Preview tab binds asset to /ui/materialPreviewMesh.
+  ToolMenuEntry {menu, section, entry, icon}: a toolbar entry registered with the editor's ToolMenus (menu name, section name,
+              entry name), drawn as the editor draws it: its icon, tooltip and action stay bound to their owner, unless icon names
+              a brush to show instead (the header's Compile Verse shows SolarisEditor.BuildScripts, the asset editors' static icon,
+              rather than the level editor's build-state icon). The header's Compile
+              Verse is {menu: "LevelEditor.LevelEditorToolBar.AssetsToolBar", section: "Common", entry: "BuildScriptsButton"}; style
+              ("AssetEditorToolbar") draws it in a slim toolbar of that style instead of its source toolbar's.
+  ToolBar {style, items}: a slim toolbar, in the editor's style named by style ("SlimToolBar" is the asset editors' main
+              toolbar, icons with labels; "AssetEditorToolbar" their Save and Browse strip, icons without labels). An item is a button {icon, label, tooltip, enabled, visible, set, action}, run
+              like a Button click; {separator: true}; {child: <component id>}, any component placed in the bar; or a tool
+              menu entry {menu, section, entry, visible} as ToolMenuEntry draws it.
+  MenuBar {menus: [{label, tooltip, items} | {label, tooltip, toolMenu}]}: a menu bar. An item is a menu entry {label,
+              tooltip, icon, enabled, visible, set, action}, {label, tooltip, icon, items} (a submenu), {separator: true},
+              {heading: text} (opens a section) or
+              {window: true} (the window's own panes, to reopen a closed tab); a menu with toolMenu shows the editor's
+              registered menu of that name instead, generated for this window (the default's Edit, Window, Tools and Help are
+              "MainFrame.MainMenu.Edit", ".Window", ".Tools" and ".Help", the editor's own; the Window one lists this window's
+              panes first, and leaves out the tabs no menu group claims unless the menu says orphanTabs: true).
+              Items read their bindings each time the menu opens. A feature's menus take the same shape.
+  ColorPicker {red, green, blue (numbers 0..1, two-way), label, action}: a swatch opening the editor's color picker;
+  the channels are written while picking and action fires when the picker closes, so an action can spell the Verse
+  text back with concat and format, e.g. "color{R := ", {"call": "format", "args": {"value": {"path": "color/r"},
+  "decimals": 3}}, ...
+  Text, TextField, CodeText and ChoicePicker also take font (mono, bold or regular; the variant's font otherwise) and
+  fontSize (points); on highlighted text they set the font of every token class.
+  children is an array of ids or a template {"path": "/fields", "componentId": "<row id>", "key": "<item field>"}; with a
+  key each item's scope is <array>/#<field>=<value> (resolvable like an index), so a row keeps its identity when items
+  are added, removed or reordered: after a data change only rows whose data changed are rebuilt, and a list whose
+  items changed keeps every other row as it was. Without a key items are scoped by index. weight goes on direct children
+  of a Row or Column only. Every component needs a unique id and one must be "root". Reference children by id, never inline.
+  Dynamic values are literals, {"path": "..."} or function calls of the basic catalog: {"call": "not", "args": {"value": v}},
+  {"call": "and" | "or", "args": {"values": [v, ...]}}, and this renderer's {"call": "equals", "args": {"values": [v, ...]}}
+  and {"call": "if", "args": {"condition": v, "then": v, "else": v}}, {"call": "contains", "args": {"value": v, "search": v}}
+  (true for an empty search), {"call": "lookup", "args": {"key": v, "table": {...}, "default": v}}, {"call": "count",
+  "args": {"value": v}} (an array's length), {"call": "concat", "args": {"values": [v, ...]}} (joined as text), {"call": "format",
+  "args": {"value": v, "decimals": n}} (a number with n decimals), {"call": "clipboard"} (the system clipboard's text),
+  {"call": "python", "args": {"script": "<a .py of Resources/A2UISurfaces/VerseClass/Actions>", ...}} (runs the script with the resolved args
+  as `context` and answers its result["value"], for checks such as can_paste_value.py; costly, so keep it to menus);
+  each v a literal, a
+  binding or another call. Any component takes visible (hides it when false; keepSpace: true keeps its room;
+  lazy: true also waits to build it until it is first shown, for panes most rows never open) and enabled
+  (greys it out and blocks input when false).
+  /ui/editing holds the valuePath of the member whose edit pane is open; the editor sets it to the member a script's
+  newFieldName named.
+  /ui/hovered holds the valuePath of the member row under the pointer, written by the row's Box hover.
+  The window is shaped like an asset editor's: VerseClass.Class's menus are its title-bar menu (File: Open Asset... (the
+  editor's Open Asset dialog, assets only: .verse files are not assets), Open Verse Class... (a searchable list of the
+  program's classes; the pick opens its own window, as Open Asset does, or brings the window already showing that class to
+  the front: open_verse_class.py over A2UIEditorLibrary.pick_from_list and open_surface; the Verse menu's "Verse Class
+  Editor" entry runs the same pick, through Surface.json's openScript, so no window opens without a class), Save, Compile
+  Verse, Close; Edit: the editor's own (undo, redo, preferences); Asset, named as in the asset editors, with what a Verse
+  class has instead: Open in Verse Editor, Copy Verse Path, Copy File Path, and a Revision Control submenu over the .verse
+  file (Sync, Check Out, Make Writable, Mark For Add, Check In (opens View Changes), Revert, Revert If Unchanged, Refresh; the
+  scc_*.py actions over the source_control.py helper); Window, Tools and Help: the editor's own, Window listing this window's
+  tabs and spaces), and its toolbar entries Save and Compile Verse sit before the navigation, beside the window's own Open
+  Tabs. Two actions are the window's own: show switches the class and close closes the window.

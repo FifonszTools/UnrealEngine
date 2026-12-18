@@ -1,0 +1,13 @@
+{
+"id": "VerseClass.MaterialPreview",
+"displayName": "Material Preview",
+"available": {"path":"/material/bIsMaterial"},
+"tabs": [{"id":"VerseClass.Preview.Material","title":"Preview","tooltip":"The material with the class's values","icon":"ClassIcon.Material","root":"preview_material","placement":{"relativeTo":"VerseClass.Code","position":"after"}}],
+"components": [
+{"id":"preview_material","component":"Switch","value":{"path":"/material/state"},"cases":{"material":"preview_material_body"},"default":"preview_material_none","scroll":false},
+{"id":"preview_material_none","component":"Box","padding":[8,8,8,8],"child":"preview_material_none_text"},
+{"id":"preview_material_none_text","component":"Text","wrap":true,"text":"This class has no material to preview. A material class names one with MaterialPath<override>:string = \"/Path/To/Material.Material\"."},
+{"id":"preview_material_body","component":"Box","child":"preview_material_viewport"},
+{"id":"preview_material_viewport","component":"MeshViewport","toolbar":"material","stats":false,"asset":{"path":"/ui/materialPreviewMesh"},"materials":{"path":"/material/materials"}}
+]
+}

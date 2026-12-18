@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Verse Class Editor</title>
+<style>
+:root { color-scheme: light dark; --bg: #ffffff; --fg: #1d1f23; --muted: #5b6270; --line: #d9dde3; --code: #f3f5f8; --accent: #0a66d8; }
+@media (prefers-color-scheme: dark) { :root { --bg: #16181c; --fg: #e4e6ea; --muted: #9aa1ad; --line: #2c3038; --code: #1f2228; --accent: #5aa2ff; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.6 "Segoe UI", system-ui, sans-serif; }
+.layout { display: grid; grid-template-columns: 220px minmax(0, 860px); gap: 48px; justify-content: center; padding: 40px 24px 80px; }
+nav { position: sticky; top: 40px; align-self: start; font-size: 13px; }
+nav p { margin: 0 0 8px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; font-size: 11px; }
+nav ul { list-style: none; margin: 0; padding: 0; border-left: 1px solid var(--line); }
+nav li a { display: block; padding: 3px 12px; color: var(--muted); text-decoration: none; }
+nav li a:hover { color: var(--accent); }
+h1 { font-size: 30px; margin: 0 0 16px; }
+h2 { font-size: 21px; margin: 40px 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+h3 { font-size: 17px; margin: 28px 0 8px; }
+a { color: var(--accent); }
+code { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; background: var(--code); padding: 1px 5px; border-radius: 4px; }
+pre { background: var(--code); border: 1px solid var(--line); border-radius: 6px; padding: 14px 16px; overflow-x: auto; }
+pre code { background: none; padding: 0; font-size: 12.5px; line-height: 1.5; }
+pre.diagram code { font-size: 12px; }
+table { border-collapse: collapse; width: 100%; margin: 12px 0 20px; font-size: 14px; }
+th, td { text-align: left; vertical-align: top; padding: 7px 10px; border-bottom: 1px solid var(--line); }
+th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+ul, ol { padding-left: 22px; }
+li { margin: 4px 0; }
+@media (max-width: 900px) { .layout { grid-template-columns: minmax(0, 1fr); } nav { display: none; } }
+</style>
+</head>
+<body>
+<div class="layout">
+<nav><p>Contents</p><ul><li><a href="#the-three-pieces">The three pieces</a></li><li><a href="#how-a-window-opens">How a window opens</a></li><li><a href="#where-the-data-comes-from">Where the data comes from</a></li><li><a href="#what-a-button-does">What a button does</a></li><li><a href="#changing-the-ui">Changing the UI</a></li><li><a href="#agents-and-other-clients">Agents and other clients</a></li></ul></nav>
+<main>
+<h1>Verse Class Editor</h1>
+<p>The Verse Class Editor is an editor window for one Verse class at a time: its settings, fields, functions, source and, for mesh and material classes, a live preview. It is a prototype of a different way to build editor UI: <strong>the panel has almost no C++ of its own.</strong> Its layout is a JSON file, its data comes from a Python script, and every button runs a Python script. A generic host plugin, A2UIEditor, draws that JSON natively in Slate.</p>
+<p>Because the UI is data, an agent connected to the editor&#x27;s MCP server can read it, change it, or replace it for one class (&quot;for Mesh1 I only want to edit the color&quot;) without a build.</p>
+<h2 id="the-three-pieces">The three pieces</h2>
+<pre class="diagram"><code>+--------------------------------------------------------------------------------------------+
+| VerseClassEditor plugin (content, one tiny module)                                          |
+|   Config/Editor.ini                     registers the surface with A2UIEditor              |
+|   Resources/A2UISurfaces/VerseClass/                                                       |
+|     Surface.json                        manifest: id, key, files, menu entry              |
+|     DefaultLayout.json                  the UI: A2UI components (JSON)                     |
+|     build_model.py                      the data the UI binds to (Python)                  |
+|     Actions/*.py                        what the buttons do (Python)                       |
+|     Guide.txt                           authoring guide for agents (served over MCP)       |
+|   Source/VerseClassEditor                relays code-model events so open panels refresh    |
++--------------------------------------------------------------------------------------------+
+| A2UIEditor plugin (generic, no Verse code)                                                 |
+|   A2UISlate    renders A2UI JSON in Slate: bindings, functions, templates, components      |
+|   A2UIEditor   hosts surfaces: windows, tabs, layout store, Python runner, MCP tools       |
++--------------------------------------------------------------------------------------------+
+| VerseCodeModel plugin                                                                      |
+|   VerseCodeModelToolset (unreal.VerseCodeModelTools)  the only API the scripts call        |
+|   VerseCodeModel                                      in-memory model of Verse classes     |
++--------------------------------------------------------------------------------------------+</code></pre>
+<ul><li><strong>A2UI</strong> is an open JSON format for agent-generated UI (<a href="https://a2ui.org">https://a2ui.org</a>): a flat list of components, each with an <code>id</code>, a component type and properties. A property is a literal, a binding into a data model (<code>{&quot;path&quot;: &quot;/class/name&quot;}</code>) or a function call (<code>{&quot;call&quot;: &quot;not&quot;, &quot;args&quot;: {...}}</code>). The panel uses the basic catalog plus a few editor components (MenuBar, ToolBar, ToolMenuEntry, MeshViewport, ColorPicker, SearchPicker, CodeText, ...).</li><li>A <strong>surface</strong> is one kind of A2UI UI the editor can show, described by a folder with a <code>Surface.json</code>. The Verse Class Panel is the surface <code>verse_class</code>. Its <strong>key</strong> is a class&#x27;s Verse path, so each window shows one class.</li></ul>
+<h2 id="how-a-window-opens">How a window opens</h2>
+<ol><li><code>Config/Editor.ini</code> lists the surface folder: <code>[A2UIEditor] +Surfaces=(Plugin=&quot;VerseClassEditor&quot;,Path=...)</code>. At startup A2UIEditor reads every listed <code>Surface.json</code> and adds its menu entry (here <strong>Verse &gt; Verse Class Editor</strong>).</li><li>The menu entry runs the manifest&#x27;s <code>openScript</code> (<code>open_verse_class.py</code>), which asks the user to pick a class and calls <code>open_surface</code> with that class path. <strong>File &gt; Open Verse Class...</strong> and the toolbar&#x27;s class picker do the same.</li><li>A2UIEditor opens a window shaped like an asset editor. It honours the editor&#x27;s &quot;Asset Editor Open Location&quot; preference, uses one window per class, and brings an already open window to the front. The window title and tab label are the class name.</li><li>The layout&#x27;s <code>menu</code> component becomes the window&#x27;s menu bar and its <code>header</code> component sits above the tabs. The first <strong>Tabs</strong> component whose <code>visible</code> binding is true becomes the dockable tabs. There are three: <code>tabs_mesh</code> for <code>mesh_component</code> classes, <code>tabs_material</code> for <code>material</code> classes, and <code>tabs</code> for everything else. Each tab entry names the component it draws plus hints for where it docks (<code>stack</code>, <code>size</code>, <code>paneSize</code>, <code>active</code>). When the user rearranges the tabs, the editor remembers the arrangement per set of tabs.</li></ol>
+<h2 id="where-the-data-comes-from">Where the data comes from</h2>
+<p>The surface&#x27;s data model is one JSON object, built by <code>build_model.py</code>. A2UIEditor runs the script with <code>context = {&quot;classPath&quot;: ..., &quot;valuePaths&quot;: [...]}</code> and uses its <code>result</code>. The script reads the class only through <code>unreal.VerseCodeModelTools</code> and shapes it for the UI:</p>
+<table><thead><tr><th>Path</th><th>What it holds</th></tr></thead><tbody><tr><td><code>/class</code></td><td>name, kind, supertypes, access, source text of the declaration, editability flags</td></tr><tr><td><code>/fields</code></td><td>members the class declares, each with its value, type, access, nested <code>elements</code></td></tr><tr><td><code>/memberGroups</code></td><td>inherited members, one group per supertype (collapsed by default)</td></tr><tr><td><code>/functions</code>, <code>/functionGroups</code></td><td>own and inherited functions, with parameters and bodies</td></tr><tr><td><code>/outline</code></td><td>the Outliner tab&#x27;s tree</td></tr><tr><td><code>/mesh</code>, <code>/material</code></td><td>what the Preview tab shows: asset path plus the class&#x27;s own material values</td></tr><tr><td><code>/sourceControl</code></td><td>state of the class&#x27;s <code>.verse</code> file, for the Asset &gt; Revision Control menu</td></tr><tr><td><code>/values/&lt;path&gt;</code></td><td>extra values a custom layout asked for through <code>valuePaths</code></td></tr><tr><td><code>/ui</code></td><td>client state such as filters, the open edit pane and the hovered row</td></tr><tr><td><code>/revision</code></td><td>the editor&#x27;s change counter</td></tr></tbody></table>
+<p>The full field-by-field reference is in <code>Guide.txt</code>.</p>
+<p><strong>Caching and refresh.</strong> A built model is cached per key and reused until the editor&#x27;s <strong>revision</strong> counter moves. The counter moves after every action, undo or redo, layout publish, and every code-model edit, save or build. The VerseClassEditor C++ module exists only to report those code-model events (<code>IA2UIEditorModule::NotifySurfaceDataChanged</code>), so an edit made anywhere (another window, an agent, Python) refreshes every open panel. On a refresh only the rows whose data changed are rebuilt: templates are keyed (<code>&quot;key&quot;: &quot;valuePath&quot;</code>), so a row keeps its widgets, focus and expansion while its neighbours change.</p>
+<h2 id="what-a-button-does">What a button does</h2>
+<p>Every action in the layout is the same event, <code>run_python</code>, naming a script in <code>Actions/</code>:</p>
+<pre><code>&quot;action&quot;: {&quot;event&quot;: {&quot;name&quot;: &quot;run_python&quot;, &quot;context&quot;: {
+    &quot;script&quot;: &quot;set_value.py&quot;, &quot;description&quot;: &quot;Set Verse Value&quot;,
+    &quot;classPath&quot;: {&quot;path&quot;: &quot;/classPath&quot;}, &quot;name&quot;: {&quot;path&quot;: &quot;valuePath&quot;}, &quot;value&quot;: {&quot;path&quot;: &quot;valueText&quot;}}}}</code></pre>
+<ol><li>The renderer resolves the context&#x27;s bindings against the clicked row, so <code>valuePath</code> is that row&#x27;s member.</li><li>A2UIEditor opens one editor transaction named by <code>description</code>, runs the script with the resolved context as the dict <code>context</code>, and closes the transaction. Whatever the script edits through the toolset is therefore <strong>one undo step</strong>.</li><li>The script sets <code>result = {&quot;message&quot;: ..., &quot;newFieldName&quot;: ..., &quot;clipboard&quot;: ...}</code>. <code>message</code> is shown as a refusal, <code>newFieldName</code> opens that member&#x27;s edit pane, and <code>clipboard</code> is copied. An exception becomes the message.</li><li>The revision moves and every open panel refreshes.</li></ol>
+<p>Edits stay in the code model until <strong>Save</strong> (<code>save_class.py</code>), which rewrites the <code>.verse</code> file. Save does not compile unless the editor preference &quot;Compile Verse on Asset Editor Save&quot; is on. <strong>Compile Verse</strong> is the Level Editor toolbar&#x27;s own button, drawn through the ToolMenuEntry component.</p>
+<p>Two actions are the window&#x27;s own rather than scripts: <code>show {classPath}</code> switches the window to another class, and <code>close</code> closes it.</p>
+<h2 id="changing-the-ui">Changing the UI</h2>
+<table><thead><tr><th>To change...</th><th>Edit...</th><th>Needs a build?</th></tr></thead><tbody><tr><td>layout, labels, tabs, defaults</td><td><code>DefaultLayout.json</code> (reloaded when saved)</td><td>no</td></tr><tr><td>what a button does, add a new action</td><td>a script in <code>Actions/</code></td><td>no</td></tr><tr><td>data the UI can bind to</td><td><code>build_model.py</code></td><td>no</td></tr><tr><td>a new kind of widget or host feature</td><td>A2UISlate / A2UIEditor C++</td><td>yes</td></tr><tr><td>a new code-model operation</td><td>VerseCodeModelToolset C++</td><td>yes</td></tr></tbody></table>
+<p><strong>Per-class layouts.</strong> <code>a2ui_publish_surface {surfaceId: &quot;verse_class&quot;, key: &lt;classPath&gt;, components, valuePaths}</code> replaces the layout for that one class. It is stored under <code>Saved/A2UIEditor/Layouts/verse_class/</code> and survives a restart. Key <code>*</code> replaces the default for every class without its own layout, and an empty <code>components</code> list restores the default. <code>valuePaths</code> exposes extra values under <code>/values/&lt;path&gt;</code> so a small layout can bind to one deep value, for example <code>FrontColor.DiffuseColor</code>, without a template.</p>
+<h2 id="agents-and-other-clients">Agents and other clients</h2>
+<p>A2UIEditor registers MCP tools on the editor&#x27;s MCP server (<code>127.0.0.1:8000/mcp</code>):</p>
+<table><thead><tr><th>Tool / resource</th><th>Purpose</th></tr></thead><tbody><tr><td><code>a2ui_surface</code></td><td>the data model for a key (and a text summary for clients without A2UI)</td></tr><tr><td><code>a2ui_action</code></td><td>run an action exactly as a button click would</td></tr><tr><td><code>a2ui_publish_surface</code></td><td>replace the layout for a key, or the default with <code>*</code></td></tr><tr><td><code>a2ui_revision</code></td><td>the change counter, cheap to poll</td></tr><tr><td><code>a2ui_error</code></td><td>a client reports its own error (e.g. a payload that failed validation); logged in the editor</td></tr><tr><td><code>a2ui://verse_class</code>, <code>a2ui://verse_class/authoring</code></td><td>the default layout and <code>Guide.txt</code></td></tr></tbody></table>
+<p>A typical agent request (&quot;for Mesh1 I only want to edit the color&quot;) goes like this:</p>
+<ol><li>Read <code>a2ui://verse_class/authoring</code> (the guide) and <code>a2ui://verse_class</code> (the default layout).</li><li>Call <code>a2ui_surface</code> for the class to find the right value path (<code>FrontColor.DiffuseColor</code>).</li><li>Publish a layout for that key: the default without the Variables and Functions tabs, plus a Color tab holding one ColorPicker bound to <code>/values/FrontColor.DiffuseColor/color/*</code>, with <code>valuePaths: [&quot;FrontColor.DiffuseColor&quot;]</code>.</li><li>The open window switches to the new layout at once.</li></ol>
+</main>
+</div>
+</body>
+</html>

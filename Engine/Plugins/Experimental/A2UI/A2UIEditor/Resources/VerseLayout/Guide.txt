@@ -1,0 +1,98 @@
+Verse class layouts (surface verse_layout)
+
+A layout is data: a JSON file named <class>.a2ui.json in the folder of the class's .verse file. It is drawn for that
+class and for every subclass that has no file of its own (the nearest class up the supertypes wins; files are never
+merged). It reloads on save. It runs no code: values and shape rows are bound by name, and every edit is a stock action.
+
+File
+  {
+    "shapes":     [ shape JSON, as FVerseShapes::FromJson reads it ],        optional; found before the shape library
+    "bindings":   { "<name>": binding, ... },
+    "components": [ A2UI components, "root" drawn first ],
+    "valuePaths": [ ]                                                        optional
+  }
+
+Bindings
+  {"value": "Reward"}                                       a value of the class, by node path ("Steps.0.Name" works too)
+  {"value": "Steps", "elements": {"name": "Name"}}         an array; per element, values at paths relative to it
+  {"shape": "quest_handler"}                                the rows of a shape in the class's own container
+Paths are checked against the class whenever the surface is built (on load, on every edit, on rename); a path that
+names nothing is listed in /layoutErrors and the rest of the layout is still drawn.
+
+Data model
+  /classPath  /className  /message (the last action's refusal)  /traceback (of a script that raised)
+  /layout {found, file, className, inherited, expectedFile}  /layoutErrors [text]  /layoutErrorText
+  /dependsOn [class and supertypes]: an edit of any of them refreshes the surface; other classes' edits do not
+  /bindings/<value>: {path, valid, kind, value, display, editable, differsFromDefault, error,
+                      arrays also: count, canReorder,
+                                   elements [{index, path, value, display, editable, canMoveUp, canMoveDown, error,
+                                              fields {<name>: {path, value, kind, editable, error, ...}}}]}
+  /bindings/<shape>: {shape, valid, hasContainer, error, holes [name], choices {<hole>: [{label, value}]},
+                      rows [{index, key, opaque, text, canMoveUp, canMoveDown, canRemove, error,
+                             cells {<hole>: {text, items [text], error}}}]}
+  An opaque row is a statement the shape does not read: show its text (CodeText); it cannot be edited or removed.
+
+Stock actions ({"event": {"name": ..., "context": {...}}}; classPath is added by the host)
+  verse.set           {binding, [index, field], value}
+  verse.reset         {binding, [index, field]}           puts the inherited value back
+  verse.insert        {binding, [index]}                  a default element, at the end without index
+  verse.remove        {binding, index}
+  verse.move          {binding, from, to}                 to is counted after the element is taken out
+  verse.shape.set     {binding, row, hole, value}
+  verse.shape.add     {binding, [index], [values {<hole>: text}]}    where the shape's insert rule says without index
+  verse.shape.remove  {binding, row | index}
+  verse.shape.move    {binding, from, to}
+Each is one undo step and one refresh. A refusal goes to the error slot of what was edited (error of the binding, the
+element, the element's field, the row or the cell) and to /message; the next action clears it.
+Domain fix-ups are not written here: a shape names edit hooks by id ("hooks": ["OverrideOnCreate"]).
+
+Components added for data panels
+  NumberField     {value, min, hasMin, max, hasMax, step, integer, slider, tooltip, editable, action}  action on commit
+  ErrorText       {text}                                  red, collapsed while empty
+  ReorderableList {children: {path, componentId, key}, moveAction, removeAction, reorderable, moveButtons (true),
+                   canMoveUp, canMoveDown, canRemove, dragLabel, empty}   Up/Down/Remove per row; adds {from, to} or
+                   {index}. With a moveAction, and unless reorderable is false, a row is also dragged: by the grip on
+                   its left, or by any part of it that takes no input (a press on a field or a picker edits it). A
+                   drop fires moveAction in the dragged row's scope with the same {from, to} as the buttons, to counted
+                   after the row is taken out. A row goes where its Up and Down buttons could bring it: one place up
+                   while canMoveUp is true for the row drawn at the place it has reached (itself first), one place
+                   down while canMoveDown is, so not past an opaque shape row, whose neighbours have the flag off; a
+                   row that moves neither way has no grip. The rows are redrawn by the refresh after the action, so a
+                   refused move leaves them as they were. A model that changes during a drag is drawn after the drop,
+                   and until then no drop is offered: the places under the cursor are those of the rows as drawn.
+                   moveButtons false hides Up and Down and keeps the drag.
+                   dragLabel, resolved in the row's scope, names the row in the drag tooltip ("Move A before B");
+                   without it the row is "Row N". An agent moves a row by running moveAction with {from, to}.
+  Table           as ReorderableList, plus columns [{header, weight | width}]; a row component lays out its cells
+                  with the same weights
+  Tree            {children: {path, componentId, key}, idField ("id"), parentField ("parentId"), selection, action,
+                   clickAction, expanded (true), height, empty}   a flat array drawn as a tree: each item names its parent by id (an
+                   unknown or empty parent makes a root), a row is built from componentId in the item's scope; expanders
+                   at any depth, kept per id across refreshes, every row expanded at first unless expanded is false;
+                   one row selected: a pick writes its id into the selection binding (a /ui path keeps it across
+                   refreshes) and fires action in the row's scope; a selection the model sets is shown. clickAction fires on
+                   a left click on a row, picked already or not, in the row's scope, after the pick. height caps it.
+                   Drag, with moveAction (without it no row is dragged): a row is dropped onto a row, to become its
+                   last child, or before or after a row, to take that place under that row's parent. The drop fires
+                   moveAction in the dragged row's scope with, added to its context:
+                     id        the dragged row's id
+                     targetId  the id of the row it was dropped on or beside
+                     zone      "onto", "before" or "after", as dropped
+                     parentId  the id of the row that becomes the parent; empty for a root
+                     index     the place among the new parent's children, counted after the dragged row is taken
+                               out; -1 for last, which is what onto gives (a row dropped onto the parent it already
+                               has gets the last place as a number, so the move is not taken for no move)
+                   and the fields of dropContext, an object of bindings resolved in the new parent's row (the tree's
+                   scope for a root), such as {"parentPath": {"path": "versePath"}}; the five fields above win over a
+                   dropContext field of the same name. Optional flags, each a binding or a literal:
+                     canDrag (true)             resolved in each row: whether it is dragged
+                     canDropOnto (true)         in the row that would become the parent: whether it takes a child
+                     canReorderChildren (true)  in the parent row: whether its children have an order. When false, a
+                                                drop beside one of its children is refused for a row already under
+                                                it, and is a drop onto it (index -1) for a row from elsewhere
+                     canDropAtRoot (false)      in the tree's scope: whether a row is dropped beside a root row
+                     dragLabel (the row id)     in each row: its name in the drag tooltip ("Move A under B")
+                   The tree itself refuses a drop onto the row or into its own subtree, and one that changes nothing.
+                   The new parent is expanded after a drop; the tree is redrawn by the refresh after the action, so a
+                   refused move leaves it as it was. A model that changes during a drag is drawn after the drop, and
+                   until then no drop is offered. An agent moves a row by running moveAction with the same context.

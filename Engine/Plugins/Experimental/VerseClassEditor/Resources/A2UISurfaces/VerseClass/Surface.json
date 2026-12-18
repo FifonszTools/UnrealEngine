@@ -1,0 +1,15 @@
+{
+	"surfaceId": "verse_class",
+	"keyField": "classPath",
+	"displayName": "Verse Class Editor",
+	"icon": "SolarisEditor.VerseIcon",
+	"menu": "LevelEditor.MainMenu.Verse",
+	"menuSection": "Tools",
+	"openScript": "open_verse_class.py",
+	"layout": "DefaultLayout.json",
+	"actions": "Actions",
+	"guide": "Guide.txt",
+	"model": "build_model.py",
+	"errorPrefixes": [ "VerseCodeModelTools: " ],
+	"newField": { "array": "fields", "match": "name", "flag": "bIsNew", "skipWhen": "bIsInherited" }
+}

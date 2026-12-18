@@ -1,0 +1,15 @@
+{
+"id": "VerseClass.MeshPreview",
+"displayName": "Mesh Preview",
+"available": {"path":"/mesh/bIsMeshComponent"},
+"tabs": [{"id":"VerseClass.Preview.Mesh","title":"Preview","tooltip":"The mesh component's mesh, dressed with the class's materials","icon":"ClassIcon.StaticMesh","root":"preview","placement":{"relativeTo":"VerseClass.Code","position":"after"}}],
+"components": [
+{"id":"preview","component":"Switch","value":{"path":"/mesh/state"},"cases":{"mesh":"preview_mesh","skeletalMesh":"preview_skeletal_mesh"},"default":"preview_none","scroll":false},
+{"id":"preview_none","component":"Box","padding":[8,8,8,8],"child":"preview_none_text"},
+{"id":"preview_none_text","component":"Text","wrap":true,"text":"This class has no mesh to preview. A mesh_component class names one with Mesh<override>:mesh = MakeAsset(mesh, \"/Path/To/Mesh.Mesh\"), or MakeAsset(skeletal_mesh, \"/Path/To/Mesh.Mesh\") for a skeletal mesh."},
+{"id":"preview_mesh","component":"Box","child":"preview_viewport"},
+{"id":"preview_viewport","component":"MeshViewport","asset":{"path":"/mesh/assetPath"},"materials":{"path":"/mesh/materials"}},
+{"id":"preview_skeletal_mesh","component":"Box","child":"preview_skeletal_viewport"},
+{"id":"preview_skeletal_viewport","component":"MeshViewport","toolbar":"skeletalMesh","asset":{"path":"/mesh/assetPath"},"materials":{"path":"/mesh/materials"}}
+]
+}
