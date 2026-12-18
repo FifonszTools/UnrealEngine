@@ -33,6 +33,7 @@
 #include "Serialization/ObjectWriter.h"
 #include "StaticMeshCompiler.h"
 #include "StaticMeshDescription.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshEngineRenderData.h"
 #include "StaticMeshResources.h"
 #include "UObject/ArchiveCookContext.h"
@@ -129,7 +130,7 @@ void FinishDistanceFieldAndMeshCardWork(UStaticMesh* StaticMesh)
 FTriMeshCollisionData GetTriMeshData(UStaticMesh& StaticMesh)
 {
 	FTriMeshCollisionData CollisionData;
-	StaticMesh.GetPhysicsTriMeshData(&CollisionData, /*bInUseAllTriData*/ true);
+	StaticMesh.GetPartial<FStaticMeshEngineData>().GetPhysicsTriMeshData(&CollisionData, /*bInUseAllTriData*/ true);
 	return CollisionData;
 }
 
@@ -162,10 +163,10 @@ bool FStaticMeshExtensionSerializeTest::RunTest(const FString& Parameters)
 	UTEST_TRUE(TEXT("The mesh implements the extension interface"), StaticMesh->GetClass()->ImplementsInterface(UStaticMeshExtension::StaticClass()));
 
 	UBodySetup* BodySetup = NewObject<UBodySetup>(StaticMesh);
-	StaticMesh->SetBodySetup(BodySetup);
+	StaticMesh->GetPartial<FStaticMeshEngineData>().SetBodySetup(BodySetup);
 	UNavCollisionBase* NavCollision = UNavCollisionBase::ConstructNew(*StaticMesh);
 	UTEST_NOT_NULL(TEXT("Navigation collision"), NavCollision);
-	StaticMesh->SetNavCollision(NavCollision);
+	StaticMesh->GetPartial<FStaticMeshEngineData>().SetNavCollision(NavCollision);
 	StaticMesh->SetLightingGuid(FGuid(1, 2, 3, 4));
 
 	// The extension writes the two references
@@ -213,8 +214,8 @@ bool FStaticMeshExtensionSerializeTest::RunTest(const FString& Parameters)
 	FObjectReader Reader(ExtensionBytes);
 	Cast<IStaticMeshExtension>(Loaded)->SerializeExtension(Reader, EStaticMeshSerializePoint::Asset);
 	UTEST_TRUE(TEXT("Load: the whole data is read"), Reader.AtEnd());
-	UTEST_TRUE(TEXT("Load: the body setup"), Loaded->GetBodySetup() == BodySetup);
-	UTEST_TRUE(TEXT("Load: the navigation collision"), Loaded->GetNavCollision() == NavCollision);
+	UTEST_TRUE(TEXT("Load: the body setup"), Loaded->GetPartial<FStaticMeshEngineData>().GetBodySetup() == BodySetup);
+	UTEST_TRUE(TEXT("Load: the navigation collision"), Loaded->GetPartial<FStaticMeshEngineData>().GetNavCollision() == NavCollision);
 
 	// Counting memory counts the two objects too
 	{
@@ -233,8 +234,8 @@ bool FStaticMeshExtensionSerializeTest::RunTest(const FString& Parameters)
 	}
 
 	// The light map settings are the extension's data, with their defaults
-	UTEST_EQUAL(TEXT("A new mesh's light map resolution"), CreateMesh()->GetLightMapResolution(), 4);
-	UTEST_EQUAL(TEXT("A new mesh's light map coordinate index"), CreateMesh()->GetLightMapCoordinateIndex(), 0);
+	UTEST_EQUAL(TEXT("A new mesh's light map resolution"), CreateMesh()->GetPartial<FStaticMeshEngineData>().GetLightMapResolution(), 4);
+	UTEST_EQUAL(TEXT("A new mesh's light map coordinate index"), CreateMesh()->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex(), 0);
 	return true;
 }
 
@@ -273,7 +274,7 @@ bool FStaticMeshExtensionCollisionProfileFixupTest::RunTest(const FString& Param
 		Cast<IStaticMeshExtension>(StaticMesh)->SerializeExtension(Reader, EStaticMeshSerializePoint::Asset);
 
 		UTEST_TRUE(TEXT("The whole data is read"), Reader.AtEnd());
-		UTEST_TRUE(TEXT("The body setup is set"), StaticMesh->GetBodySetup() == BodySetup);
+		UTEST_TRUE(TEXT("The body setup is set"), StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup() == BodySetup);
 		UTEST_TRUE(bOld ? TEXT("Old data gets BlockAll") : TEXT("New data keeps its profile"), BodySetup->DefaultInstance.GetCollisionProfileName() ==
 			(bOld ? UCollisionProfile::BlockAll_ProfileName : FName(TEXT("NoCollision"))));
 	}
@@ -283,15 +284,15 @@ bool FStaticMeshExtensionCollisionProfileFixupTest::RunTest(const FString& Param
 		UBodySetup* BodySetup = NewObject<UBodySetup>(StaticMesh);
 		UNavCollisionBase* NavCollision = UNavCollisionBase::ConstructNew(*StaticMesh);
 		UTEST_NOT_NULL(TEXT("Navigation collision"), NavCollision);
-		StaticMesh->SetNavCollision(NavCollision);
+		StaticMesh->GetPartial<FStaticMeshEngineData>().SetNavCollision(NavCollision);
 
 		TArray<uint8> Bytes = WriteReferences({ BodySetup });
 		FObjectReader Reader(Bytes);
 		Reader.SetUEVer(FPackageFileVersion::CreateUE4Version(EUnrealEngineObjectUE4Version(VER_UE4_STATIC_MESH_STORE_NAV_COLLISION - 1)));
 		Cast<IStaticMeshExtension>(StaticMesh)->SerializeExtension(Reader, EStaticMeshSerializePoint::Asset);
 		UTEST_TRUE(TEXT("Old stream: only the body setup is read"), Reader.AtEnd());
-		UTEST_TRUE(TEXT("Old stream: the body setup is set"), StaticMesh->GetBodySetup() == BodySetup);
-		UTEST_TRUE(TEXT("Old stream: the navigation collision stays"), StaticMesh->GetNavCollision() == NavCollision);
+		UTEST_TRUE(TEXT("Old stream: the body setup is set"), StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup() == BodySetup);
+		UTEST_TRUE(TEXT("Old stream: the navigation collision stays"), StaticMesh->GetPartial<FStaticMeshEngineData>().GetNavCollision() == NavCollision);
 	}
 	return true;
 }
@@ -309,30 +310,30 @@ bool FStaticMeshExtensionNavCollisionTest::RunTest(const FString& Parameters)
 
 	UStaticMesh* StaticMesh = CreateBuiltCube(50.0);
 	UTEST_TRUE(TEXT("The mesh has navigation data"), (bool)StaticMesh->bHasNavigationData);
-	UTEST_NOT_NULL(TEXT("The mesh has a body setup"), StaticMesh->GetBodySetup());
+	UTEST_NOT_NULL(TEXT("The mesh has a body setup"), StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup());
 
-	StaticMesh->SetNavCollision(nullptr);
-	StaticMesh->CreateNavCollision();
-	UNavCollisionBase* NavCollision = StaticMesh->GetNavCollision();
+	StaticMesh->GetPartial<FStaticMeshEngineData>().SetNavCollision(nullptr);
+	StaticMesh->GetPartial<FStaticMeshEngineData>().CreateNavCollision();
+	UNavCollisionBase* NavCollision = StaticMesh->GetPartial<FStaticMeshEngineData>().GetNavCollision();
 	UTEST_NOT_NULL(TEXT("CreateNavCollision: navigation collision"), NavCollision);
 
 	const FBox NavCollisionBounds = NavCollision->GetBounds();
 	const FBox ExpectedBounds = NavCollisionBounds.IsValid ? NavCollisionBounds : StaticMesh->GetBounds().GetBox();
 	const FTransform LocalToWorld(FVector(10.0, 20.0, 30.0));
-	UTEST_TRUE(TEXT("GetNavigationBounds: the navigation collision's bounds"), StaticMesh->GetNavigationBounds(LocalToWorld).Equals(ExpectedBounds.TransformBy(LocalToWorld)));
+	UTEST_TRUE(TEXT("GetNavigationBounds: the navigation collision's bounds"), StaticMesh->GetPartial<FStaticMeshEngineData>().GetNavigationBounds(LocalToWorld).Equals(ExpectedBounds.TransformBy(LocalToWorld)));
 
-	StaticMesh->RecreateNavCollision();
-	UTEST_NOT_NULL(TEXT("RecreateNavCollision: navigation collision"), StaticMesh->GetNavCollision());
-	UTEST_TRUE(TEXT("RecreateNavCollision: a new one"), StaticMesh->GetNavCollision() != NavCollision);
+	StaticMesh->GetPartial<FStaticMeshEngineData>().RecreateNavCollision();
+	UTEST_NOT_NULL(TEXT("RecreateNavCollision: navigation collision"), StaticMesh->GetPartial<FStaticMeshEngineData>().GetNavCollision());
+	UTEST_TRUE(TEXT("RecreateNavCollision: a new one"), StaticMesh->GetPartial<FStaticMeshEngineData>().GetNavCollision() != NavCollision);
 
 	{
 		FMeshInPreviewScene Scene(StaticMesh);
-		StaticMesh->MarkAsNotHavingNavigationData();
+		StaticMesh->GetPartial<FStaticMeshEngineData>().MarkAsNotHavingNavigationData();
 		UTEST_FALSE(TEXT("MarkAsNotHavingNavigationData: no navigation data"), (bool)StaticMesh->bHasNavigationData);
-		UTEST_NULL(TEXT("MarkAsNotHavingNavigationData: no navigation collision"), StaticMesh->GetNavCollision());
+		UTEST_NULL(TEXT("MarkAsNotHavingNavigationData: no navigation collision"), StaticMesh->GetPartial<FStaticMeshEngineData>().GetNavCollision());
 
 		Scene.Component->bNavigationRelevant = !Scene.Component->IsNavigationRelevant();
-		StaticMesh->BroadcastNavCollisionChange();
+		StaticMesh->GetPartial<FStaticMeshEngineData>().BroadcastNavCollisionChange();
 		if (FNavigationSystem::WantsComponentChangeNotifies())
 		{
 			UTEST_EQUAL(TEXT("BroadcastNavCollisionChange: the component's relevance is updated"), (bool)Scene.Component->bNavigationRelevant, Scene.Component->IsNavigationRelevant());
@@ -343,8 +344,8 @@ bool FStaticMeshExtensionNavCollisionTest::RunTest(const FString& Parameters)
 		}
 	}
 
-	StaticMesh->CreateNavCollision();
-	UTEST_NULL(TEXT("CreateNavCollision: none without navigation data"), StaticMesh->GetNavCollision());
+	StaticMesh->GetPartial<FStaticMeshEngineData>().CreateNavCollision();
+	UTEST_NULL(TEXT("CreateNavCollision: none without navigation data"), StaticMesh->GetPartial<FStaticMeshEngineData>().GetNavCollision());
 	return true;
 }
 
@@ -389,43 +390,43 @@ bool FStaticMeshExtensionPostLoadTest::RunTest(const FString& Parameters)
 
 		UStaticMesh* StaticMesh = CreateMesh();
 		UTEST_TRUE(TEXT("A new mesh has navigation data"), (bool)StaticMesh->bHasNavigationData);
-		UTEST_NULL(TEXT("A new mesh has no body setup"), StaticMesh->GetBodySetup());
+		UTEST_NULL(TEXT("A new mesh has no body setup"), StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup());
 		PostLoad(StaticMesh);
-		UTEST_NOT_NULL(TEXT("No editor build: body setup"), StaticMesh->GetBodySetup());
-		UTEST_TRUE(TEXT("No editor build: BlockAll profile"), StaticMesh->GetBodySetup()->DefaultInstance.GetCollisionProfileName() == UCollisionProfile::BlockAll_ProfileName);
-		UTEST_NOT_NULL(TEXT("No editor build: navigation collision"), StaticMesh->GetNavCollision());
+		UTEST_NOT_NULL(TEXT("No editor build: body setup"), StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup());
+		UTEST_TRUE(TEXT("No editor build: BlockAll profile"), StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->DefaultInstance.GetCollisionProfileName() == UCollisionProfile::BlockAll_ProfileName);
+		UTEST_NOT_NULL(TEXT("No editor build: navigation collision"), StaticMesh->GetPartial<FStaticMeshEngineData>().GetNavCollision());
 
-		UBodySetup* BodySetup = StaticMesh->GetBodySetup();
-		UNavCollisionBase* NavCollision = StaticMesh->GetNavCollision();
+		UBodySetup* BodySetup = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
+		UNavCollisionBase* NavCollision = StaticMesh->GetPartial<FStaticMeshEngineData>().GetNavCollision();
 		PostLoad(StaticMesh);
-		UTEST_TRUE(TEXT("No editor build, loaded again: the body setup stays"), StaticMesh->GetBodySetup() == BodySetup);
-		UTEST_TRUE(TEXT("No editor build, loaded again: the navigation collision stays"), StaticMesh->GetNavCollision() == NavCollision);
+		UTEST_TRUE(TEXT("No editor build, loaded again: the body setup stays"), StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup() == BodySetup);
+		UTEST_TRUE(TEXT("No editor build, loaded again: the navigation collision stays"), StaticMesh->GetPartial<FStaticMeshEngineData>().GetNavCollision() == NavCollision);
 
 		UStaticMesh* NoNavigation = CreateMesh();
 		NoNavigation->bHasNavigationData = false;
 		PostLoad(NoNavigation);
-		UTEST_NOT_NULL(TEXT("No navigation data: body setup"), NoNavigation->GetBodySetup());
-		UTEST_NULL(TEXT("No navigation data: no navigation collision"), NoNavigation->GetNavCollision());
+		UTEST_NOT_NULL(TEXT("No navigation data: body setup"), NoNavigation->GetPartial<FStaticMeshEngineData>().GetBodySetup());
+		UTEST_NULL(TEXT("No navigation data: no navigation collision"), NoNavigation->GetPartial<FStaticMeshEngineData>().GetNavCollision());
 	}
 
 	// With the editor build, which reads them in its async step: its first step creates them
 	{
 		UStaticMesh* StaticMesh = CreateBuiltCube(50.0);
-		StaticMesh->SetBodySetup(nullptr);
-		StaticMesh->SetNavCollision(nullptr);
+		StaticMesh->GetPartial<FStaticMeshEngineData>().SetBodySetup(nullptr);
+		StaticMesh->GetPartial<FStaticMeshEngineData>().SetNavCollision(nullptr);
 		// The post load builds the mesh again, which the distance field and card builds of the first build may still be reading
 		FinishDistanceFieldAndMeshCardWork(StaticMesh);
 		// UStaticMesh::PostLoad alone, without the partial post loads that ConditionalPostLoad runs after it: the objects must exist when
 		// it returns, before its async step runs.
 		StaticMesh->PostLoad();
-		const bool bHasBodySetup = StaticMesh->GetBodySetup() != nullptr;
-		const bool bHasNavCollision = StaticMesh->GetNavCollision() != nullptr;
+		const bool bHasBodySetup = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup() != nullptr;
+		const bool bHasNavCollision = StaticMesh->GetPartial<FStaticMeshEngineData>().GetNavCollision() != nullptr;
 		FStaticMeshCompilingManager::Get().FinishCompilation({ StaticMesh });
 		UTEST_TRUE(TEXT("PostLoad: body setup before the async step"), bHasBodySetup);
 		UTEST_TRUE(TEXT("PostLoad: navigation collision before the async step"), bHasNavCollision);
 
-		StaticMesh->SetBodySetup(nullptr);
-		StaticMesh->SetNavCollision(nullptr);
+		StaticMesh->GetPartial<FStaticMeshEngineData>().SetBodySetup(nullptr);
+		StaticMesh->GetPartial<FStaticMeshEngineData>().SetNavCollision(nullptr);
 		FinishDistanceFieldAndMeshCardWork(StaticMesh);
 		StaticMesh->SetFlags(RF_NeedPostLoad);
 		StaticMesh->ConditionalPostLoad();
@@ -439,8 +440,8 @@ bool FStaticMeshExtensionPostLoadTest::RunTest(const FString& Parameters)
 			AddInfo(TEXT("Async static mesh compilation is off: the post load has no async step to leave running."));
 		}
 		FStaticMeshCompilingManager::Get().FinishCompilation({ StaticMesh });
-		UTEST_NOT_NULL(TEXT("ConditionalPostLoad: body setup"), StaticMesh->GetBodySetup());
-		UTEST_NOT_NULL(TEXT("ConditionalPostLoad: navigation collision"), StaticMesh->GetNavCollision());
+		UTEST_NOT_NULL(TEXT("ConditionalPostLoad: body setup"), StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup());
+		UTEST_NOT_NULL(TEXT("ConditionalPostLoad: navigation collision"), StaticMesh->GetPartial<FStaticMeshEngineData>().GetNavCollision());
 	}
 	return true;
 }
@@ -460,7 +461,7 @@ bool FStaticMeshExtensionBuildTest::RunTest(const FString& Parameters)
 	{
 		UStaticMesh* StaticMesh = CreateMesh();
 		UTEST_TRUE(TEXT("The mesh builds"), FastBuildCube(*StaticMesh, bBuildSimpleCollision));
-		UBodySetup* BodySetup = StaticMesh->GetBodySetup();
+		UBodySetup* BodySetup = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 		UTEST_NOT_NULL(TEXT("Body setup"), BodySetup);
 		UTEST_TRUE(TEXT("BlockAll profile"), BodySetup->DefaultInstance.GetCollisionProfileName() == UCollisionProfile::BlockAll_ProfileName);
 		UTEST_EQUAL(TEXT("Boxes"), BodySetup->AggGeom.BoxElems.Num(), bBuildSimpleCollision ? 1 : 0);
@@ -486,8 +487,8 @@ bool FStaticMeshExtensionBuildTest::RunTest(const FString& Parameters)
 	const FVector FarCenter(1000.0, 0.0, 0.0);
 	FKBoxElem FarBox(10.0);
 	FarBox.Center = FarCenter;
-	StaticMesh->GetBodySetup()->AggGeom.BoxElems.Add(FarBox);
-	StaticMesh->GetBodySetup()->CreatePhysicsMeshes();
+	StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom.BoxElems.Add(FarBox);
+	StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->CreatePhysicsMeshes();
 	auto BodyHasFarBox = [&Scene, &FarCenter]()
 	{
 		return Scene.Component->IsPhysicsStateCreated() && Scene.Component->GetBodyInstance()->GetBodyBounds().IsInside(FarCenter);
@@ -497,10 +498,10 @@ bool FStaticMeshExtensionBuildTest::RunTest(const FString& Parameters)
 	// A build by UStaticMesh::Build keeps the body setup and its boxes
 	IStaticMeshExtension* Extension = Cast<IStaticMeshExtension>(StaticMesh);
 	const UStaticMesh::FBuildMeshDescriptionsParams BuildParams;
-	UBodySetup* BuiltBodySetup = StaticMesh->GetBodySetup();
+	UBodySetup* BuiltBodySetup = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 	Extension->OnBuiltFromMeshDescriptions(BuildParams, /*bHadRenderResources*/ false);
 	UTEST_FALSE(TEXT("A new mesh: the physics state stays"), BodyHasFarBox());
-	UTEST_TRUE(TEXT("Built by Build: the body setup stays"), StaticMesh->GetBodySetup() == BuiltBodySetup);
+	UTEST_TRUE(TEXT("Built by Build: the body setup stays"), StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup() == BuiltBodySetup);
 	Extension->OnBuiltFromMeshDescriptions(BuildParams, /*bHadRenderResources*/ true);
 	UTEST_TRUE(TEXT("A rendered mesh: the physics state is created again, with the far box"), BodyHasFarBox());
 
@@ -512,8 +513,8 @@ bool FStaticMeshExtensionBuildTest::RunTest(const FString& Parameters)
 		return true;
 	}
 	FarBox.Center = FVector(0.0, 1000.0, 0.0);
-	StaticMesh->GetBodySetup()->AggGeom.BoxElems.Add(FarBox);
-	StaticMesh->GetBodySetup()->CreatePhysicsMeshes();
+	StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->AggGeom.BoxElems.Add(FarBox);
+	StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->CreatePhysicsMeshes();
 	const FVector SecondFarCenter = FarBox.Center;
 	auto BodyHasSecondFarBox = [&Scene, &SecondFarCenter]()
 	{
@@ -537,7 +538,7 @@ bool FStaticMeshExtensionMaterialChangedTest::RunTest(const FString& Parameters)
 	using namespace UE::Private::StaticMeshExtensionTest;
 
 	UStaticMesh* StaticMesh = CreateBuiltCube(50.0);
-	UBodySetup* BodySetup = StaticMesh->GetBodySetup();
+	UBodySetup* BodySetup = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 	UTEST_NOT_NULL(TEXT("Body setup"), BodySetup);
 
 	BodySetup->InvalidatePhysicsData();
@@ -554,7 +555,7 @@ bool FStaticMeshExtensionMaterialChangedTest::RunTest(const FString& Parameters)
 	{
 		UStaticMesh* Unbuilt = CreateMesh();
 		UBodySetup* UnbuiltBodySetup = NewObject<UBodySetup>(Unbuilt);
-		Unbuilt->SetBodySetup(UnbuiltBodySetup);
+		Unbuilt->GetPartial<FStaticMeshEngineData>().SetBodySetup(UnbuiltBodySetup);
 		UnbuiltBodySetup->InvalidatePhysicsData();
 		FPropertyChangedEvent Event(StaticMaterialsProperty);
 		Unbuilt->PostEditChangeProperty(Event);
@@ -565,7 +566,7 @@ bool FStaticMeshExtensionMaterialChangedTest::RunTest(const FString& Parameters)
 	UStaticMesh* NoBodySetup = CreateMesh();
 	FPropertyChangedEvent Event(StaticMaterialsProperty);
 	NoBodySetup->PostEditChangeProperty(Event);
-	UTEST_NULL(TEXT("No body setup: none is created"), NoBodySetup->GetBodySetup());
+	UTEST_NULL(TEXT("No body setup: none is created"), NoBodySetup->GetPartial<FStaticMeshEngineData>().GetBodySetup());
 	return true;
 }
 
@@ -610,7 +611,7 @@ bool FStaticMeshExtensionCookedCookerCollisionTest::RunTest(const FString& Param
 		Loading->ReleaseResources();
 		FlushRenderingCommands();
 		Loading->SetRenderData(MakeUnique<FStaticMeshRenderData>());
-		UTEST_FALSE(TEXT("SetRenderData: the loaded data is dropped"), Loading->ContainsPhysicsTriMeshData(/*bInUseAllTriData*/ true));
+		UTEST_FALSE(TEXT("SetRenderData: the loaded data is dropped"), Loading->GetPartial<FStaticMeshEngineData>().ContainsPhysicsTriMeshData(/*bInUseAllTriData*/ true));
 	}
 
 	// A cook for Windows strips the data needed for cooking, so the cooked render data has no collision data.

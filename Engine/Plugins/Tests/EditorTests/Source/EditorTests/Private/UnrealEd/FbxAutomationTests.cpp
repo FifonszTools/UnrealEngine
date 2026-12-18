@@ -37,6 +37,7 @@
 #include "Rendering/SkeletalMeshModel.h"
 #include "Rendering/SkeletalMeshRenderData.h"
 #include "SkinWeightsUtilities.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshResources.h"
 #include "Templates/Function.h"
 #include "Tests/FbxAutomationCommon.h"
@@ -377,7 +378,7 @@ bool FFbxImportAssetsAutomationTest::RunTest(const FString& Parameters)
 					FbxStaticMeshReimportFactory->ImportUI = TestPlan->ImportUI;
 
 					UStaticMesh *ReimportStaticMesh = Cast<UStaticMesh>(GlobalImportedObjects[0]);
-					UFbxStaticMeshImportData* ImportData = Cast<UFbxStaticMeshImportData>(ReimportStaticMesh->GetAssetImportData());
+					UFbxStaticMeshImportData* ImportData = Cast<UFbxStaticMeshImportData>(ReimportStaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData());
 
 					//Copy UFbxStaticMeshImportData
 					ImportData->StaticMeshLODGroup = TestPlan->ImportUI->StaticMeshImportData->StaticMeshLODGroup;
@@ -486,7 +487,7 @@ bool FFbxImportAssetsAutomationTest::RunTest(const FString& Parameters)
 				if (GlobalImportedObjects[0]->IsA(UStaticMesh::StaticClass()))
 				{
 					UStaticMesh *ExistingStaticMesh = Cast<UStaticMesh>(GlobalImportedObjects[0]);
-					UFbxStaticMeshImportData* ImportData = Cast<UFbxStaticMeshImportData>(ExistingStaticMesh->GetAssetImportData());
+					UFbxStaticMeshImportData* ImportData = Cast<UFbxStaticMeshImportData>(ExistingStaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData());
 
 					//Copy UFbxStaticMeshImportData
 					ImportData->StaticMeshLODGroup = TestPlan->ImportUI->StaticMeshImportData->StaticMeshLODGroup;

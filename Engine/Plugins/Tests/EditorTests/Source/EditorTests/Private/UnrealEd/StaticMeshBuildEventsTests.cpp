@@ -34,6 +34,7 @@
 #include "StaticMeshBuild/StaticMeshBuildEvents.h"
 #include "StaticMeshCompiler.h"
 #include "StaticMeshDescription.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshEngineRenderData.h"
 #include "StaticMeshLODGroup.h"
 #include "StaticMeshResources.h"
@@ -123,7 +124,7 @@ bool FStaticMeshBuildEventsTest::RunTest(const FString& Parameters)
 
 		UTEST_FALSE(TEXT("Synchronous build: the mesh is not left compiling"), StaticMesh->IsCompiling());
 		UTEST_TRUE(TEXT("Synchronous build: render data was built"), HasBuiltRenderData(StaticMesh));
-		UTEST_NOT_NULL(TEXT("Synchronous build: the first step created the body setup"), StaticMesh->GetBodySetup());
+		UTEST_NOT_NULL(TEXT("Synchronous build: the first step created the body setup"), StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup());
 		UTEST_EQUAL(TEXT("Synchronous build: one pre-build notification"), Counter.NumPreBuild, 1);
 		UTEST_EQUAL(TEXT("Synchronous build: one post-build notification"), Counter.NumPostBuild, 1);
 	}
@@ -139,7 +140,7 @@ bool FStaticMeshBuildEventsTest::RunTest(const FString& Parameters)
 
 		UTEST_FALSE(TEXT("Asynchronous build: the mesh is not left compiling"), StaticMesh->IsCompiling());
 		UTEST_TRUE(TEXT("Asynchronous build: render data was built"), HasBuiltRenderData(StaticMesh));
-		UTEST_NOT_NULL(TEXT("Asynchronous build: the first step created the body setup"), StaticMesh->GetBodySetup());
+		UTEST_NOT_NULL(TEXT("Asynchronous build: the first step created the body setup"), StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup());
 		UTEST_EQUAL(TEXT("Asynchronous build: one pre-build notification"), Counter.NumPreBuild, 1);
 		UTEST_EQUAL(TEXT("Asynchronous build: one post-build notification"), Counter.NumPostBuild, 1);
 	}
@@ -564,7 +565,7 @@ bool FStaticMeshPostLoadEventsTest::RunTest(const FString& Parameters)
 	UTEST_FALSE(TEXT("The mesh is not left compiling"), StaticMesh->IsCompiling());
 	UTEST_TRUE(TEXT("Render data was built"), HasBuiltRenderData(StaticMesh));
 	UTEST_EQUAL(TEXT("Same render data key"), GetRenderDataKey(StaticMesh), Key);
-	UTEST_NOT_NULL(TEXT("Body setup"), StaticMesh->GetBodySetup());
+	UTEST_NOT_NULL(TEXT("Body setup"), StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup());
 
 	return true;
 }
@@ -740,8 +741,8 @@ bool FStaticMeshEditForwardsTest::RunTest(const FString& Parameters)
 	using namespace UE::Private::StaticMeshBuildEventsTest;
 
 	// The keys of fresh builds of each edit's result.
-	const FString LightMapKey = GetFreshBuildKey([](UStaticMesh& Mesh) { Mesh.SetLightMapResolution(4); });
-	const FString MasksKey = GetFreshBuildKey([](UStaticMesh& Mesh) { Mesh.SetLightMapResolution(4); Mesh.bSupportPhysicalMaterialMasks = true; });
+	const FString LightMapKey = GetFreshBuildKey([](UStaticMesh& Mesh) { Mesh.GetPartial<FStaticMeshEngineData>().SetLightMapResolution(4); });
+	const FString MasksKey = GetFreshBuildKey([](UStaticMesh& Mesh) { Mesh.GetPartial<FStaticMeshEngineData>().SetLightMapResolution(4); Mesh.bSupportPhysicalMaterialMasks = true; });
 	UTEST_FALSE(TEXT("Fresh builds: keys"), LightMapKey.IsEmpty() || MasksKey.IsEmpty());
 
 	UStaticMesh* StaticMesh = CreateCubeMesh();
@@ -757,19 +758,19 @@ bool FStaticMeshEditForwardsTest::RunTest(const FString& Parameters)
 
 	// The light map resolution: a negative value is clamped to 0.
 	{
-		FProperty* LightMapResolution = FindFProperty<FProperty>(UStaticMesh::StaticClass(), UStaticMesh::GetLightMapResolutionName());
+		FProperty* LightMapResolution = FindFProperty<FProperty>(UStaticMesh::StaticClass(), FStaticMeshEngineData::GetLightMapResolutionName());
 		UTEST_NOT_NULL(TEXT("The light map resolution is a property of UStaticMesh"), LightMapResolution);
 
 		StaticMesh->PreEditChange(LightMapResolution);
 		UTEST_FALSE(TEXT("PreEditChange: the rendering resources are released"), StaticMesh->AreRenderingResourcesInitialized());
 		UTEST_FALSE(TEXT("PreEditChange: the component has no scene proxy"), Scene.HasSceneProxy());
 
-		StaticMesh->SetLightMapResolution(-4);
+		StaticMesh->GetPartial<FStaticMeshEngineData>().SetLightMapResolution(-4);
 		FPropertyChangedEvent PropertyChangedEvent(LightMapResolution);
 		StaticMesh->PostEditChangeProperty(PropertyChangedEvent);
 		UTEST_TRUE(TEXT("Light map resolution: rebuilt"), HasRebuiltRenderData(*this, TEXT("Light map resolution"), StaticMesh, Scene, LightMapKey));
 		// The edit clamps it to 0, then the rebuild's light map restrictions raise it to their minimum.
-		UTEST_EQUAL(TEXT("The light map resolution is clamped, then raised to the light map minimum"), StaticMesh->GetLightMapResolution(), 4);
+		UTEST_EQUAL(TEXT("The light map resolution is clamped, then raised to the light map minimum"), StaticMesh->GetPartial<FStaticMeshEngineData>().GetLightMapResolution(), 4);
 		UTEST_EQUAL(TEXT("One change notification"), NumMeshChanged, 1);
 	}
 
@@ -777,15 +778,15 @@ bool FStaticMeshEditForwardsTest::RunTest(const FString& Parameters)
 	{
 		FProperty* SupportPhysicalMaterialMasks = FindFProperty<FProperty>(UStaticMesh::StaticClass(), GET_MEMBER_NAME_CHECKED(UStaticMesh, bSupportPhysicalMaterialMasks));
 		UTEST_NOT_NULL(TEXT("bSupportPhysicalMaterialMasks is a property of UStaticMesh"), SupportPhysicalMaterialMasks);
-		UTEST_NOT_NULL(TEXT("Body setup"), StaticMesh->GetBodySetup());
-		UTEST_FALSE(TEXT("The body setup starts without the remap data"), StaticMesh->GetBodySetup()->bSupportUVsAndFaceRemap);
+		UTEST_NOT_NULL(TEXT("Body setup"), StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup());
+		UTEST_FALSE(TEXT("The body setup starts without the remap data"), StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->bSupportUVsAndFaceRemap);
 
 		StaticMesh->PreEditChange(SupportPhysicalMaterialMasks);
 		StaticMesh->bSupportPhysicalMaterialMasks = true;
 		FPropertyChangedEvent PropertyChangedEvent(SupportPhysicalMaterialMasks);
 		StaticMesh->PostEditChangeProperty(PropertyChangedEvent);
 		UTEST_TRUE(TEXT("Physical material masks: rebuilt"), HasRebuiltRenderData(*this, TEXT("Physical material masks"), StaticMesh, Scene, MasksKey));
-		UTEST_TRUE(TEXT("The body setup keeps the remap data"), StaticMesh->GetBodySetup()->bSupportUVsAndFaceRemap);
+		UTEST_TRUE(TEXT("The body setup keeps the remap data"), StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->bSupportUVsAndFaceRemap);
 		UTEST_EQUAL(TEXT("A second change notification"), NumMeshChanged, 2);
 	}
 
@@ -805,14 +806,14 @@ bool FStaticMeshEditUndoRedoTest::RunTest(const FString& Parameters)
 	using namespace UE::Private::StaticMeshBuildEventsTest;
 
 	UTEST_NOT_NULL(TEXT("The editor"), GEditor);
-	FProperty* LightMapResolution = FindFProperty<FProperty>(UStaticMesh::StaticClass(), UStaticMesh::GetLightMapResolutionName());
+	FProperty* LightMapResolution = FindFProperty<FProperty>(UStaticMesh::StaticClass(), FStaticMeshEngineData::GetLightMapResolutionName());
 	UTEST_NOT_NULL(TEXT("The light map resolution is a property of UStaticMesh"), LightMapResolution);
 
 	// The keys of fresh builds of the initial and the edited value.
 	const int32 InitialResolution = 64;
 	const int32 EditedResolution = 128;
-	const FString InitialKey = GetFreshBuildKey([InitialResolution](UStaticMesh& Mesh) { Mesh.SetLightMapResolution(InitialResolution); });
-	const FString EditedKey = GetFreshBuildKey([EditedResolution](UStaticMesh& Mesh) { Mesh.SetLightMapResolution(EditedResolution); });
+	const FString InitialKey = GetFreshBuildKey([InitialResolution](UStaticMesh& Mesh) { Mesh.GetPartial<FStaticMeshEngineData>().SetLightMapResolution(InitialResolution); });
+	const FString EditedKey = GetFreshBuildKey([EditedResolution](UStaticMesh& Mesh) { Mesh.GetPartial<FStaticMeshEngineData>().SetLightMapResolution(EditedResolution); });
 	UTEST_FALSE(TEXT("Fresh builds: keys"), InitialKey.IsEmpty() || EditedKey.IsEmpty());
 
 	// Only transactional objects outside the transient flag are recorded.
@@ -820,7 +821,7 @@ bool FStaticMeshEditUndoRedoTest::RunTest(const FString& Parameters)
 	StaticMesh->ClearFlags(RF_Transient);
 	StaticMesh->SetFlags(RF_Transactional);
 	ON_SCOPE_EXIT{ StaticMesh->ClearFlags(RF_Transactional); StaticMesh->SetFlags(RF_Transient); };
-	StaticMesh->SetLightMapResolution(InitialResolution);
+	StaticMesh->GetPartial<FStaticMeshEngineData>().SetLightMapResolution(InitialResolution);
 	TArray<FText> Errors;
 	StaticMesh->Build(/*bInSilent*/ true, &Errors);
 
@@ -860,22 +861,22 @@ bool FStaticMeshEditUndoRedoTest::RunTest(const FString& Parameters)
 		UTEST_FALSE(TEXT("Edit: the scene proxy was dropped before Modify"), bSceneProxyAtModify);
 		UTEST_FALSE(TEXT("Edit: PreEditChange released the rendering resources"), StaticMesh->AreRenderingResourcesInitialized());
 		UTEST_FALSE(TEXT("Edit: PreEditChange dropped the scene proxy"), Scene.HasSceneProxy());
-		StaticMesh->SetLightMapResolution(EditedResolution);
+		StaticMesh->GetPartial<FStaticMeshEngineData>().SetLightMapResolution(EditedResolution);
 		FPropertyChangedEvent PropertyChangedEvent(LightMapResolution);
 		StaticMesh->PostEditChangeProperty(PropertyChangedEvent);
 	}
 	UTEST_TRUE(TEXT("Edit"), HasRebuiltRenderData(*this, TEXT("Edit"), StaticMesh, Scene, EditedKey));
-	UTEST_EQUAL(TEXT("Edit: the edited value"), StaticMesh->GetLightMapResolution(), EditedResolution);
+	UTEST_EQUAL(TEXT("Edit: the edited value"), StaticMesh->GetPartial<FStaticMeshEngineData>().GetLightMapResolution(), EditedResolution);
 
 	// Undo.
 	UTEST_TRUE(TEXT("Undo"), GEditor->UndoTransaction());
 	UTEST_TRUE(TEXT("Undo"), HasRebuiltRenderData(*this, TEXT("Undo"), StaticMesh, Scene, InitialKey));
-	UTEST_EQUAL(TEXT("Undo: the initial value"), StaticMesh->GetLightMapResolution(), InitialResolution);
+	UTEST_EQUAL(TEXT("Undo: the initial value"), StaticMesh->GetPartial<FStaticMeshEngineData>().GetLightMapResolution(), InitialResolution);
 
 	// Redo.
 	UTEST_TRUE(TEXT("Redo"), GEditor->RedoTransaction());
 	UTEST_TRUE(TEXT("Redo"), HasRebuiltRenderData(*this, TEXT("Redo"), StaticMesh, Scene, EditedKey));
-	UTEST_EQUAL(TEXT("Redo: the edited value"), StaticMesh->GetLightMapResolution(), EditedResolution);
+	UTEST_EQUAL(TEXT("Redo: the edited value"), StaticMesh->GetPartial<FStaticMeshEngineData>().GetLightMapResolution(), EditedResolution);
 
 	return true;
 }
@@ -911,7 +912,7 @@ bool FStaticMeshAssetRegistryTagsTest::RunTest(const FString& Parameters)
 
 	TArray<FName> CompilingTagNames = { TEXT("NaniteEnabled"), TEXT("NaniteFallbackPercent") };
 	UStaticMesh* StaticMesh = CreateCubeMesh();
-	if (StaticMesh->GetAssetImportData())
+	if (StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData())
 	{
 		CompilingTagNames.Add(UObject::SourceFileTagName());
 	}
@@ -944,7 +945,7 @@ bool FStaticMeshAssetRegistryTagsTest::RunTest(const FString& Parameters)
 	UTEST_EQUAL(TEXT("Built: every tag"), GetTagNames(Tags), SortedNames(BuiltTagNames));
 
 	// The Engine partial's tags: their values and types.
-	UBodySetup* BodySetup = StaticMesh->GetBodySetup();
+	UBodySetup* BodySetup = StaticMesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 	UTEST_NOT_NULL(TEXT("Body setup"), BodySetup);
 	FResourceSizeEx PhysicsSize(EResourceSizeMode::EstimatedTotal);
 	BodySetup->GetResourceSizeEx(PhysicsSize);
@@ -1024,10 +1025,10 @@ bool FStaticMeshPostInitPropertiesTest::RunTest(const FString& Parameters)
 {
 	using namespace UE::Private::StaticMeshBuildEventsTest;
 
-	UTEST_NULL(TEXT("The class default object has no import data"), GetDefault<UStaticMesh>()->GetAssetImportData());
+	UTEST_NULL(TEXT("The class default object has no import data"), GetDefault<UStaticMesh>()->GetPartial<FStaticMeshEngineData>().GetAssetImportData());
 
 	UStaticMesh* StaticMesh = NewObject<UStaticMesh>(GetTransientPackage(), NAME_None, RF_Transient);
-	UTEST_NOT_NULL(TEXT("A new mesh has import data"), StaticMesh->GetAssetImportData());
+	UTEST_NOT_NULL(TEXT("A new mesh has import data"), StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData());
 	UTEST_TRUE(TEXT("A new mesh has no render data key yet"), GetRenderDataKey(StaticMesh).IsEmpty());
 
 	return true;
@@ -1298,7 +1299,7 @@ bool FStaticMeshDeterministicLightingGuidTest::RunTest(const FString& Parameters
 	auto BuildGuid = [](int32 LightMapResolution)
 	{
 		UStaticMesh* StaticMesh = CreateCubeMesh();
-		StaticMesh->SetLightMapResolution(LightMapResolution);
+		StaticMesh->GetPartial<FStaticMeshEngineData>().SetLightMapResolution(LightMapResolution);
 		TArray<FText> Errors;
 		StaticMesh->Build(/*bInSilent*/ true, &Errors);
 		return StaticMesh->GetLightingGuid();

@@ -39,8 +39,8 @@ UStaticMesh* CreateMesh(UObject* Outer, FName Name, EObjectFlags Flags)
 	Mesh->CommitMeshDescription(0, CommitParams);
 	Mesh->GetSourceModel(0).ScreenSize = 0.5f;
 	Mesh->GetHiResSourceModel().ScreenSize = 0.75f;
-	Mesh->GetAssetImportData()->UpdateFilenameOnly(TEXT("C:/Source/Cube.fbx"));
-	Mesh->SetThumbnailInfo(NewObject<UThumbnailInfo>(Mesh));
+	Mesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData()->UpdateFilenameOnly(TEXT("C:/Source/Cube.fbx"));
+	Mesh->GetPartial<FStaticMeshEngineData>().SetThumbnailInfo(NewObject<UThumbnailInfo>(Mesh));
 	return Mesh;
 }
 
@@ -60,11 +60,11 @@ bool FStaticMeshEditorDataTest::RunTest(const FString& Parameters)
 
 	UStaticMesh* Mesh = CreateMesh(GetTransientPackage(), NAME_None, RF_Transient);
 	UAssetImportData* ImportData = NewObject<UAssetImportData>(Mesh);
-	Mesh->SetAssetImportData(ImportData);
-	UTEST_TRUE(TEXT("SetAssetImportData sets the import data"), Mesh->GetAssetImportData() == ImportData);
+	Mesh->GetPartial<FStaticMeshEngineData>().SetAssetImportData(ImportData);
+	UTEST_TRUE(TEXT("SetAssetImportData sets the import data"), Mesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData() == ImportData);
 	UThumbnailInfo* ThumbnailInfo = NewObject<UThumbnailInfo>(Mesh);
-	Mesh->SetThumbnailInfo(ThumbnailInfo);
-	UTEST_TRUE(TEXT("SetThumbnailInfo sets the thumbnail info"), Mesh->GetThumbnailInfo() == ThumbnailInfo);
+	Mesh->GetPartial<FStaticMeshEngineData>().SetThumbnailInfo(ThumbnailInfo);
+	UTEST_TRUE(TEXT("SetThumbnailInfo sets the thumbnail info"), Mesh->GetPartial<FStaticMeshEngineData>().GetThumbnailInfo() == ThumbnailInfo);
 
 	// The import data and the thumbnail info are members of the Engine data partial.
 	FStaticMeshEngineData& EngineData = Mesh->GetPartial<FStaticMeshEngineData>();
@@ -99,12 +99,12 @@ bool FStaticMeshEditorDataTest::RunTest(const FString& Parameters)
 		}
 	}
 
-	const FObjectProperty* ImportDataProperty = FindFProperty<FObjectProperty>(Class, UStaticMesh::GetAssetImportDataMemberName());
+	const FObjectProperty* ImportDataProperty = FindFProperty<FObjectProperty>(Class, FStaticMeshEngineData::GetAssetImportDataMemberName());
 	UTEST_NOT_NULL(TEXT("GetAssetImportDataMemberName names the import data property"), ImportDataProperty);
 	UTEST_TRUE(TEXT("The import data property holds the import data"), ImportDataProperty->GetObjectPropertyValue_InContainer(Mesh) == ImportData);
 	UTEST_TRUE(TEXT("The import data property is instanced and editable"), ImportDataProperty->HasAllPropertyFlags(CPF_InstancedReference | CPF_Edit));
 	UTEST_FALSE(TEXT("The import data property is public"), ImportDataProperty->HasAnyPropertyFlags(CPF_NativeAccessSpecifierPrivate | CPF_NativeAccessSpecifierProtected));
-	const FObjectProperty* ThumbnailInfoProperty = FindFProperty<FObjectProperty>(Class, UStaticMesh::GetThumbnailInfoMemberName());
+	const FObjectProperty* ThumbnailInfoProperty = FindFProperty<FObjectProperty>(Class, FStaticMeshEngineData::GetThumbnailInfoMemberName());
 	UTEST_NOT_NULL(TEXT("GetThumbnailInfoMemberName names the thumbnail info property"), ThumbnailInfoProperty);
 	UTEST_TRUE(TEXT("The thumbnail info property holds the thumbnail info"), ThumbnailInfoProperty->GetObjectPropertyValue_InContainer(Mesh) == ThumbnailInfo);
 	UTEST_FALSE(TEXT("The thumbnail info property is public"), ThumbnailInfoProperty->HasAnyPropertyFlags(CPF_NativeAccessSpecifierPrivate | CPF_NativeAccessSpecifierProtected));
@@ -158,7 +158,7 @@ bool FStaticMeshEditorDataTest::RunTest(const FString& Parameters)
 	const FString Filename = FPackageName::LongPackageNameToFilename(PackageName, FPackageName::GetAssetPackageExtension());
 	UPackage* Package = CreatePackage(*PackageName);
 	UStaticMesh* SavedMesh = CreateMesh(Package, TEXT("Mesh"), RF_Public | RF_Standalone);
-	UAssetImportData* SavedImportData = SavedMesh->GetAssetImportData();
+	UAssetImportData* SavedImportData = SavedMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData();
 	FSavePackageArgs SaveArgs;
 	SaveArgs.TopLevelFlags = RF_Standalone;
 	SaveArgs.SaveFlags = SAVE_NoError;
@@ -190,7 +190,7 @@ bool FStaticMeshEditorDataTest::RunTest(const FString& Parameters)
 	UTEST_TRUE(TEXT("The loaded source model has its mesh description"), LoadedMesh->IsMeshDescriptionValid(0));
 	UTEST_TRUE(TEXT("The loaded source model's bulk data is its own"), LoadedMesh->GetSourceModel(0).StaticMeshDescriptionBulkData && LoadedMesh->GetSourceModel(0).StaticMeshDescriptionBulkData->GetOuter() == LoadedMesh);
 	UTEST_EQUAL(TEXT("The loaded hi-res source model has its screen size"), LoadedMesh->GetHiResSourceModel().ScreenSize.Default, 0.75f);
-	UAssetImportData* LoadedImportData = LoadedMesh->GetAssetImportData();
+	UAssetImportData* LoadedImportData = LoadedMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData();
 	if (!LoadedImportData)
 	{
 		AddError(TEXT("The loaded mesh has import data"));
@@ -198,14 +198,14 @@ bool FStaticMeshEditorDataTest::RunTest(const FString& Parameters)
 	}
 	UTEST_TRUE(TEXT("The loaded import data is the loaded mesh's own"), LoadedImportData != SavedImportData && LoadedImportData->GetOuter() == LoadedMesh);
 	UTEST_EQUAL(TEXT("The loaded import data has the source file"), FPaths::GetCleanFilename(LoadedImportData->GetFirstFilename()), FString(TEXT("Cube.fbx")));
-	UTEST_TRUE(TEXT("The loaded thumbnail info is the loaded mesh's own"), LoadedMesh->GetThumbnailInfo() && LoadedMesh->GetThumbnailInfo()->GetOuter() == LoadedMesh);
+	UTEST_TRUE(TEXT("The loaded thumbnail info is the loaded mesh's own"), LoadedMesh->GetPartial<FStaticMeshEngineData>().GetThumbnailInfo() && LoadedMesh->GetPartial<FStaticMeshEngineData>().GetThumbnailInfo()->GetOuter() == LoadedMesh);
 
 	// Duplicating the mesh instances the import data and thumbnail info into the duplicate.
 	UStaticMesh* Duplicate = DuplicateObject<UStaticMesh>(Mesh, GetTransientPackage());
 	UTEST_EQUAL(TEXT("The duplicate has the source model"), Duplicate->GetNumSourceModels(), 1);
 	UTEST_TRUE(TEXT("The duplicate's source model has its mesh description"), Duplicate->IsMeshDescriptionValid(0));
-	UTEST_TRUE(TEXT("The duplicate's import data is its own"), Duplicate->GetAssetImportData() && Duplicate->GetAssetImportData() != ImportData && Duplicate->GetAssetImportData()->GetOuter() == Duplicate);
-	UTEST_TRUE(TEXT("The duplicate's thumbnail info is its own"), Duplicate->GetThumbnailInfo() && Duplicate->GetThumbnailInfo() != ThumbnailInfo && Duplicate->GetThumbnailInfo()->GetOuter() == Duplicate);
+	UTEST_TRUE(TEXT("The duplicate's import data is its own"), Duplicate->GetPartial<FStaticMeshEngineData>().GetAssetImportData() && Duplicate->GetPartial<FStaticMeshEngineData>().GetAssetImportData() != ImportData && Duplicate->GetPartial<FStaticMeshEngineData>().GetAssetImportData()->GetOuter() == Duplicate);
+	UTEST_TRUE(TEXT("The duplicate's thumbnail info is its own"), Duplicate->GetPartial<FStaticMeshEngineData>().GetThumbnailInfo() && Duplicate->GetPartial<FStaticMeshEngineData>().GetThumbnailInfo() != ThumbnailInfo && Duplicate->GetPartial<FStaticMeshEngineData>().GetThumbnailInfo()->GetOuter() == Duplicate);
 
 	return true;
 }

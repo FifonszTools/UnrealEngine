@@ -12,6 +12,7 @@
 #include "Materials/MaterialInterface.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "StaticMeshAttributes.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshResources.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(StaticMeshImportTestFunctions)
@@ -663,7 +664,7 @@ FInterchangeTestFunctionResult UStaticMeshImportTestFunctions::CheckSimpleCollis
 {
 	FInterchangeTestFunctionResult Result;
 
-	UBodySetup* BodySetup = Mesh->GetBodySetup();
+	UBodySetup* BodySetup = Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 	if (BodySetup == nullptr)
 	{
 		Result.AddError(TEXT("Didn't find a BodySetup on the mesh"));
@@ -672,7 +673,7 @@ FInterchangeTestFunctionResult UStaticMeshImportTestFunctions::CheckSimpleCollis
 	{
 		// If there was no collision imported, collision will be automatically generated as a kdop-18 convex primitive.
 		// We should not count this when checking imported simple collision, hence we treat the convex element count as zero if there was no customized collision.
-		bool bImportedCollision = Mesh->GetCustomizedCollision();
+		bool bImportedCollision = Mesh->GetPartial<FStaticMeshEngineData>().GetCustomizedCollision();
 
 		int32 SphereElementCount = BodySetup->AggGeom.SphereElems.Num();
 		int32 BoxElementCount = BodySetup->AggGeom.BoxElems.Num();
@@ -851,8 +852,8 @@ FInterchangeTestFunctionResult UStaticMeshImportTestFunctions::CheckAgainstGroun
 
 	if (bCheckCollisionPrimitiveCountEqual)
 	{
-		UBodySetup* BodySetup = Mesh->GetBodySetup();
-		UBodySetup* GroundTruthBodySetup = GroundTruth->GetBodySetup();
+		UBodySetup* BodySetup = Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
+		UBodySetup* GroundTruthBodySetup = GroundTruth->GetPartial<FStaticMeshEngineData>().GetBodySetup();
 
 		if (BodySetup == nullptr || GroundTruthBodySetup == nullptr)
 		{

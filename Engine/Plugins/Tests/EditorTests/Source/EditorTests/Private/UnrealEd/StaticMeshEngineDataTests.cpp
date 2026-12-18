@@ -17,6 +17,7 @@
 #include "Serialization/ObjectWriter.h"
 #include "StaticMeshCompiler.h"
 #include "StaticMeshDescription.h"
+#include "StaticMeshEngineData.h"
 #include "UnrealExporter.h"
 #include "UObject/Package.h"
 #include "UObject/UObjectGlobals.h"
@@ -140,30 +141,30 @@ bool CopyTextHasProperty(const FString& Text, const TCHAR* PropertyName)
 
 FCopyOutcome CopyMesh(UStaticMesh* Source)
 {
-	const UBodySetup* SourceBodySetup = Source->GetBodySetup();
-	const UNavCollisionBase* SourceNavCollision = Source->GetNavCollision();
+	const UBodySetup* SourceBodySetup = Source->GetPartial<FStaticMeshEngineData>().GetBodySetup();
+	const UNavCollisionBase* SourceNavCollision = Source->GetPartial<FStaticMeshEngineData>().GetNavCollision();
 	FCopyOutcome Outcome;
 
 	UStaticMesh* Duplicate = DuplicateObject(Source, GetTransientPackage());
-	Outcome.DuplicateBodySetup = ClassifyCopy(SourceBodySetup, Duplicate->GetBodySetup(), Duplicate);
-	Outcome.DuplicateNavCollision = ClassifyCopy(SourceNavCollision, Duplicate->GetNavCollision(), Duplicate);
+	Outcome.DuplicateBodySetup = ClassifyCopy(SourceBodySetup, Duplicate->GetPartial<FStaticMeshEngineData>().GetBodySetup(), Duplicate);
+	Outcome.DuplicateNavCollision = ClassifyCopy(SourceNavCollision, Duplicate->GetPartial<FStaticMeshEngineData>().GetNavCollision(), Duplicate);
 
 	FObjectDuplicationParameters PIEParameters(Source, GetTransientPackage());
 	PIEParameters.PortFlags |= PPF_DuplicateForPIE;
 	PIEParameters.DuplicateMode = EDuplicateMode::PIE;
 	UStaticMesh* PIEDuplicate = CastChecked<UStaticMesh>(StaticDuplicateObjectEx(PIEParameters));
-	Outcome.PIEBodySetup = ClassifyCopy(SourceBodySetup, PIEDuplicate->GetBodySetup(), PIEDuplicate);
-	Outcome.PIENavCollision = ClassifyCopy(SourceNavCollision, PIEDuplicate->GetNavCollision(), PIEDuplicate);
+	Outcome.PIEBodySetup = ClassifyCopy(SourceBodySetup, PIEDuplicate->GetPartial<FStaticMeshEngineData>().GetBodySetup(), PIEDuplicate);
+	Outcome.PIENavCollision = ClassifyCopy(SourceNavCollision, PIEDuplicate->GetPartial<FStaticMeshEngineData>().GetNavCollision(), PIEDuplicate);
 
 	UStaticMesh* MemoryDuplicate = DuplicateObject(Source, GetTransientPackage());
 	CopyThroughMemory(Source, MemoryDuplicate, PPF_Duplicate, /*bTransacting*/ false);
-	Outcome.MemoryDuplicateBodySetup = ClassifyCopy(SourceBodySetup, MemoryDuplicate->GetBodySetup(), MemoryDuplicate);
-	Outcome.MemoryDuplicateNavCollision = ClassifyCopy(SourceNavCollision, MemoryDuplicate->GetNavCollision(), MemoryDuplicate);
+	Outcome.MemoryDuplicateBodySetup = ClassifyCopy(SourceBodySetup, MemoryDuplicate->GetPartial<FStaticMeshEngineData>().GetBodySetup(), MemoryDuplicate);
+	Outcome.MemoryDuplicateNavCollision = ClassifyCopy(SourceNavCollision, MemoryDuplicate->GetPartial<FStaticMeshEngineData>().GetNavCollision(), MemoryDuplicate);
 
 	UStaticMesh* TransactionCopy = DuplicateObject(Source, GetTransientPackage());
 	CopyThroughMemory(Source, TransactionCopy, PPF_None, /*bTransacting*/ true);
-	Outcome.TransactionBodySetup = ClassifyCopy(SourceBodySetup, TransactionCopy->GetBodySetup(), TransactionCopy);
-	Outcome.TransactionNavCollision = ClassifyCopy(SourceNavCollision, TransactionCopy->GetNavCollision(), TransactionCopy);
+	Outcome.TransactionBodySetup = ClassifyCopy(SourceBodySetup, TransactionCopy->GetPartial<FStaticMeshEngineData>().GetBodySetup(), TransactionCopy);
+	Outcome.TransactionNavCollision = ClassifyCopy(SourceNavCollision, TransactionCopy->GetPartial<FStaticMeshEngineData>().GetNavCollision(), TransactionCopy);
 
 	// Copy in the editor exports text with PPF_Copy, against the archetype. The source's subobjects differ from the CDO's (none)
 	FStringOutputDevice CopyText;
@@ -186,16 +187,16 @@ bool FStaticMeshEngineDataMembersTest::RunTest(const FString& Parameters)
 	using namespace UE::Private::StaticMeshEngineDataTest;
 
 	UStaticMesh* Mesh = NewObject<UStaticMesh>(GetTransientPackage(), NAME_None, RF_Transient);
-	UTEST_EQUAL(TEXT("The constructor sets the light map resolution, after the partial was constructed"), Mesh->GetLightMapResolution(), 4);
-	UTEST_EQUAL(TEXT("The CDO has the same default"), GetDefault<UStaticMesh>()->GetLightMapResolution(), 4);
+	UTEST_EQUAL(TEXT("The constructor sets the light map resolution, after the partial was constructed"), Mesh->GetPartial<FStaticMeshEngineData>().GetLightMapResolution(), 4);
+	UTEST_EQUAL(TEXT("The CDO has the same default"), GetDefault<UStaticMesh>()->GetPartial<FStaticMeshEngineData>().GetLightMapResolution(), 4);
 
-	UTEST_EQUAL(TEXT("GetLightMapResolutionName"), Mesh->GetLightMapResolutionName(), FName(TEXT("LightMapResolution")));
-	UTEST_EQUAL(TEXT("GetLightMapCoordinateIndexName"), Mesh->GetLightMapCoordinateIndexName(), FName(TEXT("LightMapCoordinateIndex")));
-	UTEST_EQUAL(TEXT("GetBodySetupName"), Mesh->GetBodySetupName(), FName(TEXT("BodySetup")));
+	UTEST_EQUAL(TEXT("GetLightMapResolutionName"), FStaticMeshEngineData::GetLightMapResolutionName(), FName(TEXT("LightMapResolution")));
+	UTEST_EQUAL(TEXT("GetLightMapCoordinateIndexName"), FStaticMeshEngineData::GetLightMapCoordinateIndexName(), FName(TEXT("LightMapCoordinateIndex")));
+	UTEST_EQUAL(TEXT("GetBodySetupName"), FStaticMeshEngineData::GetBodySetupName(), FName(TEXT("BodySetup")));
 
-	FIntProperty* LightMapResolution = FindMeshProperty<FIntProperty>(*this, UStaticMesh::GetLightMapResolutionName());
-	FIntProperty* LightMapCoordinateIndex = FindMeshProperty<FIntProperty>(*this, UStaticMesh::GetLightMapCoordinateIndexName());
-	FObjectPropertyBase* BodySetup = FindMeshProperty<FObjectPropertyBase>(*this, UStaticMesh::GetBodySetupName());
+	FIntProperty* LightMapResolution = FindMeshProperty<FIntProperty>(*this, FStaticMeshEngineData::GetLightMapResolutionName());
+	FIntProperty* LightMapCoordinateIndex = FindMeshProperty<FIntProperty>(*this, FStaticMeshEngineData::GetLightMapCoordinateIndexName());
+	FObjectPropertyBase* BodySetup = FindMeshProperty<FObjectPropertyBase>(*this, FStaticMeshEngineData::GetBodySetupName());
 	FObjectPropertyBase* NavCollision = FindMeshProperty<FObjectPropertyBase>(*this, TEXT("NavCollision"));
 	FBoolProperty* CustomizedCollision = FindMeshProperty<FBoolProperty>(*this, TEXT("bCustomizedCollision"));
 	if (!LightMapResolution || !LightMapCoordinateIndex || !BodySetup || !NavCollision || !CustomizedCollision)
@@ -204,27 +205,27 @@ bool FStaticMeshEngineDataMembersTest::RunTest(const FString& Parameters)
 	}
 
 	// The accessors and the properties are the same memory
-	Mesh->SetLightMapResolution(64);
+	Mesh->GetPartial<FStaticMeshEngineData>().SetLightMapResolution(64);
 	UTEST_EQUAL(TEXT("LightMapResolution: the property reads what the setter wrote"), LightMapResolution->GetPropertyValue_InContainer(Mesh), 64);
 	LightMapResolution->SetPropertyValue_InContainer(Mesh, 128);
-	UTEST_EQUAL(TEXT("LightMapResolution: the getter reads what the property wrote"), Mesh->GetLightMapResolution(), 128);
+	UTEST_EQUAL(TEXT("LightMapResolution: the getter reads what the property wrote"), Mesh->GetPartial<FStaticMeshEngineData>().GetLightMapResolution(), 128);
 
-	Mesh->SetLightMapCoordinateIndex(2);
+	Mesh->GetPartial<FStaticMeshEngineData>().SetLightMapCoordinateIndex(2);
 	UTEST_EQUAL(TEXT("LightMapCoordinateIndex: the property reads what the setter wrote"), LightMapCoordinateIndex->GetPropertyValue_InContainer(Mesh), 2);
 
 	UBodySetup* NewBodySetup = NewObject<UBodySetup>(Mesh);
-	Mesh->SetBodySetup(NewBodySetup);
+	Mesh->GetPartial<FStaticMeshEngineData>().SetBodySetup(NewBodySetup);
 	UTEST_EQUAL(TEXT("BodySetup: the property reads what the setter wrote"), BodySetup->GetObjectPropertyValue_InContainer(Mesh), (UObject*)NewBodySetup);
 
 	UNavCollisionBase* NewNavCollision = UNavCollisionBase::ConstructNew(*Mesh);
 	UTEST_NOT_NULL(TEXT("A nav collision is constructed"), NewNavCollision);
-	Mesh->SetNavCollision(NewNavCollision);
+	Mesh->GetPartial<FStaticMeshEngineData>().SetNavCollision(NewNavCollision);
 	UTEST_EQUAL(TEXT("NavCollision: the property reads what the setter wrote"), NavCollision->GetObjectPropertyValue_InContainer(Mesh), (UObject*)NewNavCollision);
 
-	Mesh->SetCustomizedCollision(true);
+	Mesh->GetPartial<FStaticMeshEngineData>().SetCustomizedCollision(true);
 	UTEST_TRUE(TEXT("bCustomizedCollision: the property reads what the setter wrote"), CustomizedCollision->GetPropertyValue_InContainer(Mesh));
 	CustomizedCollision->SetPropertyValue_InContainer(Mesh, false);
-	UTEST_FALSE(TEXT("bCustomizedCollision: the getter reads what the property wrote"), Mesh->GetCustomizedCollision());
+	UTEST_FALSE(TEXT("bCustomizedCollision: the getter reads what the property wrote"), Mesh->GetPartial<FStaticMeshEngineData>().GetCustomizedCollision());
 
 	Mesh->SetLightingGuid(FGuid(1, 2, 3, 4));
 	UTEST_EQUAL(TEXT("LightingGuid round trip"), Mesh->GetLightingGuid(), FGuid(1, 2, 3, 4));
@@ -239,14 +240,14 @@ bool FStaticMeshEngineDataMembersTest::RunTest(const FString& Parameters)
 
 	// Duplicating copies the serialized members. The duplicate is built in PostLoad, so it needs a mesh description
 	UStaticMesh* Cube = CreateBuiltCube();
-	Cube->SetLightMapResolution(128);
+	Cube->GetPartial<FStaticMeshEngineData>().SetLightMapResolution(128);
 	// Not the value the build left. PostLoad clamps it to the UV channels the cube has: 0 and the light map one
-	const int32 CoordinateIndex = Cube->GetLightMapCoordinateIndex() == 0 ? 1 : 0;
-	Cube->SetLightMapCoordinateIndex(CoordinateIndex);
+	const int32 CoordinateIndex = Cube->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex() == 0 ? 1 : 0;
+	Cube->GetPartial<FStaticMeshEngineData>().SetLightMapCoordinateIndex(CoordinateIndex);
 	Cube->SetLightingGuid(FGuid(1, 2, 3, 4));
 	UStaticMesh* Duplicate = DuplicateObject(Cube, GetTransientPackage());
-	UTEST_EQUAL(TEXT("A duplicate has the light map resolution"), Duplicate->GetLightMapResolution(), 128);
-	UTEST_EQUAL(TEXT("A duplicate has the light map coordinate index"), Duplicate->GetLightMapCoordinateIndex(), CoordinateIndex);
+	UTEST_EQUAL(TEXT("A duplicate has the light map resolution"), Duplicate->GetPartial<FStaticMeshEngineData>().GetLightMapResolution(), 128);
+	UTEST_EQUAL(TEXT("A duplicate has the light map coordinate index"), Duplicate->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex(), CoordinateIndex);
 	UTEST_EQUAL(TEXT("A duplicate has the lighting guid, which UStaticMesh::Serialize writes"), Duplicate->GetLightingGuid(), FGuid(1, 2, 3, 4));
 	return true;
 }
@@ -275,7 +276,7 @@ bool FStaticMeshCollisionDataProviderTest::RunTest(const FString& Parameters)
 
 	const UObject* ConstMesh = Mesh;
 	UTEST_EQUAL(TEXT("Cast of a const mesh finds the same provider"), (const void*)Cast<const IInterface_CollisionDataProvider>(ConstMesh), (const void*)Provider);
-	UTEST_NOT_NULL(TEXT("The body setup's outer is a provider, which UBodySetup looks for"), Cast<IInterface_CollisionDataProvider>(Mesh->GetBodySetup()->GetOuter()));
+	UTEST_NOT_NULL(TEXT("The body setup's outer is a provider, which UBodySetup looks for"), Cast<IInterface_CollisionDataProvider>(Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->GetOuter()));
 
 	UTEST_TRUE(TEXT("The provider has triangle data"), Provider->ContainsPhysicsTriMeshData(false));
 	UTEST_EQUAL(TEXT("ContainsPhysicsTriMeshData: same as the forward"), Provider->ContainsPhysicsTriMeshData(true), Mesh->ContainsPhysicsTriMeshData(true));
@@ -390,14 +391,14 @@ bool FStaticMeshEngineDataCopyTest::RunTest(const FString& Parameters)
 	using namespace UE::Private::StaticMeshEngineDataTest;
 
 	UStaticMesh* Source = CreateBuiltCube();
-	if (!Source->GetNavCollision())
+	if (!Source->GetPartial<FStaticMeshEngineData>().GetNavCollision())
 	{
-		Source->SetNavCollision(UNavCollisionBase::ConstructNew(*Source));
+		Source->GetPartial<FStaticMeshEngineData>().SetNavCollision(UNavCollisionBase::ConstructNew(*Source));
 	}
-	UTEST_NOT_NULL(TEXT("The source has a body setup"), Source->GetBodySetup());
-	UTEST_NOT_NULL(TEXT("The source has a nav collision"), Source->GetNavCollision());
+	UTEST_NOT_NULL(TEXT("The source has a body setup"), Source->GetPartial<FStaticMeshEngineData>().GetBodySetup());
+	UTEST_NOT_NULL(TEXT("The source has a nav collision"), Source->GetPartial<FStaticMeshEngineData>().GetNavCollision());
 
-	FProperty* BodySetup = FindMeshProperty<FProperty>(*this, UStaticMesh::GetBodySetupName());
+	FProperty* BodySetup = FindMeshProperty<FProperty>(*this, FStaticMeshEngineData::GetBodySetupName());
 	FProperty* NavCollision = FindMeshProperty<FProperty>(*this, TEXT("NavCollision"));
 	if (!BodySetup || !NavCollision)
 	{

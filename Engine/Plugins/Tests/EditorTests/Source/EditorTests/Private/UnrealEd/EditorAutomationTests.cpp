@@ -20,6 +20,7 @@
 #include "Components/PrimitiveComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
+#include "StaticMeshEngineData.h"
 #include "IAssetTools.h"
 #include "AssetToolsModule.h"
 #include "Engine/Brush.h"
@@ -1128,7 +1129,7 @@ bool FStaticMeshUVCheck::RunTest(const FString& Parameters)
 	// Valid UV messages
 	TArray<FString> ValidUVMessages;
 
-	UStaticMesh::CheckLightMapUVs((UStaticMesh*)Object, MissingUVMessages, BadUVMessages, ValidUVMessages, true);
+	FStaticMeshEngineData::CheckLightMapUVs((UStaticMesh*)Object, MissingUVMessages, BadUVMessages, ValidUVMessages, true);
 
 	CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
 

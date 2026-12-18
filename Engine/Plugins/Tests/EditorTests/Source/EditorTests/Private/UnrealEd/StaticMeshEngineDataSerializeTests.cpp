@@ -10,6 +10,7 @@
 #include "Serialization/ArchiveCountMem.h"
 #include "Serialization/ObjectReader.h"
 #include "Serialization/ObjectWriter.h"
+#include "StaticMeshEngineData.h"
 #include "StripDataFlags.h"
 #include "UObject/EditorObjectVersion.h"
 #include "UObject/FortniteMainBranchObjectVersion.h"
@@ -30,8 +31,8 @@ namespace UE::Private::StaticMeshEngineDataSerializeTest
 UStaticMesh* CreateMesh(int32 NumSourceModels)
 {
 	UStaticMesh* Mesh = NewObject<UStaticMesh>(GetTransientPackage(), NAME_None, RF_Transient);
-	Mesh->SetBodySetup(NewObject<UBodySetup>(Mesh));
-	Mesh->SetNavCollision(UNavCollisionBase::ConstructNew(*Mesh));
+	Mesh->GetPartial<FStaticMeshEngineData>().SetBodySetup(NewObject<UBodySetup>(Mesh));
+	Mesh->GetPartial<FStaticMeshEngineData>().SetNavCollision(UNavCollisionBase::ConstructNew(*Mesh));
 	Mesh->SetLightingGuid(FGuid(1, 2, 3, 4));
 	for (const TCHAR* SocketName : { TEXT("SocketA"), TEXT("SocketB") })
 	{
@@ -61,9 +62,9 @@ void WriteExpectedStream(UStaticMesh& Mesh, FArchive& Ar)
 	bool bCooked = Ar.IsCooking();
 	Ar << bCooked;
 
-	UBodySetup* BodySetup = Mesh.GetBodySetup();
+	UBodySetup* BodySetup = Mesh.GetPartial<FStaticMeshEngineData>().GetBodySetup();
 	Ar << BodySetup;
-	UNavCollisionBase* NavCollision = Mesh.GetNavCollision();
+	UNavCollisionBase* NavCollision = Mesh.GetPartial<FStaticMeshEngineData>().GetNavCollision();
 	Ar << NavCollision;
 	if (Ar.IsCountingMemory())
 	{
@@ -96,7 +97,7 @@ bool FStaticMeshEngineDataSerializeTest::RunTest(const FString& Parameters)
 	for (const int32 NumSourceModels : { 0, 1 })
 	{
 		UStaticMesh* Mesh = CreateMesh(NumSourceModels);
-		if (!TestNotNull(TEXT("The mesh has navigation collision"), Mesh->GetNavCollision()))
+		if (!TestNotNull(TEXT("The mesh has navigation collision"), Mesh->GetPartial<FStaticMeshEngineData>().GetNavCollision()))
 		{
 			return false;
 		}
@@ -130,8 +131,8 @@ bool FStaticMeshEngineDataSerializeTest::RunTest(const FString& Parameters)
 
 			TestFalse(TEXT("The stream reads without error"), Reader.IsError());
 			TestEqual(TEXT("The whole stream is read"), Reader.Tell(), int64(Bytes.Num()));
-			TestTrue(TEXT("The body setup is read"), Loaded->GetBodySetup() == Mesh->GetBodySetup());
-			TestTrue(TEXT("The navigation collision is read"), Loaded->GetNavCollision() == Mesh->GetNavCollision());
+			TestTrue(TEXT("The body setup is read"), Loaded->GetPartial<FStaticMeshEngineData>().GetBodySetup() == Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup());
+			TestTrue(TEXT("The navigation collision is read"), Loaded->GetPartial<FStaticMeshEngineData>().GetNavCollision() == Mesh->GetPartial<FStaticMeshEngineData>().GetNavCollision());
 			TestEqual(TEXT("The lighting guid is read"), Loaded->GetLightingGuid(), Mesh->GetLightingGuid());
 			TestTrue(TEXT("The sockets are read"), Loaded->Sockets == Mesh->Sockets);
 			TestFalse(TEXT("No speed tree wind is read"), Loaded->SpeedTreeWind.IsValid());

@@ -14,6 +14,7 @@
 #include "StaticMeshAttributes.h"
 #include "StaticMeshCompiler.h"
 #include "StaticMeshDescription.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshLODGroup.h"
 #include "StaticMeshOperations.h"
 #include "UObject/Package.h"
@@ -173,7 +174,7 @@ bool FStaticMeshSourceModelUVChannelsTest::RunTest(const FString& Parameters)
 	BuildSettings.bGenerateLightmapUVs = false;
 	BuildSettings.SrcLightmapIndex = 0;
 	BuildSettings.DstLightmapIndex = 1;
-	Mesh->SetLightMapCoordinateIndex(1);
+	Mesh->GetPartial<FStaticMeshEngineData>().SetLightMapCoordinateIndex(1);
 
 	const int32 NumChannels = Mesh->GetNumUVChannels(0);
 	UTEST_TRUE(TEXT("The cube has a UV channel"), NumChannels > 0);
@@ -186,7 +187,7 @@ bool FStaticMeshSourceModelUVChannelsTest::RunTest(const FString& Parameters)
 	UTEST_EQUAL(TEXT("LOD 0 has two more channels"), Mesh->GetNumUVChannels(0), NumChannels + 2);
 	UTEST_EQUAL(TEXT("The lightmap source index follows the inserted channel"), Mesh->GetSourceModel(0).BuildSettings.SrcLightmapIndex, 1);
 	UTEST_EQUAL(TEXT("The lightmap destination index follows the inserted channel"), Mesh->GetSourceModel(0).BuildSettings.DstLightmapIndex, 2);
-	UTEST_EQUAL(TEXT("The lightmap coordinate index follows the inserted channel"), Mesh->GetLightMapCoordinateIndex(), 2);
+	UTEST_EQUAL(TEXT("The lightmap coordinate index follows the inserted channel"), Mesh->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex(), 2);
 
 	const FMeshDescription* MeshDescription = Mesh->GetMeshDescription(0);
 	UTEST_NOT_NULL(TEXT("LOD 0 has a mesh description"), MeshDescription);
@@ -213,7 +214,7 @@ bool FStaticMeshSourceModelUVChannelsTest::RunTest(const FString& Parameters)
 	UTEST_EQUAL(TEXT("LOD 0 has one more channel than at the start"), Mesh->GetNumUVChannels(0), NumChannels + 1);
 	UTEST_EQUAL(TEXT("The lightmap source index follows the removed channel"), Mesh->GetSourceModel(0).BuildSettings.SrcLightmapIndex, 0);
 	UTEST_EQUAL(TEXT("The lightmap destination index follows the removed channel"), Mesh->GetSourceModel(0).BuildSettings.DstLightmapIndex, 1);
-	UTEST_EQUAL(TEXT("The lightmap coordinate index follows the removed channel"), Mesh->GetLightMapCoordinateIndex(), 1);
+	UTEST_EQUAL(TEXT("The lightmap coordinate index follows the removed channel"), Mesh->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex(), 1);
 	return true;
 }
 
@@ -234,10 +235,10 @@ bool FStaticMeshSourceModelVertexColorsTest::RunTest(const FString& Parameters)
 
 	TMap<FVector3f, FColor> Colors;
 	Colors.Add(Painted, FColor::Red);
-	Mesh->SetVertexColorData(Colors);
+	Mesh->GetPartial<FStaticMeshEngineData>().SetVertexColorData(Colors);
 
 	TMap<FVector3f, FColor> ReadBack;
-	Mesh->GetVertexColorData(ReadBack);
+	Mesh->GetPartial<FStaticMeshEngineData>().GetVertexColorData(ReadBack);
 	UTEST_EQUAL(TEXT("GetVertexColorData has a color for each of the cube's corners"), ReadBack.Num(), 8);
 	UTEST_TRUE(TEXT("The painted corner is red"), ReadBack.FindRef(Painted) == FColor::Red);
 	int32 NumWhite = 0;
@@ -247,8 +248,8 @@ bool FStaticMeshSourceModelVertexColorsTest::RunTest(const FString& Parameters)
 	}
 	UTEST_EQUAL(TEXT("The other corners are white"), NumWhite, 7);
 
-	Mesh->RemoveVertexColors();
-	Mesh->GetVertexColorData(ReadBack);
+	Mesh->GetPartial<FStaticMeshEngineData>().RemoveVertexColors();
+	Mesh->GetPartial<FStaticMeshEngineData>().GetVertexColorData(ReadBack);
 	UTEST_TRUE(TEXT("RemoveVertexColors paints the painted corner white"), ReadBack.FindRef(Painted) == FColor::White);
 	return true;
 }
@@ -290,7 +291,7 @@ bool FStaticMeshSourceModelLODGroupTest::RunTest(const FString& Parameters)
 	Mesh->SetLODGroup(GroupName, /*bRebuildImmediately*/ false);
 	UTEST_EQUAL(TEXT("SetLODGroup sets the group"), Mesh->GetLODGroup(), GroupName);
 	UTEST_EQUAL(TEXT("SetLODGroup gives the mesh the group's LODs"), Mesh->GetNumSourceModels(), Group.GetDefaultNumLODs());
-	UTEST_EQUAL(TEXT("SetLODGroup gives the mesh the group's light map resolution"), Mesh->GetLightMapResolution(), Group.GetDefaultLightMapResolution());
+	UTEST_EQUAL(TEXT("SetLODGroup gives the mesh the group's light map resolution"), Mesh->GetPartial<FStaticMeshEngineData>().GetLightMapResolution(), Group.GetDefaultLightMapResolution());
 	for (int32 LODIndex = 0; LODIndex < Mesh->GetNumSourceModels(); ++LODIndex)
 	{
 		const FMeshReductionSettings& Settings = Mesh->GetSourceModel(LODIndex).ReductionSettings;
@@ -325,7 +326,7 @@ bool FStaticMeshSourceModelLODGroupTest::RunTest(const FString& Parameters)
 			};
 			AsyncCompilation->Set(0, TestContext);
 			UTEST_EQUAL(TEXT("Async static mesh compilation is off"), AsyncCompilation->GetInt(), 0);
-			Mesh->GenerateLodsInPackage();
+			Mesh->GetPartial<FStaticMeshEngineData>().GenerateLodsInPackage();
 		}
 		UTEST_EQUAL(TEXT("The async compilation setting gets its value back"), AsyncCompilation->GetInt(), SavedAsyncCompilation);
 		UTEST_EQUAL(TEXT("It gets its priority back"), uint32(AsyncCompilation->GetFlags() & ECVF_SetByMask), uint32(SavedSetBy));
@@ -345,7 +346,7 @@ bool FStaticMeshSourceModelLODGroupTest::RunTest(const FString& Parameters)
 	// SetCustomLOD imports another mesh's LOD 0 as LOD 1
 	UStaticMesh* Source = CreateCubeMesh();
 	UStaticMesh* Destination = CreateCubeMesh();
-	UTEST_TRUE(TEXT("SetCustomLOD imports the source mesh"), Destination->SetCustomLOD(Source, 1, TEXT("C:/Source/CubeLOD1.fbx")));
+	UTEST_TRUE(TEXT("SetCustomLOD imports the source mesh"), Destination->GetPartial<FStaticMeshEngineData>().SetCustomLOD(Source, 1, TEXT("C:/Source/CubeLOD1.fbx")));
 	UTEST_EQUAL(TEXT("It adds LOD 1"), Destination->GetNumSourceModels(), 2);
 	UTEST_EQUAL(TEXT("LOD 1 has the source mesh's description"), NumPolygons(Destination->GetMeshDescription(1)), 6);
 	UTEST_TRUE(TEXT("LOD 1 keeps the source file"), Destination->GetSourceModel(1).SourceImportFilename.EndsWith(TEXT("CubeLOD1.fbx")));

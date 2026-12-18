@@ -204,9 +204,9 @@ bool FStaticMeshEditorExtensionTest::RunTest(const FString& Parameters)
 	EditorData.AddUVChannel(0);
 	EditorData.AddUVChannel(0);
 	UTEST_EQUAL(TEXT("Added channels count"), Extension->GetNumLightmapUVChannels(4), FMath::Min(NumUVChannels + 2, 4));
-	Mesh->SetLightMapCoordinateIndex(3);
+	Mesh->GetPartial<FStaticMeshEngineData>().SetLightMapCoordinateIndex(3);
 	Mesh->EnforceLightmapRestrictions(/*bUseRenderData*/ false);
-	UTEST_EQUAL(TEXT("EnforceLightmapRestrictions clamps to the source models' channels"), Mesh->GetLightMapCoordinateIndex(), FMath::Min(NumUVChannels + 2, 4) - 1);
+	UTEST_EQUAL(TEXT("EnforceLightmapRestrictions clamps to the source models' channels"), Mesh->GetPartial<FStaticMeshEngineData>().GetLightMapCoordinateIndex(), FMath::Min(NumUVChannels + 2, 4) - 1);
 	FMeshBuildSettings& BuildSettings = EditorData.GetSourceModel(0).BuildSettings;
 	BuildSettings.bGenerateLightmapUVs = true;
 	BuildSettings.DstLightmapIndex = NumUVChannels + 4;

@@ -13,6 +13,7 @@
 #include "Misc/AutomationTest.h"
 #include "RenderingThread.h"
 #include "StaticMeshDescription.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshResources.h"
 #include "UObject/Package.h"
 
@@ -106,12 +107,12 @@ bool FStaticMeshVertexFactoriesInitParamsTest::RunTest(const FString& Parameters
 		UTEST_TRUE(TEXT("The built cube has at least two UV channels"), NumTexCoords >= 2);
 
 		const int32 InRangeIndex = 0;
-		StaticMesh->SetLightMapCoordinateIndex(InRangeIndex);
+		StaticMesh->GetPartial<FStaticMeshEngineData>().SetLightMapCoordinateIndex(InRangeIndex);
 		ReinitRenderResources(StaticMesh);
 		UTEST_EQUAL(TEXT("In range: the vertex factory reads the mesh's light map channel"), UE::StaticMesh::GetLODVertexFactories(*RenderData)[0].VertexFactory.GetLightMapCoordinateIndex(), InRangeIndex);
 		UTEST_EQUAL(TEXT("In range: the vertex color factory reads the mesh's light map channel"), UE::StaticMesh::GetLODVertexFactories(*RenderData)[0].VertexFactoryOverrideColorVertexBuffer.GetLightMapCoordinateIndex(), InRangeIndex);
 
-		StaticMesh->SetLightMapCoordinateIndex(NumTexCoords + 4);
+		StaticMesh->GetPartial<FStaticMeshEngineData>().SetLightMapCoordinateIndex(NumTexCoords + 4);
 		ReinitRenderResources(StaticMesh);
 		UTEST_EQUAL(TEXT("Past the last channel: the vertex factory clamps to the last channel"), UE::StaticMesh::GetLODVertexFactories(*RenderData)[0].VertexFactory.GetLightMapCoordinateIndex(), NumTexCoords - 1);
 		UTEST_EQUAL(TEXT("Past the last channel: the vertex color factory clamps to the last channel"), UE::StaticMesh::GetLODVertexFactories(*RenderData)[0].VertexFactoryOverrideColorVertexBuffer.GetLightMapCoordinateIndex(), NumTexCoords - 1);
@@ -139,7 +140,7 @@ bool FStaticMeshVertexFactoriesInitParamsTest::RunTest(const FString& Parameters
 		{
 			bCoveredRayTracingProxyOwnLODs = true;
 			const int32 NumTexCoords = (int32)RenderData->RayTracingProxy->LODs[0].VertexBuffers->StaticMeshVertexBuffer.GetNumTexCoords();
-			StaticMesh->SetLightMapCoordinateIndex(NumTexCoords + 4);
+			StaticMesh->GetPartial<FStaticMeshEngineData>().SetLightMapCoordinateIndex(NumTexCoords + 4);
 			ReinitRenderResources(StaticMesh);
 			RayTracingVertexFactories = GetRayTracingProxyOwnVertexFactories(StaticMesh->GetRenderData());
 			UTEST_NOT_NULL(TEXT("The ray tracing proxy keeps its own LODs across a re-init"), RayTracingVertexFactories);
