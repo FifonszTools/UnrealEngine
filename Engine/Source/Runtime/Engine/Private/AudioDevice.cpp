@@ -253,6 +253,15 @@ FAutoConsoleVariableRef CVarEnableRelativeRenderCostVoiceLimit(
 	TEXT("Enables or disables using the relative render cost of rendering sources to count toward max channels culling."),
 	ECVF_Default);
 
+static int32 GuardStopDuringShutdownCVar = 1;
+FAutoConsoleVariableRef CVarGuardStopDuringShutdown(
+	TEXT("au.ActiveSound.GuardStopDuringShutdown"),
+	GuardStopDuringShutdownCVar,
+	TEXT("When set to 1, a stop request for an active sound that is already shutting down (waiting in the pending delete list for a fade-out or an async task) is ignored, ")
+	TEXT("and a sound is taken off the pending stop list right before it is deleted, so a stop issued while it is being deleted can't leave a dangling pointer behind.\n")
+	TEXT("0: Previous behavior (such a stop shuts the sound down a second time), 1: Guarded (default)"),
+	ECVF_Default);
+
 #if UE_AUDIO_PROFILERTRACE_ENABLED
 UE_TRACE_EVENT_BEGIN(Audio, SoundStart)
 	UE_TRACE_EVENT_FIELD(uint32, DeviceId)
@@ -6089,6 +6098,13 @@ void FAudioDevice::ProcessingPendingActiveSoundStops(bool bForceDelete)
 
 				NotifySubsystemsActiveSoundDeleting(*ActiveSound);
 				ReleaseOrphanedWaveInstances(*ActiveSound);
+
+				// If any of the hooks above try to stop the sound it can be added to PendingSoundsToStop. Remove it here.
+				if (GuardStopDuringShutdownCVar != 0)
+				{
+					PendingSoundsToStop.Remove(ActiveSound);
+				}
+
 				delete ActiveSound;
 			}
 		}
@@ -6180,6 +6196,12 @@ void FAudioDevice::AddSoundToStop(FActiveSound* SoundToStop)
 {
 	check(IsInAudioThread());
 	check(SoundToStop);
+
+	// Ignore sounds already in the process of being deleted.
+	if (GuardStopDuringShutdownCVar != 0 && PendingSoundsToDelete.Contains(SoundToStop))
+	{
+		return;
+	}
 
 	bool bAlreadyPending = false;
 	PendingSoundsToStop.Add(SoundToStop, &bAlreadyPending);

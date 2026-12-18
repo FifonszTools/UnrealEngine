@@ -12,6 +12,7 @@
 #include "AudioMixer.h"
 #include "AudioThread.h"
 #include "Components/AudioComponent.h"
+#include "HAL/IConsoleManager.h"
 #include "Misc/ScopeExit.h"
 #include "Sound/SoundCue.h"
 #include "Sound/SoundWaveProcedural.h"
@@ -213,6 +214,85 @@ bool FActiveSoundCompletionStopTest::RunTest(const FString& Parameters)
 		TestEqual(TEXT("It is reported under the sound's id"), State.Completions[0].AudioComponentID, AudioComponentID);
 		TestFalse(TEXT("A stopped sound did not fail to start"), State.Completions[0].bFailedToStart);
 	}
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FActiveSoundCompletionStopDuringShutdownTest,
+	"Audio.Engine.ActiveSound.Completion.StopDuringShutdown",
+	EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+
+bool FActiveSoundCompletionStopDuringShutdownTest::RunTest(const FString& Parameters)
+{
+	using namespace ActiveSoundCompletionTest;
+
+	// With the guard off, the second stop below shuts the sound down twice and the third one leaves the device holding the
+	// deleted sound, which can crash; there is nothing safe to check in that state.
+	const IConsoleVariable* GuardCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("au.ActiveSound.GuardStopDuringShutdown"));
+	if (!GuardCVar || GuardCVar->GetInt() == 0)
+	{
+		AddInfo(TEXT("au.ActiveSound.GuardStopDuringShutdown is off; skipping."));
+		return true;
+	}
+
+	FAudioThreadSuspendContext AudioThreadSuspend;
+
+	FAudioDeviceHandle Device = RequestUniqueDevice(*this);
+	if (!Device.IsValid())
+	{
+		return true;
+	}
+
+	FTestState State;
+	const uint64 AudioComponentID = FActiveSound::CreateComponentlessAudioComponentID();
+	RegisterRecorder(State, AudioComponentID);
+
+	StartComponentlessSound(*Device, AudioComponentID, MakePlayableSound());
+
+	FActiveSound* const* FoundSound = Device->GetActiveSounds().FindByPredicate([AudioComponentID](const FActiveSound* ActiveSound)
+	{
+		return ActiveSound->GetAudioComponentID() == AudioComponentID;
+	});
+	if (!TestNotNull(TEXT("The device holds the started sound"), FoundSound))
+	{
+		return true;
+	}
+	FActiveSound* ActiveSound = *FoundSound;
+
+	// While an async occlusion trace is pending, the device can't delete a stopped sound, so it parks it on its pending delete
+	// list until the flag clears. The sound stays valid all that time, and code holding it (an IActiveSoundUpdateInterface
+	// subsystem, for one) may stop it again.
+	ActiveSound->bAsyncOcclusionPending = true;
+	Device->StopActiveSound(AudioComponentID);
+	for (int32 UpdateIndex = 0; UpdateIndex < 8 && State.Completions.IsEmpty(); ++UpdateIndex)
+	{
+		Device->Update(true);
+	}
+	if (!TestEqual(TEXT("The stop ends the sound once"), State.Completions.Num(), 1)
+		|| !TestTrue(TEXT("The stopped sound waits to be deleted"), Device->IsPendingStop(ActiveSound)))
+	{
+		// Don't touch the sound, which may be gone. Releasing the device force-deletes anything it still holds.
+		return true;
+	}
+
+	// A second stop while it waits must not shut it down again, which would report a second completion.
+	ActiveSound->Stop();
+	Device->Update(true);
+	if (!TestEqual(TEXT("Stopping a sound that is waiting to be deleted reports nothing more"), State.Completions.Num(), 1)
+		|| !TestTrue(TEXT("The sound still waits to be deleted"), Device->IsPendingStop(ActiveSound)))
+	{
+		// As above: the sound may be gone, or queued to stop again, which the next update would act on after deleting it.
+		return true;
+	}
+
+	// A stop in the same update that deletes it must not keep it from being deleted, or leave the device holding it. Only the
+	// pointer's value is used from here on. (A stop issued while the device deletes the sound, from a subsystem's
+	// NotifyActiveSoundDeleting, isn't covered here: it needs a subsystem registered on the device.)
+	ActiveSound->Stop();
+	ActiveSound->bAsyncOcclusionPending = false;
+	Device->Update(true);
+	TestFalse(TEXT("The device no longer holds the deleted sound"), Device->IsPendingStop(ActiveSound));
+	TestEqual(TEXT("Deleting the sound reports nothing more"), State.Completions.Num(), 1);
 
 	return true;
 }
