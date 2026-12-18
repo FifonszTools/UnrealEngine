@@ -936,6 +936,25 @@ public:
 	 */
 	virtual void DoTraversal(FTreeTraversal& Traversal, const FQueryOptions& Options = FQueryOptions()) const
 	{
+		TraverseTree(Traversal.NextBoxF, Traversal.BeginBoxTrianglesF, Traversal.NextTriangleF, Traversal.EndBoxTrianglesF, Options);
+	}
+
+	/**
+	 * Descends through the tree like DoTraversal, with the same calls in the same order, but takes callables.
+	 * Example, collecting the triangles in leaves whose boxes intersect QueryBox:
+	 *   TArray<int32> TIDs;
+	 *   Tree.TraverseTree(
+	 *       [&QueryBox](const FAxisAlignedBox3d& Box, int Depth) { return Box.Intersects(QueryBox); },
+	 *       [](int BoxID, int Depth) {},
+	 *       [&TIDs](int TID) { TIDs.Add(TID); },
+	 *       [](int BoxID) {});
+	 * BoxF(const FAxisAlignedBox3d& Box, int Depth) returns false to skip the subtree of Box.
+	 * For each accepted leaf box, calls BeginLeafF(int BoxID, int Depth), TriangleF(int TriangleID) per triangle passing TriangleFilterF, then EndLeafF(int BoxID).
+	 */
+	template<typename BoxFuncType, typename BeginLeafFuncType, typename TriangleFuncType, typename EndLeafFuncType>
+	void TraverseTree(BoxFuncType&& BoxF, BeginLeafFuncType&& BeginLeafF, TriangleFuncType&& TriangleF, EndLeafFuncType&& EndLeafF,
+		const FQueryOptions& Options = FQueryOptions()) const
+	{
 		if constexpr (bValidatePerAccess)
 		{
 			if (ensure(IsValid(Options.bAllowUnsafeModifiedMeshQueries)) == false)
@@ -944,48 +963,208 @@ public:
 			}
 		}
 
-		if (Traversal.NextBoxF(GetBox(RootIndex), 0))
+		if (BoxF(GetBox(RootIndex), 0))
 		{
-			TreeTraversalImpl(RootIndex, 0, Traversal, Options);
+			TraverseAcceptedBox(RootIndex, 0, BoxF, BeginLeafF, TriangleF, EndLeafF, Options);
+		}
+	}
+
+	/**
+	 * Visits the triangles in leaves whose boxes overlap or touch QueryBox. Skips triangles that fail Options.TriangleFilterF.
+	 * This visits every triangle whose bounds overlap or touch QueryBox, along with the others in its leaf. An empty QueryBox visits nothing.
+	 * Example, counting the triangles whose bounds overlap or touch QueryBox:
+	 *   int32 Count = 0;
+	 *   Tree.ForEachTriangleInLeavesOverlappingBox(QueryBox, [&Mesh, &QueryBox, &Count](int TID, bool bInsideQueryBox)
+	 *   {
+	 *       if (!bInsideQueryBox)
+	 *       {
+	 *           const FAxisAlignedBox3d Bounds = TMeshQueries<FDynamicMesh3>::GetTriBounds(Mesh, TID);
+	 *           if (Bounds.Max.X < QueryBox.Min.X || Bounds.Min.X > QueryBox.Max.X || ...)
+	 *           {
+	 *               return;
+	 *           }
+	 *       }
+	 *       ++Count;
+	 *   });
+	 * bInsideQueryBox is true if the leaf box or one of its ancestors lies inside QueryBox. The triangle's bounds then lie inside QueryBox too, so skip its bounds test.
+	 */
+	template<typename TriangleFuncType>
+	void ForEachTriangleInLeavesOverlappingBox(const FAxisAlignedBox3d& QueryBox, TriangleFuncType&& TriangleF, const FQueryOptions& Options = FQueryOptions()) const
+	{
+		if constexpr (bValidatePerAccess)
+		{
+			if (ensure(IsValid(Options.bAllowUnsafeModifiedMeshQueries)) == false)
+			{
+				return;
+			}
+		}
+		if (QueryBox.IsEmpty())
+		{
+			return;
+		}
+
+		bool bInside = false;
+		if (!BoxOverlapsQueryBox(RootIndex, QueryBox, bInside))
+		{
+			return;
+		}
+
+		// Overlapping boxes not yet visited, as BoxID, or -(BoxID + 1) for a box inside QueryBox
+		TArray<int32, TInlineAllocator<64>> Stack;
+		int32 IBox = RootIndex;
+		while (true)
+		{
+			int32 StartIdx = 0;
+			int32 EndIdx = 0;
+			if (bInside)
+			{
+				// A subtree's leaves are contiguous in TriangleIDs, from its leftmost to its rightmost leaf
+				int32 First = IBox;
+				while (!IsLeafBox(First))
+				{
+					First = 2 * GetBoxChild(First);
+				}
+				int32 Last = IBox;
+				while (!IsLeafBox(Last))
+				{
+					Last = 2 * GetBoxChild(Last) + 1;
+				}
+				StartIdx = GetBoxChild(First);
+				EndIdx = GetBoxChild(Last) + GetBoxNumTris(Last);
+			}
+			else if (IsLeafBox(IBox))
+			{
+				StartIdx = GetBoxChild(IBox);
+				EndIdx = StartIdx + GetBoxNumTris(IBox);
+			}
+			else
+			{
+				const int32 Node = GetBoxChild(IBox);
+				bool bInside0 = false;
+				bool bInside1 = false;
+				const bool bOverlaps0 = BoxOverlapsQueryBox(2 * Node, QueryBox, bInside0);
+				const bool bOverlaps1 = BoxOverlapsQueryBox(2 * Node + 1, QueryBox, bInside1);
+				if (bOverlaps1)
+				{
+					Stack.Add(bInside1 ? -(2 * Node + 1) - 1 : 2 * Node + 1);
+				}
+				if (bOverlaps0)
+				{
+					IBox = 2 * Node;
+					bInside = bInside0;
+					continue;
+				}
+			}
+
+			for (int32 Idx = StartIdx; Idx < EndIdx; ++Idx)
+			{
+				const int TID = TriangleIDs.GetData()[Idx];
+				if (Options.TriangleFilterF == nullptr || Options.TriangleFilterF(TID))
+				{
+					TriangleF(TID, bInside);
+				}
+			}
+
+			if (Stack.Num() == 0)
+			{
+				return;
+			}
+			const int32 Entry = Stack.Pop(EAllowShrinking::No);
+			bInside = Entry < 0;
+			IBox = bInside ? -Entry - 1 : Entry;
 		}
 	}
 
 private:
-	void TreeTraversalImpl(
-		int IBox, int Depth, FTreeTraversal& Traversal, const FQueryOptions& Options
-	) const
+	// Visits box IBox and its subtree depth-first. BoxF must already have accepted IBox. Calls BoxF on each child just before visiting the child's subtree, child 0 first.
+	template<typename BoxFuncType, typename BeginLeafFuncType, typename TriangleFuncType, typename EndLeafFuncType>
+	void TraverseAcceptedBox(int IBox, int Depth, BoxFuncType& BoxF, BeginLeafFuncType& BeginLeafF, TriangleFuncType& TriangleF, EndLeafFuncType& EndLeafF,
+		const FQueryOptions& Options) const
 	{
-		if (IsLeafBox(IBox))
+		// Child 1 boxes to test with BoxF after the subtree of their sibling
+		struct FPendingBox
 		{
-			Traversal.BeginBoxTrianglesF(IBox, Depth);
-
-			for (int32 Idx = GetBoxChild(IBox), EndIdx = Idx + GetBoxNumTris(IBox); Idx < EndIdx; ++Idx)
+			int32 BoxID;
+			int32 Depth;
+		};
+		TArray<FPendingBox, TInlineAllocator<64>> Stack;
+		while (true)
+		{
+			if (IsLeafBox(IBox))
 			{
-				int ti = TriangleIDs.GetData()[Idx];
-				if (Options.TriangleFilterF != nullptr && Options.TriangleFilterF(ti) == false)
+				VisitLeafBox(IBox, Depth, BeginLeafF, TriangleF, EndLeafF, Options);
+			}
+			else
+			{
+				const int32 Node = GetBoxChild(IBox);
+				++Depth;
+				if (BoxF(GetBox(2 * Node), Depth))
 				{
+					if (!IsLeafBox(2 * Node))
+					{
+						Stack.Add({2 * Node + 1, Depth});
+						IBox = 2 * Node;
+						continue;
+					}
+					VisitLeafBox(2 * Node, Depth, BeginLeafF, TriangleF, EndLeafF, Options);
+				}
+				if (BoxF(GetBox(2 * Node + 1), Depth))
+				{
+					IBox = 2 * Node + 1;
 					continue;
 				}
-				Traversal.NextTriangleF(ti);
 			}
 
-			Traversal.EndBoxTrianglesF(IBox);
+			bool bFound = false;
+			while (Stack.Num() > 0)
+			{
+				const FPendingBox Next = Stack.Pop(EAllowShrinking::No);
+				if (BoxF(GetBox(Next.BoxID), Next.Depth))
+				{
+					IBox = Next.BoxID;
+					Depth = Next.Depth;
+					bFound = true;
+					break;
+				}
+			}
+			if (!bFound)
+			{
+				return;
+			}
 		}
-		else
+	}
+
+	template<typename BeginLeafFuncType, typename TriangleFuncType, typename EndLeafFuncType>
+	void VisitLeafBox(int IBox, int Depth, BeginLeafFuncType& BeginLeafF, TriangleFuncType& TriangleF, EndLeafFuncType& EndLeafF, const FQueryOptions& Options) const
+	{
+		BeginLeafF(IBox, Depth);
+		for (int32 Idx = GetBoxChild(IBox), EndIdx = Idx + GetBoxNumTris(IBox); Idx < EndIdx; ++Idx)
 		{
-			int32 Node = GetBoxChild(IBox);
-			int i0 = 2 * Node;
-			if (Traversal.NextBoxF(GetBox(i0), Depth + 1))
+			const int TID = TriangleIDs.GetData()[Idx];
+			if (Options.TriangleFilterF != nullptr && Options.TriangleFilterF(TID) == false)
 			{
-				TreeTraversalImpl(i0, Depth + 1, Traversal, Options);
+				continue;
 			}
-
-			int i1 = 2 * Node + 1;
-			if (Traversal.NextBoxF(GetBox(i1), Depth + 1))
-			{
-				TreeTraversalImpl(i1, Depth + 1, Traversal, Options);
-			}
+			TriangleF(TID);
 		}
+		EndLeafF(IBox);
+	}
+
+	// Returns true if box IBox overlaps or touches QueryBox. Sets bInside if the box lies inside QueryBox.
+	bool BoxOverlapsQueryBox(int IBox, const FAxisAlignedBox3d& QueryBox, bool& bInside) const
+	{
+		const FVector3d& C = GetBoxCenter(IBox);
+		const FVector3d& E = GetBoxExtents(IBox);
+		const FVector3d Min = C - E;
+		const FVector3d Max = C + E;
+		if (Max.X < QueryBox.Min.X || Max.Y < QueryBox.Min.Y || Max.Z < QueryBox.Min.Z
+			|| Min.X > QueryBox.Max.X || Min.Y > QueryBox.Max.Y || Min.Z > QueryBox.Max.Z)
+		{
+			return false;
+		}
+		bInside = Min.X >= QueryBox.Min.X && Min.Y >= QueryBox.Min.Y && Min.Z >= QueryBox.Min.Z
+			&& Max.X <= QueryBox.Max.X && Max.Y <= QueryBox.Max.Y && Max.Z <= QueryBox.Max.Z;
+		return true;
 	}
 
 
@@ -2301,7 +2480,7 @@ private:
 				checkSlow(fabs(fTriDistSqr - fBoxDistSqr) <= FMathd::ZeroTolerance * 100);
 			}
 		};
-		TreeTraversalImpl(IBox, 0, t, FQueryOptions());
+		TraverseAcceptedBox(IBox, 0, t.NextBoxF, t.BeginBoxTrianglesF, t.NextTriangleF, t.EndBoxTrianglesF, FQueryOptions());
 	}
 
 	// do full tree Traversal below IBox to make sure that all child Triangles are contained
@@ -2318,7 +2497,7 @@ private:
 				checkSlow(Box.Contains(V));
 			}
 		};
-		TreeTraversalImpl(IBox, 0, t, FQueryOptions());
+		TraverseAcceptedBox(IBox, 0, t.NextBoxF, t.BeginBoxTrianglesF, t.NextTriangleF, t.EndBoxTrianglesF, FQueryOptions());
 	}
 };
 
