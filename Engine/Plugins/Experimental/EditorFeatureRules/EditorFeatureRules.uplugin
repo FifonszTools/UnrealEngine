@@ -1,0 +1,30 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "0.1",
+	"FriendlyName": "Editor Feature Rules",
+	"Description": "Data-driven rules that hide editor UI for the editor features that are off: actor authoring (Editor.Features.ActorAuthoring) and Blueprint authoring (Editor.Features.BlueprintAuthoring). The UE6 profile (-ue6) turns both features off at startup and also applies the UE6 presentation rules. Does nothing while both features are on.",
+	"Category": "Editor",
+	"CreatedBy": "Epic Games, Inc.",
+	"CreatedByURL": "https://epicgames.com",
+	"DocsURL": "",
+	"MarketplaceURL": "",
+	"SupportURL": "",
+	"EnabledByDefault": true,
+	"CanContainContent": false,
+	"IsBetaVersion": false,
+	"IsExperimentalVersion": true,
+	"Installed": false,
+	"Modules": [
+		{
+			"Name": "EditorFeatureRules",
+			"Type": "Editor",
+			"LoadingPhase": "PostEngineInit"
+		},
+		{
+			"Name": "EditorFeatureRulesTests",
+			"Type": "Editor",
+			"LoadingPhase": "PostEngineInit"
+		}
+	]
+}
