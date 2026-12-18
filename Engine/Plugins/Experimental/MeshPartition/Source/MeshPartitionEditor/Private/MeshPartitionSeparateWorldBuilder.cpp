@@ -998,4 +998,9 @@ void FSeparateWorldBuilder::ClearRequests()
 	}
 }
 
+bool FSeparateWorldBuilder::HasPendingBuilds() const
+{
+	return !CompiledSectionsToBuild.IsEmpty() || !BuildBatches.IsEmpty();
+}
+
 } // namespace UE::MeshPartition
