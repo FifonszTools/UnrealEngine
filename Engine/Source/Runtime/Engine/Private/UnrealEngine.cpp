@@ -16375,7 +16375,6 @@ bool UEngine::LoadMap( FWorldContext& WorldContext, FURL URL, class UPendingNetG
 			{
 				NewWorld->RenameToPIEWorld(WorldContext.PIEInstance);
 			}
-			ResetPIEAudioSetting(NewWorld);
 
 #if WITH_EDITOR
 			// PIE worlds should use the same feature level as the editor
@@ -16420,6 +16419,7 @@ bool UEngine::LoadMap( FWorldContext& WorldContext, FURL URL, class UPendingNetG
 		check(WorldContext.World()->GetOutermost()->HasAnyPackageFlags(PKG_PlayInEditor));
 		WorldContext.World()->ClearFlags(RF_Standalone);
 
+		ResetPIEAudioSetting(NewWorld);
 		PostCreatePIEWorld(WorldContext.World());
 	}
 	else
