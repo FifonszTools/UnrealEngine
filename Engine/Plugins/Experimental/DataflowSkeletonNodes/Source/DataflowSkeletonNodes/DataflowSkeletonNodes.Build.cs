@@ -14,12 +14,16 @@ public class DataflowSkeletonNodes : ModuleRules
 			"Core",
 			"CoreUObject",
 			"Engine",
+			// the skeleton edit nodes expose the bone selection delegate of the skeleton debug draw
+			"DataflowNodes",
 		});
 
 		PrivateDependencyModuleNames.AddRange(new string[]
 		{
 			"DataflowCore",
 			"DataflowEngine",
+			// EditMeshSkeleton reads and writes the bone attributes of an FDynamicMesh3.
+			"GeometryCore",
 			// CombineSkeletons reads an FDataflowMedialSkeleton input.
 			"DataflowMedialSkeleton",
 		});

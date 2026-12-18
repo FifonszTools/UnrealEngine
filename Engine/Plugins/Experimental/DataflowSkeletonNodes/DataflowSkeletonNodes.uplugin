@@ -24,6 +24,10 @@
 	],
 	"Plugins": [
 		{
+			"Name": "Dataflow",
+			"Enabled": true
+		},
+		{
 			"Name": "GeometryDataflow",
 			"Enabled": true
 		}

@@ -21,6 +21,8 @@
 #include "MergeUnderCommonRootDataflowNode.h"
 #include "OrganizeTreeSkeletonDataflowNode.h"
 #include "ReRootSkeletalMeshDataflowNode.h"
+#include "EditSkeletonDataflowNode.h"
+#include "EditMeshSkeletonDataflowNode.h"
 #include "Dataflow/DataflowNodeFactory.h"
 
 IMPLEMENT_MODULE(FDataflowSkeletonNodesModule, DataflowSkeletonNodes)
@@ -49,6 +51,8 @@ void FDataflowSkeletonNodesModule::StartupModule()
 	UE::Dataflow::FNodeFactory::RegisterNodeFromType<FAttachBonesAtMeshIntersectionsDataflowNode>();
 	UE::Dataflow::FNodeFactory::RegisterNodeFromType<FInferSkeletonHierarchyDataflowNode>();
 	UE::Dataflow::FNodeFactory::RegisterNodeFromType<FOrganizeTreeSkeletonBonesDataflowNode>();
+	UE::Dataflow::FNodeFactory::RegisterNodeFromType<FDataflowEditSkeletonNode>();
+	UE::Dataflow::FNodeFactory::RegisterNodeFromType<FDataflowEditMeshSkeletonNode>();
 
 	// Skeletal mesh editing nodes.
 	UE::Dataflow::FNodeFactory::RegisterNodeFromType<FAttachSkeletonToMeshBoneDataflowNode>();
