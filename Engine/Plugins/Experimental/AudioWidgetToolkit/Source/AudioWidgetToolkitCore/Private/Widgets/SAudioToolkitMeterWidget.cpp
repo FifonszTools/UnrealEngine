@@ -6,8 +6,13 @@
 #include "CoreGlobals.h"
 #include "DataProviders/AudioToolkitValueProvider.h"
 #include "DSP/Dsp.h"
+#include "Framework/MultiBox/MultiBoxBuilder.h"
+#include "Input/Events.h"
+#include "InputCoreTypes.h"
 #include "Layout/ArrangedChildren.h"
 #include "Misc/AssertionMacros.h"
+#include "Styling/CoreStyle.h"
+#include "Utils/AudioToolkitMenuEntryHelpers.h"
 #include "WidgetInterfaces/IAudioToolkitProceduralFill.h"
 #include "Widgets/Layout/SGridPanel.h"
 #include "Widgets/Layout/SSpacer.h"
@@ -18,6 +23,8 @@
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/SOverlay.h"
 #include "Widgets/Text/STextBlock.h"
+
+#define LOCTEXT_NAMESPACE "AudioToolkitMeterWidget"
 
 namespace UE::Audio::WidgetToolkit
 {
@@ -137,12 +144,79 @@ namespace UE::Audio::WidgetToolkit
 				OutValues[Index] = 0.0f;
 			}
 		}
+
+		// The smallest gap the options menu keeps between the low and high ends of the range, in dB.
+		constexpr float MinRangeSpanDb = 1.0f;
+
+		float GetRangeLow(const FAudioToolkitValueControlBehaviorSettings& InBehavior)
+		{
+			return FMath::Min(InBehavior.RangeStart, InBehavior.RangeEnd);
+		}
+
+		float GetRangeHigh(const FAudioToolkitValueControlBehaviorSettings& InBehavior)
+		{
+			return FMath::Max(InBehavior.RangeStart, InBehavior.RangeEnd);
+		}
+
+		// Sets the low end in whichever of the start and end holds it, so an inverted range stays inverted.
+		void SetRangeLow(FAudioToolkitValueControlBehaviorSettings& OutBehavior, float InValue)
+		{
+			const float ClampedValue = FMath::Min(InValue, GetRangeHigh(OutBehavior) - MinRangeSpanDb);
+			float& RangeLow = OutBehavior.RangeStart <= OutBehavior.RangeEnd ? OutBehavior.RangeStart : OutBehavior.RangeEnd;
+			RangeLow = ClampedValue;
+		}
+
+		// Sets the high end in whichever of the start and end holds it, so an inverted range stays inverted.
+		void SetRangeHigh(FAudioToolkitValueControlBehaviorSettings& OutBehavior, float InValue)
+		{
+			const float ClampedValue = FMath::Max(InValue, GetRangeLow(OutBehavior) + MinRangeSpanDb);
+			float& RangeHigh = OutBehavior.RangeStart <= OutBehavior.RangeEnd ? OutBehavior.RangeEnd : OutBehavior.RangeStart;
+			RangeHigh = ClampedValue;
+		}
+
+		void ResetRange(FAudioToolkitValueControlBehaviorSettings& OutBehavior, const FAudioToolkitValueControlBehaviorSettings& InResetBehavior)
+		{
+			OutBehavior.RangeStart = InResetBehavior.RangeStart;
+			OutBehavior.RangeEnd = InResetBehavior.RangeEnd;
+		}
+
+		// Resets the low end, or the whole range when the reset low end would not stay below the current high end.
+		void ResetRangeLow(FAudioToolkitValueControlBehaviorSettings& OutBehavior, const FAudioToolkitValueControlBehaviorSettings& InResetBehavior)
+		{
+			const float ResetLow = GetRangeLow(InResetBehavior);
+
+			if (ResetLow <= GetRangeHigh(OutBehavior) - MinRangeSpanDb)
+			{
+				SetRangeLow(OutBehavior, ResetLow);
+			}
+			else
+			{
+				ResetRange(OutBehavior, InResetBehavior);
+			}
+		}
+
+		// Resets the high end, or the whole range when the reset high end would not stay above the current low end.
+		void ResetRangeHigh(FAudioToolkitValueControlBehaviorSettings& OutBehavior, const FAudioToolkitValueControlBehaviorSettings& InResetBehavior)
+		{
+			const float ResetHigh = GetRangeHigh(InResetBehavior);
+
+			if (ResetHigh >= GetRangeLow(OutBehavior) + MinRangeSpanDb)
+			{
+				SetRangeHigh(OutBehavior, ResetHigh);
+			}
+			else
+			{
+				ResetRange(OutBehavior, InResetBehavior);
+			}
+		}
 	}
 
 	void SAudioToolkitMeterWidget::Construct(const FArguments& InArgs)
 	{
 		OnValueCommitted = InArgs._OnValueCommitted;
 		OnBarPositionsChanged = InArgs._OnBarPositionsChanged;
+		OnSettingsChanged = InArgs._OnSettingsChanged;
+		bEnableOptionsMenu = InArgs._EnableOptionsMenu;
 
 		// An injected provider outlives this widget, so registrations on it survive Slate rebuilds.
 		ValueProvider = InArgs._ValueProvider.IsValid() ? InArgs._ValueProvider : MakeShared<TAudioToolkitValueProvider<float>>();
@@ -187,6 +261,16 @@ namespace UE::Audio::WidgetToolkit
 		Mapper.Configure(BehaviorSettings.Mapping, BehaviorSettings.Range, BehaviorSettings.ValueStepSize, BehaviorSettings.CurveExponent);
 
 		HandleMappingChanged();
+	}
+
+	void SAudioToolkitMeterWidget::SetResetSettings(const FAudioToolkitMeterWidgetSettings& InResetSettings)
+	{
+		ResetSettings = InResetSettings;
+	}
+
+	const FAudioToolkitMeterWidgetSettings& SAudioToolkitMeterWidget::GetSettings() const
+	{
+		return Settings;
 	}
 
 	void SAudioToolkitMeterWidget::SetChannels(TConstArrayView<FAudioToolkitMeterChannel> InChannels)
@@ -337,13 +421,25 @@ namespace UE::Audio::WidgetToolkit
 		using namespace SAudioToolkitMeterWidgetPrivate;
 
 		// The levels are written straight into Slate state, so the providers feeding the meter must deliver on the game thread.
-		ensure(IsInGameThread());
+		ensureMsgf(IsInGameThread(), TEXT("SAudioToolkitMeterWidget::SetData was called off the game thread. Deliver the data on the game thread (a core ticker or AsyncTask), or feed audio from another thread through an IAudioSampleSource in an FAudioToolkitSamplesDataProvider."));
 
 		// Stored together and pushed once, since both change on every delivery. Bars past the source channels have no signal.
 		CopySanitizedValuesSilencingRest(InData.Levels, NormalizedValues);
 		CopySanitizedValuesSilencingRest(InData.Peaks, NormalizedPeaks);
 
 		RefreshDisplayedValues();
+	}
+
+	FReply SAudioToolkitMeterWidget::OnMouseButtonUp(const FGeometry& InGeometry, const FPointerEvent& InMouseEvent)
+	{
+		if (!bEnableOptionsMenu || InMouseEvent.GetEffectingButton() != EKeys::RightMouseButton)
+		{
+			return FReply::Unhandled();
+		}
+
+		MenuEntryHelpers::PushContextMenu(AsShared(), InMouseEvent, BuildOptionsMenu());
+
+		return FReply::Handled();
 	}
 
 	void SAudioToolkitMeterWidget::StoreChannels(TConstArrayView<FAudioToolkitMeterChannel> InChannels)
@@ -768,6 +864,214 @@ namespace UE::Audio::WidgetToolkit
 		OnValueCommitted.ExecuteIfBound(InChannelIndex, CommittedValue);
 	}
 
+	TSharedRef<SWidget> SAudioToolkitMeterWidget::BuildOptionsMenu()
+	{
+		using namespace MenuEntryHelpers;
+		using namespace SAudioToolkitMeterWidgetPrivate;
+
+		// The legacy meter's limits for its scale options.
+		constexpr float MinScaleDb = -160.0f;
+		constexpr float MaxScaleDb = 10.0f;
+		constexpr float MaxDecibelsPerHash = 10.0f;
+
+		// Below 1 crowds the scale toward the top even more, which no meter wants.
+		constexpr float MinCurveExponent = 1.0f;
+		constexpr float MaxCurveExponent = 5.0f;
+
+		constexpr bool bCloseWindowAfterMenuSelection = false;
+		constexpr bool bCloseSelfOnly = false;
+		constexpr bool bSearchable = false;
+
+		FMenuBuilder MenuBuilder(bCloseWindowAfterMenuSelection, nullptr, nullptr, bCloseSelfOnly, &FCoreStyle::Get(), bSearchable);
+
+		// A number applies live while it changes; the owner hears about it once it is committed.
+		const auto AddSettingsSpinBox = [this, &MenuBuilder](FAudioToolkitSpinBoxMenuEntryParams InParams, const TFunction<void(FAudioToolkitMeterWidgetSettings&, float)>& InSetValue)
+		{
+			InParams.OnValueChanged = SSpinBox<float>::FOnValueChanged::CreateSPLambda(this, [this, InSetValue](float InValue)
+			{
+				ApplySettingsEdit([&InSetValue, InValue](FAudioToolkitMeterWidgetSettings& OutSettings)
+				{
+					InSetValue(OutSettings, InValue);
+				});
+			});
+
+			// Only when someone listens, since a menu spin box that reports its edits takes no mouse wheel.
+			if (OnSettingsChanged.IsBound())
+			{
+				InParams.OnEditFinished = FSimpleDelegate::CreateSPLambda(this, [this]()
+				{
+					OnSettingsChanged.ExecuteIfBound(Settings);
+				});
+			}
+
+			AddSpinBoxMenuEntry(InParams, MenuBuilder);
+		};
+
+		MenuBuilder.BeginSection("MeterScale", LOCTEXT("MeterScaleSection", "Scale"));
+		{
+			// The range, curve and hash spacing assume the Decibels mapping, the meter's default, so they are offered only with it.
+			if (Settings.Behavior.Mapping == EAudioToolkitValueMapping::Decibels)
+			{
+				// Min dB (kept below Max dB)
+				AddSettingsSpinBox(
+					FAudioToolkitSpinBoxMenuEntryParams{
+						.Label            = LOCTEXT("MinDbLabel", "Min dB"),
+						.ToolTip          = LOCTEXT("MinDbToolTip", "Minimum displayed value of the meter scale in dB"),
+						.MinValue         = MinScaleDb,
+						.MaxValue         = TAttribute<float>::CreateSPLambda(this, [this]()
+						{
+							return GetRangeHigh(Settings.Behavior) - MinRangeSpanDb;
+						}),
+						.Delta            = 1.0f,
+						.FractionalDigits = 0,
+						.Value            = TAttribute<float>::CreateSPLambda(this, [this]()
+						{
+							return GetRangeLow(Settings.Behavior);
+						}),
+						.ResetValue       = TOptional<float>(GetRangeLow(ResetSettings.Behavior)),
+						.OnReset          = FSimpleDelegate::CreateSPLambda(this, [this]()
+						{
+							ApplySettingsEdit([this](FAudioToolkitMeterWidgetSettings& OutSettings)
+							{
+								ResetRangeLow(OutSettings.Behavior, ResetSettings.Behavior);
+							});
+						}) },
+					[](FAudioToolkitMeterWidgetSettings& OutSettings, float InValue)
+					{
+						SetRangeLow(OutSettings.Behavior, InValue);
+					});
+
+				// Max dB (kept above Min dB)
+				AddSettingsSpinBox(
+					FAudioToolkitSpinBoxMenuEntryParams{
+						.Label            = LOCTEXT("MaxDbLabel", "Max dB"),
+						.ToolTip          = LOCTEXT("MaxDbToolTip", "Maximum displayed value of the meter scale in dB"),
+						.MinValue         = TAttribute<float>::CreateSPLambda(this, [this]()
+						{
+							return GetRangeLow(Settings.Behavior) + MinRangeSpanDb;
+						}),
+						.MaxValue         = MaxScaleDb,
+						.Delta            = 1.0f,
+						.FractionalDigits = 0,
+						.Value            = TAttribute<float>::CreateSPLambda(this, [this]()
+						{
+							return GetRangeHigh(Settings.Behavior);
+						}),
+						.ResetValue       = TOptional<float>(GetRangeHigh(ResetSettings.Behavior)),
+						.OnReset          = FSimpleDelegate::CreateSPLambda(this, [this]()
+						{
+							ApplySettingsEdit([this](FAudioToolkitMeterWidgetSettings& OutSettings)
+							{
+								ResetRangeHigh(OutSettings.Behavior, ResetSettings.Behavior);
+							});
+						}) },
+					[](FAudioToolkitMeterWidgetSettings& OutSettings, float InValue)
+					{
+						SetRangeHigh(OutSettings.Behavior, InValue);
+					});
+
+				// Curve exponent
+				AddSettingsSpinBox(
+					FAudioToolkitSpinBoxMenuEntryParams{
+						.Label            = LOCTEXT("CurveExponentLabel", "Curve"),
+						.ToolTip          = LOCTEXT("CurveExponentToolTip", "How the scale is spread along the bars: 1 is linear in amplitude, higher values give the quiet levels more room"),
+						.MinValue         = MinCurveExponent,
+						.MaxValue         = MaxCurveExponent,
+						.Delta            = 0.1f,
+						.FractionalDigits = 1,
+						.Value            = TAttribute<float>::CreateSPLambda(this, [this]()
+						{
+							return Settings.Behavior.CurveExponent;
+						}),
+						.ResetValue       = TOptional<float>(ResetSettings.Behavior.CurveExponent) },
+					[](FAudioToolkitMeterWidgetSettings& OutSettings, float InValue)
+					{
+						OutSettings.Behavior.CurveExponent = InValue;
+					});
+
+				// dB per hash
+				AddSettingsSpinBox(
+					FAudioToolkitSpinBoxMenuEntryParams{
+						.Label            = LOCTEXT("DecibelsPerHashLabel", "dB Per Hash"),
+						.ToolTip          = LOCTEXT("DecibelsPerHashToolTip", "Number of decibels between scale hash marks; 0 picks the spacing that fits"),
+						.MinValue         = 0.0f,
+						.MaxValue         = MaxDecibelsPerHash,
+						.Delta            = 1.0f,
+						.FractionalDigits = 0,
+						.Value            = TAttribute<float>::CreateSPLambda(this, [this]()
+						{
+							return Settings.Ruler.Step;
+						}),
+						.ResetValue       = TOptional<float>(ResetSettings.Ruler.Step) },
+					[](FAudioToolkitMeterWidgetSettings& OutSettings, float InValue)
+					{
+						OutSettings.Ruler.Step = InValue;
+					});
+			}
+
+			// Show scale
+			AddCheckBoxMenuEntry(
+				FAudioToolkitCheckBoxMenuEntryParams{
+					.Label            = LOCTEXT("ShowScaleLabel", "Show Scale"),
+					.ToolTip          = LOCTEXT("ShowScaleToolTip", "Show the scale hash marks and labels"),
+					.IsChecked        = TAttribute<bool>::CreateSPLambda(this, [this]()
+					{
+						return Settings.Ruler.bShowRuler;
+					}),
+					.OnCheckedChanged = TDelegate<void(bool)>::CreateSPLambda(this, [this](bool bInChecked)
+					{
+						CommitSettingsEdit([bInChecked](FAudioToolkitMeterWidgetSettings& OutSettings)
+						{
+							OutSettings.Ruler.bShowRuler = bInChecked;
+						});
+					}),
+					.ResetValue       = TOptional<bool>(ResetSettings.Ruler.bShowRuler) },
+				MenuBuilder);
+
+			// Scale side, one option per EAudioToolkitRulerSide value, in its order
+			const bool bVertical = Settings.Orientation == Orient_Vertical;
+
+			AddChoiceMenuEntry(
+				FAudioToolkitChoiceMenuEntryParams{
+					.Label         = LOCTEXT("ScaleSideLabel", "Scale Side"),
+					.ToolTip       = LOCTEXT("ScaleSideToolTip", "Which side of the meter bars the scale is drawn on"),
+					.Options       = bVertical
+						? TArray<FText>{ LOCTEXT("ScaleSideLeft", "Left"), LOCTEXT("ScaleSideRight", "Right") }
+						: TArray<FText>{ LOCTEXT("ScaleSideTop", "Top"), LOCTEXT("ScaleSideBottom", "Bottom") },
+					.SelectedIndex = TAttribute<int32>::CreateSPLambda(this, [this]()
+					{
+						return static_cast<int32>(Settings.Ruler.Side);
+					}),
+					.OnSelected    = TDelegate<void(int32)>::CreateSPLambda(this, [this](int32 InIndex)
+					{
+						CommitSettingsEdit([InIndex](FAudioToolkitMeterWidgetSettings& OutSettings)
+						{
+							OutSettings.Ruler.Side = static_cast<EAudioToolkitRulerSide>(InIndex);
+						});
+					}),
+					.ResetIndex    = TOptional<int32>(static_cast<int32>(ResetSettings.Ruler.Side)) },
+				MenuBuilder);
+		}
+		MenuBuilder.EndSection();
+
+		return MenuBuilder.MakeWidget();
+	}
+
+	void SAudioToolkitMeterWidget::ApplySettingsEdit(TFunctionRef<void(FAudioToolkitMeterWidgetSettings&)> InEdit)
+	{
+		FAudioToolkitMeterWidgetSettings EditedSettings = Settings;
+		InEdit(EditedSettings);
+
+		SetSettings(EditedSettings);
+	}
+
+	void SAudioToolkitMeterWidget::CommitSettingsEdit(TFunctionRef<void(FAudioToolkitMeterWidgetSettings&)> InEdit)
+	{
+		ApplySettingsEdit(InEdit);
+
+		OnSettingsChanged.ExecuteIfBound(Settings);
+	}
+
 	bool SAudioToolkitMeterWidget::ShouldShowNames() const
 	{
 		const bool bLoneUnnamedChannel = Channels.Num() == 1 && (!ChannelNames.IsValidIndex(0) || ChannelNames[0].IsEmpty());
@@ -828,3 +1132,5 @@ namespace UE::Audio::WidgetToolkit
 		return bVertical ? FMargin(LeadingRoom, 0.0f, TrailingRoom, 0.0f) : FMargin(0.0f, LeadingRoom, 0.0f, TrailingRoom);
 	}
 }
+
+#undef LOCTEXT_NAMESPACE

@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "Misc/Optional.h"
 #include "Settings/AudioToolkitContextMenuLayoutSettings.h"
 #include "Settings/AudioToolkitFillPainterSettings.h"
 #include "Settings/AudioToolkitFillWidgetSettings.h"
@@ -45,6 +46,9 @@ namespace UE::Audio::WidgetToolkit
 			SLATE_ATTRIBUTE(EAudioWidgetToolkitGradientMode, GradientMode)
 			SLATE_ATTRIBUTE(TArray<FAudioWidgetToolkitGradientStop>, GradientStops) // A bound getter must supply stops pre-sorted in ascending Position order.
 			SLATE_ATTRIBUTE(bool, ShowFill)
+
+			// Fired once an edit made through this widget's context menu entries is done: when the color picker closes.
+			SLATE_EVENT(FSimpleDelegate, OnContextMenuEditFinished)
 		SLATE_END_ARGS()
 
 		// Defined out of line so builds that merge modules into shared DLLs always have them to export: other modules import them, and the implicit versions can be inlined away.
@@ -61,8 +65,11 @@ namespace UE::Audio::WidgetToolkit
 		// Only overwrites settings that are not bound attributes.
 		UE_API void SetFillPainterSettings(const FAudioToolkitFillPainterSettings& InFillPainterSettings);
 
+		// The settings the context menu's reset buttons restore; the color is the one setting the menu edits.
+		UE_API void SetResetSettings(const FAudioToolkitFillWidgetSettings& InResetSettings);
+
 		// Appends this widget's editable options to a context menu, skipping caller-bound settings. Sections are the caller's responsibility.
-		// The color resets to the last color constructed or pushed through the settings.
+		// The color resets to the SetResetSettings color, else to the last one constructed or pushed through the settings.
 		UE_API void AddContextMenuEntries(FMenuBuilder& OutMenuBuilder, const FAudioToolkitContextMenuLayoutSettings& InLayout = {});
 
 		// Sets the fill color (solid mode).
@@ -113,8 +120,9 @@ namespace UE::Audio::WidgetToolkit
 
 		FAudioToolkitFillWidgetSettingsSlate Settings;
 
-		// Color the context menu resets to.
+		// Color the context menu resets to until SetResetSettings sets one.
 		FLinearColor AuthoredColor = FLinearColor::White;
+		TOptional<FLinearColor> ResetColor;
 
 		TSharedPtr<IAudioToolkitProceduralFill> ProceduralFill;
 		TSharedPtr<FActiveTimerHandle> ProceduralTimerHandle;
@@ -124,6 +132,8 @@ namespace UE::Audio::WidgetToolkit
 		float FillStart = 0.0f;
 
 		bool bAnimatedFill = false;
+
+		FSimpleDelegate OnContextMenuEditFinished;
 	};
 }
 

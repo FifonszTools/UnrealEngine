@@ -13,6 +13,7 @@
 #include "Interfaces/IAudioDataRangeReceiver.h"
 #include "Interfaces/IAudioDataReceiver.h"
 #include "Interfaces/IAudioDataValueProvider.h"
+#include "Internationalization/Text.h"
 #include "Math/UnrealMathUtility.h"
 #include "Misc/AssertionMacros.h"
 #include "Misc/Optional.h"
@@ -119,6 +120,18 @@ namespace UE::Audio::WidgetToolkit
 			UnregisterReceiverBindings(InReceiver);
 
 			EnqueueRemoveCommand(InReceiver);
+		}
+
+		// Names the audio this provider taps, for display. Game thread only.
+		void SetSourceDisplayName(const FText& InSourceDisplayName)
+		{
+			SourceDisplayName = InSourceDisplayName;
+		}
+
+		// IAudioDataProviderHandle interface overrides
+		virtual FText GetSourceDisplayName() const override
+		{
+			return SourceDisplayName;
 		}
 
 	protected:
@@ -381,6 +394,8 @@ namespace UE::Audio::WidgetToolkit
 				return !EntryPinned.IsValid() || (TargetPinned.IsValid() && EntryPinned.Get() == TargetPinned.Get());
 			});
 		}
+
+		FText SourceDisplayName;
 	};
 
 	// Shared base for value (single-value) providers.

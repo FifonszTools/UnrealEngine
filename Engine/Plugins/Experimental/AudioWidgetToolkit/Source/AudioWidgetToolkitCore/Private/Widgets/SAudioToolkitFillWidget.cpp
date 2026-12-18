@@ -26,6 +26,7 @@ namespace UE::Audio::WidgetToolkit
 		Settings.FillAmount = InArgs._FillAmount;
 		Settings.FillOrientation = InArgs._FillOrientation;
 		Settings.CornerRadius = InArgs._CornerRadius;
+		OnContextMenuEditFinished = InArgs._OnContextMenuEditFinished;
 
 		// Stops passed by value are sorted here. Bound getters are responsible for their own ordering.
 		if (Settings.FillPainterSettings.GradientStops.IsSet() && !Settings.FillPainterSettings.GradientStops.IsBound())
@@ -77,6 +78,11 @@ namespace UE::Audio::WidgetToolkit
 		Invalidate(EInvalidateWidgetReason::Paint);
 	}
 
+	void SAudioToolkitFillWidget::SetResetSettings(const FAudioToolkitFillWidgetSettings& InResetSettings)
+	{
+		ResetColor = InResetSettings.FillPainterSettings.Color;
+	}
+
 	void SAudioToolkitFillWidget::AddContextMenuEntries(FMenuBuilder& OutMenuBuilder, const FAudioToolkitContextMenuLayoutSettings& InLayout)
 	{
 		// The color is only editable while it is actually painted as a plain solid fill.
@@ -88,14 +94,15 @@ namespace UE::Audio::WidgetToolkit
 		}
 
 		MenuEntryHelpers::AddColorMenuEntry(
-			LOCTEXT("BackgroundColorLabel", "Background Color"),
-			TAttribute<FLinearColor>::CreateSP(this, &SAudioToolkitFillWidget::GetColor),
-			FOnLinearColorValueChanged::CreateSP(this, &SAudioToolkitFillWidget::HandleColorChanged),
+			MenuEntryHelpers::FAudioToolkitColorMenuEntryParams{
+				.Label               = LOCTEXT("BackgroundColorLabel", "Background Color"),
+				.Color               = TAttribute<FLinearColor>::CreateSP(this, &SAudioToolkitFillWidget::GetColor),
+				.OnColorCommitted    = FOnLinearColorValueChanged::CreateSP(this, &SAudioToolkitFillWidget::HandleColorChanged),
+				.OnColorEditFinished = OnContextMenuEditFinished,
+				.ResetColor          = MenuEntryHelpers::MakeResetValue<FLinearColor>(this, [this]() { return ResetColor.Get(AuthoredColor); }) },
 			AsShared(),
 			OutMenuBuilder,
-			InLayout,
-			MenuEntryHelpers::MakeResetValue<FLinearColor>(this, [this]() { return AuthoredColor; })
-		);
+			InLayout);
 	}
 
 	void SAudioToolkitFillWidget::HandleColorChanged(const FLinearColor InNewColor)

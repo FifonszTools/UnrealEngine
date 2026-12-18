@@ -3,7 +3,9 @@
 
 #pragma once
 
+#include "Containers/Array.h"
 #include "Modules/ModuleInterface.h"
+#include "Rack/AudioToolkitAnalyzerRackUnitRegistry.h"
 
 namespace UE::Audio::WidgetToolkit
 {
@@ -12,5 +14,9 @@ namespace UE::Audio::WidgetToolkit
 	public:
 		virtual void StartupModule() override;
 		virtual void ShutdownModule() override;
+
+	private:
+		// The analyzer rack unit types registered at startup, to unregister at shutdown.
+		TArray<FAudioToolkitAnalyzerRackUnitTypeHandle> RackUnitTypeHandles;
 	};
 }

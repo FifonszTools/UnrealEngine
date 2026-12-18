@@ -18,6 +18,7 @@
 #include "Layout/WidgetPath.h"
 #include "Math/NumericLimits.h"
 #include "Math/Vector2D.h"
+#include "Misc/AssertionMacros.h"
 #include "Rendering/SlateRenderer.h"
 #include "Styling/CoreStyle.h"
 #include "Styling/SlateTypes.h"
@@ -488,6 +489,8 @@ namespace UE::Audio::WidgetToolkit::MenuEntryHelpers
 	{
 		using namespace AudioToolkitMenuEntryHelpersPrivate;
 
+		ensureMsgf(!InParams.OnReset.IsBound() || InParams.Value.IsBound(), TEXT("Spin box menu entry '%s' has an OnReset but an unbound Value, which its reset cannot update."), *InParams.Label.Get().ToString());
+
 		TAttribute<float> Value = InParams.Value;
 		SSpinBox<float>::FOnValueChanged OnValueChanged = InParams.OnValueChanged;
 		HoldUnboundValue(Value, OnValueChanged);
@@ -508,6 +511,7 @@ namespace UE::Audio::WidgetToolkit::MenuEntryHelpers
 		const TOptional<int32> MaxFractionalDigits = InParams.FractionalDigits;
 		const TOptional<int32> MinFractionalDigits = InParams.MinFractionalDigits.Get(InParams.FractionalDigits);
 		const TAttribute<TOptional<float>> ResetValue = InParams.ResetValue;
+		const FSimpleDelegate OnReset = InParams.OnReset;
 
 		FRowContent Content;
 		Content.Label = InParams.Label;
@@ -555,15 +559,24 @@ namespace UE::Audio::WidgetToolkit::MenuEntryHelpers
 		};
 
 		// Values that show the same in the spin box count as the reset value.
-		Content.CanReset = TAttribute<bool>::CreateLambda([Value, GetBoundedResetValue, NumberFormat]()
+		// An OnReset can move other values to reach a reset value outside the current bounds, so it is compared as given.
+		Content.CanReset = TAttribute<bool>::CreateLambda([Value, ResetValue, OnReset, GetBoundedResetValue, NumberFormat]()
 		{
-			const TOptional<float> Reset = GetBoundedResetValue();
+			const TOptional<float> Reset = OnReset.IsBound() ? ResetValue.Get() : GetBoundedResetValue();
 
 			return Reset.IsSet() && NumberFormat->ToString(Value.Get()) != NumberFormat->ToString(Reset.GetValue());
 		});
 
-		Content.OnReset = FSimpleDelegate::CreateLambda([OnValueChanged, OnEditFinished, GetBoundedResetValue]()
+		Content.OnReset = FSimpleDelegate::CreateLambda([OnValueChanged, OnEditFinished, OnReset, GetBoundedResetValue]()
 		{
+			if (OnReset.IsBound())
+			{
+				OnReset.Execute();
+				OnEditFinished.ExecuteIfBound();
+
+				return;
+			}
+
 			const TOptional<float> Reset = GetBoundedResetValue();
 
 			if (Reset.IsSet())

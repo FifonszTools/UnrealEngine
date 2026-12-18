@@ -512,7 +512,7 @@ namespace UE::Audio::WidgetToolkit
 		using namespace SAudioToolkitLoudnessMeterPanelWidgetPrivate;
 
 		// The values are written straight into Slate state, so the providers feeding the panel must deliver on the game thread.
-		ensure(IsInGameThread());
+		ensureMsgf(IsInGameThread(), TEXT("SAudioToolkitLoudnessMeterPanelWidget::SetData was called off the game thread. Deliver the data on the game thread (a core ticker or AsyncTask), or feed audio from another thread through an IAudioSampleSource in an FAudioToolkitSamplesDataProvider."));
 
 		// The analysis time goes back when the provider starts over, as on a new sample rate or channel count.
 		const bool bAnalysisRestarted = InData.AnalysisTimeSeconds < LatestValues.AnalysisTimeSeconds;

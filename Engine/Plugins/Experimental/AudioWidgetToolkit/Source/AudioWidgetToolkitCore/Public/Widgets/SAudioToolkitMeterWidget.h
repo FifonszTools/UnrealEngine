@@ -42,6 +42,9 @@ namespace UE::Audio::WidgetToolkit
 	// Fired with every bar's normalized travel position, in channel order, when any of them changes.
 	DECLARE_DELEGATE_OneParam(FOnAudioToolkitMeterBarPositionsChanged, TConstArrayView<float> /*InBarPositions*/);
 
+	// Fired with the edited settings once an edit made in the options menu is done, so the owner can save them.
+	DECLARE_DELEGATE_OneParam(FOnAudioToolkitMeterSettingsChanged, const FAudioToolkitMeterWidgetSettings& /*InSettings*/);
+
 	/**
 	 * A level meter composed of one core bar per channel, a shared ruler, and a value readout per channel (read-only by
 	 * default). Vertical by default: bars side by side with their readouts and names below; horizontal stacks one row per
@@ -57,11 +60,16 @@ namespace UE::Audio::WidgetToolkit
 	public:
 		SLATE_BEGIN_ARGS(SAudioToolkitMeterWidget)
 			: _Channels({ FAudioToolkitMeterChannel() })
+			, _EnableOptionsMenu(false)
 		{}
 			SLATE_ARGUMENT(FAudioToolkitMeterWidgetSettings, Settings)
 
 			// One entry per bar, in channel order; one silent unnamed channel by default.
 			SLATE_ARGUMENT(TArray<FAudioToolkitMeterChannel>, Channels)
+
+			// Whether a right click opens the options menu (scale range and step, scale visibility and side). Off by
+			// default, so a meter in a game UI takes no right click.
+			SLATE_ARGUMENT(bool, EnableOptionsMenu)
 
 			// Provider this widget publishes the first channel's normalized bar position into. Supply one owned by a
 			// persistent object so receiver registrations survive Slate rebuilds; when null, the widget creates its own.
@@ -72,12 +80,21 @@ namespace UE::Audio::WidgetToolkit
 
 			// Fired with every bar's normalized travel position, in channel order, when any of them changes.
 			SLATE_EVENT(FOnAudioToolkitMeterBarPositionsChanged, OnBarPositionsChanged)
+
+			// Fired with the edited settings once an edit made in the options menu is done: a toggle, or a committed number.
+			SLATE_EVENT(FOnAudioToolkitMeterSettingsChanged, OnSettingsChanged)
 		SLATE_END_ARGS()
 
 		UE_API void Construct(const FArguments& InArgs);
 
 		// Pushes the style, ruler, layout, and behavior settings, reconfigures the mapping, and re-derives the display.
 		UE_API void SetSettings(const FAudioToolkitMeterWidgetSettings& InSettings);
+
+		// The settings the options menu's reset buttons restore; the struct defaults until set.
+		UE_API void SetResetSettings(const FAudioToolkitMeterWidgetSettings& InResetSettings);
+
+		// The settings with the user's edits from the options menu.
+		UE_API const FAudioToolkitMeterWidgetSettings& GetSettings() const;
 
 		// Sets the bars (one per entry), their names, levels, and peaks. Rebuilds the layout only when the number of bars, or
 		// whether names show, changes.
@@ -136,6 +153,9 @@ namespace UE::Audio::WidgetToolkit
 		// and bars past the source channels show silence.
 		UE_API virtual void SetData(const FAudioToolkitMeterChannelLevels& InData) override;
 
+		// SWidget interface overrides
+		UE_API virtual FReply OnMouseButtonUp(const FGeometry& InGeometry, const FPointerEvent& InMouseEvent) override;
+
 	private:
 		struct FChannelWidgets
 		{
@@ -192,6 +212,13 @@ namespace UE::Audio::WidgetToolkit
 
 		void HandleTextCommitted(float InTypedValue, int32 InChannelIndex);
 
+		TSharedRef<SWidget> BuildOptionsMenu();
+
+		// Applies an edit from the options menu to a copy of the settings and pushes it; CommitSettingsEdit also tells the
+		// owner the edit is done.
+		void ApplySettingsEdit(TFunctionRef<void(FAudioToolkitMeterWidgetSettings&)> InEdit);
+		void CommitSettingsEdit(TFunctionRef<void(FAudioToolkitMeterWidgetSettings&)> InEdit);
+
 		// Whether the channels show their names: on in the settings, and more than one channel or a named one.
 		bool ShouldShowNames() const;
 
@@ -217,6 +244,7 @@ namespace UE::Audio::WidgetToolkit
 		TSharedPtr<TAudioToolkitValueProvider<float>> ValueProvider;
 
 		FAudioToolkitMeterWidgetSettings Settings;
+		FAudioToolkitMeterWidgetSettings ResetSettings;
 		FAudioToolkitValueControlBehaviorSettingsSlate BehaviorSettings;
 		FAudioToolkitValueMapper Mapper;
 
@@ -225,6 +253,7 @@ namespace UE::Audio::WidgetToolkit
 
 		TFunction<TSharedRef<IAudioToolkitProceduralFill>()> ProceduralFillFactory;
 		bool bAnimatedFill = false;
+		bool bEnableOptionsMenu = false;
 
 		TArray<FText> ChannelNames;
 
@@ -243,6 +272,7 @@ namespace UE::Audio::WidgetToolkit
 
 		FOnAudioToolkitMeterValueCommitted OnValueCommitted;
 		FOnAudioToolkitMeterBarPositionsChanged OnBarPositionsChanged;
+		FOnAudioToolkitMeterSettingsChanged OnSettingsChanged;
 	};
 }
 

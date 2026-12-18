@@ -4,7 +4,6 @@
 #include "Widgets/SAudioToolkitVectorscopePanelWidget.h"
 
 #include "Framework/Application/SlateApplication.h"
-#include "Framework/Commands/UIAction.h"
 #include "Framework/Commands/UICommandInfo.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "Input/Events.h"
@@ -13,7 +12,6 @@
 #include "Layout/Clipping.h"
 #include "Layout/WidgetPath.h"
 #include "Styling/CoreStyle.h"
-#include "Textures/SlateIcon.h"
 #include "Utils/AudioToolkitMenuEntryHelpers.h"
 #include "Widgets/SAudioToolkitAxisGridWidget.h"
 #include "Widgets/SAudioToolkitFillWidget.h"
@@ -44,6 +42,10 @@ namespace UE::Audio::WidgetToolkit
 	void SAudioToolkitVectorscopePanelWidget::Construct(const FArguments& InArgs)
 	{
 		bShowGrid = InArgs._ShowGrid;
+		OnSettingsChanged = InArgs._OnSettingsChanged;
+
+		// Only when someone listens, since a menu spin box that reports its edits takes no mouse wheel.
+		const FSimpleDelegate OnChildMenuEditFinished = OnSettingsChanged.IsBound() ? FSimpleDelegate::CreateSP(this, &SAudioToolkitVectorscopePanelWidget::NotifySettingsChanged) : FSimpleDelegate();
 
 		// Nothing can be subscribed yet, so any broadcast is a no-op; this just clamps the authored windows into place before any provider registers.
 		ApplyViewWindows(InArgs._MaxPersistenceMs, InArgs._PersistenceMs);
@@ -59,6 +61,7 @@ namespace UE::Audio::WidgetToolkit
 			[
 				SAssignNew(BackgroundWidget, SAudioToolkitFillWidget)
 				.Color(InArgs._BackgroundColor)
+				.OnContextMenuEditFinished(OnChildMenuEditFinished)
 			]
 
 			// Trace viewer
@@ -68,6 +71,7 @@ namespace UE::Audio::WidgetToolkit
 			[
 				SAssignNew(VectorViewerWidget, SAudioToolkitVectorViewerWidget)
 				.Clipping(EWidgetClipping::ClipToBounds)
+				.OnContextMenuEditFinished(OnChildMenuEditFinished)
 			]
 
 			// X axis grid (vertical lines)
@@ -78,6 +82,7 @@ namespace UE::Audio::WidgetToolkit
 				SAssignNew(GridWidgetX, SAudioToolkitAxisGridWidget)
 				.Orientation(TEnumAsByte<EOrientation>(Orient_Horizontal))
 				.Visibility(this, &SAudioToolkitVectorscopePanelWidget::GetGridVisibility)
+				.OnContextMenuEditFinished(OnChildMenuEditFinished)
 			]
 
 			// Y axis grid (horizontal lines)
@@ -93,10 +98,15 @@ namespace UE::Audio::WidgetToolkit
 				.GridThickness(this, &SAudioToolkitVectorscopePanelWidget::GetFollowGridThickness)
 			]
 		];
+
+		// The children otherwise reset to the values they were built with, unlike the panel's own entries.
+		SetResetSettings(FAudioToolkitVectorscopePanelWidgetSettings());
 	}
 
 	void SAudioToolkitVectorscopePanelWidget::SetSettings(const FAudioToolkitVectorscopePanelWidgetSettings& InSettings)
 	{
+		Settings = InSettings;
+
 		if (BackgroundWidget.IsValid())
 		{
 			BackgroundWidget->SetSettings(InSettings.BackgroundSettings);
@@ -119,6 +129,60 @@ namespace UE::Audio::WidgetToolkit
 		AudioToolkitVectorscopePanelWidgetPrivate::ApplyGridSettingsToWidget(GridWidgetY, InSettings.GridSettings, Orient_Vertical);
 
 		Invalidate(EInvalidateWidgetReason::Layout | EInvalidateWidgetReason::Paint);
+	}
+
+	void SAudioToolkitVectorscopePanelWidget::SetResetSettings(const FAudioToolkitVectorscopePanelWidgetSettings& InResetSettings)
+	{
+		ResetSettings = InResetSettings;
+
+		if (BackgroundWidget.IsValid())
+		{
+			BackgroundWidget->SetResetSettings(InResetSettings.BackgroundSettings);
+		}
+
+		if (VectorViewerWidget.IsValid())
+		{
+			VectorViewerWidget->SetResetSettings(InResetSettings.ViewerSettings);
+		}
+
+		if (GridWidgetX.IsValid())
+		{
+			GridWidgetX->SetResetSettings(InResetSettings.GridSettings);
+		}
+
+		if (GridWidgetY.IsValid())
+		{
+			GridWidgetY->SetResetSettings(InResetSettings.GridSettings);
+		}
+	}
+
+	FAudioToolkitVectorscopePanelWidgetSettings SAudioToolkitVectorscopePanelWidget::GetSettings() const
+	{
+		FAudioToolkitVectorscopePanelWidgetSettings CurrentSettings = Settings;
+		CurrentSettings.bShowGrid = bShowGrid.Get();
+		CurrentSettings.PersistenceMs = DesiredViewWindowMs;
+		CurrentSettings.MaxPersistenceMs = MaxPersistenceMs;
+
+		if (BackgroundWidget.IsValid())
+		{
+			CurrentSettings.BackgroundSettings.FillPainterSettings.Color = BackgroundWidget->GetColor();
+		}
+
+		if (VectorViewerWidget.IsValid())
+		{
+			CurrentSettings.ViewerSettings.LineColor = VectorViewerWidget->GetLineColor();
+			CurrentSettings.ViewerSettings.LineThickness = VectorViewerWidget->GetLineThickness();
+			CurrentSettings.ViewerSettings.ScaleFactor = VectorViewerWidget->GetScaleFactor();
+		}
+
+		// The Y grid follows the X grid's style.
+		if (GridWidgetX.IsValid())
+		{
+			CurrentSettings.GridSettings.GridColor = GridWidgetX->GetGridColor();
+			CurrentSettings.GridSettings.GridThickness = GridWidgetX->GetGridThickness();
+		}
+
+		return CurrentSettings;
 	}
 
 	EVisibility SAudioToolkitVectorscopePanelWidget::GetGridVisibility() const
@@ -235,14 +299,21 @@ namespace UE::Audio::WidgetToolkit
 		SetViewWindowMs(InNewValue);
 	}
 
-	void SAudioToolkitVectorscopePanelWidget::HandleShowGridToggled()
+	void SAudioToolkitVectorscopePanelWidget::HandleShowGridChanged(const bool bInShowGrid)
 	{
-		bShowGrid = !bShowGrid.Get();
+		bShowGrid = bInShowGrid;
+
+		NotifySettingsChanged();
 	}
 
 	bool SAudioToolkitVectorscopePanelWidget::IsShowGridChecked() const
 	{
 		return bShowGrid.Get();
+	}
+
+	void SAudioToolkitVectorscopePanelWidget::NotifySettingsChanged() const
+	{
+		OnSettingsChanged.ExecuteIfBound(GetSettings());
 	}
 
 	TSharedRef<SWidget> SAudioToolkitVectorscopePanelWidget::BuildContextMenu()
@@ -266,6 +337,13 @@ namespace UE::Audio::WidgetToolkit
 			SpinBoxParams.FractionalDigits = 0;
 			SpinBoxParams.Value = DesiredViewWindowMs;
 			SpinBoxParams.OnValueChanged = SSpinBox<float>::FOnValueChanged::CreateSP(this, &SAudioToolkitVectorscopePanelWidget::HandlePersistenceChanged);
+			SpinBoxParams.ResetValue = TOptional<float>(ResetSettings.PersistenceMs);
+
+			// Only when someone listens, since a menu spin box that reports its edits takes no mouse wheel.
+			if (OnSettingsChanged.IsBound())
+			{
+				SpinBoxParams.OnEditFinished = FSimpleDelegate::CreateSP(this, &SAudioToolkitVectorscopePanelWidget::NotifySettingsChanged);
+			}
 
 			AddSpinBoxMenuEntry(SpinBoxParams, MenuBuilder);
 		}
@@ -306,18 +384,14 @@ namespace UE::Audio::WidgetToolkit
 			// Show grid
 			if (!bShowGrid.IsBound())
 			{
-				MenuBuilder.AddMenuEntry(
-					LOCTEXT("ShowGridLabel", "Show Grid"),
-					LOCTEXT("ShowGridTooltip", "Toggles the grid overlays."),
-					FSlateIcon(),
-					FUIAction(
-						FExecuteAction::CreateSP(this, &SAudioToolkitVectorscopePanelWidget::HandleShowGridToggled),
-						FCanExecuteAction(),
-						FIsActionChecked::CreateSP(this, &SAudioToolkitVectorscopePanelWidget::IsShowGridChecked)
-					),
-					NAME_None,
-					EUserInterfaceActionType::ToggleButton
-				);
+				AddCheckBoxMenuEntry(
+					FAudioToolkitCheckBoxMenuEntryParams{
+						.Label            = LOCTEXT("ShowGridLabel", "Show Grid"),
+						.ToolTip          = LOCTEXT("ShowGridTooltip", "Toggles the grid overlays."),
+						.IsChecked        = TAttribute<bool>::CreateSP(this, &SAudioToolkitVectorscopePanelWidget::IsShowGridChecked),
+						.OnCheckedChanged = TDelegate<void(bool)>::CreateSP(this, &SAudioToolkitVectorscopePanelWidget::HandleShowGridChanged),
+						.ResetValue       = TOptional<bool>(ResetSettings.bShowGrid) },
+					MenuBuilder);
 			}
 		}
 		MenuBuilder.EndSection();

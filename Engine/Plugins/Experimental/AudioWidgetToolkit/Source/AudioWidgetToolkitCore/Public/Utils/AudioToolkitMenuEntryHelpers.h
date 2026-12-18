@@ -60,6 +60,11 @@ namespace UE::Audio::WidgetToolkit::MenuEntryHelpers
 		SSpinBox<float>::FOnValueChanged OnValueChanged;
 		TAttribute<TOptional<float>> ResetValue;
 
+		// Performs the reset in place of passing ResetValue to OnValueChanged, for a value whose reset can move other values.
+		// While bound, the reset button compares with ResetValue as given rather than held to the current bounds.
+		// Requires a bound Value, since the row reads the reset value back from it.
+		FSimpleDelegate OnReset;
+
 		// Fired once an edit is done (Enter, focus loss, the end of a drag, or a reset), after OnValueChanged has the value.
 		// While bound, the spin box takes no mouse wheel, whose steps would end no edit.
 		FSimpleDelegate OnEditFinished;

@@ -29,6 +29,9 @@ class IAudioToolkitUMGWidgetDataReceiver
 
 public:
 	// Attaches a provider whose generated views drive this widget.
+	// The widget registers inline, so the provider must deliver on the game thread.
+	// Hand data from another thread over to the game thread with a core ticker or AsyncTask.
+	// Feed audio from another thread through an IAudioSampleSource in an FAudioToolkitSamplesDataProvider.
 	virtual void AttachToProvider(const TSharedRef<UE::Audio::WidgetToolkit::IAudioDataProviderHandle>& InProvider) = 0;
 
 	// Detaches the current provider.

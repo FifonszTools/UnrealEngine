@@ -18,7 +18,9 @@ public class AudioWidgetToolkitTests : ModuleRules
 				"Core",
 				"CoreUObject",
 				"Engine",
+				"InputCore",
 				"SignalProcessing",
+				"Slate",
 				"SlateCore",
 				"UMG",
 			}

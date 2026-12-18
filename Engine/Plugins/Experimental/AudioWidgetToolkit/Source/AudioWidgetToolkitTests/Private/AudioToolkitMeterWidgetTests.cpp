@@ -2,6 +2,8 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "DSP/Dsp.h"
+#include "Input/Events.h"
+#include "InputCoreTypes.h"
 #include "Layout/ArrangedChildren.h"
 #include "Layout/ArrangedWidget.h"
 #include "Layout/Geometry.h"
@@ -358,6 +360,57 @@ bool FAudioToolkitMeterWidgetHorizontalBarHeightTest::RunTest(const FString& InP
 			TestEqual(FString::Printf(TEXT("Bar %d height"), BarIndex), Bars[BarIndex].Geometry.GetLocalSize().Y, BarHeight, UE_KINDA_SMALL_NUMBER);
 		}
 	}
+
+	return true;
+}
+
+// A meter takes no right click unless its owner enables the options menu, so a meter in a game UI never opens one.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAudioToolkitMeterWidgetOptionsMenuOffByDefaultTest, "AudioWidgetToolkit.MeterWidget.OptionsMenuOffByDefault", AUDIO_TOOLKIT_METER_WIDGET_TEST_FLAGS)
+bool FAudioToolkitMeterWidgetOptionsMenuOffByDefaultTest::RunTest(const FString& InParameters)
+{
+	using namespace UE::Audio::WidgetToolkit;
+
+	const TSharedRef<SAudioToolkitMeterWidget> Meter = SNew(SAudioToolkitMeterWidget);
+
+	const FPointerEvent RightClick(
+		0 /*InPointerIndex*/,
+		FVector2f::ZeroVector,
+		FVector2f::ZeroVector,
+		TSet<FKey>(),
+		EKeys::RightMouseButton,
+		0.0f /*InWheelDelta*/,
+		FModifierKeysState());
+
+	TestFalse(TEXT("Right click handled"), Meter->OnMouseButtonUp(FGeometry(), RightClick).IsEventHandled());
+
+	return true;
+}
+
+// Settings pushed by the owner are what GetSettings returns and are not reported back; only an edit in the options menu is.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAudioToolkitMeterWidgetPushedSettingsNotReportedTest, "AudioWidgetToolkit.MeterWidget.PushedSettingsNotReported", AUDIO_TOOLKIT_METER_WIDGET_TEST_FLAGS)
+bool FAudioToolkitMeterWidgetPushedSettingsNotReportedTest::RunTest(const FString& InParameters)
+{
+	using namespace UE::Audio::WidgetToolkit;
+
+	int32 NumSettingsChanged = 0;
+
+	const TSharedRef<SAudioToolkitMeterWidget> Meter = SNew(SAudioToolkitMeterWidget)
+		.EnableOptionsMenu(true)
+		.OnSettingsChanged_Lambda([&NumSettingsChanged](const FAudioToolkitMeterWidgetSettings& InSettings)
+		{
+			++NumSettingsChanged;
+		});
+
+	FAudioToolkitMeterWidgetSettings Settings;
+	Settings.Behavior.RangeStart = -96.0f;
+	Settings.Ruler.Step = 6.0f;
+	Settings.Ruler.Side = EAudioToolkitRulerSide::RightOrBottom;
+	Meter->SetSettings(Settings);
+
+	TestEqual(TEXT("Range start"), Meter->GetSettings().Behavior.RangeStart, -96.0f);
+	TestEqual(TEXT("Ruler step"), Meter->GetSettings().Ruler.Step, 6.0f);
+	TestTrue(TEXT("Ruler side"), Meter->GetSettings().Ruler.Side == EAudioToolkitRulerSide::RightOrBottom);
+	TestEqual(TEXT("Settings changed events"), NumSettingsChanged, 0);
 
 	return true;
 }

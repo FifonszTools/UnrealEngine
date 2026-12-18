@@ -20,6 +20,9 @@ namespace UE::Audio::WidgetToolkit
 	class SAudioToolkitFillWidget;
 	class SAudioToolkitVectorViewerWidget;
 
+	// Fired with the edited settings once an edit made in the context menu is done, so the owner can save them.
+	DECLARE_DELEGATE_OneParam(FOnAudioToolkitVectorscopeSettingsChanged, const FAudioToolkitVectorscopePanelWidgetSettings& /*InSettings*/);
+
 	/**
 	 * Composes an X/Y trace viewer with two grid overlays (horizontal + vertical). Data pushed to the panel is forwarded to the viewer.
 	 */
@@ -39,12 +42,22 @@ namespace UE::Audio::WidgetToolkit
 			// Behavior
 			SLATE_ARGUMENT(float, PersistenceMs)
 			SLATE_ARGUMENT(float, MaxPersistenceMs)
+
+			// Fired with the edited settings once an edit made in the context menu is done: a toggle, a committed number,
+			// or a closed color picker.
+			SLATE_EVENT(FOnAudioToolkitVectorscopeSettingsChanged, OnSettingsChanged)
 		SLATE_END_ARGS()
 
 		UE_API void Construct(const FArguments& InArgs);
 
 		// Pushes the aggregate settings, forwarding each part to the child widgets.
 		UE_API void SetSettings(const FAudioToolkitVectorscopePanelWidgetSettings& InSettings);
+
+		// The settings the context menu's reset buttons restore, forwarded to the child widgets; the struct defaults until set.
+		UE_API void SetResetSettings(const FAudioToolkitVectorscopePanelWidgetSettings& InResetSettings);
+
+		// The settings last pushed, with the user's edits from the context menu read back from the child widgets.
+		UE_API FAudioToolkitVectorscopePanelWidgetSettings GetSettings() const;
 
 		// IAudioDataReceiver interface overrides
 		UE_API virtual void SetData(const FAudioToolkitFixedSampledSequenceView& InData) override;
@@ -89,13 +102,21 @@ namespace UE::Audio::WidgetToolkit
 		void HandlePersistenceChanged(const float InNewValue);
 
 		// Context-menu grid toggle.
-		void HandleShowGridToggled();
+		void HandleShowGridChanged(const bool bInShowGrid);
 		bool IsShowGridChecked() const;
+
+		// Tells the owner a context menu edit is done.
+		void NotifySettingsChanged() const;
 
 		TSharedPtr<SAudioToolkitFillWidget> BackgroundWidget;
 		TSharedPtr<SAudioToolkitVectorViewerWidget> VectorViewerWidget;
 		TSharedPtr<SAudioToolkitAxisGridWidget> GridWidgetX;
 		TSharedPtr<SAudioToolkitAxisGridWidget> GridWidgetY;
+
+		// The settings last pushed; the context menu edits live in the child widgets and the members below.
+		FAudioToolkitVectorscopePanelWidgetSettings Settings;
+
+		FAudioToolkitVectorscopePanelWidgetSettings ResetSettings;
 
 		// Hard ceiling on the authored maximum persistence; bounds worst-case capture memory.
 		static constexpr float AbsoluteMaxPersistenceMs = VectorscopePanelWidgetSettingsDefaults::MaxPersistenceMs;
@@ -110,6 +131,7 @@ namespace UE::Audio::WidgetToolkit
 		TAttribute<bool> bShowGrid = VectorscopePanelWidgetSettingsDefaults::bShowGrid;
 
 		FOnViewRequestChanged ViewRequestChangedDelegate;
+		FOnAudioToolkitVectorscopeSettingsChanged OnSettingsChanged;
 	};
 }
 

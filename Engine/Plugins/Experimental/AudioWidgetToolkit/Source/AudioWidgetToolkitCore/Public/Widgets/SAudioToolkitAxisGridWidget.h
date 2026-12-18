@@ -5,6 +5,7 @@
 
 #include "Containers/Array.h"
 #include "Math/Color.h"
+#include "Misc/Optional.h"
 #include "Rendering/RenderingCommon.h"
 #include "Settings/AudioToolkitAxisGridWidgetSettings.h"
 #include "Settings/AudioToolkitContextMenuLayoutSettings.h"
@@ -45,12 +46,19 @@ namespace UE::Audio::WidgetToolkit
 			SLATE_ARGUMENT(EAudioToolkitGridDivideMode, DivideMode)
 			SLATE_ARGUMENT(int32, NumDivisions)
 			SLATE_ARGUMENT(int32, NumMinorDivisions)
+
+			// Fired once an edit made through this widget's context menu entries is done: a committed thickness, or when the
+			// color picker closes.
+			SLATE_EVENT(FSimpleDelegate, OnContextMenuEditFinished)
 		SLATE_END_ARGS()
 
 		UE_API void Construct(const FArguments& InArgs);
 
 		// Pushes the style + behavior fields from a settings struct (used by the UMG wrapper). Only overwrites fields that are not caller-bound.
 		UE_API void SetSettings(const FAudioToolkitAxisGridWidgetSettings& InSettings);
+
+		// The settings the context menu's reset buttons restore; until set, the last ones constructed or pushed.
+		UE_API void SetResetSettings(const FAudioToolkitAxisGridWidgetSettings& InResetSettings);
 
 		// Appends this widget's editable options to a context menu, skipping caller-bound settings. Sections are the caller's responsibility.
 		UE_API void AddContextMenuEntries(FMenuBuilder& OutMenuBuilder, const FAudioToolkitContextMenuLayoutSettings& InLayout = {});
@@ -79,14 +87,19 @@ namespace UE::Audio::WidgetToolkit
 		// Live colour the menu swatch binds to.
 		FLinearColor GetGridLinearColor() const;
 
+		// What the context menu's reset buttons restore.
+		FSlateColor GetResetGridColor() const;
+		float GetResetGridThickness() const;
+
 		// Recomputes DivisionRatios from the current DivideMode/NumDivisions. Call after Settings change.
 		void RebuildDivisionRatios();
 
 		FAudioToolkitAxisGridWidgetSettingsSlate Settings;
 
-		// Values the context menu resets to: the last ones constructed or pushed through the settings.
+		// Values the context menu resets to while ResetSettings is unset: the last ones constructed or pushed.
 		FSlateColor AuthoredGridColor;
 		float AuthoredGridThickness = 1.0f;
+		TOptional<FAudioToolkitAxisGridWidgetSettings> ResetSettings;
 
 		// Draws one line per ratio across the widget.
 		void DrawLines(const TArray<float>& InRatios, const FGeometry& InAllottedGeometry, FSlateWindowElementList& OutDrawElements, int32 InLayerId, ESlateDrawEffect InDrawEffects, const FLinearColor& InColor) const;
@@ -100,6 +113,8 @@ namespace UE::Audio::WidgetToolkit
 		mutable TArray<FVector2f> LinePoints;
 		mutable TArray<float> SourceRatios;
 		mutable TArray<float> MinorRatios;
+
+		FSimpleDelegate OnContextMenuEditFinished;
 	};
 }
 

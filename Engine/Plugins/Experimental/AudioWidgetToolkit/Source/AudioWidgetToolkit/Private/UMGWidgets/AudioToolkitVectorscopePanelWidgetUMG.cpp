@@ -69,6 +69,9 @@ void UAudioToolkitVectorscopePanelWidget::UpdateWidgetAppearance()
 		AudioToolkitVectorscopePanelWidget->SetSettings(Settings);
 	}
 
+	// The options menu's reset buttons go back to the designer's settings.
+	AudioToolkitVectorscopePanelWidget->SetResetSettings(Settings);
+
 	AudioToolkitVectorscopePanelWidget->SetAnimatedFill(BackgroundDynamicMaterialInstance != nullptr);
 }
 

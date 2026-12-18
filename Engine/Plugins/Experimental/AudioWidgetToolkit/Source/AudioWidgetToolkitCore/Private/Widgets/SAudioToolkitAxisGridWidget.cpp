@@ -55,6 +55,8 @@ namespace UE::Audio::WidgetToolkit
 		AuthoredGridColor = Settings.GridColor.Get();
 		AuthoredGridThickness = GetGridThickness();
 
+		OnContextMenuEditFinished = InArgs._OnContextMenuEditFinished;
+
 		RebuildDivisionRatios();
 	}
 
@@ -96,6 +98,11 @@ namespace UE::Audio::WidgetToolkit
 		Invalidate(EInvalidateWidgetReason::Layout | EInvalidateWidgetReason::Paint);
 	}
 
+	void SAudioToolkitAxisGridWidget::SetResetSettings(const FAudioToolkitAxisGridWidgetSettings& InResetSettings)
+	{
+		ResetSettings = InResetSettings;
+	}
+
 	void SAudioToolkitAxisGridWidget::AddContextMenuEntries(FMenuBuilder& OutMenuBuilder, const FAudioToolkitContextMenuLayoutSettings& InLayout)
 	{
 		using namespace MenuEntryHelpers;
@@ -103,14 +110,15 @@ namespace UE::Audio::WidgetToolkit
 		if (!Settings.GridColor.IsBound())
 		{
 			AddColorMenuEntry(
-				LOCTEXT("GridColorLabel", "Grid Color"),
-				TAttribute<FLinearColor>::CreateSP(this, &SAudioToolkitAxisGridWidget::GetGridLinearColor),
-				FOnLinearColorValueChanged::CreateSP(this, &SAudioToolkitAxisGridWidget::HandleGridColorChanged),
+				FAudioToolkitColorMenuEntryParams{
+					.Label               = LOCTEXT("GridColorLabel", "Grid Color"),
+					.Color               = TAttribute<FLinearColor>::CreateSP(this, &SAudioToolkitAxisGridWidget::GetGridLinearColor),
+					.OnColorCommitted    = FOnLinearColorValueChanged::CreateSP(this, &SAudioToolkitAxisGridWidget::HandleGridColorChanged),
+					.OnColorEditFinished = OnContextMenuEditFinished,
+					.ResetColor          = MakeResetValue<FLinearColor>(this, [this]() { return GetResetGridColor().GetSpecifiedColor(); }) },
 				AsShared(),
 				OutMenuBuilder,
-				InLayout,
-				MakeResetValue<FLinearColor>(this, [this]() { return AuthoredGridColor.GetSpecifiedColor(); })
-			);
+				InLayout);
 		}
 
 		if (!Settings.GridThickness.IsBound())
@@ -124,7 +132,8 @@ namespace UE::Audio::WidgetToolkit
 			SpinBoxParams.FractionalDigits = 0;
 			SpinBoxParams.Value = TAttribute<float>::CreateSP(this, &SAudioToolkitAxisGridWidget::GetGridThickness);
 			SpinBoxParams.OnValueChanged = SSpinBox<float>::FOnValueChanged::CreateSP(this, &SAudioToolkitAxisGridWidget::HandleGridThicknessChanged);
-			SpinBoxParams.ResetValue = MakeResetValue<float>(this, [this]() { return AuthoredGridThickness; });
+			SpinBoxParams.ResetValue = MakeResetValue<float>(this, [this]() { return GetResetGridThickness(); });
+			SpinBoxParams.OnEditFinished = OnContextMenuEditFinished;
 
 			AddSpinBoxMenuEntry(SpinBoxParams, OutMenuBuilder, InLayout);
 		}
@@ -149,8 +158,9 @@ namespace UE::Audio::WidgetToolkit
 
 	void SAudioToolkitAxisGridWidget::HandleGridColorChanged(const FLinearColor InNewColor)
 	{
-		// A reset commits the authored color resolved; restoring the authored FSlateColor keeps its theme or foreground rule.
-		Settings.GridColor = InNewColor == AuthoredGridColor.GetSpecifiedColor() ? AuthoredGridColor : FSlateColor(InNewColor);
+		// A reset commits the reset color resolved; restoring the reset FSlateColor keeps its theme or foreground rule.
+		const FSlateColor ResetGridColor = GetResetGridColor();
+		Settings.GridColor = InNewColor == ResetGridColor.GetSpecifiedColor() ? ResetGridColor : FSlateColor(InNewColor);
 
 		Invalidate(EInvalidateWidgetReason::Paint);
 	}
@@ -165,6 +175,16 @@ namespace UE::Audio::WidgetToolkit
 	FLinearColor SAudioToolkitAxisGridWidget::GetGridLinearColor() const
 	{
 		return Settings.GridColor.Get().GetSpecifiedColor();
+	}
+
+	FSlateColor SAudioToolkitAxisGridWidget::GetResetGridColor() const
+	{
+		return ResetSettings.IsSet() ? ResetSettings->GridColor : AuthoredGridColor;
+	}
+
+	float SAudioToolkitAxisGridWidget::GetResetGridThickness() const
+	{
+		return ResetSettings.IsSet() ? ResetSettings->GridThickness : AuthoredGridThickness;
 	}
 
 	void SAudioToolkitAxisGridWidget::RebuildDivisionRatios()

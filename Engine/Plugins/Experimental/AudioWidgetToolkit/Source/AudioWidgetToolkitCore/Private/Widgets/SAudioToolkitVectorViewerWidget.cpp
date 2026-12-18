@@ -23,6 +23,8 @@ namespace UE::Audio::WidgetToolkit
 		Settings.DesiredSize = InArgs._DesiredSize;
 
 		Settings.ScaleFactor = InArgs._ScaleFactor;
+
+		OnContextMenuEditFinished = InArgs._OnContextMenuEditFinished;
 	}
 
 	void SAudioToolkitVectorViewerWidget::SetSettings(const FAudioToolkitVectorViewerWidgetSettings& InSettings)
@@ -50,6 +52,11 @@ namespace UE::Audio::WidgetToolkit
 		Invalidate(EInvalidateWidgetReason::Layout | EInvalidateWidgetReason::Paint);
 	}
 
+	void SAudioToolkitVectorViewerWidget::SetResetSettings(const FAudioToolkitVectorViewerWidgetSettings& InResetSettings)
+	{
+		ResetSettings = InResetSettings;
+	}
+
 	void SAudioToolkitVectorViewerWidget::AddContextMenuEntries(FMenuBuilder& OutMenuBuilder)
 	{
 		using namespace MenuEntryHelpers;
@@ -57,12 +64,14 @@ namespace UE::Audio::WidgetToolkit
 		if (!Settings.LineColor.IsBound())
 		{
 			AddColorMenuEntry(
-				LOCTEXT("LineColorLabel", "Line Color"),
-				TAttribute<FLinearColor>::CreateSP(this, &SAudioToolkitVectorViewerWidget::GetLineColor),
-				FOnLinearColorValueChanged::CreateSP(this, &SAudioToolkitVectorViewerWidget::HandleLineColorChanged),
+				FAudioToolkitColorMenuEntryParams{
+					.Label               = LOCTEXT("LineColorLabel", "Line Color"),
+					.Color               = TAttribute<FLinearColor>::CreateSP(this, &SAudioToolkitVectorViewerWidget::GetLineLinearColor),
+					.OnColorCommitted    = FOnLinearColorValueChanged::CreateSP(this, &SAudioToolkitVectorViewerWidget::HandleLineColorChanged),
+					.OnColorEditFinished = OnContextMenuEditFinished,
+					.ResetColor          = TOptional<FLinearColor>(ResetSettings.LineColor.GetSpecifiedColor()) },
 				AsShared(),
-				OutMenuBuilder
-			);
+				OutMenuBuilder);
 		}
 
 		if (!Settings.LineThickness.IsBound())
@@ -75,6 +84,8 @@ namespace UE::Audio::WidgetToolkit
 			SpinBoxParams.FractionalDigits = 1;
 			SpinBoxParams.Value = Settings.LineThickness.Get();
 			SpinBoxParams.OnValueChanged = SSpinBox<float>::FOnValueChanged::CreateSP(this, &SAudioToolkitVectorViewerWidget::HandleLineThicknessChanged);
+			SpinBoxParams.ResetValue = TOptional<float>(ResetSettings.LineThickness);
+			SpinBoxParams.OnEditFinished = OnContextMenuEditFinished;
 
 			AddSpinBoxMenuEntry(SpinBoxParams, OutMenuBuilder);
 		}
@@ -89,6 +100,8 @@ namespace UE::Audio::WidgetToolkit
 			SpinBoxParams.FractionalDigits = 2;
 			SpinBoxParams.Value = Settings.ScaleFactor.Get();
 			SpinBoxParams.OnValueChanged = SSpinBox<float>::FOnValueChanged::CreateSP(this, &SAudioToolkitVectorViewerWidget::HandleScaleChanged);
+			SpinBoxParams.ResetValue = TOptional<float>(ResetSettings.ScaleFactor);
+			SpinBoxParams.OnEditFinished = OnContextMenuEditFinished;
 
 			AddSpinBoxMenuEntry(SpinBoxParams, OutMenuBuilder);
 		}
@@ -96,7 +109,8 @@ namespace UE::Audio::WidgetToolkit
 
 	void SAudioToolkitVectorViewerWidget::HandleLineColorChanged(const FLinearColor InNewColor)
 	{
-		Settings.LineColor = FSlateColor(InNewColor);
+		// A reset commits the reset color resolved; restoring the reset FSlateColor keeps its theme or foreground rule.
+		Settings.LineColor = InNewColor == ResetSettings.LineColor.GetSpecifiedColor() ? ResetSettings.LineColor : FSlateColor(InNewColor);
 
 		Invalidate(EInvalidateWidgetReason::Paint);
 	}
@@ -115,9 +129,24 @@ namespace UE::Audio::WidgetToolkit
 		Invalidate(EInvalidateWidgetReason::Paint);
 	}
 
-	FLinearColor SAudioToolkitVectorViewerWidget::GetLineColor() const
+	FSlateColor SAudioToolkitVectorViewerWidget::GetLineColor() const
+	{
+		return Settings.LineColor.Get();
+	}
+
+	FLinearColor SAudioToolkitVectorViewerWidget::GetLineLinearColor() const
 	{
 		return Settings.LineColor.Get().GetSpecifiedColor();
+	}
+
+	float SAudioToolkitVectorViewerWidget::GetLineThickness() const
+	{
+		return Settings.LineThickness.Get();
+	}
+
+	float SAudioToolkitVectorViewerWidget::GetScaleFactor() const
+	{
+		return Settings.ScaleFactor.Get();
 	}
 
 	void SAudioToolkitVectorViewerWidget::SetData(const FAudioToolkitFixedSampledSequenceView& InData)

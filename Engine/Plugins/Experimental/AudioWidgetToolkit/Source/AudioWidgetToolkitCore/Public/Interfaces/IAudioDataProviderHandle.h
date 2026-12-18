@@ -4,6 +4,7 @@
 #pragma once
 
 #include "CoreTypes.h"
+#include "Internationalization/Text.h"
 #include "Math/MathFwd.h"
 #include "UObject/NameTypes.h"
 
@@ -33,6 +34,12 @@ namespace UE::Audio::WidgetToolkit
 
 		// The provider interface behind this handle: GetDataTypeId names the product, this names the delivery shape.
 		virtual EAudioDataProviderKind GetProviderKind() const = 0;
+
+		// Names the audio this provider taps, for display (a submix or bus name); empty when the host gives none. Game thread only.
+		virtual FText GetSourceDisplayName() const
+		{
+			return FText::GetEmpty();
+		}
 
 		// Begins polling the source - implementers are responsible for making this safe to call multiple times.
 		virtual void Start() = 0;

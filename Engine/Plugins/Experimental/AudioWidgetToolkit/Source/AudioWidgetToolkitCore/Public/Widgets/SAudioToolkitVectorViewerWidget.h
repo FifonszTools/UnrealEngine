@@ -18,7 +18,7 @@ namespace UE::Audio::WidgetToolkit
 	/**
 	 * Draws an X/Y (Lissajous) trace from interleaved sample data. Mono plots (sample, 0); stereo/multi plots the first two channels as (L, R).
 	 */
-	class UE_API SAudioToolkitVectorViewerWidget : public SLeafWidget, public IAudioDataReceiver<FAudioToolkitFixedSampledSequenceView>
+	class SAudioToolkitVectorViewerWidget : public SLeafWidget, public IAudioDataReceiver<FAudioToolkitFixedSampledSequenceView>
 	{
 	public:
 		SLATE_BEGIN_ARGS(SAudioToolkitVectorViewerWidget)
@@ -34,23 +34,37 @@ namespace UE::Audio::WidgetToolkit
 
 			// Behavior
 			SLATE_ATTRIBUTE(float, ScaleFactor)
+
+			// Fired once an edit made through this widget's context menu entries is done: a committed number, or when the
+			// color picker closes.
+			SLATE_EVENT(FSimpleDelegate, OnContextMenuEditFinished)
 		SLATE_END_ARGS()
 
-		void Construct(const FArguments& InArgs);
+		UE_API void Construct(const FArguments& InArgs);
 
 		// Pushes the style + behavior fields from a settings struct (used by the UMG wrapper). Only overwrites fields that are not caller-bound.
-		void SetSettings(const FAudioToolkitVectorViewerWidgetSettings& InSettings);
+		UE_API void SetSettings(const FAudioToolkitVectorViewerWidgetSettings& InSettings);
+
+		// The settings the context menu's reset buttons restore; the struct defaults until set.
+		UE_API void SetResetSettings(const FAudioToolkitVectorViewerWidgetSettings& InResetSettings);
 
 		// Appends this widget's editable options to a context menu, skipping caller-bound settings. Sections are the caller's responsibility.
-		void AddContextMenuEntries(FMenuBuilder& OutMenuBuilder);
+		UE_API void AddContextMenuEntries(FMenuBuilder& OutMenuBuilder);
+
+		// Current line color.
+		UE_API FSlateColor GetLineColor() const;
+
+		// Current trace thickness, in slate units, and scale.
+		UE_API float GetLineThickness() const;
+		UE_API float GetScaleFactor() const;
 
 		// IAudioDataReceiver interface overrides
-		virtual void SetData(const FAudioToolkitFixedSampledSequenceView& InData) override;
+		UE_API virtual void SetData(const FAudioToolkitFixedSampledSequenceView& InData) override;
 
 		// SWidget interface overrides
-		virtual int32 OnPaint(const FPaintArgs& InArgs, const FGeometry& InAllottedGeometry, const FSlateRect& InCullingRect, FSlateWindowElementList& OutDrawElements, int32 InLayerId, const FWidgetStyle& InWidgetStyle, bool bInParentEnabled) const override;
-		virtual FVector2D ComputeDesiredSize(float InLayoutScaleMultiplier) const override;
-		virtual bool ComputeVolatility() const override;
+		UE_API virtual int32 OnPaint(const FPaintArgs& InArgs, const FGeometry& InAllottedGeometry, const FSlateRect& InCullingRect, FSlateWindowElementList& OutDrawElements, int32 InLayerId, const FWidgetStyle& InWidgetStyle, bool bInParentEnabled) const override;
+		UE_API virtual FVector2D ComputeDesiredSize(float InLayoutScaleMultiplier) const override;
+		UE_API virtual bool ComputeVolatility() const override;
 
 	private:
 		// Context-menu handlers.
@@ -58,15 +72,19 @@ namespace UE::Audio::WidgetToolkit
 		void HandleLineThicknessChanged(const float InNewValue);
 		void HandleScaleChanged(const float InNewValue);
 
-		// Live colour the menu swatch binds to.
-		FLinearColor GetLineColor() const;
+		// Live color the menu swatch binds to.
+		FLinearColor GetLineLinearColor() const;
 
 		FAudioToolkitVectorViewerWidgetSettingsSlate Settings;
+
+		FAudioToolkitVectorViewerWidgetSettings ResetSettings;
 
 		FAudioToolkitFixedSampledSequenceView View;
 
 		// Reused across paints to avoid a per-frame allocation on the audio-rate paint path.
 		mutable TArray<FVector2f> PointsToDraw;
+
+		FSimpleDelegate OnContextMenuEditFinished;
 	};
 }
 
