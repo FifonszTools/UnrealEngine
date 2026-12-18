@@ -81,6 +81,26 @@ public:
 	virtual uint32 GetMetricsCollectionId() const override { return MetricsCollectionId; }
 	virtual void SetMetricsCollectionId(uint32 CollectionId) override { MetricsCollectionId = CollectionId; }
 
+	virtual bool HasReferences() const override { return bHasReferences; }
+	virtual FObjectReferencesSummary GetReferencesSummary() const override { return ReferencesSummary; }
+	virtual const TCHAR* GetReferenceLabel(uint16 LabelId) const override
+	{
+		return LabelId < uint16(ReferenceLabels.Num()) ? ReferenceLabels[LabelId] : nullptr;
+	}
+	virtual uint32 GetNumExternalReferencers() const override { return uint32(ExternalReferencerNames.Num()); }
+	virtual const TCHAR* GetExternalReferencerName(uint32 ReferencerId) const override
+	{
+		const uint32 Index = ReferencerId & ~ObjectExternalReferencerIdBit;
+		return (ReferencerId & ObjectExternalReferencerIdBit) && Index < uint32(ExternalReferencerNames.Num()) ? ExternalReferencerNames[Index] : nullptr;
+	}
+	virtual TConstArrayView<FObjectGCInfo> GetGCInfos() const override { return GCInfos; }
+
+	virtual void AddObjectReferences(uint32 ReferencerId, TConstArrayView<uint32> ObjectIds, TConstArrayView<uint16> LabelIds) override;
+	virtual void AddReferenceLabel(uint16 LabelId, const TCHAR* PersistentName) override;
+	virtual bool AddExternalReferencer(uint32 ReferencerId, const TCHAR* PersistentName) override;
+	virtual bool AddGCInfo(const FObjectGCInfo& Info) override;
+	virtual void SetReferencesSummary(const FObjectReferencesSummary& Summary) override;
+
 	inline bool IsEmpty() const
 	{
 		return Objects.IsEmpty() && References.IsEmpty();
@@ -119,6 +139,12 @@ private:
 	TArray<FObjectTracedTotal> TracedTotals; // ascending object id
 	TArray<FObjectReferenceInfo> References;
 	uint32 MetricsCollectionId = 0;
+	bool bHasReferences = false;
+	FObjectReferencesSummary ReferencesSummary;
+	uint32 NumReferencesToUntracedObjects = 0;
+	TArray<const TCHAR*> ReferenceLabels; // indexed by label id
+	TArray<const TCHAR*> ExternalReferencerNames; // indexed by external referencer id without ObjectExternalReferencerIdBit
+	TArray<FObjectGCInfo> GCInfos; // ascending object id
 };
 
 class FObjectProvider : public IObjectProvider, public IEditableObjectProvider

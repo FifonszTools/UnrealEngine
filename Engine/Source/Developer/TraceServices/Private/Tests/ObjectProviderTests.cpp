@@ -5,6 +5,7 @@
 #include "Common/ProviderLock.h"
 #include "Misc/AutomationTest.h"
 #include "Model/ObjectProviderPrivate.h"
+#include "Tests/ObjectProviderTestSession.h"
 #include "Tests/TraceServicesTestNames.h"
 #include "TraceServices/Model/ObjectProvider.h"
 
@@ -19,95 +20,6 @@ namespace TraceServices
 // The tests below build snapshots through the editable object provider, as the object analyzer does, and check the
 // inclusive sizes computed when a snapshot ends, the traced totals and their comparison with the inclusive sizes.
 ////////////////////////////////////////////////////////////////////////////////////////////////////
-
-namespace ObjectProviderTestHelpers
-{
-	constexpr uint32 NoOuter = FObjectSnapshot::InvalidObjectId;
-
-	// Ids 0-4 are the classes and id 5 the package FObjectSnapshot::Validate looks for, so a test snapshot validates without errors.
-	constexpr uint32 ScriptPackageId = 5;
-	// Validate takes an object of class 0 for a UClass.
-	constexpr uint32 TestClassId = 3;
-
-	struct FTestObject
-	{
-		uint32 Id = 0;
-		uint32 OuterId = NoOuter;
-		uint32 ClassId = TestClassId;
-		uint64 SystemMemoryBytes = 0;
-		uint64 VideoMemoryBytes = 0;
-		bool bIsPackage = false;
-	};
-
-	struct FObjectProviderTestSession
-	{
-		FObjectProviderTestSession()
-			: Session(0, TEXT("ObjectProviderTest"), TUniquePtr<UE::Trace::IInDataStream>())
-			, Provider(Session)
-		{
-		}
-
-		/** Begins a snapshot that holds the objects Validate expects, then the given objects. */
-		IObjectEditableSnapshot* BeginSnapshot(TConstArrayView<FTestObject> TestObjects)
-		{
-			FProviderEditScopeLock _(Provider);
-			IObjectEditableSnapshot* Snapshot = Provider.BeginSnapshot(0.0);
-
-			const TCHAR* const ClassNames[] = { TEXT("Class"), TEXT("Function"), TEXT("Struct"), TEXT("Field"), TEXT("Package") };
-			for (uint32 ClassId = 0; ClassId < UE_ARRAY_COUNT(ClassNames); ++ClassId)
-			{
-				FObjectInfo* Class = Provider.AddObject(ClassId, 0, ScriptPackageId, 0, ClassNames[ClassId]);
-				Class->FlagsEx = EObjectInfoFlags::IsClass | EObjectInfoFlags::IsStruct | EObjectInfoFlags::IsField;
-			}
-			FObjectInfo* ScriptPackage = Provider.AddObject(ScriptPackageId, 4, NoOuter, 0, TEXT("/Script/CoreUObject"));
-			ScriptPackage->FlagsEx = EObjectInfoFlags::IsPackage;
-
-			for (const FTestObject& TestObject : TestObjects)
-			{
-				FObjectInfo* Object = Provider.AddObject(TestObject.Id, TestObject.ClassId, TestObject.OuterId, 0, TEXT("TestObject"));
-				Object->SystemMemoryBytes = TestObject.SystemMemoryBytes;
-				Object->VideoMemoryBytes = TestObject.VideoMemoryBytes;
-				if (TestObject.bIsPackage)
-				{
-					Object->FlagsEx = EObjectInfoFlags::IsPackage;
-				}
-			}
-			return Snapshot;
-		}
-
-		bool AddTracedTotal(uint32 ObjectId, uint64 SystemMemoryBytes, uint64 VideoMemoryBytes)
-		{
-			FProviderEditScopeLock _(Provider);
-			return Provider.GetCurrentSnapshot()->AddTracedTotalMemorySize(ObjectId, SystemMemoryBytes, VideoMemoryBytes);
-		}
-
-		const IObjectSnapshot* EndSnapshot()
-		{
-			FProviderEditScopeLock _(Provider);
-			return Provider.EndSnapshot(1.0);
-		}
-
-		FAnalysisSession Session;
-		FObjectProvider Provider; // destroyed before the session
-	};
-
-	static void TestTotals(FAutomationTestBase& Test, const IObjectSnapshot& Snapshot, uint32 ObjectId, uint64 ExpectedSystemMemoryBytes, uint64 ExpectedVideoMemoryBytes)
-	{
-		const FObjectInfo* Object = Snapshot.GetObject(ObjectId);
-		if (!Test.TestNotNull(*FString::Printf(TEXT("object %u is in the snapshot"), ObjectId), Object))
-		{
-			return;
-		}
-		Test.TestEqual(*FString::Printf(TEXT("object %u inclusive system memory"), ObjectId), int64(Object->TotalSystemMemoryBytes), int64(ExpectedSystemMemoryBytes));
-		Test.TestEqual(*FString::Printf(TEXT("object %u inclusive video memory"), ObjectId), int64(Object->TotalVideoMemoryBytes), int64(ExpectedVideoMemoryBytes));
-	}
-
-	static bool IsOuterMissing(const IObjectSnapshot& Snapshot, uint32 ObjectId)
-	{
-		const FObjectInfo* Object = Snapshot.GetObject(ObjectId);
-		return Object && EnumHasAnyFlags(Object->FlagsEx, EObjectInfoFlags::IsOuterMissing);
-	}
-}
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 // Roll-up: an object's inclusive size is its exclusive size plus the inclusive sizes of the objects outered to it, whatever

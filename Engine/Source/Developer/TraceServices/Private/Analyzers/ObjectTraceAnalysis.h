@@ -31,6 +31,11 @@ private:
 		RouteId_FunctionExtraSpec,
 		RouteId_PackageExtraSpec,
 		RouteId_ObjectRef,
+		RouteId_ObjectRefs,
+		RouteId_ObjectRefLabel,
+		RouteId_ObjectRefExternalReferencer,
+		RouteId_ObjectGCInfo,
+		RouteId_ObjectRefsSummary,
 	};
 
 public:
@@ -50,6 +55,10 @@ private:
 	static constexpr uint32 InvalidSnapshotId = uint32(-1);
 	uint32 CurrentSnapshotId = InvalidSnapshotId;
 	double SnapshotLastTime = 0.0;
+	/** What the current snapshot's reference events delivered, checked against the runtime's ObjectRefsSummary. */
+	uint32 NumReferencesReceived = 0;
+	uint32 NumGCInfosReceived = 0;
+	uint32 NumRootsReceived = 0;
 	uint32 NumWarnings = 0;
 	uint32 NumErrors = 0;
 	static constexpr uint32 MaxWarningMessages = 100;

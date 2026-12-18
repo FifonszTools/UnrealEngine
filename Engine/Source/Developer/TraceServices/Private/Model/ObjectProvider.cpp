@@ -212,6 +212,76 @@ bool FObjectSnapshot::AddTracedTotalMemorySize(uint32 ObjectId, uint64 SystemMem
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
+void FObjectSnapshot::AddObjectReferences(uint32 ReferencerId, TConstArrayView<uint32> ObjectIds, TConstArrayView<uint16> LabelIds)
+{
+	const bool bIsExternalReferencer = (ReferencerId & ObjectExternalReferencerIdBit) != 0;
+	if (!bIsExternalReferencer && !IsValidObject(ReferencerId))
+	{
+		NumReferencesToUntracedObjects += uint32(ObjectIds.Num());
+		return;
+	}
+
+	for (int32 Index = 0; Index < ObjectIds.Num(); ++Index)
+	{
+		const uint32 ObjectId = ObjectIds[Index];
+		if (!IsValidObject(ObjectId))
+		{
+			++NumReferencesToUntracedObjects;
+			continue;
+		}
+		FObjectReferenceInfo& ReferenceInfo = References.AddDefaulted_GetRef();
+		ReferenceInfo.ReferencerId = ReferencerId;
+		ReferenceInfo.ObjectId = ObjectId;
+		ReferenceInfo.LabelId = Index < LabelIds.Num() ? LabelIds[Index] : 0;
+	}
+}
+
+void FObjectSnapshot::AddReferenceLabel(uint16 LabelId, const TCHAR* PersistentName)
+{
+	if (LabelId >= ReferenceLabels.Num())
+	{
+		ReferenceLabels.SetNumZeroed(LabelId + 1);
+	}
+	ReferenceLabels[LabelId] = PersistentName;
+}
+
+bool FObjectSnapshot::AddExternalReferencer(uint32 ReferencerId, const TCHAR* PersistentName)
+{
+	const uint32 Index = ReferencerId & ~ObjectExternalReferencerIdBit;
+	if ((ReferencerId & ObjectExternalReferencerIdBit) == 0 || Index > uint32(ExternalReferencerNames.Num()))
+	{
+		return false;
+	}
+	if (Index == uint32(ExternalReferencerNames.Num()))
+	{
+		ExternalReferencerNames.Add(PersistentName);
+	}
+	else
+	{
+		ExternalReferencerNames[Index] = PersistentName;
+	}
+	return true;
+}
+
+bool FObjectSnapshot::AddGCInfo(const FObjectGCInfo& Info)
+{
+	if (!IsValidObject(Info.ObjectId) || (!GCInfos.IsEmpty() && Info.ObjectId <= GCInfos.Last().ObjectId))
+	{
+		return false;
+	}
+	GCInfos.Add(Info);
+	return true;
+}
+
+void FObjectSnapshot::SetReferencesSummary(const FObjectReferencesSummary& Summary)
+{
+	bHasReferences = true;
+	ReferencesSummary = Summary;
+	ReferencesSummary.NumReferencesToUntracedObjects = NumReferencesToUntracedObjects;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
 void FObjectSnapshot::EnumerateObjects(TFunctionRef<bool(const FObjectInfo&)> Callback) const
 {
 	const uint32 TotalObjectCount = GetObjectArrayNum();

@@ -45,6 +45,11 @@ void FObjectAnalyzer::OnAnalysisBegin(const FOnAnalysisContext& Context)
 	ROUTE_EVENT(FunctionExtraSpec);
 	ROUTE_EVENT(PackageExtraSpec);
 	ROUTE_EVENT(ObjectRef);
+	ROUTE_EVENT(ObjectRefs);
+	ROUTE_EVENT(ObjectRefLabel);
+	ROUTE_EVENT(ObjectRefExternalReferencer);
+	ROUTE_EVENT(ObjectGCInfo);
+	ROUTE_EVENT(ObjectRefsSummary);
 #undef ROUTE_EVENT
 }
 
@@ -141,6 +146,9 @@ bool FObjectAnalyzer::OnEvent(uint16 RouteId, EStyle Style, const FOnEventContex
 			if (ensure(Snapshot))
 			{
 				CurrentSnapshotId = Snapshot->GetId();
+				NumReferencesReceived = 0;
+				NumGCInfosReceived = 0;
+				NumRootsReceived = 0;
 				Snapshot->SetTracedObjectArrayNum(ObjectArrayNum);
 				Snapshot->SetTracedObjectArrayNumMinusAvailable(ObjectArrayNumMinusAvailable);
 				Snapshot->SetTracedObjectArrayNumPermanent(ObjectArrayNumPermanent);
@@ -587,6 +595,159 @@ bool FObjectAnalyzer::OnEvent(uint16 RouteId, EStyle Style, const FOnEventContex
 			{
 				UE_LOGF(LogTraceServices, Error, "[Obj] Failed to add reference (ReferencerId=%u, ObjectId=%u)!", ReferencerId, ObjectId);
 			}
+		}
+		break;
+	}
+
+	case RouteId_ObjectRefs:
+	{
+		UE_OBJECT_ANALYZER_EVENT("ObjectRefs");
+		if (!CheckValidSnapshotForEvent(EventName))
+		{
+			break;
+		}
+
+		const uint32 ReferencerId = EventData.GetValue<uint32>("ReferencerId");
+		// A view of elements of another width has a count but no data.
+		TArrayView<const uint32> ObjectIds = EventData.GetArrayView<uint32>("ObjectIds");
+		TArrayView<const uint16> LabelIds = EventData.GetArrayView<uint16>("LabelIds");
+		if (!ObjectIds.IsEmpty() && ObjectIds.GetData() == nullptr)
+		{
+			if (++NumErrors < MaxErrorMessages)
+			{
+				UE_LOGF(LogTraceServices, Error, "[Obj] Dropped %d references from referencer %u: unexpected ObjectIds element size.", ObjectIds.Num(), ReferencerId);
+			}
+			break;
+		}
+		if (LabelIds.GetData() == nullptr)
+		{
+			LabelIds = {};
+		}
+		NumReferencesReceived += uint32(ObjectIds.Num());
+
+		FProviderEditScopeLock _(EditableProvider);
+		if (IObjectEditableSnapshot* Snapshot = EditableProvider.GetCurrentSnapshot())
+		{
+			Snapshot->AddObjectReferences(ReferencerId, ObjectIds, LabelIds);
+		}
+		break;
+	}
+
+	case RouteId_ObjectRefLabel:
+	{
+		UE_OBJECT_ANALYZER_EVENT("ObjectRefLabel");
+		if (!CheckValidSnapshotForEvent(EventName))
+		{
+			break;
+		}
+
+		const uint16 LabelId = EventData.GetValue<uint16>("LabelId");
+		FAnsiStringView Name;
+		EventData.GetString("Name", Name);
+		const TCHAR* PersistentName = nullptr;
+		{
+			FAnalysisSessionEditScope _(Session);
+			PersistentName = Session.StoreString(FString(Name));
+		}
+
+		FProviderEditScopeLock _(EditableProvider);
+		if (IObjectEditableSnapshot* Snapshot = EditableProvider.GetCurrentSnapshot())
+		{
+			Snapshot->AddReferenceLabel(LabelId, PersistentName);
+		}
+		break;
+	}
+
+	case RouteId_ObjectRefExternalReferencer:
+	{
+		UE_OBJECT_ANALYZER_EVENT("ObjectRefExternalReferencer");
+		if (!CheckValidSnapshotForEvent(EventName))
+		{
+			break;
+		}
+
+		const uint32 ReferencerId = EventData.GetValue<uint32>("Id");
+		FWideStringView Name;
+		EventData.GetString("Name", Name);
+		const TCHAR* PersistentName = nullptr;
+		{
+			FAnalysisSessionEditScope _(Session);
+			PersistentName = Session.StoreString(Name);
+		}
+
+		FProviderEditScopeLock _(EditableProvider);
+		IObjectEditableSnapshot* Snapshot = EditableProvider.GetCurrentSnapshot();
+		if (Snapshot && !Snapshot->AddExternalReferencer(ReferencerId, PersistentName))
+		{
+			if (++NumWarnings < MaxWarningMessages)
+			{
+				UE_LOGF(LogTraceServices, Warning, "[Obj] Dropped external referencer %u (out of order).", ReferencerId & ~ObjectExternalReferencerIdBit);
+			}
+		}
+		break;
+	}
+
+	case RouteId_ObjectGCInfo:
+	{
+		UE_OBJECT_ANALYZER_EVENT("ObjectGCInfo");
+		if (!CheckValidSnapshotForEvent(EventName))
+		{
+			break;
+		}
+
+		FObjectGCInfo Info;
+		Info.ObjectId = EventData.GetValue<uint32>("Id");
+		Info.Flags = EObjectGCInfoFlags(EventData.GetValue<uint32>("GCFlags"));
+		Info.RefCount = EventData.GetValue<int32>("RefCount");
+		Info.ClusterRootId = EventData.GetValue<uint32>("ClusterRootId");
+		++NumGCInfosReceived;
+		NumRootsReceived += EnumHasAnyFlags(Info.Flags, EObjectGCInfoFlags::Root) || Info.RefCount != 0;
+
+		FProviderEditScopeLock _(EditableProvider);
+		IObjectEditableSnapshot* Snapshot = EditableProvider.GetCurrentSnapshot();
+		if (!Snapshot || !Snapshot->AddGCInfo(Info))
+		{
+			if (++NumWarnings < MaxWarningMessages)
+			{
+				UE_LOGF(LogTraceServices, Warning, "[Obj] Dropped GC info for object %u (not in the snapshot, or out of order).", Info.ObjectId);
+			}
+		}
+		break;
+	}
+
+	case RouteId_ObjectRefsSummary:
+	{
+		UE_OBJECT_ANALYZER_EVENT("ObjectRefsSummary");
+		if (!CheckValidSnapshotForEvent(EventName))
+		{
+			break;
+		}
+
+		FObjectReferencesSummary Summary;
+		Summary.Seconds = Context.EventTime.AsSecondsAbsolute(int64(EventData.GetValue<uint64>("Cycles")));
+		Summary.NumReferencers = EventData.GetValue<uint32>("NumReferencers");
+		Summary.NumReferences = EventData.GetValue<uint32>("NumReferences");
+		Summary.NumReferencesToPermanentObjects = EventData.GetValue<uint32>("NumReferencesToPermanentObjects");
+		Summary.NumReferencersSkipped = EventData.GetValue<uint32>("NumReferencersSkipped");
+		Summary.NumExternalReferencers = EventData.GetValue<uint32>("NumExternalReferencers");
+		Summary.NumGCInfos = EventData.GetValue<uint32>("NumGCInfos");
+		Summary.NumLabels = EventData.GetValue<uint32>("NumLabels");
+
+		// A mismatch means events were lost or fields didn't decode, for example after a runtime renamed one.
+		if (NumReferencesReceived != Summary.NumReferences || NumGCInfosReceived != Summary.NumGCInfos)
+		{
+			UE_LOGF(LogTraceServices, Warning, "[Obj] Snapshot %u: received %u references and %u GC infos, but the runtime traced %u and %u.",
+				CurrentSnapshotId, NumReferencesReceived, NumGCInfosReceived, Summary.NumReferences, Summary.NumGCInfos);
+		}
+		if (NumGCInfosReceived > 0 && NumRootsReceived == 0)
+		{
+			UE_LOGF(LogTraceServices, Warning, "[Obj] Snapshot %u: no GC info marks a root, so most objects will read Pending GC. The trace's GCFlags may not decode in this build.", CurrentSnapshotId);
+		}
+
+		FProviderEditScopeLock _(EditableProvider);
+		if (IObjectEditableSnapshot* Snapshot = EditableProvider.GetCurrentSnapshot())
+		{
+			Snapshot->SetReferencesSummary(Summary);
 		}
 		break;
 	}

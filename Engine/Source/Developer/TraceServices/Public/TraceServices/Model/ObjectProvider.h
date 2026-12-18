@@ -70,8 +70,59 @@ struct FObjectInfo
 
 struct FObjectReferenceInfo
 {
+	/** An object id, or an external referencer id (ObjectExternalReferencerIdBit set) for an FGCObject. */
 	uint32 ReferencerId = 0;
 	uint32 ObjectId = 0;
+	/** Names the member holding the reference (IObjectSnapshot::GetReferenceLabel), or 0 when unknown. */
+	uint16 LabelId = 0;
+};
+
+/** Referencers that are not objects (FGCObjects) have ids with this bit set. */
+inline constexpr uint32 ObjectExternalReferencerIdBit = 0x80000000u;
+
+/** Garbage collection state of an object with a root flag, a refcount or a cluster (the IncludeReferences option). */
+/**
+ * The garbage collection state the runtime traces for an object, in bits the trace owns: the runtime maps its own
+ * EInternalObjectFlags onto them (EObjectGCInfoFlags in CoreUObject's ObjectTraceReferences.h, which must match).
+ */
+enum class EObjectGCInfoFlags : uint32
+{
+	None = 0,
+	/** Garbage collection keeps the object: one of its root flags is set. The bits below say which. */
+	Root = 1 << 0,
+	RootSet = 1 << 1,
+	Native = 1 << 2,
+	/** Created on another thread or still being async loaded. */
+	Async = 1 << 3,
+	LoaderImport = 1 << 4,
+	/** Not owned by this process (remote object handles). */
+	Borrowed = 1 << 5,
+	ClusterRoot = 1 << 6,
+};
+ENUM_CLASS_FLAGS(EObjectGCInfoFlags);
+
+struct FObjectGCInfo
+{
+	uint32 ObjectId = uint32(-1);
+	EObjectGCInfoFlags Flags = EObjectGCInfoFlags::None;
+	int32 RefCount = 0;
+	/** Id of the root of the object's cluster (its own id for a root), or -1. */
+	uint32 ClusterRootId = uint32(-1);
+};
+
+/** What the runtime reported about the references it traced with a snapshot. */
+struct FObjectReferencesSummary
+{
+	double Seconds = 0.0;
+	uint32 NumReferencers = 0;
+	uint32 NumReferences = 0;
+	uint32 NumReferencesToPermanentObjects = 0;
+	uint32 NumReferencersSkipped = 0;
+	uint32 NumExternalReferencers = 0;
+	uint32 NumGCInfos = 0;
+	uint32 NumLabels = 0;
+	/** References the analyzer dropped because their object is not in the snapshot. */
+	uint32 NumReferencesToUntracedObjects = 0;
 };
 
 /** A total the runtime traced for an object (EResourceSizeMode::EstimatedTotal), with the IncludeTotalResourceSizes option. */
@@ -82,6 +133,11 @@ struct FObjectTracedTotal
 	uint64 VideoMemoryBytes = 0;
 };
 
+/**
+ * A snapshot that GetSnapshot or EnumerateSnapshots returns is published: it never changes again and lives as long as the
+ * analysis session. Code that keeps the session alive may read it without the provider's read lock, for example on a
+ * worker thread; only finding it needs the lock.
+ */
 class IObjectSnapshot
 {
 public:
@@ -114,6 +170,17 @@ public:
 	/** Id of the metrics collection taken with the snapshot (see IMetricsProvider::FindCollection), or 0 if it has none. */
 	virtual uint32 GetMetricsCollectionId() const = 0;
 	virtual void SaveAs(const TCHAR* CsvFileName) const = 0;
+
+	/** Whether the runtime traced references with the snapshot (the IncludeReferences option). */
+	virtual bool HasReferences() const { return false; }
+	virtual FObjectReferencesSummary GetReferencesSummary() const { return FObjectReferencesSummary(); }
+	/** The member name a reference label stands for, or nullptr. */
+	virtual const TCHAR* GetReferenceLabel(uint16 LabelId) const { return nullptr; }
+	/** Number of external referencers; their ids are ObjectExternalReferencerIdBit | [0, Num). */
+	virtual uint32 GetNumExternalReferencers() const { return 0; }
+	virtual const TCHAR* GetExternalReferencerName(uint32 ReferencerId) const { return nullptr; }
+	/** The objects with a root flag, a refcount or a cluster, in ascending object id order. */
+	virtual TConstArrayView<FObjectGCInfo> GetGCInfos() const { return {}; }
 };
 
 class IObjectEditableSnapshot : public IObjectSnapshot
@@ -133,6 +200,15 @@ public:
 	virtual void SetTracedObjectArrayNumMinusAvailable(uint32 Count) = 0;
 	virtual void SetTracedObjectArrayNumPermanent(uint32 Count) = 0;
 	virtual void SetMetricsCollectionId(uint32 CollectionId) = 0;
+
+	/** Adds a referencer's references. References whose object is not in the snapshot are dropped and counted. */
+	virtual void AddObjectReferences(uint32 ReferencerId, TConstArrayView<uint32> ObjectIds, TConstArrayView<uint16> LabelIds) {}
+	virtual void AddReferenceLabel(uint16 LabelId, const TCHAR* PersistentName) {}
+	/** Ids must come in the order the runtime assigns them; one that doesn't is dropped and false is returned. */
+	virtual bool AddExternalReferencer(uint32 ReferencerId, const TCHAR* PersistentName) { return false; }
+	/** Infos must come in ascending object id order; one that doesn't, or that names no object in the snapshot, is dropped. */
+	virtual bool AddGCInfo(const FObjectGCInfo& Info) { return false; }
+	virtual void SetReferencesSummary(const FObjectReferencesSummary& Summary) {}
 };
 
 class IObjectProvider : public IProvider
@@ -185,7 +261,7 @@ public:
 
 	/**
 	 * Gets the snapshot with the specified Id.
-	 * The resulting pointer is valid only under the current read lock.
+	 * Call it under the read lock. The snapshot stays valid as long as the analysis session (see IObjectSnapshot).
 	 */
 	virtual const IObjectSnapshot* GetSnapshot(uint32 SnapshotId) const = 0;
 
