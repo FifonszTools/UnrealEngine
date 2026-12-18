@@ -857,7 +857,7 @@ static TArray<FString> DefaultStatusParameters(const FString& InRepositoryRoot, 
 /** Refreshes the branch cache from the local store, and from the remote too while remote branches are enabled. */
 static TArray<FString> DefaultBranchListParameters()
 {
-	return LoreSourceControlCVars::CVarLoreRevisionControlBranchExplorerRemoteBranchesEnabled.GetValueOnAnyThread()
+	return LoreSourceControlCVars::CVarLoreRevisionControlRemoteBranchesEnable.GetValueOnAnyThread()
 		? TArray<FString>{ TEXT("--update-cache"), TEXT("--local"), TEXT("--remote") }
 		: TArray<FString>{ TEXT("--update-cache"), TEXT("--local") };
 }
@@ -1546,8 +1546,7 @@ bool FLoreTimedWorker<TOutput>::Execute(FLoreSourceControlCommand& InCommand)
 {
 	using namespace LoreSourceControlProgress;
 
-	const bool bAllowExecuteInParallel = LoreSourceControlCVars::CVarLoreRevisionControlOptimizeParallelOperations.GetValueOnAnyThread();
-	TUniquePtr<FScopeLock> OptionalLock = CanExecuteInParallel() && bAllowExecuteInParallel ? nullptr : MakeUnique<FScopeLock>(&OpLock);
+	TUniquePtr<FScopeLock> OptionalLock = CanExecuteInParallel() ? nullptr : MakeUnique<FScopeLock>(&OpLock);
 
 	UE_LOGF(LogSourceControl, Verbose, "[%ls] <<<<<<<<<<<<<<", *GetName().ToString());
 

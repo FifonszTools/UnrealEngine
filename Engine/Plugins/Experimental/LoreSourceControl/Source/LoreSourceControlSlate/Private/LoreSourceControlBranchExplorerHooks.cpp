@@ -86,8 +86,8 @@ bool ULoreSourceControlBranchExplorerHooks::FilterImmediate(const FString& Corre
 			};
 			SendEvent(CorrelationId, TEXT("editor:event"), TEXT("rewoundStateChanged"), RewoundEventData);
 
-			// Lore.BranchExplorer.RemoteBranchesEnabled is owned by the Lore module, which this module cannot reference.
-			const IConsoleVariable* RemoteBranchesEnabled = IConsoleManager::Get().FindConsoleVariable(TEXT("Lore.BranchExplorer.RemoteBranchesEnabled"));
+			// Lore.RemoteBranches.Enable is owned by the Lore module, which this module cannot reference.
+			const IConsoleVariable* RemoteBranchesEnabled = IConsoleManager::Get().FindConsoleVariable(TEXT("Lore.RemoteBranches.Enable"));
 			FBranchExplorerFeatureFlagsEventData FeatureFlagsEventData = {
 				RemoteBranchesEnabled == nullptr || RemoteBranchesEnabled->GetBool()
 			};

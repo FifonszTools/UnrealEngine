@@ -303,7 +303,7 @@ private:
 	 */
 	bool IsTrackedBranch(const FString& InRepositoryRoot, const FString& InBranch) const
 	{
-		if (LoreSourceControlCVars::CVarLoreRevisionControlBranchExplorerRemoteBranchesEnabled.GetValueOnGameThread())
+		if (LoreSourceControlCVars::CVarLoreRevisionControlRemoteBranchesEnable.GetValueOnGameThread())
 		{
 			return true;
 		}
@@ -330,7 +330,7 @@ private:
 		check(IsInGameThread());
 
 		// Without remote branches only cached branches are handled, fetching others would add remote-only branches to the list.
-		const bool bRemoteBranchesEnabled = LoreSourceControlCVars::CVarLoreRevisionControlBranchExplorerRemoteBranchesEnabled.GetValueOnGameThread();
+		const bool bRemoteBranchesEnabled = LoreSourceControlCVars::CVarLoreRevisionControlRemoteBranchesEnable.GetValueOnGameThread();
 		if (!bRemoteBranchesEnabled && LoreSourceControlCached::GetBranchId(InRepositoryRoot, InEventData.Branch).IsEmpty())
 		{
 			return;
@@ -769,7 +769,7 @@ public:
 		}
 
 		// Only a remote-only branch that this request added is taken back out; local branches and cached ancestors stay
-		const bool bRemoteBranchesEnabled = LoreSourceControlCVars::CVarLoreRevisionControlBranchExplorerRemoteBranchesEnabled.GetValueOnGameThread();
+		const bool bRemoteBranchesEnabled = LoreSourceControlCVars::CVarLoreRevisionControlRemoteBranchesEnable.GetValueOnGameThread();
 		const bool bAddedByRequest = !CachedBranches.ContainsByPredicate(
 			[&Branch](const FLoreSourceControlBranchRef& InCachedBranch) { return InCachedBranch->Id == Branch->Id; });
 		const bool bRemoteOnly = Branch->HeadLocal.IsEmpty();
@@ -1918,7 +1918,7 @@ public:
 		// Fill display names and remote users not in current list
 		TSharedRef<FLoreBranchExplorerFilter> Filter = GetViewFilter();
 		// Without remote branches the list is partial, so owners missing from it are kept.
-		const bool bPrune = LoreSourceControlCVars::CVarLoreRevisionControlBranchExplorerRemoteBranchesEnabled.GetValueOnGameThread();
+		const bool bPrune = LoreSourceControlCVars::CVarLoreRevisionControlRemoteBranchesEnable.GetValueOnGameThread();
 		Filter->ShownPersonalBranchOwners.RemoveAll(
 			[this, bPrune](FLoreBranchExplorerUserData& Entry)
 			{

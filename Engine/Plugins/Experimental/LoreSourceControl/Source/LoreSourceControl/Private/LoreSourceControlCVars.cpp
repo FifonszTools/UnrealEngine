@@ -43,28 +43,16 @@ TAutoConsoleVariable<bool> CVarLoreRevisionControlInitialScanEnable(
 	gInitialScanEnable,
 	TEXT("Enables scanning the whole repository for changes on disk in the initial status, instead of only reporting the staged and dirty files."));
 
-static bool gOptimizeParallelOperations = true;
-TAutoConsoleVariable<bool> CVarLoreRevisionControlOptimizeParallelOperations(
-	TEXT("Lore.Optimize.ParallelOperations"),
-	gOptimizeParallelOperations,
-	TEXT("Enables optimization for parallel SCC operations when applicable."));
-
 static bool gOptimizeLockStatus = true;
 TAutoConsoleVariable<bool> CVarLoreRevisionControlOptimizeLockStatus(
 	TEXT("Lore.Optimize.LockStatus"),
 	gOptimizeLockStatus,
 	TEXT("Enables optimization for in-place lock status updates."));
 
-static bool gTedsLogStateUpdates = false;
-TAutoConsoleVariable<bool> CVarLoreRevisionControlTedsLogStateUpdates(
-	TEXT("LoreSourceControl.TEDS.LogStateUpdates"),
-	gTedsLogStateUpdates,
-	TEXT("Logs each Lore source control state as it is written into TEDS."));
-
-static bool gBranchExplorerRemoteBranchesEnabled = false;
-TAutoConsoleVariable<bool> CVarLoreRevisionControlBranchExplorerRemoteBranchesEnabled(
-	TEXT("Lore.BranchExplorer.RemoteBranchesEnabled"),
-	gBranchExplorerRemoteBranchesEnabled,
+static bool gRemoteBranchesEnable = false;
+TAutoConsoleVariable<bool> CVarLoreRevisionControlRemoteBranchesEnable(
+	TEXT("Lore.RemoteBranches.Enable"),
+	gRemoteBranchesEnable,
 	TEXT("Lists every remote branch. When disabled, lists branches from the local store only and fetches remote state per branch."));
 
 static bool gSharedStoreEnable = true;

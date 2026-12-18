@@ -4,7 +4,7 @@
 #include "LoreSourceControlTEDS.h"
 
 #include "ISourceControlModule.h"
-#include "LoreSourceControlCVars.h"
+#include "HAL/IConsoleManager.h"
 #include "DataStorage/Handles.h"
 #include "DataStorage/Features.h"
 #include "Elements/Columns/TedsRevisionControlColumns.h"
@@ -21,6 +21,11 @@
 
 namespace LoreSourceControlTEDS::Diagnostics
 {
+
+static TAutoConsoleVariable<bool> CVarLogStateUpdates(
+	TEXT("LoreSourceControl.TEDS.LogStateUpdates"),
+	false,
+	TEXT("Logs each Lore source control state as it is written into TEDS."));
 
 static const TCHAR* ToDebugString(ELoreState InState)
 {
@@ -195,7 +200,7 @@ void UpdateEditorDataStorage(const TArray<FLoreSourceControlState>& InStates)
 
 	const double TimeStarted = FPlatformTime::Seconds();
 
-	const bool bLogStateUpdates = LoreSourceControlCVars::CVarLoreRevisionControlTedsLogStateUpdates.GetValueOnGameThread();
+	const bool bLogStateUpdates = Diagnostics::CVarLogStateUpdates.GetValueOnGameThread();
 
 	TMultiMap<RowHandle, FString> PackageRowToLabel;
 	if (bLogStateUpdates)

@@ -27,17 +27,11 @@ extern TAutoConsoleVariable<bool> CVarLoreRevisionControlForceCheckInEnable;
 // Is scanning the whole repository for changes on disk in the initial status enabled or not?
 extern TAutoConsoleVariable<bool> CVarLoreRevisionControlInitialScanEnable;
 
-// Is the support for parallel SCC operations enabled or not?
-extern TAutoConsoleVariable<bool> CVarLoreRevisionControlOptimizeParallelOperations;
-
 // Is the support for in-place lock status updates enabled or not?
 extern TAutoConsoleVariable<bool> CVarLoreRevisionControlOptimizeLockStatus;
 
-// Is the diagnostic logging of source control states written into TEDS enabled or not?
-extern TAutoConsoleVariable<bool> CVarLoreRevisionControlTedsLogStateUpdates;
-
 // Does the branch list include every remote branch, or only local branches with remote state filled per branch?
-extern TAutoConsoleVariable<bool> CVarLoreRevisionControlBranchExplorerRemoteBranchesEnabled;
+extern TAutoConsoleVariable<bool> CVarLoreRevisionControlRemoteBranchesEnable;
 
 // Do newly created or downloaded repositories use the shared store?
 extern TAutoConsoleVariable<bool> CVarLoreRevisionControlSharedStoreEnable;

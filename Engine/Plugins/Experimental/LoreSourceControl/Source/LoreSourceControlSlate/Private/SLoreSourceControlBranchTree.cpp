@@ -286,7 +286,7 @@ void SLoreSourceControlBranchTree::ExpandToBranch(const FString& InBranchId)
 bool SLoreSourceControlBranchTree::IsBranchListLocalOnly()
 {
 	// Owned by the Lore module, which this module cannot reference
-	const IConsoleVariable* RemoteBranchesEnabled = IConsoleManager::Get().FindConsoleVariable(TEXT("Lore.BranchExplorer.RemoteBranchesEnabled"));
+	const IConsoleVariable* RemoteBranchesEnabled = IConsoleManager::Get().FindConsoleVariable(TEXT("Lore.RemoteBranches.Enable"));
 	return RemoteBranchesEnabled != nullptr && !RemoteBranchesEnabled->GetBool();
 }
 
