@@ -6,6 +6,8 @@
 #include "Cooker/CookDependency.h"
 #include "Cooker/CookEvents.h"
 #include "Curves/CurveFloat.h"
+#include "Curves/CurveLinearColor.h"
+#include "Curves/CurveLinearColorAtlas.h"
 #include "Misc/AutomationTest.h"
 #include "Templates/UnrealTemplate.h"
 #include "UObject/FieldPath.h"
@@ -288,6 +290,49 @@ bool FDeveloperTypeInRuntimePackageCooksOnlyToOptionalTest::RunTest(const FStrin
 
 	Root->ClearFlags(RF_Standalone);
 	Root->MarkAsGarbage();
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCurveAtlasCurvesCookOnlyToOptionalTest,
+	"System.Core.Cooker.SavePackage.CurveAtlasCurvesCookOnlyToOptional",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FCurveAtlasCurvesCookOnlyToOptionalTest::RunTest(const FString& Parameters)
+{
+	using namespace UE::Cook;
+
+	// A cooked game doesn't need an atlas's curves, but the cooked editor (UEFN) does: materials look up a curve's row in
+	// the atlas, and it loads the optional package that -EDITOROPTIONAL cooks write next to the game package
+	ITargetPlatformManagerModule& TargetPlatformManager = GetTargetPlatformManagerRef();
+	const ITargetPlatform* RunningPlatform = TargetPlatformManager.GetRunningTargetPlatform();
+	const ITargetPlatform* TargetPlatform = RunningPlatform ? TargetPlatformManager.FindTargetPlatform(RunningPlatform->IniPlatformName()) : nullptr;
+	if (!TestNotNull(TEXT("Game platform of the running platform"), TargetPlatform))
+	{
+		return false;
+	}
+
+	UPackage* CurvePackage = CreatePackage(*(TEXT("/Temp/CookSavePackageTestCurve_") + FGuid::NewGuid().ToString()));
+	CurvePackage->MarkAsFullyLoaded();
+	UCurveLinearColor* Curve = NewObject<UCurveLinearColor>(CurvePackage, TEXT("Curve"), RF_Public | RF_Standalone);
+	UPackage* AtlasPackage = CreatePackage(*(TEXT("/Temp/CookSavePackageTestAtlas_") + FGuid::NewGuid().ToString()));
+	AtlasPackage->MarkAsFullyLoaded();
+	UCurveLinearColorAtlas* Atlas = NewObject<UCurveLinearColorAtlas>(AtlasPackage, TEXT("Atlas"), RF_Public | RF_Standalone);
+	Atlas->GetGradientCurves() = { Curve };
+
+	TArray64<uint8> PackageBytes;
+	TArray64<uint8> OptionalPackageBytes;
+	const FSavePackageResultStruct Result = SavePackageTests::CookSave(Atlas, TargetPlatform, &PackageBytes, SAVE_Optional, &OptionalPackageBytes);
+
+	if (TestTrue(TEXT("The cook-save succeeds"), Result.IsSuccessful() && !PackageBytes.IsEmpty()))
+	{
+		TestFalse(TEXT("The game package doesn't import the curve"), SavePackageTests::ContainsName(PackageBytes, CurvePackage->GetFName()));
+		TestTrue(TEXT("The optional package imports the curve"), SavePackageTests::ContainsName(OptionalPackageBytes, CurvePackage->GetFName()));
+	}
+
+	Atlas->ClearFlags(RF_Standalone);
+	Atlas->MarkAsGarbage();
+	Curve->ClearFlags(RF_Standalone);
+	Curve->MarkAsGarbage();
 	return true;
 }
 

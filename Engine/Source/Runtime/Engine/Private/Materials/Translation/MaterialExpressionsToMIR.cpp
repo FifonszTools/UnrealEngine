@@ -705,7 +705,7 @@ void UMaterialExpressionCurveAtlasRowParameter::Build(FMaterialEmitter& Em)
 	{
 		Slot = Em.CustomPrimitiveDataFloat1(PrimitiveDataIndex, this);
 	}
-	else if (Curve && Atlas->GetCurveIndex(Curve, CurveIndex))
+	else if (Curve && Atlas->GetEditorCurveIndex(Curve, CurveIndex))
 	{
 		// Retrieve the curve index directly from the atlas rather than relying on the scalar parameter defaults
 		Slot = Em.NamedPrimitiveUniform(ParameterName, Em.ConstantFloat((float)CurveIndex));

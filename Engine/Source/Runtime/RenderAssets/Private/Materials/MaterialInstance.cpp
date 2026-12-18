@@ -125,7 +125,7 @@ void UE::MaterialInstance::UpdateAtlasPositionScalars(TArray<FScalarParameterVal
 				Curve->ConditionalPostLoad();
 				Atlas->ConditionalPostLoad();
 				int32 Index = INDEX_NONE;
-				if (Atlas->GetCurveIndex(Curve, Index))
+				if (Atlas->GetEditorCurveIndex(Curve, Index))
 				{
 					ScalarParam.ParameterValue = (float)Index;
 				}
@@ -5402,7 +5402,7 @@ void UMaterialInstance::SetScalarParameterValueInternal(const FMaterialParameter
 		UCurveLinearColorAtlas* Atlas = Cast<UCurveLinearColorAtlas>(AtlasData.Atlas.Get());
 		UCurveLinearColor* Curve = Cast<UCurveLinearColor>(AtlasData.Curve.Get());
 		int32 Index = INDEX_NONE;
-		if (Atlas && Curve && Atlas->GetCurveIndex(Curve, Index))
+		if (Atlas && Curve && Atlas->GetEditorCurveIndex(Curve, Index))
 		{
 			ValueToSet = (float)Index;
 		}

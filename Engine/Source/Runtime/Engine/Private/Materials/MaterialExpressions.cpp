@@ -12030,11 +12030,11 @@ uint64 UMaterialExpressionCurveAtlasRowParameter::GetTexturesForceMaterialRecomp
 
 	FXxHash64Builder Builder;
 
-	// The base material's baked ScalarParameter DefaultValue = Atlas->GetCurveIndex(Curve).
+	// The base material's baked ScalarParameter DefaultValue = Atlas->GetEditorCurveIndex(Curve).
 	// We need to invalidate any time that resolved index could shift, which happens if
 	// the CURRENT Curve's row in the atlas changes (curves added / removed / reordered or different Atlas texture).
 	int32 CurveIndex = 0;
-	if (!Atlas->GetCurveIndex(Curve, CurveIndex))
+	if (!Atlas->GetEditorCurveIndex(Curve, CurveIndex))
 	{
 		return 0;
 	}
@@ -12084,7 +12084,7 @@ int32 UMaterialExpressionCurveAtlasRowParameter::Compile(class FMaterialCompiler
 			return UE::Materials::CompilerError(*this, Compiler, TEXT("Failed to compile the Custom Primitive Data index code."));
 		}
 	}
-	else if (Curve && Atlas->GetCurveIndex(Curve, CurveIndex))
+	else if (Curve && Atlas->GetEditorCurveIndex(Curve, CurveIndex))
 	{
 		// Retrieve the curve index directly from the atlas rather than relying on the scalar parameter defaults
 		DefaultValue = (float)CurveIndex;
@@ -12144,7 +12144,7 @@ bool UMaterialExpressionCurveAtlasRowParameter::GetParameterValue(FMaterialParam
 	float Value = 0.0f;
 	if (Atlas && Curve)
 	{
-		const int32 SlotIndex = Atlas->GradientCurves.Find(Curve);
+		const int32 SlotIndex = Atlas->GetGradientCurves().Find(Curve);
 		if (SlotIndex != INDEX_NONE)
 		{
 			Value = (float)SlotIndex;
@@ -12231,7 +12231,7 @@ void UMaterialExpressionCurveAtlasRowParameter::PostEditChangeProperty(FProperty
 		int32 SlotIndex = INDEX_NONE;
 		if (Atlas && Curve)
 		{
-			SlotIndex = Atlas->GradientCurves.Find(Curve);
+			SlotIndex = Atlas->GetGradientCurves().Find(Curve);
 		}
 		if (SlotIndex != INDEX_NONE)
 		{
