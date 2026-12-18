@@ -814,6 +814,10 @@ namespace Metasound
 			ReplacementData.Style = MoveTemp(OriginalNode->Style);
 #endif // WITH_EDITOR
 
+#if WITH_EDITORONLY_DATA
+			ReplacementData.bIncludeInCook = OriginalNode->bIncludeInCook;
+#endif // WITH_EDITORONLY_DATA
+
 			// Move any configuration and override data living on the node.
 			ReplacementData.Configuration = MoveTemp(OriginalNode->Configuration);
 			ReplacementData.ClassInterfaceOverride = MoveTemp(OriginalNode->ClassInterfaceOverride);;
@@ -861,6 +865,13 @@ namespace Metasound
 #if WITH_EDITOR
 			InReplacementNode.SetNodeStyle(InInstanceData.Style);
 #endif // WITH_EDITOR
+
+#if WITH_EDITORONLY_DATA
+			if (FMetasoundFrontendNode* ReplacementNode = GetSharedAccess(InReplacementNode).Node.Get())
+			{
+				ReplacementNode->bIncludeInCook = InInstanceData.bIncludeInCook;
+			}
+#endif // WITH_EDITORONLY_DATA
 
 			// The logic may appear a little backwards here because adding the node already instantiated the replacement
 			// node configuration instances. The purpose is to revert the replacement if it should not have happened in 

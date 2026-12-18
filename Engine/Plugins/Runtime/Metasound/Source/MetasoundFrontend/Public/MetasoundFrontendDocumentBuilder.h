@@ -271,8 +271,10 @@ public:
 
 #if WITH_EDITORONLY_DATA
 	// Applies each node class's cook transform (see INodeCookTransformRegistry) to that class's nodes on the root graph's
-	// pages, except nodes set to Include in Cook, then removes each such class's dependency once neither the root graph
-	// nor a subgraph uses it. Transform template nodes first. Returns true if the document changed.
+	// pages, except nodes set to Include in Cook: hands on each pass-through the transform describes for a node, then
+	// removes the node. A node whose pass-throughs don't match its pins is kept. Then removes each such class's
+	// dependency once neither the root graph nor a subgraph uses it. Transform template nodes first. Returns true if
+	// the document changed.
 	UE_API bool ApplyCookTransforms();
 #endif // WITH_EDITORONLY_DATA
 

@@ -4,7 +4,6 @@
 #pragma once
 
 #include "MetasoundFrontendDocument.h"
-#include "MetasoundFrontendNodeBuilderTransform.h"
 #include "MetasoundFrontendRegistryKey.h"
 #include "MetasoundFrontendTemplateNodeConfiguration.h"
 #include "MetasoundVertex.h"
@@ -45,7 +44,7 @@ struct FNodeTemplateGenerateInterfaceParams
 
 namespace Metasound::Frontend
 {
-	class INodeBuilderTransform;
+	class INodeTransform;
 
 #if WITH_EDITOR
 	class INodeController;
@@ -106,9 +105,13 @@ namespace Metasound::Frontend
 	};
 #endif // WITH_EDITOR
 
-	/** Resolves one template node into the nodes and edges it stands for. */
-	class INodeTemplateTransform : public INodeBuilderTransform
+	class INodeTemplateTransform
 	{
+	public:
+		virtual ~INodeTemplateTransform() = default;
+
+		/** Return true if the builder was modified, false otherwise. */
+		virtual bool Transform(const FGuid& InPageID, const FGuid& InNodeID, FMetaSoundFrontendDocumentBuilder& OutBuilder) const = 0;
 	};
 
 	/**

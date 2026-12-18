@@ -45,6 +45,10 @@ namespace Metasound::Frontend
 #if WITH_EDITOR
 			FMetasoundFrontendNodeStyle Style;
 #endif // WITH_EDITOR
+
+#if WITH_EDITORONLY_DATA
+			bool bIncludeInCook = false;
+#endif // WITH_EDITORONLY_DATA
         
 			TInstancedStruct<FMetaSoundFrontendNodeConfiguration> Configuration;
 			TInstancedStruct<FMetasoundFrontendClassInterface> ClassInterfaceOverride;

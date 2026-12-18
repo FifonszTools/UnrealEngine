@@ -22,7 +22,6 @@
 #include "MetasoundPrintLogNodeConfiguration.h"
 #include "MetasoundVertex.h"
 #include "Misc/EnumClassFlags.h"
-#include "Templates/Tuple.h"
 #include "UObject/NameTypes.h"
 #include "UObject/StrongObjectPtr.h"
 
@@ -114,6 +113,22 @@ namespace Metasound::Test::CookTransformTests
 		virtual void BindOutputs(FOutputVertexInterfaceData& InOutVertexData) override {}
 	};
 
+	// Passes the input through only on nodes whose input is connected, so the change varies per node.
+	class FPassConnectedInputCookTransform : public Frontend::INodeCookTransform
+	{
+	public:
+		virtual Frontend::FNodeCookTransformData CreateCookTransformData(const FMetaSoundFrontendDocumentBuilder& InBuilder, const FGuid& InNodeID, const FGuid& InPageID) const override
+		{
+			Frontend::FNodeCookTransformData TransformData;
+			const FMetasoundFrontendVertex* Input = InBuilder.FindNodeInput(InNodeID, InputName, &InPageID);
+			if (Input && InBuilder.IsNodeInputConnected(InNodeID, Input->VertexID, &InPageID))
+			{
+				TransformData.PassThroughs.Add({ InputName.Resolve(), OutputName.Resolve() });
+			}
+			return TransformData;
+		}
+	};
+
 	using FPassThroughNode = TNodeFacade<FPassThroughOperator>;
 	using FRemovedNode = TNodeFacade<FRemovedOperator>;
 	using FSinkNode = TNodeFacade<FSinkOperator>;
@@ -140,9 +155,9 @@ TEST_CLASS(MetasoundCookTransformTests, "Audio.Metasound.Frontend.CookTransforms
 		ASSERT_THAT(IsTrue(RegisterNode<FSinkNode>(ModuleInfo)));
 
 		INodeCookTransformRegistry& CookTransforms = INodeCookTransformRegistry::Get();
-		TArray<TPair<FName, FName>> PassThroughNames;
-		PassThroughNames.Emplace(InputName.Resolve(), OutputName.Resolve());
-		ASSERT_THAT(IsTrue(CookTransforms.RegisterCookTransform(GetClassName(FPassThroughOperator::GetNodeInfo()), 1, MakeShared<const FBypassNodeCookTransform>(MoveTemp(PassThroughNames)))));
+		TArray<FNodeCookPassThrough> PassThroughs;
+		PassThroughs.Add({ InputName.Resolve(), OutputName.Resolve() });
+		ASSERT_THAT(IsTrue(CookTransforms.RegisterCookTransform(GetClassName(FPassThroughOperator::GetNodeInfo()), 1, MakeShared<const FBypassNodeCookTransform>(MoveTemp(PassThroughs)))));
 		ASSERT_THAT(IsTrue(CookTransforms.RegisterCookTransform(GetClassName(FRemovedOperator::GetNodeInfo()), 1, MakeShared<const FRemoveNodeCookTransform>())));
 
 		EMetaSoundBuilderResult Result = EMetaSoundBuilderResult::Failed;
@@ -282,6 +297,98 @@ TEST_CLASS(MetasoundCookTransformTests, "Audio.Metasound.Frontend.CookTransforms
 		ASSERT_THAT(IsTrue(FMath::IsNearlyEqual(GetSinkDefault(Sink), ClassDefaultValue)));
 	}
 
+	TEST_METHOD(Bypass_PassThroughNotOnNode_KeepsNode)
+	{
+		using namespace Metasound::Frontend;
+		using namespace Metasound::Test::CookTransformTests;
+
+		INodeCookTransformRegistry& CookTransforms = INodeCookTransformRegistry::Get();
+		const FMetasoundFrontendClassName RemovedClassName = GetClassName(FRemovedOperator::GetNodeInfo());
+		ASSERT_THAT(IsTrue(CookTransforms.UnregisterCookTransform(RemovedClassName, 1)));
+		TArray<FNodeCookPassThrough> PassThroughs;
+		PassThroughs.Add({ InputName.Resolve(), "Missing" });
+		ASSERT_THAT(IsTrue(CookTransforms.RegisterCookTransform(RemovedClassName, 1, MakeShared<const FBypassNodeCookTransform>(MoveTemp(PassThroughs)))));
+
+		const FMetaSoundNodeHandle Removed = AddNode(FRemovedOperator::GetNodeInfo());
+		const FMetaSoundNodeHandle Sink = AddNode(FSinkOperator::GetNodeInfo());
+		Connect(Removed, Sink);
+
+		const FMetaSoundBuilderNodeInputHandle SinkInput = FindInput(Sink);
+		FMetaSoundFrontendDocumentBuilder& DocBuilder = Builder->GetBuilder();
+		TestRunner->AddExpectedMessagePlain(TEXT("which the node doesn't have with matching data types"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+		ASSERT_THAT(IsFalse(DocBuilder.ApplyCookTransforms()));
+
+		ASSERT_THAT(IsNotNull(DocBuilder.FindNode(Removed.NodeID)));
+		ASSERT_THAT(IsTrue(DocBuilder.IsNodeInputConnected(SinkInput.NodeID, SinkInput.VertexID)));
+	}
+
+	TEST_METHOD(PerNodeTransform_PassesThroughOnlyWhereItsDataSays)
+	{
+		using namespace Metasound::Frontend;
+		using namespace Metasound::Test::CookTransformTests;
+
+		INodeCookTransformRegistry& CookTransforms = INodeCookTransformRegistry::Get();
+		const FMetasoundFrontendClassName RemovedClassName = GetClassName(FRemovedOperator::GetNodeInfo());
+		ASSERT_THAT(IsTrue(CookTransforms.UnregisterCookTransform(RemovedClassName, 1)));
+		ASSERT_THAT(IsTrue(CookTransforms.RegisterCookTransform(RemovedClassName, 1, MakeShared<const FPassConnectedInputCookTransform>())));
+
+		EMetaSoundBuilderResult Result = EMetaSoundBuilderResult::Failed;
+		const FMetaSoundBuilderNodeOutputHandle GraphInput = AddGraphInput();
+		const FMetaSoundNodeHandle Connected = AddNode(FRemovedOperator::GetNodeInfo());
+		const FMetaSoundNodeHandle Unconnected = AddNode(FRemovedOperator::GetNodeInfo());
+		const FMetaSoundNodeHandle ConnectedSink = AddNode(FSinkOperator::GetNodeInfo());
+		const FMetaSoundNodeHandle UnconnectedSink = AddNode(FSinkOperator::GetNodeInfo());
+		Builder->ConnectNodes(GraphInput, FindInput(Connected), Result);
+		ASSERT_THAT(IsTrue(Result == EMetaSoundBuilderResult::Succeeded));
+		Connect(Connected, ConnectedSink);
+		Connect(Unconnected, UnconnectedSink);
+
+		const FMetaSoundBuilderNodeInputHandle ConnectedSinkInput = FindInput(ConnectedSink);
+		const FMetaSoundBuilderNodeInputHandle UnconnectedSinkInput = FindInput(UnconnectedSink);
+		FMetaSoundFrontendDocumentBuilder& DocBuilder = Builder->GetBuilder();
+		ASSERT_THAT(IsTrue(DocBuilder.ApplyCookTransforms()));
+
+		FMetasoundFrontendEdge Bypass;
+		Bypass.FromNodeID = GraphInput.NodeID;
+		Bypass.FromVertexID = GraphInput.VertexID;
+		Bypass.ToNodeID = ConnectedSinkInput.NodeID;
+		Bypass.ToVertexID = ConnectedSinkInput.VertexID;
+		ASSERT_THAT(IsNull(DocBuilder.FindNode(Connected.NodeID)));
+		ASSERT_THAT(IsNull(DocBuilder.FindNode(Unconnected.NodeID)));
+		ASSERT_THAT(IsTrue(DocBuilder.ContainsEdge(Bypass)));
+		ASSERT_THAT(IsFalse(DocBuilder.IsNodeInputConnected(UnconnectedSinkInput.NodeID, UnconnectedSinkInput.VertexID)));
+	}
+
+	TEST_METHOD(PerNodeTransform_ReadsGraphBeforeAnyNodeChanges)
+	{
+		using namespace Metasound::Frontend;
+		using namespace Metasound::Test::CookTransformTests;
+
+		INodeCookTransformRegistry& CookTransforms = INodeCookTransformRegistry::Get();
+		const FMetasoundFrontendClassName RemovedClassName = GetClassName(FRemovedOperator::GetNodeInfo());
+		ASSERT_THAT(IsTrue(CookTransforms.UnregisterCookTransform(RemovedClassName, 1)));
+		ASSERT_THAT(IsTrue(CookTransforms.RegisterCookTransform(RemovedClassName, 1, MakeShared<const FPassConnectedInputCookTransform>())));
+
+		// Added first, so visited first. Bypassing it disconnects the next node's input, which that node's transform
+		// must not see.
+		const FMetaSoundNodeHandle PassThrough = AddNode(FPassThroughOperator::GetNodeInfo());
+		const FMetaSoundNodeHandle Removed = AddNode(FRemovedOperator::GetNodeInfo());
+		const FMetaSoundNodeHandle Sink = AddNode(FSinkOperator::GetNodeInfo());
+		Connect(PassThrough, Removed);
+		Connect(Removed, Sink);
+
+		EMetaSoundBuilderResult Result = EMetaSoundBuilderResult::Failed;
+		Builder->SetNodeInputDefault(PassThrough, InputName, 0.5f, Result);
+		ASSERT_THAT(IsTrue(Result == EMetaSoundBuilderResult::Succeeded));
+
+		FMetaSoundFrontendDocumentBuilder& DocBuilder = Builder->GetBuilder();
+		ASSERT_THAT(IsTrue(DocBuilder.ApplyCookTransforms()));
+
+		ASSERT_THAT(IsNull(DocBuilder.FindNode(PassThrough.NodeID)));
+		ASSERT_THAT(IsNull(DocBuilder.FindNode(Removed.NodeID)));
+		ASSERT_THAT(IsTrue(FMath::IsNearlyEqual(GetSinkDefault(Sink), 0.5f)));
+	}
+
 	TEST_METHOD(Remove_RemovesNodeAndItsEdges)
 	{
 		using namespace Metasound::Frontend;
@@ -324,6 +431,27 @@ TEST_CLASS(MetasoundCookTransformTests, "Audio.Metasound.Frontend.CookTransforms
 		ASSERT_THAT(IsNotNull(DocBuilder.FindNode(Removed.NodeID)));
 		ASSERT_THAT(IsTrue(DocBuilder.IsNodeInputConnected(SinkInput.NodeID, SinkInput.VertexID)));
 		ASSERT_THAT(IsNotNull(DocBuilder.FindDependency(FNodeClassRegistryKey(FRemovedOperator::GetNodeInfo()))));
+	}
+
+	TEST_METHOD(IncludeInCook_SurvivesNodeReplacement)
+	{
+		using namespace Metasound::Frontend;
+		using namespace Metasound::Test::CookTransformTests;
+
+		const FMetaSoundNodeHandle Removed = AddNode(FRemovedOperator::GetNodeInfo());
+		FMetaSoundFrontendDocumentBuilder& DocBuilder = Builder->GetBuilder();
+		ASSERT_THAT(IsTrue(DocBuilder.SetNodeIncludeInCook(Removed.NodeID, true)));
+
+		// Removes the node and adds it back with the same ID, as auto-update does.
+		const FNodeClassRegistryKey RemovedKey(FRemovedOperator::GetNodeInfo());
+		ASSERT_THAT(IsTrue(DocBuilder.ReplaceDependency(RemovedKey, RemovedKey)));
+
+		const FMetasoundFrontendNode* Node = DocBuilder.FindNode(Removed.NodeID);
+		ASSERT_THAT(IsNotNull(Node));
+		ASSERT_THAT(IsTrue(Node->bIncludeInCook));
+
+		ASSERT_THAT(IsFalse(DocBuilder.ApplyCookTransforms()));
+		ASSERT_THAT(IsNotNull(DocBuilder.FindNode(Removed.NodeID)));
 	}
 
 	TEST_METHOD(NoCookTransforms_LeavesDocumentUnchanged)

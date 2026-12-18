@@ -208,27 +208,28 @@ namespace Metasound
 			{
 				if (*Trigger)
 				{
-					const FString Message = FString::Printf(TEXT("[%s:%llu]: %s %s"), *GraphName, InstanceID, *(*Label), *LexToString(*ValueToLog));
+					// If LogMetaSound suppresses the severity, then UE_LOGF skips its arguments, so the message is only built when it is logged.
+					auto MakeMessage = [this]() { return FString::Printf(TEXT("[%s:%llu]: %s %s"), *GraphName, InstanceID, *(*Label), *LexToString(*ValueToLog)); };
 					switch (Severity)
 					{
 						case EMetaSoundPrintLogSeverity::Verbose:
-							UE_LOGF(LogMetaSound, Verbose, "%ls", *Message);
+							UE_LOGF(LogMetaSound, Verbose, "%ls", *MakeMessage());
 							break;
 
 						case EMetaSoundPrintLogSeverity::Log:
-							UE_LOGF(LogMetaSound, Log, "%ls", *Message);
+							UE_LOGF(LogMetaSound, Log, "%ls", *MakeMessage());
 							break;
 
 						case EMetaSoundPrintLogSeverity::Warning:
-							UE_LOGF(LogMetaSound, Warning, "%ls", *Message);
+							UE_LOGF(LogMetaSound, Warning, "%ls", *MakeMessage());
 							break;
 
 						case EMetaSoundPrintLogSeverity::Error:
-							UE_LOGF(LogMetaSound, Error, "%ls", *Message);
+							UE_LOGF(LogMetaSound, Error, "%ls", *MakeMessage());
 							break;
 
 						default:
-							UE_LOGF(LogMetaSound, Display, "%ls", *Message);
+							UE_LOGF(LogMetaSound, Display, "%ls", *MakeMessage());
 							break;
 					}
 				}
@@ -277,7 +278,7 @@ namespace Metasound
 	{
 		using namespace Frontend;
 
-		const TSharedRef<const INodeBuilderTransform> RemoveTransform = MakeShared<const FRemoveNodeCookTransform>();
+		const TSharedRef<const INodeCookTransform> RemoveTransform = MakeShared<const FRemoveNodeCookTransform>();
 		for (const FNodeClassMetadata* Metadata : MetasoundPrintLogNodePrivate::GetAllNodeInfo())
 		{
 			INodeCookTransformRegistry::Get().RegisterCookTransform(FMetasoundFrontendClassName(Metadata->ClassName), Metadata->MajorVersion, RemoveTransform);

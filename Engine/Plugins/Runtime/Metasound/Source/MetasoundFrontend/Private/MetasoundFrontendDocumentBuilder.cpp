@@ -800,6 +800,22 @@ namespace Metasound::Frontend
 					return FString::Printf(TEXT("the edge is not valid (%s)"), *LexToString(InBuilder.IsValidEdge(InEdge, &InPageID)));
 			}
 		}
+
+		// If the registered configuration's type derives from the saved configuration's type, then copies the saved values into
+		// the registered configuration and returns true, since a class that moves its nodes to a derived configuration keeps
+		// what they were saved with, such as a variant's Type.
+		bool CopySavedBaseConfiguration(TConstStructView<FMetaSoundFrontendNodeConfiguration> InSavedConfiguration, TInstancedStruct<FMetaSoundFrontendNodeConfiguration>& InOutRegisteredConfiguration)
+		{
+			const UScriptStruct* SavedStruct = InSavedConfiguration.GetScriptStruct();
+			const UScriptStruct* RegisteredStruct = InOutRegisteredConfiguration.GetScriptStruct();
+			if (!SavedStruct || !RegisteredStruct || SavedStruct == RegisteredStruct || !RegisteredStruct->IsChildOf(SavedStruct))
+			{
+				return false;
+			}
+
+			SavedStruct->CopyScriptStruct(InOutRegisteredConfiguration.GetMutableMemory(), InSavedConfiguration.GetMemory());
+			return true;
+		}
 	} // namespace DocumentBuilderPrivate
 
 	FString LexToString(const EInvalidEdgeReason& InReason)
@@ -2409,11 +2425,11 @@ bool FMetaSoundFrontendDocumentBuilder::ApplyCookTransforms()
 	const FMetasoundFrontendDocument& Document = GetConstDocumentChecked();
 	const INodeCookTransformRegistry& CookTransformRegistry = INodeCookTransformRegistry::Get();
 
-	TMap<FGuid, TSharedRef<const INodeBuilderTransform>> TransformsByClassID;
+	TMap<FGuid, TSharedRef<const INodeCookTransform>> TransformsByClassID;
 	for (const FMetasoundFrontendClass& Dependency : Document.Dependencies)
 	{
 		const FMetasoundFrontendClassMetadata& Metadata = Dependency.Metadata;
-		if (TSharedPtr<const INodeBuilderTransform> Transform = CookTransformRegistry.FindCookTransform(Metadata.GetClassName(), Metadata.GetVersion().Major))
+		if (TSharedPtr<const INodeCookTransform> Transform = CookTransformRegistry.FindCookTransform(Metadata.GetClassName(), Metadata.GetVersion().Major))
 		{
 			TransformsByClassID.Add(Dependency.ID, Transform.ToSharedRef());
 		}
@@ -2428,11 +2444,14 @@ bool FMetaSoundFrontendDocumentBuilder::ApplyCookTransforms()
 	{
 		FGuid NodeID;
 		FGuid PageID;
-		TSharedRef<const INodeBuilderTransform> Transform;
+		FNodeCookTransformData TransformData;
 	};
 
+	// Transforms only describe the change, from a const builder. Every node's change is read before any node is
+	// changed, so the result doesn't depend on the order the nodes are visited in.
+	const FMetaSoundFrontendDocumentBuilder& ConstBuilder = *this;
 	TArray<FNodeToTransform> NodesToTransform;
-	Document.RootGraph.IterateGraphPages([&TransformsByClassID, &NodesToTransform](const FMetasoundFrontendGraph& Graph)
+	Document.RootGraph.IterateGraphPages([&TransformsByClassID, &NodesToTransform, &ConstBuilder](const FMetasoundFrontendGraph& Graph)
 	{
 		for (const FMetasoundFrontendNode& Node : Graph.Nodes)
 		{
@@ -2441,9 +2460,9 @@ bool FMetaSoundFrontendDocumentBuilder::ApplyCookTransforms()
 				continue;
 			}
 
-			if (const TSharedRef<const INodeBuilderTransform>* Transform = TransformsByClassID.Find(Node.ClassID))
+			if (const TSharedRef<const INodeCookTransform>* Transform = TransformsByClassID.Find(Node.ClassID))
 			{
-				NodesToTransform.Add({ Node.GetID(), Graph.PageID, *Transform });
+				NodesToTransform.Add({ Node.GetID(), Graph.PageID, (*Transform)->CreateCookTransformData(ConstBuilder, Node.GetID(), Graph.PageID) });
 			}
 		}
 	});
@@ -2451,12 +2470,46 @@ bool FMetaSoundFrontendDocumentBuilder::ApplyCookTransforms()
 	bool bModified = false;
 	for (const FNodeToTransform& ToTransform : NodesToTransform)
 	{
-		bModified |= ToTransform.Transform->Transform(ToTransform.PageID, ToTransform.NodeID, *this);
+		const FGuid& NodeID = ToTransform.NodeID;
+		const FGuid& PageID = ToTransform.PageID;
+		const FNodeCookTransformData& TransformData = ToTransform.TransformData;
+
+		// Check every pass-through before changing anything: removing a node whose pass-throughs don't match its pins
+		// would cut its destinations off, so such a node is kept as authored instead.
+		const bool bPassThroughsMatchPins = Algo::AllOf(TransformData.PassThroughs, [this, &NodeID, &PageID](const FNodeCookPassThrough& PassThrough)
+		{
+			const FMetasoundFrontendVertex* Input = FindNodeInput(NodeID, PassThrough.InputName, &PageID);
+			const FMetasoundFrontendVertex* Output = FindNodeOutput(NodeID, PassThrough.OutputName, &PageID);
+			if (Input && Output && Input->TypeName == Output->TypeName)
+			{
+				return true;
+			}
+
+			UE_LOGF(LogMetaSound, Warning, "Kept node '%ls' in MetaSound '%ls' at cook: its cook transform passes input '%ls' through to output '%ls', which the node doesn't have with matching data types.",
+				*NodeID.ToString(), *GetDebugName(), *PassThrough.InputName.ToString(), *PassThrough.OutputName.ToString());
+			return false;
+		});
+
+		if (!bPassThroughsMatchPins)
+		{
+			continue;
+		}
+
+		for (const FNodeCookPassThrough& PassThrough : TransformData.PassThroughs)
+		{
+			if (!BypassNodeVertices(NodeID, PassThrough.InputName, PassThrough.OutputName, &PageID))
+			{
+				UE_LOGF(LogMetaSound, Warning, "Not every destination of output '%ls' on node '%ls' in MetaSound '%ls' could take what fed input '%ls' when the node was removed at cook.",
+					*PassThrough.OutputName.ToString(), *NodeID.ToString(), *GetDebugName(), *PassThrough.InputName.ToString());
+			}
+		}
+
+		bModified |= RemoveNode(NodeID, &PageID);
 	}
 
 	// A class's dependency goes once nothing uses it. A subgraph's nodes are out of this builder's reach and
 	// IsDependencyReferenced only checks the root graph, so a class a subgraph still uses keeps its dependency.
-	for (const TPair<FGuid, TSharedRef<const INodeBuilderTransform>>& ClassEntry : TransformsByClassID)
+	for (const TPair<FGuid, TSharedRef<const INodeCookTransform>>& ClassEntry : TransformsByClassID)
 	{
 		const FGuid& ClassID = ClassEntry.Key;
 		bool bIsUsedBySubgraph = false;
@@ -3812,6 +3865,7 @@ void FMetaSoundFrontendDocumentBuilder::FindNodeConfigurationUpdates(const FGuid
 	OutNodeConfigurationUpdates.ExistingClassInterfaceOverride = FindClassInterfaceOverride(InNodeID, &InPageID);
 
 	OutNodeConfigurationUpdates.RegisteredConfig = CreateFrontendNodeConfiguration(InRegisteredClass.Metadata);
+	DocumentBuilderPrivate::CopySavedBaseConfiguration(OutNodeConfigurationUpdates.ExistingConfig, OutNodeConfigurationUpdates.RegisteredConfig);
 
 	// Determine which node config will be used to create the class interface override;
 	const bool bWillReplaceNodeConfig = ShouldReplaceExistingNodeConfig(OutNodeConfigurationUpdates.RegisteredConfig, OutNodeConfigurationUpdates.ExistingConfig);
@@ -6332,6 +6386,7 @@ void FMetaSoundFrontendDocumentBuilder::ApplyNodeInstanceReplacementData(Metasou
 	FMetasoundFrontendNode* ReplacementNode = FindNodeInternal(InNodeID, InPageID);
 	check(ReplacementNode);
 	ReplacementNode->Style = MoveTemp(InInstanceData.Style);
+	ReplacementNode->bIncludeInCook = InInstanceData.bIncludeInCook;
 
 	// The logic may appear a little backwards here because adding the node already instantiated the replacement
 	// node configuration instances. The purpose is to revert the replacement if it should not have happened in 
@@ -6340,6 +6395,11 @@ void FMetaSoundFrontendDocumentBuilder::ApplyNodeInstanceReplacementData(Metasou
 	{
 		// We should have kept the original node configuration. Set back to the original
 		SetNodeConfiguration(InNodeID, MoveTemp(InInstanceData.Configuration), InPageID);
+	}
+	else if (DocumentBuilderPrivate::CopySavedBaseConfiguration(InInstanceData.Configuration, ReplacementNode->Configuration))
+	{
+		// If the saved values carry over, then rebuild the interface before reconnecting, since they can select vertices, such as a variant's Type.
+		UpdateNodeInterfaceFromConfiguration(InNodeID, InPageID);
 	}
 	
 	// Set literal and reconnect input connections if possible
@@ -6489,6 +6549,7 @@ Metasound::Frontend::NodeReplacement::FNodeInstanceReplacementData FMetaSoundFro
 	const FMetasoundFrontendNode* ReplacementNode = FindNode(InNodeID, InPageID);
 	check(ReplacementNode);
 	ReplacementData.Style = ReplacementNode->Style;
+	ReplacementData.bIncludeInCook = ReplacementNode->bIncludeInCook;
 
 	// Move any configuration and override data living on the node.
 	ReplacementData.Configuration = ReplacementNode->Configuration;
