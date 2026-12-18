@@ -681,8 +681,27 @@ bool CompareValueArraysByExpressionGUID(const TArray<T>& InA, const TArray<T>& I
 	}
 	TArray<T> AA(InA);
 	TArray<T> BB(InB);
-	AA.Sort([](const T& A, const T& B) { return B.ExpressionGUID < A.ExpressionGUID; });
-	BB.Sort([](const T& A, const T& B) { return B.ExpressionGUID < A.ExpressionGUID; });
+	// Layer and blend parameters of one expression share its GUID, so equal GUIDs are ordered by parameter info to give equal sets one order.
+	const auto Less = [](const T& A, const T& B)
+	{
+		if (A.ExpressionGUID != B.ExpressionGUID)
+		{
+			return B.ExpressionGUID < A.ExpressionGUID;
+		}
+		const FMaterialParameterInfo& InfoA = A.ParameterInfo;
+		const FMaterialParameterInfo& InfoB = B.ParameterInfo;
+		if (InfoA.Name != InfoB.Name)
+		{
+			return InfoA.Name.LexicalLess(InfoB.Name);
+		}
+		if (InfoA.Association != InfoB.Association)
+		{
+			return InfoA.Association < InfoB.Association;
+		}
+		return InfoA.Index < InfoB.Index;
+	};
+	AA.Sort(Less);
+	BB.Sort(Less);
 	return AA == BB;
 }
 
