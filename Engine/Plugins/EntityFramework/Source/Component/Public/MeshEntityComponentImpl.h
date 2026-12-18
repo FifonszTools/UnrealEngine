@@ -72,6 +72,7 @@ struct FMeshEntityComponentImpl : public FMeshEntityComponentBaseImpl, public IP
 	UE_API virtual FBoxSphereBounds GetLocalBounds() const override;
 
 #if WITH_EDITOR
+	UE_API virtual void SetOverlayColor(FColor InOverlayColor) override;
 	UE_API virtual void SetRenderAsSelected(bool bSelected) override;
 	UE_API virtual void SetLevelInstanceEditingState(bool bInLevelInstanceEditingState) override;
 	UE_API virtual void SetHiddenInEditor(bool bHidden) override;
@@ -214,6 +215,7 @@ protected:
 	// the TODO in MeshEntityComponent.h regarding SetRenderAsSelected.
 	uint8 bRenderAsSelected  : 1 = false;
 	uint8 bLevelInstanceEditingState : 1 = false;
+	FColor OverlayColor = FColor(ForceInitToZero);
 #endif
 
 #if MESH_DRAW_COMMAND_STATS

@@ -202,10 +202,11 @@ void FMeshEntityComponentImpl_Mass::OnVisualPropertyChanged()
 
 #if WITH_EDITOR
 		// The editor hides an invisible mesh through bHiddenInEditor, so that flag follows Visible.
+		// A mesh that entered the world unpublished has no editor fragment yet, so it publishes one with the stored state.
 		const FMassEditorVisualizationFragment EditorFragment = BuildEditorVisualizationFragment();
 		const FMassEntityView EditorView = UE::SceneGraphAPI::Mass::GetEntityView(Entity);
 		const FMassEditorVisualizationFragment* LiveEditorFragment = EditorView.IsValid() ? EditorView.GetConstSharedFragmentDataPtr<FMassEditorVisualizationFragment>() : nullptr;
-		if (LiveEditorFragment ? LiveEditorFragment->bHiddenInEditor != EditorFragment.bHiddenInEditor : EditorFragment.bHiddenInEditor)
+		if (!LiveEditorFragment || LiveEditorFragment->bHiddenInEditor != EditorFragment.bHiddenInEditor)
 		{
 			UpdateEditorVisualizationMeshFragment(UE::Mass::Signals::MeshVisualPropertyChanged);
 		}
@@ -441,6 +442,7 @@ FMassEditorVisualizationFragment FMeshEntityComponentImpl_Mass::BuildEditorVisua
 	EditorFragment.bShouldRenderSelected = bRenderAsSelected;
 	EditorFragment.bHiddenInEditor = bHiddenInEditor || !GetMeshComponentChecked()->IsVisible();
 	EditorFragment.bLevelInstanceEditingState = bLevelInstanceEditingState;
+	EditorFragment.OverlayColor = OverlayColor;
 	return EditorFragment;
 }
 
@@ -459,6 +461,16 @@ void FMeshEntityComponentImpl_Mass::UpdateEditorVisualizationMeshFragment(const 
 
 	verse::entity* Entity = GetMeshComponentChecked()->GetEntity();
 	UE::SceneGraphMass::EditorPresentation::RepublishVisualizationState(Entity, FInstancedStruct::Make(BuildEditorVisualizationFragment()), SignalName);
+}
+
+void FMeshEntityComponentImpl_Mass::SetOverlayColor(FColor InOverlayColor)
+{
+	if (OverlayColor != InOverlayColor)
+	{
+		OverlayColor = InOverlayColor;
+
+		UpdateEditorVisualizationMeshFragment(UE::Mass::Signals::MeshVisualPropertyChanged);
+	}
 }
 
 void FMeshEntityComponentImpl_Mass::SetRenderAsSelected(bool bSelected)

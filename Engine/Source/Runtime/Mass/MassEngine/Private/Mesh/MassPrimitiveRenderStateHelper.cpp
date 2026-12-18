@@ -66,16 +66,12 @@ void FMassPrimitiveRenderStateHelper::ResetSceneProxyDescUnsupportedProperties()
 	//SceneProxyDesc.bSelected = false; //@Todo FastGeo will need to turn this off outside of this method
 	//SceneProxyDesc.bIndividuallySelected = false; //@Todo FastGeo will need to turn this off outside of this method
 	//SceneProxyDesc.bShouldRenderSelected = false; //@Todo FastGeo will need to turn this off outside of this method
-	SceneProxyDesc.bWantsEditorEffects = false;
 	SceneProxyDesc.bIsHiddenEd = false;
 	SceneProxyDesc.bIsOwnerEditorOnly = false;
 #if WITH_EDITOR
 	SceneProxyDesc.bIsOwnedByFoliage = false;
 #endif // WITH_EDITOR
 	SceneProxyDesc.HiddenEditorViews = 0;
-#if WITH_EDITOR
-	SceneProxyDesc.OverlayColor = FColor(EForceInit::ForceInitToZero);
-#endif // WITH_EDITOR
 	SceneProxyDesc.Component = nullptr;
 
 	// Properties that will be initialized by InitializeSceneProxyDescDynamicProperties

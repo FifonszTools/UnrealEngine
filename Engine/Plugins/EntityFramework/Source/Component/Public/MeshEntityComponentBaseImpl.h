@@ -6,6 +6,7 @@
 #include "Containers/Array.h"
 #include "Containers/ArrayView.h"
 #include "Math/BoxSphereBounds.h"
+#include "Math/Color.h"
 #include "Math/Transform.h"
 #include "MeshDrawCommandStatsDefines.h"
 #include "Misc/CoreMiscDefines.h"
@@ -72,6 +73,7 @@ struct FMeshEntityComponentBaseImpl
 	virtual int32 GetMaterialSlotIndex(FName InMaterialSlotName) const PURE_VIRTUAL(FMeshEntityComponentBaseImpl::GetMaterialSlotIndex, return INDEX_NONE; );
 
 #if WITH_EDITOR
+	virtual	 void SetOverlayColor(FColor InOverlayColor) {}
 	virtual  void SetRenderAsSelected(bool bSelected) PURE_VIRTUAL(FMeshEntityComponentBaseImpl::SetRenderAsSelected, );
 	virtual  void SetLevelInstanceEditingState(bool bInLevelInstanceEditingState) PURE_VIRTUAL(FMeshEntityComponentBaseImpl::SetLevelInstanceEditingState, );
 	virtual  void SetHiddenInEditor(bool bHidden) PURE_VIRTUAL(FMeshEntityComponentBaseImpl::SetHiddenInEditor, );

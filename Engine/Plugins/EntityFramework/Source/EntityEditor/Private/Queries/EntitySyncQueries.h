@@ -36,6 +36,7 @@ private:
 	void SetupQueries_SyncUninitializedStatus(UE::Editor::DataStorage::ICoreProvider& DataStorage) const;
 	void SetupQueries_SyncIDOStatus(UE::Editor::DataStorage::ICoreProvider& DataStorage) const;
 	void SetupQueries_SyncEditorVisibility(UE::Editor::DataStorage::ICoreProvider& DataStorage) const;
+	void SetupQueries_SyncOverlayColor(UE::Editor::DataStorage::ICoreProvider& DataStorage) const;
 	void SetupQueries_SyncLevel(UE::Editor::DataStorage::ICoreProvider& DataStorage) const;
 	void SetupQueries_SyncWorldColumn(UE::Editor::DataStorage::ICoreProvider& DataStorage);
 	void SetupQueries_SyncComponentHierarchy(UE::Editor::DataStorage::ICoreProvider& DataStorage) const;

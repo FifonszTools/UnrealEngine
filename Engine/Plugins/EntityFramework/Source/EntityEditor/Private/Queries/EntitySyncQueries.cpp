@@ -6,6 +6,7 @@
 #include "Entity.h"
 #include "EntityProxyActor.h"
 #include "Columns/EntityIdentificationColumns.h"
+#include "Editor.h"
 #include "Editor/UnrealEdEngine.h"
 #include "Elements/Columns/TypedElementCompatibilityColumns.h"
 #include "Elements/Columns/TypedElementHiearchyColumns.h"
@@ -14,6 +15,7 @@
 #include "Elements/Columns/TypedElementSelectionColumns.h"
 #include "Elements/Columns/TypedElementTransformColumns.h"
 #include "Elements/Columns/TypedElementTypeInfoColumns.h"
+#include "Elements/Columns/TypedElementViewportColumns.h"
 #include "Elements/Columns/TypedElementVisibilityColumns.h"
 #include "Elements/Framework/TypedElementQueryBuilder.h"
 #include "Engine/Level.h"
@@ -21,6 +23,7 @@
 #include "SceneGraphUtil.h"
 #include "ScopedTransaction.h"
 #include "MeshEntityComponent.h"
+#include "MeshEntityComponentBaseImpl.h"
 #include "PropertyEditorUtils.h"
 #include "SceneGraphEditorUtil.h"
 #include "TedsAlerts.h"
@@ -627,6 +630,7 @@ void UEntitySyncQueries::RegisterQueries(UE::Editor::DataStorage::ICoreProvider&
 	SetupQueries_SyncUninitializedStatus(DataStorage);
 	SetupQueries_SyncIDOStatus(DataStorage);
 	SetupQueries_SyncEditorVisibility(DataStorage);
+	SetupQueries_SyncOverlayColor(DataStorage);
 	SetupQueries_SyncLevel(DataStorage);
 	SetupQueries_SyncWorldColumn(DataStorage);
 	SetupQueries_SyncComponentHierarchy(DataStorage);
@@ -1429,6 +1433,91 @@ void UEntitySyncQueries::SetupQueries_SyncEditorVisibility(UE::Editor::DataStora
 			})
 		.Where()
 			.All<FEntityComponentTag, FVisibilityChangedTag>()
+		.Compile());
+}
+
+void UEntitySyncQueries::SetupQueries_SyncOverlayColor(UE::Editor::DataStorage::ICoreProvider& DataStorage) const
+{
+	using namespace UE::Editor::DataStorage::Queries;
+	using namespace verse;
+
+	// Mirrors the actor overlay processors in TedsActorViewportProcessors.cpp.
+	auto ApplyOverlayColor = [](const FTypedElementUObjectColumn& Object, FColor OverlayColor)
+	{
+		if (entity* Entity = Cast<entity>(Object.Object))
+		{
+			// Owned entities saved in the entity's package share its color; the others have rows of their own.
+			const UPackage* Package = Entity->GetPackage();
+			FForEachEntityHelper::ForEachEntityAndDescendants(Entity, [Package, OverlayColor](TNotNull<entity*> SubEntity)
+			{
+				if (SubEntity->GetPackage() == Package)
+				{
+					FForEachEntityComponentHelper::ForEachComponent(SubEntity, [OverlayColor](component* Component)
+					{
+						mesh_component* MeshComponent = Cast<mesh_component>(Component);
+						if (FMeshEntityComponentBaseImpl* Impl = MeshComponent ? MeshComponent->GetImplementationAs<FMeshEntityComponentBaseImpl>() : nullptr)
+						{
+							Impl->SetOverlayColor(OverlayColor);
+						}
+						return true;
+					});
+				}
+				return true;
+			});
+			GEditor->RedrawLevelEditingViewports();
+		}
+	};
+
+	DataStorage.RegisterQuery(
+		Select(
+			TEXT("Sync viewport overlay color column to entity"),
+			FObserver::OnAdd<FTypedElementViewportOverlayColorColumn>()
+				.SetExecutionMode(EExecutionMode::GameThread),
+			[ApplyOverlayColor](const FTypedElementUObjectColumn& Object, const FTypedElementViewportOverlayColorColumn& ViewportColor)
+			{
+				ApplyOverlayColor(Object, ViewportColor.OverlayColor);
+			})
+		.Where()
+			.All<FEntityTag>()
+		.Compile());
+
+	DataStorage.RegisterQuery(
+		Select(
+			TEXT("Refresh viewport overlay color column to entity"),
+			FProcessor(EQueryTickPhase::PostPhysics, DataStorage.GetQueryTickGroupName(EQueryTickGroups::Update))
+				.SetExecutionMode(EExecutionMode::GameThread),
+			[ApplyOverlayColor](const FTypedElementUObjectColumn& Object, const FTypedElementViewportOverlayColorColumn& ViewportColor)
+			{
+				ApplyOverlayColor(Object, ViewportColor.OverlayColor);
+			})
+		.Where()
+			.All<FEntityTag, FTypedElementViewportOverlayColorDirtyFlag>()
+		.Compile());
+
+	DataStorage.RegisterQuery(
+		Select(
+			TEXT("Remove viewport overlay dirty flag from entity"),
+			FProcessor(EQueryTickPhase::FrameEnd, DataStorage.GetQueryTickGroupName(EQueryTickGroups::Update))
+				.SetExecutionMode(EExecutionMode::GameThread),
+			[](IQueryContext& Context, RowHandle Row)
+			{
+				Context.RemoveColumns<FTypedElementViewportOverlayColorDirtyFlag>(Row);
+			})
+		.Where()
+			.All<FEntityTag, FTypedElementViewportOverlayColorDirtyFlag>()
+		.Compile());
+
+	DataStorage.RegisterQuery(
+		Select(
+			TEXT("Remove viewport overlay color column from entity"),
+			FObserver::OnRemove<FTypedElementViewportOverlayColorColumn>()
+				.SetExecutionMode(EExecutionMode::GameThread),
+			[ApplyOverlayColor](const FTypedElementUObjectColumn& Object)
+			{
+				ApplyOverlayColor(Object, FColor(ForceInitToZero));
+			})
+		.Where()
+			.All<FEntityTag>()
 		.Compile());
 }
 

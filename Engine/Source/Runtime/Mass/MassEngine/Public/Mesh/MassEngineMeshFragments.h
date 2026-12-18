@@ -11,6 +11,7 @@
 #include "Mass/EntityHandle.h"
 #include "Mass/EntityLinkFragments.h"
 #include "Mass/ExternalSubsystemTraits.h"
+#include "Math/Color.h"
 #include "SceneTypes.h"
 #include "Templates/SharedPointer.h"
 #include "UObject/NameTypes.h"
@@ -186,6 +187,8 @@ struct FMassEditorVisualizationFragment : public FMassConstSharedFragment
 	uint8 bHiddenInEditor : 1 = false;
 	UPROPERTY(VisibleAnywhere, Category = Mesh)
 	uint8 bLevelInstanceEditingState : 1 = false;
+	UPROPERTY(VisibleAnywhere, Category = Mesh)
+	FColor OverlayColor = FColor(ForceInitToZero);
 #endif //  WITH_EDITORONLY_DATA
 };
 

@@ -361,6 +361,8 @@ void FMeshEntityComponentImpl::InitializeSceneProxyDescDynamicProperties()
 	SceneProxyDesc.bIsHiddenEd = !GetVisibleInEditor();
 	SceneProxyDesc.bIsVisibleEditor = GetVisibleInEditor();
 	SceneProxyDesc.bLevelInstanceEditingState = bLevelInstanceEditingState;
+	SceneProxyDesc.OverlayColor = OverlayColor;
+	SceneProxyDesc.bWantsEditorEffects = OverlayColor.A != 0;
 #endif
 
 	SceneProxyDesc.bIsVisible = GetVisibleInGame();
@@ -479,6 +481,16 @@ void FMeshEntityComponentImpl::UpdateRenderProxyTransform(float DeltaTime)
 }
 
 #if WITH_EDITOR
+
+void FMeshEntityComponentImpl::SetOverlayColor(FColor InOverlayColor)
+{
+	if (OverlayColor != InOverlayColor)
+	{
+		OverlayColor = InOverlayColor;
+
+		MarkRenderStateDirty();
+	}
+}
 
 void FMeshEntityComponentImpl::SetRenderAsSelected(bool bInSelected)
 {

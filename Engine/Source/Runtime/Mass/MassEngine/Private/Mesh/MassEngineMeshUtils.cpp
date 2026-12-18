@@ -221,6 +221,8 @@ namespace UE::MassEngine::Mesh
 				.bHiddenInEditor = static_cast<bool>(EditorMeshFragment.bHiddenInEditor),
 				.bLevelInstanceEditingState = static_cast<bool>(EditorMeshFragment.bLevelInstanceEditingState),
 			}, PrimitiveSceneProxyDesc);
+		PrimitiveSceneProxyDesc.OverlayColor = EditorMeshFragment.OverlayColor;
+		PrimitiveSceneProxyDesc.bWantsEditorEffects = EditorMeshFragment.OverlayColor.A != 0;
 	}
 
 	void InitializePrimitiveSceneProxyDescFromEditorState(const FMassEditorPrimitiveVisualizationState& State, FPrimitiveSceneProxyDesc& PrimitiveSceneProxyDesc)

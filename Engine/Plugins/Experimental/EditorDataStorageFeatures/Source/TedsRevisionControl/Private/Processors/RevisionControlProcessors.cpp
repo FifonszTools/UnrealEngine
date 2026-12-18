@@ -8,14 +8,14 @@
 #include "SourceControlMonitoringPolicy.h"
 #include "RevisionControlOverlaySettings.h"
 #include "SourceControlFileStatusMonitor.h"
-#include "GameFramework/Actor.h"
 #include "HAL/IConsoleManager.h"
+#include "Misc/Paths.h"
 
 #include "DataStorage/Features.h"
-#include "TedsActorTableNames.h"
 #include "DataStorage/Debug/Log.h"
 #include "Elements/Columns/TypedElementCompatibilityColumns.h"
 #include "Elements/Columns/TypedElementMiscColumns.h"
+#include "Elements/Columns/TypedElementPackageColumns.h"
 #include "Elements/Columns/TedsRevisionControlColumns.h"
 #include "Elements/Columns/TypedElementSelectionColumns.h"
 #include "Elements/Columns/TypedElementViewportColumns.h"
@@ -82,7 +82,7 @@ namespace UE::Editor::RevisionControl::Private
 		}
 	#endif
 
-		bool bExternal = Actor.Object.IsValid() ? Cast<AActor>(Actor.Object)->IsPackageExternal() : false;
+		bool bExternal = Actor.Object.IsValid() ? Actor.Object->IsPackageExternal() : false;
 		bool bIgnored = !bExternal;
 		if (!bIgnored && !bSelected)
 		{
@@ -592,7 +592,6 @@ void URevisionControlDataStorageFactory::RegisterFetchUpdates(UE::Editor::DataSt
 void URevisionControlDataStorageFactory::RegisterApplyOverlays(UE::Editor::DataStorage::ICoreProvider& DataStorage)
 {
 	using namespace UE::Editor::DataStorage::Queries;
-	using namespace UE::Editor::DataStorage::ActorCompatibility;
 	using namespace UE::Editor::RevisionControl::Private;
 	
 	if (ApplyOverlaysObjectToSCC == InvalidQueryHandle)
@@ -609,7 +608,7 @@ void URevisionControlDataStorageFactory::RegisterApplyOverlays(UE::Editor::DataS
 		check(ApplyOverlaysObjectToSCC != InvalidQueryHandle);
 
 		// Query:
-		// For all actors having a package reference:
+		// For all actors and entities having a package reference:
 		//	Determine if a color should be applied based on SCC status tags
 		//		If so, either add the OverlayColorColumn to the actor row or update its value and mark it dirty to update it
 		//		If not, remove the OverlayColorColumn from the actor row
@@ -653,7 +652,8 @@ void URevisionControlDataStorageFactory::RegisterApplyOverlays(UE::Editor::DataS
 					);
 				})
 			.ReadOnly<FTypedElementViewportOverlayColorColumn>(EOptional::Yes)
-			.From(StandardActorTableName, FQueryDescription::ETableScope::IncludeDerivatives)
+			.Where()
+				.All<FTedsPrimaryPackageObjectTag, FTypedElementWorldColumn>()
 			.DependsOn()
 				.SubQuery(ApplyOverlaysObjectToSCC)
 			.Compile());
@@ -677,9 +677,8 @@ void URevisionControlDataStorageFactory::RegisterApplyOverlays(UE::Editor::DataS
 							Context.RemoveColumns<FTypedElementViewportOverlayColorColumn>(RowHandle);
 						}
 					})
-					.From(StandardActorTableName, FQueryDescription::ETableScope::IncludeDerivatives)
 					.Where()
-						.All<FTypedElementViewportOverlayColorColumn, FTypedElementPackageReference>()
+						.All<FTypedElementViewportOverlayColorColumn, FTypedElementPackageReference, FTedsPrimaryPackageObjectTag>()
 					.Compile());
 	}
 
@@ -712,7 +711,8 @@ void URevisionControlDataStorageFactory::RegisterApplyOverlays(UE::Editor::DataS
 							);
 						}
 					})
-					.From(StandardActorTableName, FQueryDescription::ETableScope::IncludeDerivatives)
+					.Where()
+						.All<FTedsPrimaryPackageObjectTag, FTypedElementWorldColumn>()
 					.DependsOn()
 						.SubQuery(ApplyOverlaysObjectToSCC)
 					.Compile());
@@ -744,8 +744,8 @@ void URevisionControlDataStorageFactory::RegisterApplyOverlays(UE::Editor::DataS
 								})
 							);
 						})
-						.From(StandardActorTableName, FQueryDescription::ETableScope::IncludeDerivatives)
 						.Where()
+							.All<FTedsPrimaryPackageObjectTag, FTypedElementWorldColumn>()
 							.None<FTypedElementViewportOverlayColorColumn>()
 						.DependsOn()
 							.SubQuery(ApplyOverlaysObjectToSCC)
@@ -778,7 +778,8 @@ void URevisionControlDataStorageFactory::RegisterApplyOverlays(UE::Editor::DataS
 							})
 						);
 					})
-			.From(StandardActorTableName, FQueryDescription::ETableScope::IncludeDerivatives)
+			.Where()
+				.All<FTedsPrimaryPackageObjectTag, FTypedElementWorldColumn>()
 			.DependsOn()
 				.SubQuery(ApplyOverlaysObjectToSCC)
 			.Compile());
@@ -788,12 +789,11 @@ void URevisionControlDataStorageFactory::RegisterApplyOverlays(UE::Editor::DataS
 void URevisionControlDataStorageFactory::RegisterRemoveOverlays(UE::Editor::DataStorage::ICoreProvider& DataStorage)
 {
 	using namespace UE::Editor::DataStorage::Queries;
-	using namespace UE::Editor::DataStorage::ActorCompatibility;
 	
 	if (RemoveOverlays == InvalidQueryHandle)
 	{
 		// Query:
-		// For all actors WITH an overlay color column AND having a package reference:
+		// For all actors and entities WITH an overlay color column:
 		//   Remove the overlay color column
 		//
 		// This query is used to clean up the color columns if the overlay feature is disabled dynamically
@@ -807,7 +807,8 @@ void URevisionControlDataStorageFactory::RegisterRemoveOverlays(UE::Editor::Data
 				{
 					Context.RemoveColumns<FTypedElementViewportOverlayColorColumn>(ObjectRow);
 				})
-			.From(StandardActorTableName, FQueryDescription::ETableScope::IncludeDerivatives)
+			.Where()
+				.All<FTedsPrimaryPackageObjectTag>()
 			.Compile());
 	}
 }

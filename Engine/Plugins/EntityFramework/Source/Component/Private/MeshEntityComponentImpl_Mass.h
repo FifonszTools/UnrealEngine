@@ -62,6 +62,7 @@ struct FMeshEntityComponentImpl_Mass : public FMeshEntityComponentBaseImpl
 	static bool BuildOverrideMaterialsFragment(TNotNull<const verse::mesh_component*> Component, FMassOverrideMaterialsFragment& OutFragment);
 
 #if WITH_EDITOR
+	virtual  void SetOverlayColor(FColor InOverlayColor) override;
 	virtual  void SetRenderAsSelected(bool bSelected) override;
 	virtual  void SetLevelInstanceEditingState(bool bInLevelInstanceEditingState) override;
 	virtual  void SetHiddenInEditor(bool bHidden) override;
@@ -132,8 +133,9 @@ private:
 	bool bRenderAsSelected = false;
 	bool bHiddenInEditor = false;
 	bool bLevelInstanceEditingState = false;
+	FColor OverlayColor = FColor(ForceInitToZero);
 
-	/** The editor visualization state as the three flags above describe it, ready to publish. */
+	/** The editor visualization state as the members above describe it, ready to publish. */
 	FMassEditorVisualizationFragment BuildEditorVisualizationFragment() const;
 	void SetupEditorVisualizationMeshFragment(TNotNull<verse::entity*> Entity) const;
 	void UpdateEditorVisualizationMeshFragment(FName SignalName) const;
