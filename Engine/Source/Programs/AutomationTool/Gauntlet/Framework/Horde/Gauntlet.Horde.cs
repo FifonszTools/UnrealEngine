@@ -176,6 +176,11 @@ namespace Gauntlet
 		}
 
 		/// <summary>
+		/// Whether the given message is the step message currently set. Only <see cref="HordeStepMessage.Message"/> is compared, not the severity.
+		/// </summary>
+		public static bool IsCurrentStepMessage(HordeStepMessage InStepMessage) => curStepMessage == InStepMessage.Message;
+
+		/// <summary>
 		/// Labels a test as being invalid, and provides reason why to the summary report, with a concise message to also be shown in step view. This should ONLY
 		/// be used right before an exception is thrown. If it is being used outside of a currently running test (as in, the test is actively ticking), you want to set
 		/// bGenerateSummary to true
