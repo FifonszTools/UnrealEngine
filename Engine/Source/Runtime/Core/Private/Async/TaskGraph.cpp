@@ -607,8 +607,9 @@ public:
 	 *	For named threads, these go directly into the private queue.
 	 *	@param QueueIndex, Queue to enqueue for
 	 *	@param Task Task to queue.
+	 *	@param PriorityIndex, 0 for a high priority task and 1 for a normal priority one.
 	 **/
-	virtual void EnqueueFromThisThread(int32 QueueIndex, FBaseGraphTask* Task)
+	virtual void EnqueueFromThisThread(int32 QueueIndex, LowLevelTasks::FSchedulableTask* Task, uint32 PriorityIndex)
 	{
 		check(0);
 	}
@@ -627,8 +628,9 @@ public:
 	 *	Queue a task, assuming that this thread is not the same as the current thread.
 	 *	@param QueueIndex, Queue to enqueue into
 	 *	@param Task; Task to queue.
+	 *	@param PriorityIndex, 0 for a high priority task and 1 for a normal priority one.
 	 **/
-	virtual bool EnqueueFromOtherThread(int32 QueueIndex, FBaseGraphTask* Task)
+	virtual bool EnqueueFromOtherThread(int32 QueueIndex, LowLevelTasks::FSchedulableTask* Task, uint32 PriorityIndex)
 	{
 		check(0);
 		return false;
@@ -813,7 +815,7 @@ public:
 		{
 			const bool bIsRenderThreadAndPolling = bIsRenderThreadMainQueue && (GRenderThreadPollPeriodMs >= 0);
 			const bool bStallQueueAllowStall = bAllowStall && !bIsRenderThreadAndPolling;
-			FBaseGraphTask* Task = Queue(QueueIndex).StallQueue.Pop(0, bStallQueueAllowStall);
+			LowLevelTasks::FSchedulableTask* Task = Queue(QueueIndex).StallQueue.Pop(0, bStallQueueAllowStall);
 			TestRandomizedThreads();
 			if (!Task)
 			{
@@ -852,7 +854,8 @@ public:
 			}
 			else
 			{
-				Task->Execute(NewTasks, ENamedThreads::Type(ThreadId | (QueueIndex << ENamedThreads::QueueIndexShift)), true);
+				// Runs the task and lets go of the reference the queue held, the same as when a worker thread executes it
+				verifyf(Task->TryExecute(), TEXT("A task queued to a named thread was cancelled or executed while it was queued"));
 				ProcessedTasks++;
 				TestRandomizedThreads();
 			}
@@ -866,11 +869,10 @@ public:
 #endif
 		return ProcessedTasks;
 	}
-	virtual void EnqueueFromThisThread(int32 QueueIndex, FBaseGraphTask* Task) override
+	virtual void EnqueueFromThisThread(int32 QueueIndex, LowLevelTasks::FSchedulableTask* Task, uint32 PriorityIndex) override
 	{
 		checkThreadGraph(Task && Queue(QueueIndex).StallRestartEvent); // make sure we are started up
-		uint32 PriIndex = ENamedThreads::GetTaskPriority(Task->GetThreadToExecuteOn()) ? 0 : 1;
-		int32 ThreadToStart = Queue(QueueIndex).StallQueue.Push(Task, PriIndex);
+		int32 ThreadToStart = Queue(QueueIndex).StallQueue.Push(Task, PriorityIndex);
 		check(ThreadToStart < 0); // if I am stalled, then how can I be queueing a task?
 
 		if (TFunction<void()>* Wake = GetExternalWake(QueueIndex))
@@ -903,13 +905,12 @@ public:
 		}
 	}
 
-	virtual bool EnqueueFromOtherThread(int32 QueueIndex, FBaseGraphTask* Task) override
+	virtual bool EnqueueFromOtherThread(int32 QueueIndex, LowLevelTasks::FSchedulableTask* Task, uint32 PriorityIndex) override
 	{
 		TestRandomizedThreads();
 		checkThreadGraph(Task && Queue(QueueIndex).StallRestartEvent); // make sure we are started up
 
-		uint32 PriIndex = ENamedThreads::GetTaskPriority(Task->GetThreadToExecuteOn()) ? 0 : 1;
-		int32 ThreadToStart = Queue(QueueIndex).StallQueue.Push(Task, PriIndex);
+		int32 ThreadToStart = Queue(QueueIndex).StallQueue.Push(Task, PriorityIndex);
 
 		if (TFunction<void()>* Wake = GetExternalWake(QueueIndex))
 		{
@@ -984,7 +985,7 @@ private:
 	/** Grouping of the data for an individual queue. **/
 	struct FThreadTaskQueue
 	{
-		FStallingTaskQueue<FBaseGraphTask, PLATFORM_CACHE_LINE_SIZE, 2> StallQueue;
+		FStallingTaskQueue<LowLevelTasks::FSchedulableTask, PLATFORM_CACHE_LINE_SIZE, 2> StallQueue;
 
 		/** We need to disallow reentry of the processing loop **/
 		uint32 RecursionGuard;
@@ -1507,8 +1508,12 @@ public:
 	}
 
 private:
-	void QueueTask(class FBaseGraphTask* Task, bool bWakeUpWorker, ENamedThreads::Type InThreadToExecuteOn, ENamedThreads::Type InCurrentThreadIfKnown) override
+	// The task stays in the ready state while it is queued, since the named thread launches it with TryExecute.
+	// The caller must not cancel, expedite or destroy it until the named thread has run it: a cancellation would complete it
+	// while the queue still points to it, and an expedite would run it on the calling thread.
+	void QueueTask(LowLevelTasks::FSchedulableTask* Task, bool bWakeUpWorker, ENamedThreads::Type InThreadToExecuteOn, ENamedThreads::Type InCurrentThreadIfKnown) override
 	{
+		const uint32 PriorityIndex = ENamedThreads::GetTaskPriority(InThreadToExecuteOn) ? 0 : 1;
 		check(ENamedThreads::GetThreadIndex(InThreadToExecuteOn) != ENamedThreads::AnyThread);
 
 		ENamedThreads::Type CurrentThreadIfKnown;
@@ -1527,11 +1532,11 @@ private:
 			FTaskThreadBase* Target = &Thread(InThreadToExecuteOn);
 			if (InThreadToExecuteOn == ENamedThreads::GetThreadIndex(CurrentThreadIfKnown))
 			{
-				Target->EnqueueFromThisThread(QueueToExecuteOn, Task);
+				Target->EnqueueFromThisThread(QueueToExecuteOn, Task, PriorityIndex);
 			}
 			else
 			{
-				Target->EnqueueFromOtherThread(QueueToExecuteOn, Task);
+				Target->EnqueueFromOtherThread(QueueToExecuteOn, Task, PriorityIndex);
 			}
 		}
 	}
@@ -1553,7 +1558,7 @@ private:
 
 	bool IsCurrentThreadKnown() final override
 	{
-		return FPlatformTLS::GetTlsValue(PerThreadIDTLSSlot) != nullptr || LowLevelTasks::FTask::GetActiveTask() != nullptr;
+		return FPlatformTLS::GetTlsValue(PerThreadIDTLSSlot) != nullptr || LowLevelTasks::FSchedulableTask::GetActiveTask() != nullptr;
 	}
 
 	ENamedThreads::Type GetCurrentThreadIfKnown(bool bLocalQueue) final override
@@ -1938,7 +1943,7 @@ private:
 		}
 		else 
 		{
-			const LowLevelTasks::FTask* Task = LowLevelTasks::FTask::GetActiveTask();
+			const LowLevelTasks::FSchedulableTask* Task = LowLevelTasks::FSchedulableTask::GetActiveTask();
 			if (Task != nullptr)
 			{
 				ENamedThreads::Type ThreadConversion[int(LowLevelTasks::ETaskPriority::Count)] = { ENamedThreads::HighThreadPriority, ENamedThreads::NormalThreadPriority, ENamedThreads::BackgroundThreadPriority, ENamedThreads::BackgroundThreadPriority, ENamedThreads::BackgroundThreadPriority };

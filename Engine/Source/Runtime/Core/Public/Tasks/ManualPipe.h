@@ -117,6 +117,19 @@ namespace UE::Tasks
 			return TTask<FResult>{ Task };
 		}
 
+		/**
+		 * Queues a task that is not a task of the task system and counts it as work of the pipe. The pump runs it with
+		 * LowLevelTasks::FSchedulableTask::TryExecute, so it must not return a continuation.
+		 * The task is not marked as scheduled while it is queued: do not cancel, expedite or destroy it until the pump has run it.
+		 * Only a worker thread makes the task it runs the active task: a task initialized from this one does not inherit its
+		 * priority or its user data.
+		 */
+		void Launch(LowLevelTasks::FSchedulableTask& Task)
+		{
+			TaskCount.fetch_add(1, std::memory_order_acq_rel);
+			ReadyQueue.Enqueue(&Task);
+		}
+
 		/** Drain all currently-enqueued tasks. Returns the count executed. */
 		CORE_API uint64 PumpUntilIdle();
 
@@ -159,14 +172,14 @@ namespace UE::Tasks
 		// are satisfied. Single-shot per task.
 		void Enqueue(Private::FTaskBase* Task)
 		{
-			ReadyQueue.Enqueue(Task);
+			ReadyQueue.Enqueue(&Task->LowLevelTask);
 		}
 
 		// Shared body for the three public Pump overloads. Acquires the single-consumer
 		// PumpLock, drains tasks while both budgets are unspent, releases the lock on exit.
 		CORE_API uint64 PumpImpl(uint64 MaxTasks, UE::FTimeout Timeout);
 
-		TMpscQueue<Private::FTaskBase*> ReadyQueue;
+		TMpscQueue<LowLevelTasks::FSchedulableTask*> ReadyQueue;
 		// In-flight task count.
 		std::atomic<uint64> TaskCount{ 0 };
 		// Enforces the single-consumer pump contract.

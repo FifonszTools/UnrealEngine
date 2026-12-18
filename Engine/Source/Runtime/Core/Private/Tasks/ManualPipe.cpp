@@ -25,18 +25,14 @@ namespace UE::Tasks
 		ON_SCOPE_EXIT { PumpLock.Unlock(); };
 
 		uint64 Count = 0;
-		Private::FTaskBase* Task = nullptr;
+		LowLevelTasks::FSchedulableTask* Task = nullptr;
 		// Timeout.IsExpired() short-circuits cheaply for FTimeout::Never() (see Timeout.h),
 		// so the no-deadline pump path doesn't pay for FPlatformTime::Cycles64 per iteration.
 		while (Count < MaxTasks && !Timeout.IsExpired() && ReadyQueue.Dequeue(Task))
 		{
-			// Run the task body on the calling thread, then release the internal scheduler
-			// reference. This mirrors what FTaskBase::TryUnlock does for inline tasks: the
-			// LowLevelTask was never actually picked up by the worker pool, so its Deleter
-			// (which would normally release the internal ref) hasn't fired. Cancelling the
-			// LowLevelTask here triggers the same release path.
-			Task->TryExecuteTask();
-			Task->ReleaseInternalReference();
+			// Run the task on the calling thread. The function of the low-level task runs the task body and
+			// releases the internal scheduler reference, the same as when a worker thread executes it.
+			verifyf(Task->TryExecute(), TEXT("A task queued to a manual pipe was cancelled or executed while it was queued"));
 			TaskCount.fetch_sub(1, std::memory_order_release);
 			++Count;
 		}

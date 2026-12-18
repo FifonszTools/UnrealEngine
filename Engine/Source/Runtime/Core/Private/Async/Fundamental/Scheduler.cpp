@@ -31,7 +31,7 @@ namespace LowLevelTasks
 	DEFINE_LOG_CATEGORY(LowLevelTasks);
 
 	thread_local FSchedulerTls::FTlsValuesHolder FSchedulerTls::TlsValuesHolder;
-	thread_local FTask* FTask::ActiveTask = nullptr;
+	thread_local FSchedulableTask* FSchedulableTask::ActiveTask = nullptr;
 	thread_local bool Private::FOversubscriptionTls::bIsOversubscriptionAllowed = false;
 
 	struct FTlsValuesAllocator
@@ -411,11 +411,11 @@ namespace LowLevelTasks
 		return OversubscriptionLimitReachedEvent;
 	}
 
-	inline FTask* FScheduler::ExecuteTask(FTask* InTask, FSchedulerTls::FLocalQueueType* FromQueue)
+	inline FSchedulableTask* FScheduler::ExecuteTask(FSchedulableTask* InTask, FSchedulerTls::FLocalQueueType* FromQueue)
 	{
-		FTask* ParentTask = FTask::ActiveTask;
-		FTask::ActiveTask = InTask;
-		FTask* OutTask;
+		FSchedulableTask* ParentTask = FSchedulableTask::ActiveTask;
+		FSchedulableTask::ActiveTask = InTask;
+		FSchedulableTask* OutTask;
 
 		CSV_SCOPED_TIMING_STAT(SchedulerTasks, ExecuteTask);
 
@@ -476,7 +476,7 @@ namespace LowLevelTasks
 			}
 		}
 
-		FTask::ActiveTask = ParentTask;
+		FSchedulableTask::ActiveTask = ParentTask;
 		return OutTask;
 	}
 
@@ -521,7 +521,7 @@ namespace LowLevelTasks
 
 			if (bDrainGlobalQueue)
 			{
-				for (FTask* Task = QueueRegistry.DequeueGlobal(); Task != nullptr; Task = QueueRegistry.DequeueGlobal())
+				for (FSchedulableTask* Task = QueueRegistry.DequeueGlobal(); Task != nullptr; Task = QueueRegistry.DequeueGlobal())
 				{
 					while(Task)
 					{
@@ -583,7 +583,7 @@ namespace LowLevelTasks
 		TemporaryShutdown.store(false, std::memory_order_release);
 	}
 
-	void FScheduler::LaunchInternal(FTask& Task, EQueuePreference QueuePreference, bool bWakeUpWorker)
+	void FScheduler::LaunchInternal(FSchedulableTask& Task, EQueuePreference QueuePreference, bool bWakeUpWorker)
 	{
 		// See UE::Fork::FPreForkTaskScope
 		const bool bRunOnLaunchingThread = UE::Fork::Private::GPreForkTaskWorkersRunning.load(std::memory_order_relaxed)
@@ -681,7 +681,7 @@ namespace LowLevelTasks
 		}
 		else
 		{
-			FTask* TaskPtr = &Task;
+			FSchedulableTask* TaskPtr = &Task;
 			while (TaskPtr)
 			{
 				if ((TaskPtr = ExecuteTask(TaskPtr, /*FromQueue*/ nullptr)) != nullptr)
@@ -719,7 +719,7 @@ namespace LowLevelTasks
 	}
 
 #if PLATFORM_DESKTOP || !IS_MONOLITHIC
-	const FTask* FTask::GetActiveTask()
+	const FSchedulableTask* FSchedulableTask::GetActiveTask()
 	{
 		return ActiveTask;
 	}
@@ -731,12 +731,12 @@ namespace LowLevelTasks
 		return LocalTlsValues.WorkerType != FSchedulerTls::EWorkerType::None && LocalTlsValues.ActiveScheduler.load(std::memory_order_relaxed) == this;
 	}
 
-	template<typename QueueType, FTask* (QueueType::*DequeueFunction)(bool), bool bIsStandbyWorker>
+	template<typename QueueType, FSchedulableTask* (QueueType::*DequeueFunction)(bool), bool bIsStandbyWorker>
 	bool FScheduler::TryExecuteTaskFrom(Private::FWaitEvent* WaitEvent, QueueType* Queue, Private::FOutOfWork& OutOfWork, bool bPermitBackgroundWork)
 	{
 		bool AnyExecuted = false;
 
-		FTask* Task = (Queue->*DequeueFunction)(bPermitBackgroundWork);
+		FSchedulableTask* Task = (Queue->*DequeueFunction)(bPermitBackgroundWork);
 
 		// The specific local queue this task was dequeued from. Both the combined-queue path and the steal path
 		// expose this via GetLastDequeueSource(); only meaningful when Task is non-null.
@@ -744,7 +744,7 @@ namespace LowLevelTasks
 
 		while (Task)
 		{
-			checkSlow(FTask::ActiveTask == nullptr);
+			checkSlow(FSchedulableTask::ActiveTask == nullptr);
 
 			if (OutOfWork.Stop())
 			{
@@ -794,7 +794,7 @@ namespace LowLevelTasks
 			return LastDequeueSource;
 		}
 
-		FTask* Dequeue(bool bPermitBackgroundWork)
+		FSchedulableTask* Dequeue(bool bPermitBackgroundWork)
 		{
 			LastDequeueSource = nullptr;
 
@@ -802,7 +802,7 @@ namespace LowLevelTasks
 
 			for (int32 PriorityIndex = 0; PriorityIndex < MaxPriority; ++PriorityIndex)
 			{
-				FTask* Item = GameThreadLocalQueue->StealLocal(PriorityIndex);
+				FSchedulableTask* Item = GameThreadLocalQueue->StealLocal(PriorityIndex);
 				if (Item)
 				{
 					LastDequeueSource = GameThreadLocalQueue;

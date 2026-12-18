@@ -70,7 +70,7 @@ public:
 	{
 		if (Priority == LowLevelTasks::ETaskPriority::Count)
 		{
-			const LowLevelTasks::FTask* ActiveTask = LowLevelTasks::FTask::GetActiveTask();
+			const LowLevelTasks::FSchedulableTask* ActiveTask = LowLevelTasks::FSchedulableTask::GetActiveTask();
 			if (ActiveTask)
 			{
 				Priority = ActiveTask->GetPriority();

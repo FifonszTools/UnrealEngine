@@ -182,8 +182,8 @@ public:
 	class TLocalQueue;
 
 private:
-	using FLocalQueueType	 = LocalQueue_Impl::TWorkStealingQueue2<FTask, NumLocalItems>;
-	using FOverflowQueueType = FAAArrayQueue<FTask>;
+	using FLocalQueueType	 = LocalQueue_Impl::TWorkStealingQueue2<FSchedulableTask, NumLocalItems>;
+	using FOverflowQueueType = FAAArrayQueue<FSchedulableTask>;
 	using DequeueHazard		 = typename FOverflowQueueType::DequeueHazard;
 
 public:
@@ -228,7 +228,7 @@ public:
 				{
 					while (true)
 					{
-						FTask* Item;
+						FSchedulableTask* Item;
 						if (!LocalQueues[PriorityIndex].Get(Item))
 						{
 							break;
@@ -241,7 +241,7 @@ public:
 
 		// add an item to the local queue and overflow into the global queue if full
 		// returns true if we should wake a worker
-		inline void Enqueue(FTask* Item, uint32 PriorityIndex)
+		inline void Enqueue(FSchedulableTask* Item, uint32 PriorityIndex)
 		{
 			checkSlow(Registry);
 			checkSlow(PriorityIndex < int32(ETaskPriority::Count));
@@ -253,9 +253,9 @@ public:
 			}
 		}
 
-		inline FTask* StealLocal(int32 PriorityIndex)
+		inline FSchedulableTask* StealLocal(int32 PriorityIndex)
 		{
-			FTask* Item;
+			FSchedulableTask* Item;
 			if (LocalQueues[PriorityIndex].Steal(Item))
 			{
 				return Item;
@@ -264,13 +264,13 @@ public:
 			return nullptr;
 		}
 
-		inline FTask* StealLocal(bool bPermitBackgroundTasks)
+		inline FSchedulableTask* StealLocal(bool bPermitBackgroundTasks)
 		{
 			const int32 MaxPriority = bPermitBackgroundTasks ? int32(ETaskPriority::Count) : int32(ETaskPriority::ForegroundCount);
 
 			for (int32 PriorityIndex = 0; PriorityIndex < MaxPriority; ++PriorityIndex)
 			{
-				if (FTask* Item = StealLocal(PriorityIndex))
+				if (FSchedulableTask* Item = StealLocal(PriorityIndex))
 				{
 					return Item;
 				}
@@ -279,9 +279,9 @@ public:
 		}
 
 		// Check both the local and global queue for a specific priority
-		inline FTask* Dequeue(int32 PriorityIndex)
+		inline FSchedulableTask* Dequeue(int32 PriorityIndex)
 		{
-			FTask* Item;
+			FSchedulableTask* Item;
 			if (LocalQueues[PriorityIndex].Get(Item))
 			{
 				return Item;
@@ -297,13 +297,13 @@ public:
 		}
 
 		// Check both the local and global queue in priority order
-		inline FTask* Dequeue(bool bPermitBackgroundTasks)
+		inline FSchedulableTask* Dequeue(bool bPermitBackgroundTasks)
 		{
 			const int32 MaxPriority = bPermitBackgroundTasks ? int32(ETaskPriority::Count)   : int32(ETaskPriority::ForegroundCount);
 
 			for (int32 PriorityIndex = 0; PriorityIndex < MaxPriority; ++PriorityIndex)
 			{
-				if (FTask* Item = Dequeue(PriorityIndex))
+				if (FSchedulableTask* Item = Dequeue(PriorityIndex))
 				{
 					return Item;
 				}
@@ -312,7 +312,7 @@ public:
 			return nullptr;
 		}
 
-		inline FTask* DequeueSteal(bool bPermitBackgroundTasks)
+		inline FSchedulableTask* DequeueSteal(bool bPermitBackgroundTasks)
 		{
 			LastDequeueSource = nullptr;
 			return Registry->StealItem(bPermitBackgroundTasks, LastDequeueSource);
@@ -352,7 +352,7 @@ private:
 	// StealItem tries to steal an Item from a Registered LocalQueue
 	// Thread-safe with AddLocalQueue
 	// On success, OutSourceQueue is set to the TLocalQueue the item was stolen from.
-	FTask* StealItem(bool GetBackGroundTasks, TLocalQueue*& OutSourceQueue)
+	FSchedulableTask* StealItem(bool GetBackGroundTasks, TLocalQueue*& OutSourceQueue)
 	{
 		uint32 NumQueues   = NumLocalQueues.load(std::memory_order_relaxed);
 		uint32 MaxPriority = GetBackGroundTasks ? int32(ETaskPriority::Count) : int32(ETaskPriority::ForegroundCount);
@@ -364,7 +364,7 @@ private:
 			{
 				for(uint32 PriorityIndex = 0; PriorityIndex < MaxPriority; PriorityIndex++)
 				{
-					FTask* Item;
+					FSchedulableTask* Item;
 					if (LocalQueue->LocalQueues[PriorityIndex].Steal(Item))
 					{
 						OutSourceQueue = LocalQueue;
@@ -378,7 +378,7 @@ private:
 
 public:
 	// enqueue an Item directy into the Global OverflowQueue
-	void Enqueue(FTask* Item, uint32 PriorityIndex)
+	void Enqueue(FSchedulableTask* Item, uint32 PriorityIndex)
 	{
 		check(PriorityIndex < int32(ETaskPriority::Count));
 		check(Item != nullptr);
@@ -387,13 +387,13 @@ public:
 	}
 
 	// grab an Item directy from the Global OverflowQueue
-	FTask* DequeueGlobal(bool GetBackGroundTasks = true)
+	FSchedulableTask* DequeueGlobal(bool GetBackGroundTasks = true)
 	{
 		const int32 MaxPriority = GetBackGroundTasks ? int32(ETaskPriority::Count) : int32(ETaskPriority::ForegroundCount);
 
 		for (int32 PriorityIndex = 0; PriorityIndex < MaxPriority; ++PriorityIndex)
 		{
-			if (FTask* Item = OverflowQueues[PriorityIndex].dequeue())
+			if (FSchedulableTask* Item = OverflowQueues[PriorityIndex].dequeue())
 			{
 				return Item;
 			}
@@ -401,7 +401,7 @@ public:
 		return nullptr;
 	}
 
-	inline FTask* DequeueSteal(bool GetBackGroundTasks)
+	inline FSchedulableTask* DequeueSteal(bool GetBackGroundTasks)
 	{
 		TLocalQueue* SourceQueue = nullptr;
 		return StealItem(GetBackGroundTasks, SourceQueue);

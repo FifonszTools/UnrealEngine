@@ -13,7 +13,7 @@ namespace ExecutionResourceImpl
 	class FState
 	{
 	public:
-		void Push(const LowLevelTasks::FTask* ActiveTask, TRefCountPtr<IExecutionResource> ExecutionResource)
+		void Push(const LowLevelTasks::FSchedulableTask* ActiveTask, TRefCountPtr<IExecutionResource> ExecutionResource)
 		{
 			if (MainTask == INVALID_TASK || MainTask == UPTRINT(ActiveTask))
 			{
@@ -26,7 +26,7 @@ namespace ExecutionResourceImpl
 			}
 		}
 
-		void Pop(const LowLevelTasks::FTask* ActiveTask)
+		void Pop(const LowLevelTasks::FSchedulableTask* ActiveTask)
 		{
 			if (MainTask == UPTRINT(ActiveTask))
 			{
@@ -48,7 +48,7 @@ namespace ExecutionResourceImpl
 			}
 		}
 
-		TArray<TRefCountPtr<IExecutionResource>>* Get(const LowLevelTasks::FTask* ActiveTask)
+		TArray<TRefCountPtr<IExecutionResource>>* Get(const LowLevelTasks::FSchedulableTask* ActiveTask)
 		{
 			if (MainTask == UPTRINT(ActiveTask))
 			{
@@ -70,7 +70,7 @@ namespace ExecutionResourceImpl
 
 		// Will be used during busy waits (i.e. multiple active task for the same thread_local)
 		// Because we don't want busy wait task to end up with the resource of another task.
-		TMap<const LowLevelTasks::FTask*, TArray<TRefCountPtr<IExecutionResource>>> AdditionalStacks;
+		TMap<const LowLevelTasks::FSchedulableTask*, TArray<TRefCountPtr<IExecutionResource>>> AdditionalStacks;
 	};
 
 	static thread_local FState State;
@@ -78,12 +78,12 @@ namespace ExecutionResourceImpl
 
 FExecutionResourceContextScope::FExecutionResourceContextScope(TRefCountPtr<IExecutionResource> ExecutionResource)
 {
-	ExecutionResourceImpl::State.Push(LowLevelTasks::FTask::GetActiveTask(), MoveTemp(ExecutionResource));
+	ExecutionResourceImpl::State.Push(LowLevelTasks::FSchedulableTask::GetActiveTask(), MoveTemp(ExecutionResource));
 }
 
 FExecutionResourceContextScope::~FExecutionResourceContextScope()
 {
-	ExecutionResourceImpl::State.Pop(LowLevelTasks::FTask::GetActiveTask());
+	ExecutionResourceImpl::State.Pop(LowLevelTasks::FSchedulableTask::GetActiveTask());
 }
 
 class FCompositeExecutionResource : public IExecutionResource, public FRefCountedObject
@@ -115,7 +115,7 @@ private:
 
 TRefCountPtr<IExecutionResource> FExecutionResourceContext::Get()
 {
-	TArray<TRefCountPtr<IExecutionResource>>* Stack = ExecutionResourceImpl::State.Get(LowLevelTasks::FTask::GetActiveTask());
+	TArray<TRefCountPtr<IExecutionResource>>* Stack = ExecutionResourceImpl::State.Get(LowLevelTasks::FSchedulableTask::GetActiveTask());
 
 	if (Stack == nullptr || Stack->IsEmpty())
 	{

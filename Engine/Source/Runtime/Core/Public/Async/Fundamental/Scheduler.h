@@ -118,7 +118,7 @@ namespace LowLevelTasks
 		CORE_API void RestartWorkers(uint32 NumForegroundWorkers = 0, uint32 NumBackgroundWorkers = 0, FThread::EForkable IsForkable = FThread::NonForkable, EThreadPriority WorkerPriority = EThreadPriority::TPri_Normal, EThreadPriority BackgroundPriority = EThreadPriority::TPri_BelowNormal, uint64 InWorkerAffinity = 0, uint64 InBackgroundAffinity = 0, uint32 InWorkersStackSize = 0);
 
 		//try to launch the task, the return value will specify if the task was in the ready state and has been launched
-		inline bool TryLaunch(FTask& Task, EQueuePreference QueuePreference = EQueuePreference::DefaultPreference, bool bWakeUpWorker = true);
+		inline bool TryLaunch(FSchedulableTask& Task, EQueuePreference QueuePreference = EQueuePreference::DefaultPreference, bool bWakeUpWorker = true);
 
 		//number of instantiated workers
 		inline uint32 GetNumWorkers() const;
@@ -145,16 +145,16 @@ namespace LowLevelTasks
 		~FScheduler();
 
 	private: 
-		[[nodiscard]] FTask* ExecuteTask(FTask* InTask, FSchedulerTls::FLocalQueueType* FromQueue);
+		[[nodiscard]] FSchedulableTask* ExecuteTask(FSchedulableTask* InTask, FSchedulerTls::FLocalQueueType* FromQueue);
 		TUniquePtr<FThread> CreateWorker(uint32 WorkerId, const TCHAR* Name, bool bPermitBackgroundWork = false, FThread::EForkable IsForkable = FThread::NonForkable, Private::FWaitEvent* ExternalWorkerEvent = nullptr, FSchedulerTls::FLocalQueueType* ExternalWorkerLocalQueue = nullptr, EThreadPriority Priority = EThreadPriority::TPri_Normal, uint64 InAffinity = 0, uint32 StackSize = 0);
 		void WorkerMain(Private::FWaitEvent* WorkerEvent, FSchedulerTls::FLocalQueueType* ExternalWorkerLocalQueue, uint32 WaitCycles, bool bPermitBackgroundWork);
 		void StandbyLoop(Private::FWaitEvent* WorkerEvent, FSchedulerTls::FLocalQueueType* ExternalWorkerLocalQueue, uint32 WaitCycles, bool bPermitBackgroundWork);
 		void WorkerLoop(Private::FWaitEvent* WorkerEvent, FSchedulerTls::FLocalQueueType* ExternalWorkerLocalQueue, uint32 WaitCycles, bool bPermitBackgroundWork);
-		CORE_API void LaunchInternal(FTask& Task, EQueuePreference QueuePreference, bool bWakeUpWorker);
+		CORE_API void LaunchInternal(FSchedulableTask& Task, EQueuePreference QueuePreference, bool bWakeUpWorker);
 		inline bool WakeUpWorker(bool bBackgroundWorker);
 		CORE_API void IncrementOversubscription();
 		CORE_API void DecrementOversubscription();
-		template<typename QueueType, FTask* (QueueType::*DequeueFunction)(bool), bool bIsStandbyWorker>
+		template<typename QueueType, FSchedulableTask* (QueueType::*DequeueFunction)(bool), bool bIsStandbyWorker>
 		bool TryExecuteTaskFrom(Private::FWaitEvent* WaitEvent, QueueType* Queue, Private::FOutOfWork& OutOfWork, bool bPermitBackgroundWork);
 
 		friend class FOversubscriptionScope;
@@ -179,7 +179,7 @@ namespace LowLevelTasks
 		FOversubscriptionLimitReached                  OversubscriptionLimitReachedEvent;
 	};
 
-	UE_FORCEINLINE_HINT bool TryLaunch(FTask& Task, EQueuePreference QueuePreference = EQueuePreference::DefaultPreference, bool bWakeUpWorker = true)
+	UE_FORCEINLINE_HINT bool TryLaunch(FSchedulableTask& Task, EQueuePreference QueuePreference = EQueuePreference::DefaultPreference, bool bWakeUpWorker = true)
 	{
 		return FScheduler::Get().TryLaunch(Task, QueuePreference, bWakeUpWorker);
 	}
@@ -187,7 +187,7 @@ namespace LowLevelTasks
 	/******************
 	* IMPLEMENTATION *
 	******************/
-	inline bool FScheduler::TryLaunch(FTask& Task, EQueuePreference QueuePreference, bool bWakeUpWorker)
+	inline bool FScheduler::TryLaunch(FSchedulableTask& Task, EQueuePreference QueuePreference, bool bWakeUpWorker)
 	{
 		if(Task.TryPrepareLaunch())
 		{

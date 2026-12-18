@@ -26,13 +26,19 @@ namespace UE::Tasks
 		FExecutableTaskAllocator SmallTaskAllocator;
 		FTaskEventBaseAllocator TaskEventBaseAllocator;
 
+		void LaunchOnNamedThread(LowLevelTasks::FSchedulableTask& LowLevelTask, EExtendedTaskPriority NamedThreadPriority)
+		{
+			check(NamedThreadPriority >= EExtendedTaskPriority::GameThreadNormalPri && NamedThreadPriority < EExtendedTaskPriority::Count);
+			FTaskGraphInterface::Get().QueueTask(&LowLevelTask, true, TranslatePriority(NamedThreadPriority));
+		}
+
 		void FTaskBase::ScheduleImpl(bool& bWakeUpWorker)
 		{
 			TaskTrace::Scheduled(GetTraceId());
 
 			if (IsNamedThreadTask())
 			{
-				FTaskGraphInterface::Get().QueueTask(static_cast<FBaseGraphTask*>(this), true, TranslatePriority(ExtendedPriority));
+				FTaskGraphInterface::Get().QueueTask(&LowLevelTask, true, TranslatePriority(ExtendedPriority));
 				return;
 			}
 			

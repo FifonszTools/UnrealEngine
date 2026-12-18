@@ -189,7 +189,7 @@ namespace LowLevelTasks
 		}
 	};
 
-	class FTask;
+	class FSchedulableTask;
 	namespace Tasks_Impl
 	{
 
@@ -201,7 +201,7 @@ namespace LowLevelTasks
 	{
 		class FPackedDataAtomic;
 
-		friend class ::LowLevelTasks::FTask;
+		friend class ::LowLevelTasks::FSchedulableTask;
 		UE_NONCOPYABLE(FTaskBase); //means non movable
 
 		union FPackedData
@@ -304,8 +304,6 @@ namespace LowLevelTasks
 		};
 
 	private:
-		using FTaskDelegate = TTaskDelegate<FTask*(bool), LOWLEVEL_TASK_SIZE - sizeof(FPackedData) - sizeof(void*)>;
-		FTaskDelegate Runnable;
 		mutable void* UserData = nullptr;
 		FPackedDataAtomic PackedData;
 
@@ -316,15 +314,17 @@ namespace LowLevelTasks
 
 
 	/**
-	 * Low level task implementation, this provides the state machine interface.
-	 * The classes in UE::Tasks handle actual task execution.
+	 * What the scheduler queues and executes: the state machine of a low level task and the function that runs it.
+	 * It holds no storage for what it runs. FTask is a schedulable task that stores any callable; a class that knows
+	 * what to run from the task itself, e.g. one that has the task as a member, initializes an FSchedulableTask
+	 * with a function of its own.
 	 */
-	class FTask final : private Tasks_Impl::FTaskBase
+	class FSchedulableTask : private Tasks_Impl::FTaskBase
 	{		
 		friend class FScheduler;
-		UE_NONCOPYABLE(FTask); //means non movable
+		UE_NONCOPYABLE(FSchedulableTask); //means non movable
 
-		static thread_local FTask* ActiveTask;
+		static thread_local FSchedulableTask* ActiveTask;
 
 	public:
 
@@ -358,9 +358,9 @@ namespace LowLevelTasks
 
 #if PLATFORM_DESKTOP || !IS_MONOLITHIC
 		/** Called by internal code to get the low level task executing on the current thread, may return null */
-		CORE_API static const FTask* GetActiveTask();
+		CORE_API static const FSchedulableTask* GetActiveTask();
 #else
-		UE_FORCEINLINE_HINT static const FTask* GetActiveTask()
+		UE_FORCEINLINE_HINT static const FSchedulableTask* GetActiveTask()
 		{
 			return ActiveTask;
 		}
@@ -382,21 +382,36 @@ namespace LowLevelTasks
 		 * @param Continuation: optional Continuation that needs to be executed or scheduled by the caller (can only be non null if the operation returned true)
 		 */
 		inline bool TryExpedite();
-		inline bool TryExpedite(FTask*& Continuation);
+		inline bool TryExpedite(FSchedulableTask*& Continuation);
 
 		/**
 		 * Try to execute the task, if it has not been launched yet the task will execute immediately.
 		 * @param Continuation: optional Continuation that needs to be executed or scheduled by the caller (can only be non null if the operation returned true)
 		 */
 		inline bool TryExecute();
-		inline bool TryExecute(FTask*& Continuation);
+		inline bool TryExecute(FSchedulableTask*& Continuation);
 
-		/** Initialize a new task and prepare for execution */
-		template<typename TRunnable>
-		inline void Init(const TCHAR* InDebugName, ETaskPriority InPriority, TRunnable&& InRunnable, ETaskFlags Flags = ETaskFlags::DefaultFlags);
+		/** What the function of a task is asked to do. */
+		enum class EInvokeAction : uint8
+		{
+			Run,			// run what the task runs and keep it: a later Finish ends the task
+			RunAndFinish,	// run what the task runs, then end the task
+			Finish,			// end the task without running anything: it was canceled, or it was run by an earlier Run
+		};
 
-		template<typename TRunnable>
-		inline void Init(const TCHAR* InDebugName, TRunnable&& InRunnable, ETaskFlags Flags = ETaskFlags::DefaultFlags);
+		/**
+		 * The function of a task. To end the task it calls Task.Complete(), and only after that lets go of whatever the
+		 * task held, e.g. destroys what it ran or releases a reference: a completed task can be destroyed or reused by
+		 * another thread right away, so the function touches nothing of the task after Complete().
+		 * @return the continuation of what the task ran, that the caller executes or schedules, or null
+		 */
+		using FInvokeFunc = FSchedulableTask* (*)(FSchedulableTask& Task, EInvokeAction Action);
+
+		/** Initialize a new task that is run by InInvoke and prepare for execution */
+		inline void Init(const TCHAR* InDebugName, ETaskPriority InPriority, FInvokeFunc InInvoke, ETaskFlags Flags = ETaskFlags::DefaultFlags);
+
+		/** Flags the task as completed. Called by the function of the task, see FInvokeFunc. */
+		inline void Complete();
 
 		inline const TCHAR* GetDebugName() const;
 		inline ETaskPriority GetPriority() const;
@@ -412,11 +427,14 @@ namespace LowLevelTasks
 		};
 		inline FInitData GetInitData() const;
 
+		/** The state of the task, for diagnostics: another thread can change it at any time */
+		ETaskState GetState() const { return PackedData.load(std::memory_order_relaxed).GetState(); }
+
 		void* GetUserData() const { return UserData; }
 		void SetUserData(void* NewUserData) const { UserData = NewUserData; }
 
-		FTask() = default;
-		inline ~FTask();
+		FSchedulableTask() = default;
+		inline ~FSchedulableTask();
 
 	private: //Interface of the Scheduler
 		inline static bool PermitBackgroundWork()
@@ -435,22 +453,61 @@ namespace LowLevelTasks
 		template<bool bIsExpeditingThread>
 		inline void TryFinish();
 
-		inline FTask* ExecuteTask();
+		inline FSchedulableTask* ExecuteTask();
 		inline void InheritParentData(ETaskPriority& Priority);
+
+		FInvokeFunc Invoke = nullptr;
 	};
+
+	/**
+	 * Low level task implementation, this provides the state machine interface.
+	 * The classes in UE::Tasks handle actual task execution.
+	 * It stores what it runs: any callable, kept inside the task when it is small enough.
+	 */
+	class FTask final : public FSchedulableTask
+	{
+	public:
+		/** Initialize a new task and prepare for execution */
+		template<typename TRunnable>
+		inline void Init(const TCHAR* InDebugName, ETaskPriority InPriority, TRunnable&& InRunnable, ETaskFlags Flags = ETaskFlags::DefaultFlags);
+
+		template<typename TRunnable>
+		inline void Init(const TCHAR* InDebugName, TRunnable&& InRunnable, ETaskFlags Flags = ETaskFlags::DefaultFlags);
+
+	private:
+		static constexpr uint32 InlineStorageSize = LOWLEVEL_TASK_SIZE - sizeof(FSchedulableTask);
+
+		/** Whether a callable of the type is stored inside the task. Otherwise it is allocated and the task stores a pointer to it. */
+		template<typename TCallable>
+		static constexpr bool bStoredInline = sizeof(TCallable) <= InlineStorageSize && alignof(TCallable) <= alignof(void*);
+
+		/** Calls the callable and returns its continuation, which is null unless the callable returns an FSchedulableTask* */
+		template<typename TCallable>
+		inline static FSchedulableTask* Call(TCallable& Callable);
+
+		/** The functions of the task, one pair for each type of callable: they know how to call it, move it and destroy it */
+		template<typename TCallable>
+		inline static FSchedulableTask* InvokeInline(FSchedulableTask& Task, EInvokeAction Action);
+		template<typename TCallable>
+		inline static FSchedulableTask* InvokeAllocated(FSchedulableTask& Task, EInvokeAction Action);
+
+		alignas(void*) uint8 Storage[InlineStorageSize];
+	};
+
+	static_assert(sizeof(FTask) == LOWLEVEL_TASK_SIZE, "A low level task that stores a callable is meant to fill LOWLEVEL_TASK_SIZE");
 
    /******************
 	* IMPLEMENTATION *
 	******************/
 
-	inline ETaskPriority FTask::GetPriority() const 
+	inline ETaskPriority FSchedulableTask::GetPriority() const 
 	{ 
 		return PackedData.load(std::memory_order_relaxed).GetPriority(); 
 	}
 
-	inline void FTask::InheritParentData(ETaskPriority& Priority)
+	inline void FSchedulableTask::InheritParentData(ETaskPriority& Priority)
 	{
-		const FTask* LocalActiveTask = FTask::GetActiveTask();
+		const FSchedulableTask* LocalActiveTask = FSchedulableTask::GetActiveTask();
 		if (LocalActiveTask != nullptr)
 		{
 			if (Priority == ETaskPriority::Inherit)
@@ -469,38 +526,41 @@ namespace LowLevelTasks
 		}
 	}
 
+	inline void FSchedulableTask::Init(const TCHAR* InDebugName, ETaskPriority InPriority, FInvokeFunc InInvoke, ETaskFlags Flags)
+	{
+		checkf(IsCompleted(), TEXT("State: %d"), int32{EnumToUnderlyingType(GetState())});
+		Invoke = InInvoke;
+		InheritParentData(InPriority);
+		PackedData.store(FPackedData(InDebugName, InPriority, ETaskState::Ready, Flags), std::memory_order_release);
+	}
+
+	inline void FSchedulableTask::Complete()
+	{
+		//do not access the task again after this call
+		//as by definition the task can be considered dead
+		ETaskState PreviousState = PackedData.fetch_or(ETaskState::CompletedFlag, std::memory_order_seq_cst);
+		checkSlow(PreviousState == ETaskState::Running || PreviousState == ETaskState::CanceledAndRunning || PreviousState == ETaskState::Expedited);
+	}
+
 	template<typename TRunnable>
 	inline void FTask::Init(const TCHAR* InDebugName, ETaskPriority InPriority, TRunnable&& InRunnable, ETaskFlags Flags)
 	{
-		checkf(IsCompleted(), TEXT("State: %d"), int32{EnumToUnderlyingType(PackedData.load(std::memory_order_relaxed).GetState())});
-		checkSlow(!Runnable.IsSet());
-		
-		//if the Runnable returns an FTask* than enable symetric switching
-		if constexpr (std::is_same_v<FTask*, decltype(std::declval<TRunnable>()())>)
+		using TCallable = std::decay_t<TRunnable>;
+		static_assert(UE::CInvocable<TCallable>, "TRunnable is not invocable");
+		checkf(IsCompleted(), TEXT("State: %d"), int32{EnumToUnderlyingType(GetState())});
+
+		if constexpr (bStoredInline<TCallable>)
 		{
-			Runnable = [LocalRunnable = Forward<TRunnable>(InRunnable)](const bool bNotCanceled) mutable -> FTask*
-			{
-				if (bNotCanceled)
-				{
-					FTask* Task = LocalRunnable();
-					return Task;
-				}
-				return nullptr;
-			};
+			new (Storage) TCallable(Forward<TRunnable>(InRunnable));
+			FSchedulableTask::Init(InDebugName, InPriority, &FTask::InvokeInline<TCallable>, Flags);
 		}
 		else
 		{
-			Runnable = [LocalRunnable = Forward<TRunnable>(InRunnable)](const bool bNotCanceled) mutable -> FTask* 
-			{
-				if (bNotCanceled)
-				{
-					LocalRunnable();
-				}
-				return nullptr;
-			};
+			static_assert(alignof(TCallable) <= FLowLevelTasksBlockAllocationTag::Allocator::MaxAlignment);
+			void* Allocation = TConcurrentLinearAllocator<FLowLevelTasksBlockAllocationTag>::template Malloc<alignof(TCallable)>(sizeof(TCallable));
+			new (Storage) TCallable*(new (Allocation) TCallable(Forward<TRunnable>(InRunnable)));
+			FSchedulableTask::Init(InDebugName, InPriority, &FTask::InvokeAllocated<TCallable>, Flags);
 		}
-		InheritParentData(InPriority);
-		PackedData.store(FPackedData(InDebugName, InPriority, ETaskState::Ready, Flags), std::memory_order_release);
 	}
 
 	template<typename TRunnable>
@@ -509,17 +569,71 @@ namespace LowLevelTasks
 		Init(InDebugName, ETaskPriority::Default, Forward<TRunnable>(InRunnable), Flags);
 	}
 
-	inline FTask::~FTask()
+	template<typename TCallable>
+	inline FSchedulableTask* FTask::Call(TCallable& Callable)
 	{
-		checkf(IsCompleted(), TEXT("State: %d"), int32{EnumToUnderlyingType(PackedData.load(std::memory_order_relaxed).GetState())});
+		//if the callable returns a task then enable symmetric switching
+		if constexpr (std::is_pointer_v<decltype(Callable())> && std::is_convertible_v<decltype(Callable()), FSchedulableTask*>)
+		{
+			return Callable();
+		}
+		else
+		{
+			Callable();
+			return nullptr;
+		}
 	}
 
-	inline bool FTask::TryPrepareLaunch()
+	template<typename TCallable>
+	inline FSchedulableTask* FTask::InvokeInline(FSchedulableTask& Task, EInvokeAction Action)
+	{
+		TCallable* Stored = UE_LAUNDER(reinterpret_cast<TCallable*>(static_cast<FTask&>(Task).Storage));
+		if (Action == EInvokeAction::Run)
+		{
+			return Call(*Stored);
+		}
+
+		FSchedulableTask* Continuation = Action == EInvokeAction::RunAndFinish ? Call(*Stored) : nullptr;
+
+		// The callable leaves the task before the task is completed and is destroyed after it
+		TCallable Local(MoveTemp(*Stored));
+		// We need a typedef here because VC won't compile the destructor call below if TCallable itself has a member called TCallable
+		using DestructorType = TCallable;
+		Stored->DestructorType::~TCallable();
+		Task.Complete();
+		return Continuation;
+	}
+
+	template<typename TCallable>
+	inline FSchedulableTask* FTask::InvokeAllocated(FSchedulableTask& Task, EInvokeAction Action)
+	{
+		TCallable* Allocated = *UE_LAUNDER(reinterpret_cast<TCallable**>(static_cast<FTask&>(Task).Storage));
+		if (Action == EInvokeAction::Run)
+		{
+			return Call(*Allocated);
+		}
+
+		FSchedulableTask* Continuation = Action == EInvokeAction::RunAndFinish ? Call(*Allocated) : nullptr;
+
+		// The callable is destroyed after the task is completed
+		Task.Complete();
+		using DestructorType = TCallable;
+		Allocated->DestructorType::~TCallable();
+		TConcurrentLinearAllocator<FLowLevelTasksBlockAllocationTag>::Free(Allocated);
+		return Continuation;
+	}
+
+	inline FSchedulableTask::~FSchedulableTask()
+	{
+		checkf(IsCompleted(), TEXT("State: %d"), int32{EnumToUnderlyingType(GetState())});
+	}
+
+	inline bool FSchedulableTask::TryPrepareLaunch()
 	{
 		return !EnumHasAnyFlags(PackedData.fetch_or(ETaskState::ScheduledFlag, std::memory_order_release), ETaskState::ScheduledFlag);
 	}
 
-	inline bool FTask::TryCancel(ECancellationFlags CancellationFlags)
+	inline bool FSchedulableTask::TryCancel(ECancellationFlags CancellationFlags)
 	{
 		bool bPrelaunchCancellation = EnumHasAnyFlags(CancellationFlags, ECancellationFlags::PrelaunchCancellation);
 		bool bTryLaunchOnSuccess	= EnumHasAllFlags(CancellationFlags, ECancellationFlags::PrelaunchCancellation | ECancellationFlags::TryLaunchOnSuccess);
@@ -540,7 +654,7 @@ namespace LowLevelTasks
 		return WasCanceled;
 	}
 
-	inline bool FTask::TryRevive()
+	inline bool FSchedulableTask::TryRevive()
 	{
 		FPackedData LocalPackedData = PackedData.load(std::memory_order_relaxed);
 		checkSlow(EnumHasAnyFlags(LocalPackedData.GetState(), ETaskState::CanceledFlag));
@@ -555,7 +669,7 @@ namespace LowLevelTasks
 			|| PackedData.compare_exchange_strong(CanceledState, FPackedData(LocalPackedData, ETaskState::Scheduled), std::memory_order_release);
 	}
 
-	inline bool FTask::TryExecute(FTask*& OutContinuation)
+	inline bool FSchedulableTask::TryExecute(FSchedulableTask*& OutContinuation)
 	{
 		if(TryPrepareLaunch())
 		{
@@ -565,16 +679,16 @@ namespace LowLevelTasks
 		return false;
 	}
 
-	inline bool FTask::TryExecute()
+	inline bool FSchedulableTask::TryExecute()
 	{
-		FTask* Continuation = nullptr;
+		FSchedulableTask* Continuation = nullptr;
 		bool Result = TryExecute(Continuation);
 		checkSlow(Continuation == nullptr);
 		return Result;
 	}
 
 	template<bool bIsExpeditingThread>
-	inline void FTask::TryFinish()
+	inline void FSchedulableTask::TryFinish()
 	{
 		const ETaskState NextState = bIsExpeditingThread ? ETaskState::ExpeditedFlag | ETaskState::ExpeditingFlag : ETaskState::ExpeditingFlag;
 		ETaskState PreviousState = PackedData.fetch_or(NextState, std::memory_order_acq_rel);
@@ -584,49 +698,44 @@ namespace LowLevelTasks
 		}
 		if(EnumHasAnyFlags(PreviousState, ETaskState::ExpeditingFlag))
 		{
-			FTaskDelegate LocalRunnable = MoveTemp(Runnable);
 			//do not access the task again after this call
-			//as by defitition the task can be considered dead
-			PreviousState = PackedData.fetch_or(ETaskState::CompletedFlag, std::memory_order_seq_cst);
-			checkSlow(PreviousState == ETaskState::Expedited);
+			//as by definition the task can be considered dead
+			Invoke(*this, EInvokeAction::Finish);
 		}
 	}
 
-	inline bool FTask::TryExpedite(FTask*& OutContinuation)
+	inline bool FSchedulableTask::TryExpedite(FSchedulableTask*& OutContinuation)
 	{
 		FPackedData LocalPackedData = PackedData.load(std::memory_order_relaxed);
 		FPackedData ScheduledState(LocalPackedData, ETaskState::Scheduled);
 		if(PackedData.compare_exchange_strong(ScheduledState, FPackedData(LocalPackedData, ETaskState::Running), std::memory_order_acquire))
 		{
-			OutContinuation  = Runnable(true);
+			OutContinuation  = Invoke(*this, EInvokeAction::Run);
 			TryFinish<true>();
 			return true;
 		}
 		return false;
 	}
 
-	inline bool FTask::TryExpedite()
+	inline bool FSchedulableTask::TryExpedite()
 	{
-		FTask* Continuation = nullptr;
+		FSchedulableTask* Continuation = nullptr;
 		bool Result = TryExpedite(Continuation);
 		checkSlow(Continuation == nullptr);
 		return Result;
 	}
 
-	inline FTask* FTask::ExecuteTask()
+	inline FSchedulableTask* FSchedulableTask::ExecuteTask()
 	{
 		ETaskState PreviousState = PackedData.fetch_or(ETaskState::RunningFlag, std::memory_order_acquire);
 		checkSlow(EnumHasAnyFlags(PreviousState, ETaskState::ScheduledFlag));
 
-		FTask* Continuation = nullptr;
+		FSchedulableTask* Continuation = nullptr;
 		if(!EnumHasAnyFlags(PreviousState, ETaskState::RunningFlag)) //we are running or canceled
 		{
-			FTaskDelegate LocalRunnable;
-			Continuation = Runnable.CallAndMove(LocalRunnable, !EnumHasAnyFlags(PreviousState, ETaskState::CanceledFlag));
 			//do not access the task again after this call
-			//as by defitition the task can be considered dead
-			PreviousState = PackedData.fetch_or(ETaskState::CompletedFlag, std::memory_order_seq_cst);
-			checkSlow(PreviousState == ETaskState::Running || PreviousState == ETaskState::CanceledAndRunning);
+			//as by definition the task can be considered dead
+			Continuation = Invoke(*this, EnumHasAnyFlags(PreviousState, ETaskState::CanceledFlag) ? EInvokeAction::Finish : EInvokeAction::RunAndFinish);
 		}
 		else // we are expedited
 		{
@@ -637,27 +746,27 @@ namespace LowLevelTasks
 		return Continuation;
 	}
 
-	inline const TCHAR* FTask::GetDebugName() const
+	inline const TCHAR* FSchedulableTask::GetDebugName() const
 	{
 		return PackedData.load(std::memory_order_relaxed).GetDebugName(); 
 	}
 
-	inline bool FTask::IsBackgroundTask() const
+	inline bool FSchedulableTask::IsBackgroundTask() const
 	{
 		return PackedData.load(std::memory_order_relaxed).GetPriority() >= ETaskPriority::ForegroundCount;
 	}
 
-	inline bool FTask::AllowBusyWaiting() const
+	inline bool FSchedulableTask::AllowBusyWaiting() const
 	{
 		return EnumHasAnyFlags(PackedData.load(std::memory_order_relaxed).GetFlags(), ETaskFlags::AllowBusyWaiting);
 	}
 
-	inline bool FTask::AllowCancellation() const
+	inline bool FSchedulableTask::AllowCancellation() const
 	{
 		return EnumHasAnyFlags(PackedData.load(std::memory_order_relaxed).GetFlags(), ETaskFlags::AllowCancellation);
 	}
 
-	inline FTask::FInitData FTask::GetInitData() const
+	inline FSchedulableTask::FInitData FSchedulableTask::GetInitData() const
 	{
 		FPackedData LocalPackedData = PackedData.load(std::memory_order_relaxed);
 		return { LocalPackedData.GetDebugName(), LocalPackedData.GetPriority(), LocalPackedData.GetFlags() };

@@ -125,6 +125,13 @@ namespace UE::Tasks
 		CORE_API void TranslatePriority(ENamedThreads::Type ThreadType, ETaskPriority& OutPriority, EExtendedTaskPriority& OutExtendedPriority);
 		CORE_API ENamedThreads::Type TranslatePriority(ETaskPriority Priority, EExtendedTaskPriority ExtendedPriority);
 
+		// Queues a low-level task that is not a task of the task system to the named thread of the given priority.
+		// The named thread runs it with LowLevelTasks::FSchedulableTask::TryExecute, so it must not return a continuation.
+		// It is not marked as scheduled while it is queued: do not cancel, expedite or destroy it until the named thread has run it.
+		// Only a worker thread makes the task it runs the active task: a task initialized from this one does not inherit its
+		// priority or its user data.
+		CORE_API void LaunchOnNamedThread(LowLevelTasks::FSchedulableTask& LowLevelTask, EExtendedTaskPriority NamedThreadPriority);
+
 		// returns the task (if any) that is being executed by the current thread
 		CORE_API FTaskBase* GetCurrentTask();
 		// sets the current task and returns the previous current task
@@ -190,24 +197,30 @@ namespace UE::Tasks
 				}
 			}
 
+			// The function of the low-level task of this task. It runs the task and holds scheduler's task reference. Releasing that
+			// reference can cause task's automatic destruction and so is done after the low-level task is flagged as completed.
+			static LowLevelTasks::FSchedulableTask* InvokeLowLevelTask(LowLevelTasks::FSchedulableTask& InLowLevelTask, LowLevelTasks::FSchedulableTask::EInvokeAction Action)
+			{
+				FTaskBase* Task = reinterpret_cast<FTaskBase*>(reinterpret_cast<uint8*>(&InLowLevelTask) - STRUCT_OFFSET(FTaskBase, LowLevelTask));
+				if (Action != LowLevelTasks::FSchedulableTask::EInvokeAction::Finish)
+				{
+					Task->TryExecuteTask();
+				}
+
+				if (Action != LowLevelTasks::FSchedulableTask::EInvokeAction::Run)
+				{
+					InLowLevelTask.Complete();
+					Task->Release();
+				}
+
+				return nullptr;
+			}
+
 			void Init(const TCHAR* InDebugName, ETaskPriority InPriority, EExtendedTaskPriority InExtendedPriority, ETaskFlags Flags)
 			{
-				// store debug name, priority and an adaptor for task execution in low-level task. The task body can't be stored as this task
+				// store debug name, priority and the function that runs this task in low-level task. The task body can't be stored as this task
 				// implementation needs to do some accounting before the task is executed (e.g. maintainance of TLS "current task")
-				LowLevelTasks::ETaskFlags LowLevelTaskFlags = LowLevelTasks::ETaskFlags::DefaultFlags;
-				LowLevelTask.Init(InDebugName, InPriority,
-					[
-						this,
-						// releasing scheduler's task reference can cause task's automatic destruction and so must be done after the low-level task
-						// task is flagged as completed. The task is flagged as completed after the continuation is executed but before its destroyed.
-						// `Deleter` is captured by value and is destroyed along with the continuation, calling the given functor on destruction
-						Deleter = LowLevelTasks::TDeleter<FTaskBase, &FTaskBase::Release>{ this }
-					]
-					{
-						TryExecuteTask();
-					},
-					LowLevelTaskFlags
-				);
+				LowLevelTask.Init(InDebugName, InPriority, &FTaskBase::InvokeLowLevelTask, LowLevelTasks::ETaskFlags::DefaultFlags);
 				ExtendedPriority = InExtendedPriority;
 
 				CaptureInheritedContext();
@@ -960,7 +973,7 @@ public:
 
 			FPrerequisites<TInlineAllocator<1>> Prerequisites;
 
-			LowLevelTasks::FTask LowLevelTask;
+			LowLevelTasks::FSchedulableTask LowLevelTask;
 
 			// the task is completed when its subsequents list is closed and no more can be added
 			template <typename AllocatorType = FDefaultAllocator>

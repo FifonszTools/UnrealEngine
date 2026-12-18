@@ -160,14 +160,17 @@ class FTaskGraphInterface
 {
 	friend class FBaseGraphTask;
 	friend UE::Tasks::Private::FTaskBase;
+	friend void UE::Tasks::Private::LaunchOnNamedThread(LowLevelTasks::FSchedulableTask& LowLevelTask, UE::Tasks::EExtendedTaskPriority NamedThreadPriority);
 
 	/**
-	 *	Internal function to queue a task
-	 *	@param	Task; the task to queue
-	 *	@param	ThreadToExecuteOn; Either a named thread for a threadlocked task or ENamedThreads::AnyThread for a task that is to run on a worker thread
+	 *	Internal function to queue a low-level task
+	 *	@param	Task; the low-level task to queue. The named thread runs it with LowLevelTasks::FSchedulableTask::TryExecute.
+	 *			It is not marked as scheduled while it is queued: do not cancel, expedite or destroy it until the named thread has run it.
+	 *			It is not the active task while it runs: only a worker thread sets LowLevelTasks::FSchedulableTask::GetActiveTask.
+	 *	@param	ThreadToExecuteOn; The named thread to run the task on. ENamedThreads::AnyThread is not accepted.
 	 *	@param	CurrentThreadIfKnown; This should be the current thread if it is known, or otherwise use ENamedThreads::AnyThread and the current thread will be determined.
 	**/
-	virtual void QueueTask(class FBaseGraphTask* Task, bool bWakeUpWorker, ENamedThreads::Type ThreadToExecuteOn, ENamedThreads::Type CurrentThreadIfKnown = ENamedThreads::AnyThread) = 0;
+	virtual void QueueTask(LowLevelTasks::FSchedulableTask* Task, bool bWakeUpWorker, ENamedThreads::Type ThreadToExecuteOn, ENamedThreads::Type CurrentThreadIfKnown = ENamedThreads::AnyThread) = 0;
 
 public:
 

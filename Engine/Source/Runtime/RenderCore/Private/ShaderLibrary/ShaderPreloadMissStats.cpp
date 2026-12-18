@@ -128,7 +128,7 @@ namespace UE::ShaderLibrary::Private
 
 	FString GetShaderPreloadWaitContext()
 	{
-		const LowLevelTasks::FTask* ActiveTask = LowLevelTasks::FTask::GetActiveTask();
+		const LowLevelTasks::FSchedulableTask* ActiveTask = LowLevelTasks::FSchedulableTask::GetActiveTask();
 		const TCHAR* TaskName = ActiveTask ? ActiveTask->GetDebugName() : nullptr;
 		return FString::Printf(TEXT("Thread: '%s', Task: '%s' (%s)")
 			, *FThreadManager::GetThreadName(FPlatformTLS::GetCurrentThreadId())
