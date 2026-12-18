@@ -349,11 +349,6 @@ static TArray<UObject*> GetBoundObjects(UWorld* World, ULevelSequence* LevelSequ
 {
 	FMovieSceneSequencePlaybackSettings Settings;
 
-	if (RaiseIfEvaluationBlocked(TEXT("GetBoundObjects")))
-	{
-		*OutPlayer = nullptr;
-		return {};
-	}
 	ULevelSequencePlayer* Player = ULevelSequencePlayer::CreateLevelSequencePlayer(World, LevelSequence, Settings, *OutActor);
 	*OutPlayer = Player;
 	if (!Player || !Player->GetEvaluationState())
@@ -938,6 +933,10 @@ TArray<UMovieSceneTrack*> UControlRigSequencerEditorLibrary::FindOrCreateControl
 	if (InBinding.Sequence != LevelSequence || !MovieScene->FindBinding(InBinding.BindingID))
 	{
 		RaiseError(FString::Printf(TEXT("%s: The binding does not exist in level sequence '%s'"), FunctionName, *LevelSequence->GetName()));
+		return Tracks;
+	}
+	if (RaiseIfEvaluationBlocked(FunctionName))
+	{
 		return Tracks;
 	}
 	ALevelSequenceActor* OutActor = nullptr;
@@ -4753,10 +4752,13 @@ static bool GetControlRigValues(ISequencer* Sequencer, UControlRig* ControlRig, 
 	{
 		FMovieSceneSequenceIDRef Template = Sequencer->GetFocusedTemplateID();
 		FMovieSceneSequenceTransform RootToLocalTransform = Sequencer->GetFocusedMovieSceneSequenceTransformUnwarped();
-		bool bGood = LocalGetControlRigControlValues(Sequencer, Sequencer->GetFocusedMovieSceneSequence(), Template, RootToLocalTransform,
+		const bool bReadSucceeded = LocalGetControlRigControlValues(Sequencer, Sequencer->GetFocusedMovieSceneSequence(), Template, RootToLocalTransform,
 			ControlRig, ControlName,TimeUnit, Frames, OutValues);
-		Sequencer->RequestEvaluate();
-		return bGood;
+		if (bReadSucceeded)
+		{
+			Sequencer->RequestEvaluate();
+		}
+		return bReadSucceeded;
 	}
 	return false;
 }
@@ -4771,14 +4773,14 @@ static bool GetControlRigValue(ISequencer* Sequencer, UControlRig* ControlRig, c
 		TArray<FRigControlValue> OutValues;
 		FMovieSceneSequenceIDRef Template = Sequencer->GetFocusedTemplateID();
 		FMovieSceneSequenceTransform RootToLocalTransform = Sequencer->GetFocusedMovieSceneSequenceTransformUnwarped();
-		bool bVal = LocalGetControlRigControlValues(Sequencer, Sequencer->GetFocusedMovieSceneSequence(), Template, RootToLocalTransform,
+		const bool bReadSucceeded = LocalGetControlRigControlValues(Sequencer, Sequencer->GetFocusedMovieSceneSequence(), Template, RootToLocalTransform,
 			ControlRig, ControlName,TimeUnit, Frames, OutValues);
-		Sequencer->RequestEvaluate();
-		if (bVal)
+		if (bReadSucceeded)
 		{
+			Sequencer->RequestEvaluate();
 			OutValue = OutValues[0];
 		}
-		return bVal;
+		return bReadSucceeded;
 	}
 	return false;
 }
