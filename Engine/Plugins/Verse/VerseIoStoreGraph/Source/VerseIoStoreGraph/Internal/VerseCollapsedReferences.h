@@ -6,7 +6,6 @@
 #include "Algo/Unique.h"
 #include "Containers/Array.h"
 #include "Containers/ArrayView.h"
-#include "Containers/Map.h"
 #include "IO/IoContainerHeader.h"
 #include "IO/PackageId.h"
 #include "IVerseAssetUsageGraph.h"
@@ -76,36 +75,6 @@ inline int32 NumOwnReferences(const IAssetUsageGraph& UsageGraph, FAssetUsageNod
 inline bool IsCullable(const IAssetUsageGraph& UsageGraph, FAssetUsageNodeIndex Node)
 {
 	return UsageGraph.IsPackagePrivate(Node) && NumOwnReferences(UsageGraph, Node) <= MaxInlinedReferences;
-}
-
-/**
- * For each class node that is a key of InOutMembersByClass, appends to its value the class's members that its node
- * does not link and that become IO nodes, ascending: its non-overriding member functions
- * (FAssetUsageVisitor::TryPushUsageNode), less the IsCullable ones.  One pass over the graph, however many classes.
- *
- * A cooked asset can call these without the compiler recording it, e.g. through a Sequencer event, so an asset that
- * references the class has to reference them too.
- */
-inline void FindUnlinkedClassMembers(
-	const IAssetUsageGraph& UsageGraph,
-	TMap<FAssetUsageNodeIndex, TArray<FAssetUsageNodeIndex>>& InOutMembersByClass)
-{
-	for (const FAssetUsageNodeIndex Node : UsageGraph.GetNodeIndices())
-	{
-		// Empty for a module-level node, and a class's own path for the class and its members.
-		const uLang::CUTF8String& ParentClass = UsageGraph.GetParentClass(Node);
-		if (ParentClass.IsEmpty())
-		{
-			continue;
-		}
-
-		const FAssetUsageNodeIndex Class = UsageGraph.FindNode(ParentClass);
-		TArray<FAssetUsageNodeIndex>* UnlinkedMembers = Class != Node ? InOutMembersByClass.Find(Class) : nullptr;
-		if (UnlinkedMembers && !UsageGraph.GetCalls(Class).Contains(Node) && !IsCullable(UsageGraph, Node))
-		{
-			UnlinkedMembers->Add(Node);
-		}
-	}
 }
 
 /**

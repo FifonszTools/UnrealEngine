@@ -10,7 +10,6 @@
 #include "Containers/Array.h"
 #include "Containers/UnrealString.h"
 #include "Delegates/Delegate.h"
-#include "Misc/Optional.h"
 #include "Serialization/PackageWriter.h"
 #include "UObject/CookEnums.h"
 #include "UObject/NameTypes.h"
@@ -276,17 +275,6 @@ public:
 	 * Returns a default-constructed FCookCapabilities if not in a session or the given platform has no PackageWriter.
 	 */
 	virtual ICookedPackageWriter::FCookCapabilities GetCookCapabilities(const ITargetPlatform* TargetPlatform) const = 0;
-
-	/**
-	 * When cooking DLC, whether the base-game cook the DLC is based on (see GetBasedOnReleaseVersion) cooked the given
-	 * package for the given platform, according to that cook's AssetRegistry.
-	 *
-	 * Returns false when not cooking DLC, which has no base game, or when the AssetRegistry does not record the package.
-	 * Returns unset when cooking DLC but the platform has no usable base-game AssetRegistry: none was found, it failed to
-	 * load, or this process is a CookWorker, which does not set one up.  The first call for a platform may load its
-	 * base-game AssetRegistry, which is slow.  Call it only from the cook's scheduler thread.
-	 */
-	virtual TOptional<bool> IsCookedInBaseGame(FName PackageName, const ITargetPlatform* TargetPlatform) const = 0;
 
 	/**
 	 * MPCook: register in the current process a collector that replicates system-specific and package-specific

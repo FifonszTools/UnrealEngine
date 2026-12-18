@@ -173,11 +173,6 @@ public:
 		return {};
 	}
 
-	virtual bool IsCookedPackage(FPackageId PackageId) const override
-	{
-		return AllCookedPackages.Contains(PackageId);
-	}
-
 	virtual void RemoveSoftReferences(FPackageId PackageId, TConstArrayView<FPackageId> SoftReferences) override
 	{
 		if (SoftReferences.IsEmpty())

@@ -10,7 +10,6 @@
 #include "Containers/UnrealString.h"
 #include "Cooker/CookTypes.h"
 #include "HAL/Event.h"
-#include "Misc/Optional.h"
 #include "Templates/RefCounting.h"
 #include "Templates/UniquePtr.h"
 #include "UObject/NameTypes.h"
@@ -70,12 +69,6 @@ public:
 	/** Clears the result of LoadPackageDatas; it can be called again to read them again. */
 	void ClearPackageDatas();
 	const TArray<FConstructPackageData>& GetPackageDatas() const;
-
-	/**
-	 * Whether the base-game cook cooked the package.  Loads the state if it is not loaded, and keeps it.  Returns unset
-	 * if the state cannot be loaded.
-	 */
-	TOptional<bool> IsPackageCooked(FName PackageName);
 
 	/** Returns the path of the CookMetadata file written by the base-game cook next to its AssetRegistry. */
 	FString GetCookMetadataPath() const;

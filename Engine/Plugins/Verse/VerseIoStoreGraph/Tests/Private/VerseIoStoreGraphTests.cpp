@@ -9,7 +9,6 @@
 #include "Serialization/CompactBinary.h"
 #include "Serialization/CompactBinaryWriter.h"
 #include "Templates/Function.h"
-#include "VerseClassReferenceAttachment.h"
 #include "VerseDefinitionPackageId.h"
 #include "VerseIoGraph.h"
 
@@ -210,22 +209,17 @@ TEST_CASE_NAMED(
 	const FReferenceId BarPath(TEXTVIEW("MyLibrary"), TEXTVIEW("MyModule.Bar"));
 	const FPackageId FooId = FooPath.CalculateReferenceOnlyPackageId();
 	const FPackageId BarId = BarPath.CalculateReferenceOnlyPackageId();
-	const FPackageId CookedPackageId = FPackageId::FromName(FName(TEXT("/MyLibrary/_Verse")));
-	const FPackageId SomeAssetId = FPackageId::FromName(FName(TEXT("/Game/SomeAsset")));
 
 	auto MakeManifest = [&]
 	{
 		FGraph Manifest;
 
-		FGraphPackage& Package = Manifest.Packages.AddDefaulted_GetRef();
-		Package.CookedPackageId = CookedPackageId;
-
-		FGraphNode& Foo = Package.Nodes.AddDefaulted_GetRef();
+		FGraphNode& Foo = Manifest.Nodes.AddDefaulted_GetRef();
 		Foo.Id = FooId;
-		Foo.AssetPackages.Add(SomeAssetId);
+		Foo.AssetPackages.Add(FName(TEXT("/Game/SomeAsset")));
 		Foo.Dependencies.Add(BarId);
 
-		FGraphNode& Bar = Package.Nodes.AddDefaulted_GetRef();
+		FGraphNode& Bar = Manifest.Nodes.AddDefaulted_GetRef();
 		Bar.Id = BarId;
 
 		Manifest.DebugPaths.Add(FooId, FooPath.ToString());
@@ -235,16 +229,9 @@ TEST_CASE_NAMED(
 	};
 
 	// Save writes nodes in ID order, not build order, so a read-back graph is searched rather than indexed.
-	auto FindNode = [](const FGraph& Graph, FPackageId Id) -> const FGraphNode*
+	auto FindNode = [](const FGraph& Graph, FPackageId Id)
 	{
-		for (const FGraphPackage& Package : Graph.Packages)
-		{
-			if (const FGraphNode* Node = Package.Nodes.FindByPredicate([Id](const FGraphNode& Node) { return Node.Id == Id; }))
-			{
-				return Node;
-			}
-		}
-		return nullptr;
+		return Graph.Nodes.FindByPredicate([Id](const FGraphNode& Node) { return Node.Id == Id; });
 	};
 
 	auto SaveToField = [](const FGraph& Graph) -> FCbField
@@ -252,35 +239,6 @@ TEST_CASE_NAMED(
 		FCbWriter Writer;
 		Graph.Save(Writer);
 		return Writer.Save();
-	};
-
-	// Writes a one-package manifest, letting each test corrupt just the part it is about.
-	auto WriteOnePackage = [](TFunctionRef<void(FCbWriter&)> WritePackageBody)
-	{
-		FCbWriter Writer;
-		Writer.BeginObject();
-		Writer.AddInteger(UTF8TEXTVIEW("version"), FGraph::CurrentVersion);
-		Writer.BeginArray(UTF8TEXTVIEW("packages"));
-		Writer.BeginObject();
-		WritePackageBody(Writer);
-		Writer.EndObject();
-		Writer.EndArray();
-		Writer.EndObject();
-		return Writer.Save();
-	};
-
-	// Writes a one-node manifest, letting each test corrupt just the part it is about.
-	auto WriteOneNode = [&WriteOnePackage, CookedPackageId](TFunctionRef<void(FCbWriter&)> WriteNodeBody)
-	{
-		return WriteOnePackage([CookedPackageId, WriteNodeBody](FCbWriter& Writer)
-		{
-			Writer.AddInteger(UTF8TEXTVIEW("id"), CookedPackageId.Value());
-			Writer.BeginArray(UTF8TEXTVIEW("nodes"));
-			Writer.BeginObject();
-			WriteNodeBody(Writer);
-			Writer.EndObject();
-			Writer.EndArray();
-		});
 	};
 
 	SECTION("RoundTrip")
@@ -295,15 +253,13 @@ TEST_CASE_NAMED(
 		FString Error;
 		REQUIRE(FGraph::Load(Field.AsObjectView(), Read, Error));
 
-		REQUIRE(Read.Packages.Num() == 1);
-		CHECK(Read.Packages[0].CookedPackageId == CookedPackageId);
-		REQUIRE(Read.NumNodes() == 2);
+		REQUIRE(Read.Nodes.Num() == 2);
 		const FGraphNode* Foo = FindNode(Read, FooId);
 		const FGraphNode* Bar = FindNode(Read, BarId);
 		REQUIRE(Foo != nullptr);
 		REQUIRE(Bar != nullptr);
-		CHECK(Foo->AssetPackages == TArray<FPackageId>{ SomeAssetId });
-		CHECK(Foo->Dependencies == TArray<FPackageId>{ BarId });
+		CHECK(Foo->AssetPackages == Written.Nodes[0].AssetPackages);
+		CHECK(Foo->Dependencies == Written.Nodes[0].Dependencies);
 		CHECK(Bar->AssetPackages.IsEmpty());
 		CHECK(Bar->Dependencies.IsEmpty());
 
@@ -338,10 +294,10 @@ TEST_CASE_NAMED(
 		FString Error;
 		REQUIRE(FGraph::Load(Field.AsObjectView(), Read, Error));
 
-		REQUIRE(Read.NumNodes() == 2);
+		REQUIRE(Read.Nodes.Num() == 2);
 		const FGraphNode* Foo = FindNode(Read, FooId);
 		REQUIRE(Foo != nullptr);
-		CHECK(Foo->Dependencies == TArray<FPackageId>{ BarId });
+		CHECK(Foo->Dependencies == Written.Nodes[0].Dependencies);
 		CHECK(Read.DebugPaths.IsEmpty());
 		CHECK(Read.DescribeId(FooId).IsEmpty());
 	}
@@ -350,29 +306,22 @@ TEST_CASE_NAMED(
 	{
 		// The producer adds nodes and edges in whatever order the compiler hands them over, which is not a promise.
 		// Two builds of the same content must still produce the same bytes.
-		const FPackageId AssetA = FPackageId::FromName(FName(TEXT("/Game/AssetA")));
-		const FPackageId AssetB = FPackageId::FromName(FName(TEXT("/Game/AssetB")));
-		const FPackageId AssetsCookedPackageId = FPackageId::FromName(FName(TEXT("/MyLibrary/_Verse/Assets")));
+		const FName AssetA(TEXT("/Game/AssetA"));
+		const FName AssetB(TEXT("/Game/AssetB"));
 
 		FGraph Forward;
 		{
-			FGraphPackage& Package = Forward.Packages.AddDefaulted_GetRef();
-			Package.CookedPackageId = CookedPackageId;
-			FGraphNode& Foo = Package.Nodes.AddDefaulted_GetRef();
+			FGraphNode& Foo = Forward.Nodes.AddDefaulted_GetRef();
 			Foo.Id = FooId;
 			Foo.AssetPackages = { AssetA, AssetB };
 			Foo.Dependencies = { BarId, FooId };
-			Package.Nodes.AddDefaulted_GetRef().Id = BarId;
-			Forward.Packages.AddDefaulted_GetRef().CookedPackageId = AssetsCookedPackageId;
+			Forward.Nodes.AddDefaulted_GetRef().Id = BarId;
 		}
 
 		FGraph Reversed;
 		{
-			Reversed.Packages.AddDefaulted_GetRef().CookedPackageId = AssetsCookedPackageId;
-			FGraphPackage& Package = Reversed.Packages.AddDefaulted_GetRef();
-			Package.CookedPackageId = CookedPackageId;
-			Package.Nodes.AddDefaulted_GetRef().Id = BarId;
-			FGraphNode& Foo = Package.Nodes.AddDefaulted_GetRef();
+			Reversed.Nodes.AddDefaulted_GetRef().Id = BarId;
+			FGraphNode& Foo = Reversed.Nodes.AddDefaulted_GetRef();
 			Foo.Id = FooId;
 			Foo.AssetPackages = { AssetB, AssetA };
 			Foo.Dependencies = { FooId, BarId };
@@ -392,30 +341,31 @@ TEST_CASE_NAMED(
 		Read.DebugPaths.Add(FPackageId::FromValue(42), FUtf8String(UTF8TEXTVIEW("stale:Entry")));
 
 		REQUIRE(FGraph::Load(Field.AsObjectView(), Read, Error));
-		CHECK(Read.NumNodes() == 2);
+		CHECK(Read.Nodes.Num() == 2);
 		CHECK(Read.DebugPaths.Num() == 2);
 		CHECK(Read.DescribeId(FPackageId::FromValue(42)).IsEmpty());
 	}
 
 	SECTION("FailedLoadLeavesTheGraphUnchanged")
 	{
-		FCbField Field = WriteOnePackage([CookedPackageId, BarId](FCbWriter& Writer)
-		{
-			Writer.AddInteger(UTF8TEXTVIEW("id"), CookedPackageId.Value());
-			Writer.BeginArray(UTF8TEXTVIEW("nodes"));
-			Writer.BeginObject();
-			Writer.AddInteger(UTF8TEXTVIEW("id"), BarId.Value());
-			Writer.EndObject();
-			Writer.BeginObject();
-			Writer.AddInteger(UTF8TEXTVIEW("id"), uint64(0)); // Rejected only after the first node has been parsed.
-			Writer.EndObject();
-			Writer.EndArray();
-		});
+		FCbWriter Writer;
+		Writer.BeginObject();
+		Writer.AddInteger(UTF8TEXTVIEW("version"), FGraph::CurrentVersion);
+		Writer.BeginArray(UTF8TEXTVIEW("nodes"));
+		Writer.BeginObject();
+		Writer.AddInteger(UTF8TEXTVIEW("id"), BarId.Value());
+		Writer.EndObject();
+		Writer.BeginObject();
+		Writer.AddInteger(UTF8TEXTVIEW("id"), uint64(0)); // Rejected only after the first node has been parsed.
+		Writer.EndObject();
+		Writer.EndArray();
+		Writer.EndObject();
+		FCbField Field = Writer.Save();
 
 		FGraph Graph = MakeManifest();
 		FString Error;
 		CHECK(!FGraph::Load(Field.AsObjectView(), Graph, Error));
-		CHECK(Graph.NumNodes() == 2);
+		CHECK(Graph.Nodes.Num() == 2);
 		CHECK(FindNode(Graph, FooId) != nullptr);
 		CHECK(Graph.DebugPaths.Num() == 2);
 	}
@@ -489,14 +439,7 @@ TEST_CASE_NAMED(
 		FString Error;
 		CHECK(!FGraph::Load(Field.AsObjectView(), Graph, Error));
 		CHECK(Error.Contains(TEXT("built nothing")));
-		CHECK(Graph.NumNodes() == 2);
-
-		// The container build tells the two apart: a tombstone is the producer deliberately storing nothing, not lost
-		// edges.
-		FString Reason;
-		CHECK(FGraph::IsAbsent(Field.AsObjectView(), Reason));
-		CHECK(Reason.Equals(TEXT("built nothing"), ESearchCase::CaseSensitive));
-		CHECK(!FGraph::IsAbsent(SaveToField(MakeManifest()).AsObjectView(), Reason));
+		CHECK(Graph.Nodes.Num() == 2);
 	}
 
 	SECTION("UnknownVersionIsRejected")
@@ -517,7 +460,7 @@ TEST_CASE_NAMED(
 	{
 		FCbWriter Writer;
 		Writer.BeginObject();
-		Writer.BeginArray(UTF8TEXTVIEW("packages"));
+		Writer.BeginArray(UTF8TEXTVIEW("nodes"));
 		Writer.EndArray();
 		Writer.EndObject();
 		FCbField Field = Writer.Save();
@@ -527,22 +470,31 @@ TEST_CASE_NAMED(
 		CHECK(!FGraph::Load(Field.AsObjectView(), Read, Error));
 	}
 
+	// Writes a one-node manifest, letting each test corrupt just the part it is about.
+	auto WriteOneNode = [](TFunctionRef<void(FCbWriter&)> WriteNodeBody)
+	{
+		FCbWriter Writer;
+		Writer.BeginObject();
+		Writer.AddInteger(UTF8TEXTVIEW("version"), FGraph::CurrentVersion);
+		Writer.BeginArray(UTF8TEXTVIEW("nodes"));
+		Writer.BeginObject();
+		WriteNodeBody(Writer);
+		Writer.EndObject();
+		Writer.EndArray();
+		Writer.EndObject();
+		return Writer.Save();
+	};
+
 	SECTION("UnknownFieldsWithinAKnownVersionAreSkipped")
 	{
 		FCbWriter Writer;
 		Writer.BeginObject();
 		Writer.AddInteger(UTF8TEXTVIEW("version"), FGraph::CurrentVersion);
 		Writer.AddString(UTF8TEXTVIEW("somethingnewer"), UTF8TEXTVIEW("ignore me"));
-		Writer.BeginArray(UTF8TEXTVIEW("packages"));
-		Writer.BeginObject();
-		Writer.AddInteger(UTF8TEXTVIEW("id"), CookedPackageId.Value());
-		Writer.AddInteger(UTF8TEXTVIEW("alsonewer"), 7);
 		Writer.BeginArray(UTF8TEXTVIEW("nodes"));
 		Writer.BeginObject();
 		Writer.AddInteger(UTF8TEXTVIEW("id"), FooId.Value());
-		Writer.AddInteger(UTF8TEXTVIEW("newesttoo"), 8);
-		Writer.EndObject();
-		Writer.EndArray();
+		Writer.AddInteger(UTF8TEXTVIEW("alsonewer"), 7);
 		Writer.EndObject();
 		Writer.EndArray();
 		Writer.EndObject();
@@ -551,22 +503,8 @@ TEST_CASE_NAMED(
 		FGraph Read;
 		FString Error;
 		REQUIRE(FGraph::Load(Field.AsObjectView(), Read, Error));
-		REQUIRE(Read.Packages.Num() == 1);
-		REQUIRE(Read.Packages[0].Nodes.Num() == 1);
-		CHECK(Read.Packages[0].Nodes[0].Id == FooId);
-	}
-
-	SECTION("PackageWithoutAValidIdIsRejected")
-	{
-		// The container build places a package's nodes, and removes soft references, by this ID; without one there is
-		// nowhere to put them.
-		FGraph Read;
-		FString Error;
-		CHECK(!FGraph::Load(WriteOnePackage([](FCbWriter&) {}).AsObjectView(), Read, Error));
-		CHECK(!FGraph::Load(WriteOnePackage([](FCbWriter& Writer)
-		{
-			Writer.AddInteger(UTF8TEXTVIEW("id"), uint64(0));
-		}).AsObjectView(), Read, Error));
+		REQUIRE(Read.Nodes.Num() == 1);
+		CHECK(Read.Nodes[0].Id == FooId);
 	}
 
 	SECTION("MalformedFieldIsRejected")
@@ -574,7 +512,7 @@ TEST_CASE_NAMED(
 		FCbField Field = WriteOneNode([FooId](FCbWriter& Writer)
 		{
 			Writer.AddInteger(UTF8TEXTVIEW("id"), FooId.Value());
-			Writer.AddInteger(UTF8TEXTVIEW("assets"), 3); // Should be an array of integers.
+			Writer.AddInteger(UTF8TEXTVIEW("defs"), 3); // Should be an array of integers.
 		});
 
 		FGraph Read;
@@ -620,6 +558,38 @@ TEST_CASE_NAMED(
 		CHECK(!FGraph::Load(EdgeField.AsObjectView(), ReadEdge, EdgeError));
 	}
 
+	SECTION("AssetPackageNameFNameCannotHoldIsRejected")
+	{
+		// FName is fatal on a string of NAME_SIZE characters or more and maps an empty one to NAME_None, so the reader
+		// must turn both into a parse error instead of a crash or a bogus asset dependency.
+		auto LoadWithAssetPackage = [FooId, &WriteOneNode](FUtf8StringView AssetPackage, FString& OutError)
+		{
+			FCbField Field = WriteOneNode([FooId, AssetPackage](FCbWriter& Writer)
+			{
+				Writer.AddInteger(UTF8TEXTVIEW("id"), FooId.Value());
+				Writer.BeginArray(UTF8TEXTVIEW("assetpackages"));
+				Writer.AddString(AssetPackage);
+				Writer.EndArray();
+			});
+			FGraph Read;
+			return FGraph::Load(Field.AsObjectView(), Read, OutError);
+		};
+
+		TUtf8StringBuilder<NAME_SIZE + 1> Longest;
+		Longest << UTF8TEXTVIEW("/Game/");
+		while (Longest.Len() < NAME_SIZE - 1)
+		{
+			Longest.AppendChar(UTF8CHAR('a'));
+		}
+
+		FString Error;
+		CHECK(LoadWithAssetPackage(Longest.ToView(), Error));
+
+		Longest.AppendChar(UTF8CHAR('a'));
+		CHECK(!LoadWithAssetPackage(Longest.ToView(), Error));
+		CHECK(!LoadWithAssetPackage(FUtf8StringView(), Error));
+	}
+
 	SECTION("MalformedPathsEntryIsRejected")
 	{
 		FCbWriter Writer;
@@ -645,93 +615,5 @@ TEST_CASE_NAMED(
 		CHECK(FGraph::GetOplogKey(FStringView()).ToString().Equals(TEXT("Verse.ReferenceGraph"), ESearchCase::CaseSensitive));
 		CHECK(FGraph::GetOplogKey(TEXT("MyGfp")).ToString().Equals(TEXT("Verse.ReferenceGraph.MyGfp"), ESearchCase::CaseSensitive));
 		CHECK(!FGraph::GetOplogKey(TEXT("MyGfp")).ToString().StartsWith(TEXT("/")));
-	}
-}
-
-TEST_CASE_NAMED(
-	FVerseClassReferenceAttachmentTest,
-	"Verse::IoStore::ClassReferenceAttachment",
-	"[VerseIoStoreGraph]")
-{
-	using namespace UE::Verse::IoStore;
-
-	const FPackageId TokenA = FPackageId::FromValue(0x1111'1111'1111'1111ull);
-	const FPackageId TokenB = FPackageId::FromValue(0x2222'2222'2222'2222ull);
-	const FPackageId TokenC = FPackageId::FromValue(0xFFFF'FFFF'FFFF'FFFFull);
-
-	SECTION("KeyIsExactlyTheAgreedString")
-	{
-		// The cook writes the field under this name and the container build reads it by it; a change is not a compile
-		// error but an attachment nobody reads. CaseSensitive, because FUtf8StringView's == ignores case.
-		CHECK(GetVerseClassReferenceAttachmentKey().Equals(UTF8TEXTVIEW("verse.classrefs"), ESearchCase::CaseSensitive));
-		CHECK(GetVerseClassReferenceAttachmentKeyName() == FName(TEXT("verse.classrefs")));
-	}
-
-	SECTION("RoundTrip")
-	{
-		const TArray<FPackageId> Written{ TokenA, TokenB, TokenC };
-
-		TArray<FPackageId> Read;
-		REQUIRE(DecodeVerseClassReferenceAttachment(EncodeVerseClassReferenceAttachment(Written), Read));
-		CHECK(Read == Written);
-	}
-
-	SECTION("EncodingIsCanonicalRegardlessOfInputOrderOrDuplicates")
-	{
-		const FCbObject Ascending = EncodeVerseClassReferenceAttachment(TArray<FPackageId>{ TokenA, TokenB, TokenC });
-		const FCbObject Shuffled =
-			EncodeVerseClassReferenceAttachment(TArray<FPackageId>{ TokenC, TokenA, TokenB, TokenA });
-
-		CHECK(Ascending.GetHash() == Shuffled.GetHash());
-
-		TArray<FPackageId> Read;
-		REQUIRE(DecodeVerseClassReferenceAttachment(Shuffled, Read));
-		CHECK(Read == TArray<FPackageId>{ TokenA, TokenB, TokenC });
-	}
-
-	SECTION("EmptyListRoundTrips")
-	{
-		TArray<FPackageId> Read{ TokenA };
-		CHECK(DecodeVerseClassReferenceAttachment(EncodeVerseClassReferenceAttachment(TArray<FPackageId>{}), Read));
-		CHECK(Read.IsEmpty());
-	}
-
-	SECTION("NullAttachmentIsRejected")
-	{
-		// What the container build gets for most packages.
-		TArray<FPackageId> Read;
-		CHECK(!DecodeVerseClassReferenceAttachment(FCbObject(), Read));
-	}
-
-	SECTION("MissingOrMistypedArrayIsRejected")
-	{
-		TArray<FPackageId> Read;
-
-		FCbWriter NoArray;
-		NoArray.BeginObject();
-		NoArray.AddInteger(UTF8TEXTVIEW("somethingelse"), 1);
-		NoArray.EndObject();
-		CHECK(!DecodeVerseClassReferenceAttachment(NoArray.Save().AsObject(), Read));
-
-		FCbWriter NotAnArray;
-		NotAnArray.BeginObject();
-		NotAnArray.AddInteger(UTF8TEXTVIEW("nodes"), 7);
-		NotAnArray.EndObject();
-		CHECK(!DecodeVerseClassReferenceAttachment(NotAnArray.Save().AsObject(), Read));
-	}
-
-	SECTION("ZeroTokenIsRejectedRatherThanSkipped")
-	{
-		FCbWriter Writer;
-		Writer.BeginObject();
-		Writer.BeginArray(UTF8TEXTVIEW("nodes"));
-		Writer << TokenA.Value();
-		Writer << uint64(0);
-		Writer.EndArray();
-		Writer.EndObject();
-
-		TArray<FPackageId> Read{ TokenB };
-		CHECK(!DecodeVerseClassReferenceAttachment(Writer.Save().AsObject(), Read));
-		CHECK(Read.IsEmpty());
 	}
 }

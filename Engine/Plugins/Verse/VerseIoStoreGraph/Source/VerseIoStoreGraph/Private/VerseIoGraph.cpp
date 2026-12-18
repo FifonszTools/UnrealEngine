@@ -18,32 +18,36 @@ namespace
 {
 
 const FUtf8StringView FieldVersion = UTF8TEXTVIEW("version");
-const FUtf8StringView FieldPackages = UTF8TEXTVIEW("packages");
 const FUtf8StringView FieldNodes = UTF8TEXTVIEW("nodes");
 const FUtf8StringView FieldPaths = UTF8TEXTVIEW("paths");
 const FUtf8StringView FieldId = UTF8TEXTVIEW("id");
 const FUtf8StringView FieldPath = UTF8TEXTVIEW("path");
-const FUtf8StringView FieldAssets = UTF8TEXTVIEW("assets");
+const FUtf8StringView FieldAssetPackages = UTF8TEXTVIEW("assetpackages");
 const FUtf8StringView FieldDefs = UTF8TEXTVIEW("defs");
 const FUtf8StringView FieldAbsent = UTF8TEXTVIEW("absent");
 
-/** Writes Values in ascending order, so the bytes do not depend on the order the producer added them in. */
-void WriteSortedPackageIdArray(
-	FCbWriter& Writer,
-	FUtf8StringView Name,
-	TConstArrayView<FPackageId> Values,
-	TArray<FPackageId>& Scratch)
+void WriteNameArray(FCbWriter& Writer, FUtf8StringView Name, const TArray<FName>& Values)
 {
 	if (Values.IsEmpty())
 	{
 		return;
 	}
-	Scratch.Reset();
-	Scratch.Append(Values);
-	Scratch.Sort();
-
 	Writer.BeginArray(Name);
-	for (const FPackageId Value : Scratch)
+	for (const FName& Value : Values)
+	{
+		Writer.AddString(WriteToUtf8String<256>(Value).ToView());
+	}
+	Writer.EndArray();
+}
+
+void WritePackageIdArray(FCbWriter& Writer, FUtf8StringView Name, const TArray<FPackageId>& Values)
+{
+	if (Values.IsEmpty())
+	{
+		return;
+	}
+	Writer.BeginArray(Name);
+	for (const FPackageId Value : Values)
 	{
 		Writer.AddInteger(Value.Value());
 	}
@@ -81,65 +85,32 @@ bool ReadPackageIdArray(FCbFieldView Field, TArray<FPackageId>& OutValues, FStri
 	return true;
 }
 
-/** Reads Object's 'id' field, which must be a package ID other than FPackageId's invalid value, 0. */
-bool ReadId(const FCbObjectView& Object, const TCHAR* What, FPackageId& OutId, FString& OutError)
+bool ReadNameArray(FCbFieldView Field, TArray<FName>& OutValues, FString& OutError)
 {
-	FCbFieldView IdField = Object[FieldId];
-	if (!IdField.IsInteger())
-	{
-		OutError = FString::Printf(TEXT("Manifest %s has no integer 'id' field."), What);
-		return false;
-	}
-	const uint64 Value = IdField.AsUInt64();
-	if (Value == 0)
-	{
-		OutError = FString::Printf(TEXT("Manifest %s has the invalid package ID 0."), What);
-		return false;
-	}
-	OutId = FPackageId::FromValue(Value);
-	return true;
-}
-
-bool ReadNodes(FCbFieldView NodesField, TArray<FGraphNode>& OutNodes, FString& OutError)
-{
-	if (!NodesField)
+	if (!Field)
 	{
 		return true;
 	}
-	if (!NodesField.IsArray())
+	if (!Field.IsArray())
 	{
-		OutError = TEXT("Manifest field 'nodes' is not an array.");
+		OutError = TEXT("Expected an array.");
 		return false;
 	}
-
-	for (FCbFieldView NodeField : NodesField)
+	for (FCbFieldView Element : Field)
 	{
-		const FCbObjectView NodeObject = NodeField.AsObjectView();
-		if (NodeField.HasError())
+		if (!Element.IsString())
 		{
-			OutError = TEXT("Manifest field 'nodes' contains a non-object element.");
+			OutError = TEXT("Expected an array of strings.");
 			return false;
 		}
-
-		FGraphNode& Node = OutNodes.AddDefaulted_GetRef();
-		if (!ReadId(NodeObject, TEXT("node"), Node.Id, OutError))
+		const TStringBuilder<256> Value(InPlace, Element.AsString());
+		if (Value.Len() == 0 || Value.Len() >= NAME_SIZE)
 		{
+			OutError = FString::Printf(TEXT("Expected an array of package names between 1 and %d characters long."),
+				NAME_SIZE - 1);
 			return false;
 		}
-
-		FString FieldError;
-		if (!ReadPackageIdArray(NodeObject[FieldAssets], Node.AssetPackages, FieldError))
-		{
-			OutError = FString::Printf(TEXT("Manifest node 0x%016llX has a malformed 'assets' field: %s"),
-				Node.Id.Value(), *FieldError);
-			return false;
-		}
-		if (!ReadPackageIdArray(NodeObject[FieldDefs], Node.Dependencies, FieldError))
-		{
-			OutError = FString::Printf(TEXT("Manifest node 0x%016llX has a malformed 'defs' field: %s"),
-				Node.Id.Value(), *FieldError);
-			return false;
-		}
+		OutValues.Emplace(FName(Value.ToView()));
 	}
 	return true;
 }
@@ -192,45 +163,33 @@ void FGraph::Save(FCbWriter& Writer) const
 	Writer.BeginObject();
 	Writer.AddInteger(FieldVersion, CurrentVersion);
 
-	if (!Packages.IsEmpty())
+	if (!Nodes.IsEmpty())
 	{
 		// Byte-stability is a property of the format rather than a rule every producer has to remember: neither the
 		// compiler's package order nor its node order is a promise.
-		TArray<const FGraphPackage*> SortedPackages;
-		SortedPackages.Reserve(Packages.Num());
-		for (const FGraphPackage& Package : Packages)
-		{
-			SortedPackages.Add(&Package);
-		}
-		SortedPackages.Sort([](const FGraphPackage& A, const FGraphPackage& B) { return A.CookedPackageId < B.CookedPackageId; });
-
 		TArray<const FGraphNode*> SortedNodes;
-		TArray<FPackageId> Scratch;
-
-		Writer.BeginArray(FieldPackages);
-		for (const FGraphPackage* Package : SortedPackages)
+		SortedNodes.Reserve(Nodes.Num());
+		for (const FGraphNode& Node : Nodes)
 		{
+			SortedNodes.Add(&Node);
+		}
+		SortedNodes.Sort([](const FGraphNode& A, const FGraphNode& B) { return A.Id < B.Id; });
+
+		TArray<FName> SortedAssetPackages;
+		TArray<FPackageId> SortedDefinitionIds;
+
+		Writer.BeginArray(FieldNodes);
+		for (const FGraphNode* Node : SortedNodes)
+		{
+			SortedAssetPackages = Node->AssetPackages;
+			SortedAssetPackages.Sort(FNameLexicalLess());
+			SortedDefinitionIds = Node->Dependencies;
+			SortedDefinitionIds.Sort();
+
 			Writer.BeginObject();
-			Writer.AddInteger(FieldId, Package->CookedPackageId.Value());
-
-			SortedNodes.Reset();
-			for (const FGraphNode& Node : Package->Nodes)
-			{
-				SortedNodes.Add(&Node);
-			}
-			SortedNodes.Sort([](const FGraphNode& A, const FGraphNode& B) { return A.Id < B.Id; });
-
-			Writer.BeginArray(FieldNodes);
-			for (const FGraphNode* Node : SortedNodes)
-			{
-				Writer.BeginObject();
-				Writer.AddInteger(FieldId, Node->Id.Value());
-				WriteSortedPackageIdArray(Writer, FieldAssets, Node->AssetPackages, Scratch);
-				WriteSortedPackageIdArray(Writer, FieldDefs, Node->Dependencies, Scratch);
-				Writer.EndObject();
-			}
-			Writer.EndArray();
-
+			Writer.AddInteger(FieldId, Node->Id.Value());
+			WriteNameArray(Writer, FieldAssetPackages, SortedAssetPackages);
+			WritePackageIdArray(Writer, FieldDefs, SortedDefinitionIds);
 			Writer.EndObject();
 		}
 		Writer.EndArray();
@@ -264,10 +223,10 @@ bool FGraph::Load(const FCbObjectView& Object, FGraph& OutGraph, FString& OutErr
 	FGraph Graph;
 
 	// Checked first: a tombstone has no version, and its reason is more useful than "no 'version' field".
-	FString AbsentReason;
-	if (IsAbsent(Object, AbsentReason))
+	if (FCbFieldView AbsentField = Object[FieldAbsent])
 	{
-		OutError = FString::Printf(TEXT("No Verse reference graph was stored: %s"), *AbsentReason);
+		OutError = FString::Printf(TEXT("No Verse reference graph was stored: %s"),
+			*WriteToString<256>(AbsentField.AsString()));
 		return false;
 	}
 
@@ -289,27 +248,50 @@ bool FGraph::Load(const FCbObjectView& Object, FGraph& OutGraph, FString& OutErr
 		return false;
 	}
 
-	if (FCbFieldView PackagesField = Object[FieldPackages])
+	if (FCbFieldView NodesField = Object[FieldNodes])
 	{
-		if (!PackagesField.IsArray())
+		if (!NodesField.IsArray())
 		{
-			OutError = TEXT("Manifest field 'packages' is not an array.");
+			OutError = TEXT("Manifest field 'nodes' is not an array.");
 			return false;
 		}
 
-		for (FCbFieldView PackageField : PackagesField)
+		for (FCbFieldView NodeField : NodesField)
 		{
-			const FCbObjectView PackageObject = PackageField.AsObjectView();
-			if (PackageField.HasError())
+			const FCbObjectView NodeObject = NodeField.AsObjectView();
+			if (NodeField.HasError())
 			{
-				OutError = TEXT("Manifest field 'packages' contains a non-object element.");
+				OutError = TEXT("Manifest field 'nodes' contains a non-object element.");
 				return false;
 			}
 
-			FGraphPackage& Package = Graph.Packages.AddDefaulted_GetRef();
-			if (!ReadId(PackageObject, TEXT("package"), Package.CookedPackageId, OutError)
-				|| !ReadNodes(PackageObject[FieldNodes], Package.Nodes, OutError))
+			FCbFieldView IdField = NodeObject[FieldId];
+			if (!IdField.IsInteger())
 			{
+				OutError = TEXT("Manifest node has no integer 'id' field.");
+				return false;
+			}
+			const uint64 IdValue = IdField.AsUInt64();
+			if (IdValue == 0)
+			{
+				OutError = TEXT("Manifest node has the invalid package ID 0.");
+				return false;
+			}
+
+			FGraphNode& Node = Graph.Nodes.AddDefaulted_GetRef();
+			Node.Id = FPackageId::FromValue(IdValue);
+
+			FString FieldError;
+			if (!ReadNameArray(NodeObject[FieldAssetPackages], Node.AssetPackages, FieldError))
+			{
+				OutError = FString::Printf(TEXT("Manifest node 0x%016llX has a malformed 'assetpackages' field: %s"),
+					IdValue, *FieldError);
+				return false;
+			}
+			if (!ReadPackageIdArray(NodeObject[FieldDefs], Node.Dependencies, FieldError))
+			{
+				OutError = FString::Printf(TEXT("Manifest node 0x%016llX has a malformed 'defs' field: %s"),
+					IdValue, *FieldError);
 				return false;
 			}
 		}
@@ -360,17 +342,6 @@ void FGraph::SaveAbsent(FCbWriter& Writer, FStringView Reason)
 	Writer.BeginObject();
 	Writer.AddString(FieldAbsent, Reason);
 	Writer.EndObject();
-}
-
-bool FGraph::IsAbsent(const FCbObjectView& Object, FString& OutReason)
-{
-	FCbFieldView AbsentField = Object[FieldAbsent];
-	if (!AbsentField)
-	{
-		return false;
-	}
-	OutReason = FString(WriteToString<256>(AbsentField.AsString()).ToView());
-	return true;
 }
 
 bool FGraph::SaveToFile(const FString& FilePath, FString& OutError) const

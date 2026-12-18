@@ -105,10 +105,6 @@ public:
 	{
 		return ICookedPackageWriter::FCookCapabilities();
 	}
-	virtual TOptional<bool> IsCookedInBaseGame(FName PackageName, const ITargetPlatform* InTargetPlatform) const override
-	{
-		return false;
-	}
 	virtual void RegisterCollector(UE::Cook::IMPCollector* Collector, UE::Cook::EProcessType ProcessType) override
 	{
 	}

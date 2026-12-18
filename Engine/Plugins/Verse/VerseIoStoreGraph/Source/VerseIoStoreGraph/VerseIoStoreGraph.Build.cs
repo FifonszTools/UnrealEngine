@@ -20,27 +20,16 @@ public class VerseIoStoreGraph : ModuleRules
 			"Projects",
 		]);
 
-		// Include path only: IIoStoreMiddleware is abstract and its one non-virtual member is inline.
-		PrivateIncludePathModuleNames.Add("IoStoreUtilities");
-
 		// The cook-time manifest writer (WITH_EDITOR only). Kept out of non-editor targets so UnrealPak, which sets
 		// bCompileAgainstEngine = false, can still load this module.
 		if (Target.bBuildEditor)
 		{
 			PrivateDependencyModuleNames.AddRange([
-				"Engine",
 				"Solaris",
 				"SolarisLoadCompiler",
 				"uLangCore",
 				"uLangUE",
 				"VerseNative"
-			]);
-
-			// Include paths only: uLang::VersePathUtils::ReplaceSeparators is inline, and ITargetPlatform is only called
-			// through its vtable.
-			PrivateIncludePathModuleNames.AddRange([
-				"TargetPlatform",
-				"VerseCompiler",
 			]);
 		}
 	}

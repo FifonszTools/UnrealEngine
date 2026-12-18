@@ -19,7 +19,6 @@ namespace UE::Verse::IoStore
 {
 
 class FGraphCookArtifact;
-class FVerseClassReferenceCookArtifact;
 
 /**
  * When a GFP cooks, this stores the Verse reference graph in the cook's oplog - for a Zen cook, in Zen server alongside
@@ -51,12 +50,6 @@ private:
 	 * Registered with every DLC cook session; the cooker shares ownership while one runs.
 	 */
 	TRefCountPtr<FGraphCookArtifact> Artifact;
-
-	/**
-	 * Records which other projects' Verse classes each cooked package references. Unlike Artifact it holds the session
-	 * it was made for, so each DLC cook session gets its own and the previous one is unregistered.
-	 */
-	TRefCountPtr<FVerseClassReferenceCookArtifact> ClassReferenceArtifact;
 
 	FDelegateHandle OnBuildCompleteHandle;
 	FDelegateHandle OnConfigureCookSessionHandle;

@@ -87,12 +87,6 @@ public:
 	virtual TOptional<TConstArrayView<FPackageId>> GetSoftReferences(FPackageId PackageId) const = 0;
 
 	/**
-	 * Whether this build cooked a package with this ID, into this container or any other.  False for a reference-only
-	 * package, and for a package only another build holds, such as the base game's during a DLC build.
-	 */
-	virtual bool IsCookedPackage(FPackageId PackageId) const = 0;
-
-	/**
 	 * Removes soft references from a package that is already present in this container.  References it does not carry
 	 * are ignored; no-op if it is not here.
 	 */
