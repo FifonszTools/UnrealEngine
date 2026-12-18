@@ -67,7 +67,6 @@
 #include "ToolsetCore/WorldContextResolver.h"
 #include "ToolsetRegistry/ToolsetImage.h"
 #include "UnrealClient.h"
-#include "UnrealEngine.h"
 #include "UObject/Package.h"
 #include "UObject/Stack.h"
 #include "UObject/WeakObjectPtrTemplates.h"
@@ -1619,11 +1618,6 @@ TArray<FColor> USceneCaptureToolset::CaptureGameViewportPixels(
 	const TSharedPtr<SViewport> ViewportWidget = ViewportClient->GetGameViewportWidget();
 	if (bSeparateRenderTarget)
 	{
-		// Slate empties the debug canvas (showdebug, stat text) when it draws it, so refill it with a viewport draw first, as `shot showui` does
-		{
-			FScopedConditionalWorldSwitcher WorldSwitcher(World);
-			SceneViewport->Draw();
-		}
 		FIntVector ScreenshotSize = FIntVector::ZeroValue;
 		const bool bScreenshotTaken = ViewportWidget && FSlateApplication::IsInitialized()
 			&& (bHDR

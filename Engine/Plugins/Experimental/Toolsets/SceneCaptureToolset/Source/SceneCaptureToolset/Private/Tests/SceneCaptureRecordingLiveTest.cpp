@@ -5,12 +5,9 @@
 
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR && WITH_SCENECAPTURE_REALTIME_RECORDER
 
-#include "CanvasTypes.h"
 #include "Containers/Ticker.h"
-#include "Debug/DebugDrawService.h"
 #include "Editor.h"
 #include "Editor/EditorEngine.h"
-#include "Engine/Canvas.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
@@ -767,40 +764,6 @@ void FSceneCaptureRecordingLiveSpec::Define()
 				{
 					const FColor Center = Image.AsBGRA8()[Image.SizeY / 2 * Image.SizeX + Image.SizeX / 2];
 					TestTrue(FString::Printf(TEXT("Center pixel %s is the red block"), *Center.ToString()),
-						Center.R > 200 && Center.G < 50 && Center.B < 50);
-				}
-				Done.Execute();
-			}, Done);
-		}, Done);
-	});
-
-	LatentIt(TEXT("CaptureGameViewportIncludesTheDebugCanvas"), FTimespan::FromSeconds(300.0), [this](const FDoneDelegate& Done)
-	{
-		if (!bLive)
-		{
-			Done.Execute();
-			return;
-		}
-		StartPIE([this, Done]()
-		{
-			// A red tile over the whole viewport, drawn on the debug canvas the way showdebug and stat text are
-			const FDelegateHandle DebugDrawHandle = UDebugDrawService::Register(TEXT("Game"), FDebugDrawDelegate::CreateLambda(
-				[](UCanvas* Canvas, APlayerController*)
-				{
-					Canvas->Canvas->DrawTile(0.0, 0.0, Canvas->ClipX, Canvas->ClipY, 0.f, 0.f, 1.f, 1.f, FLinearColor::Red);
-				}));
-			WaitSeconds(2.0, [this, Done, DebugDrawHandle]()
-			{
-				const FSceneCaptureResult Capture = USceneCaptureToolset::CaptureGameViewport(GEditor->PlayWorld);
-				UDebugDrawService::Unregister(DebugDrawHandle);
-
-				TArray<uint8> Png;
-				FImage Image;
-				if (TestTrue(TEXT("Capture decodes"),
-					FBase64::Decode(Capture.Image.Data, Png) && FImageUtils::DecompressImage(Png.GetData(), Png.Num(), Image)))
-				{
-					const FColor Center = Image.AsBGRA8()[Image.SizeY / 2 * Image.SizeX + Image.SizeX / 2];
-					TestTrue(FString::Printf(TEXT("Center pixel %s is the red debug tile"), *Center.ToString()),
 						Center.R > 200 && Center.G < 50 && Center.B < 50);
 				}
 				Done.Execute();
