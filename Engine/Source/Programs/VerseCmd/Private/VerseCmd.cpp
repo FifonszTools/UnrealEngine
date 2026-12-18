@@ -170,6 +170,7 @@ struct FVerseCmdMainInitScope
         // These features are not shipped yet, but scripts may use them.
         Verse::CVarEnableVerseUnions->Set(true, ECVF_SetByCommandline);
         Verse::CVarEnableReactiveProgramming->Set(true, ECVF_SetByCommandline);
+        Verse::CVarEnableMapRemoval->Set(true, ECVF_SetByCommandline);
 
         bInitialized = true;
         return true;

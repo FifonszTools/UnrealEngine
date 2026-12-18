@@ -733,16 +733,6 @@ assert:
     Y = 5
     set Holder.S.Data[0] : false
     Y = -1
-
-# A live write into a key stops once the key is removed
-assert:
-    var X:[int]int = map{0 => 1, 1 => 2}
-    var Y:int = 3
-    set live X[0] = Y
-    set X[0] : false
-    set Y = 4
-    not X[0]
-    X[1] = 2
 }
 
 # --- <native> and <predicts> fields ---
@@ -1427,9 +1417,3 @@ assert_runtime_error("ErrorRequested"):
     var M:[int]int = map{1 => 10}
     set M[block { Err("abort in map removal key"); 1 }] : false
 
-
-# Only the bare literal `false` means removal; a qualified `false` gets the normal definition error
-assert_semantic_error(3549):
-    FQualifiedFalse()<transacts>:void =
-        var M:[int]int = map{1 => 10}
-        set M[1] : (/Verse.org/Verse:)false

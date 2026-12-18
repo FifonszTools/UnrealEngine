@@ -59,6 +59,10 @@ TAutoConsoleVariable<bool> CVarSamplingProfilerMinimizeTimerSlack(TEXT("verse.Sa
 
 #endif // WITH_VERSE_VM || defined(__INTELLISENSE__)
 
+// Map removal is landing in pieces, so it stays off outside of tests until every case works. Delete
+// this once its does
+TAutoConsoleVariable<bool> CVarEnableMapRemoval(TEXT("verse.EnableMapRemoval"), false, TEXT("When true, `set Map[Key] : false` removes a key from a map. Off until every removal case is supported."), ECVF_Default);
+
 TAutoConsoleVariable<bool> CVarUseDynamicSubobjectInstancing(TEXT("verse.UseDynamicSubobjectInstancing"), true, TEXT("If true, Verse classes compiled with dynamic reference support will use dynamic subobject instancing."), ECVF_Default);
 TAutoConsoleVariable<bool> CVarEnableAssetClassRedirectors(TEXT("verse.EnableAssetClassRedirectors"), false, TEXT("If true, asset class aliases will be added to the list of redirectors for their package."), ECVF_Default);
 TAutoConsoleVariable<bool> CVarFullyQualifyModulesInManifest(TEXT("verse.FullyQualifyModulesInManifest"), true, TEXT("If true, modules in the manifest will be fully qualified."), ECVF_Default);

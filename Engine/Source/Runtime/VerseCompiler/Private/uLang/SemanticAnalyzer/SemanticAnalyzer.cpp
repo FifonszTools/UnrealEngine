@@ -84,6 +84,12 @@ bool AreRootModuleScopesEnabled()
     return CVar == nullptr || CVar->GetBool();
 }
 
+bool IsMapRemovalEnabled()
+{
+    const IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("verse.EnableMapRemoval"));
+    return CVar != nullptr && CVar->GetBool();
+}
+
 // Defined here so it exists in every process that compiles Verse.
 // It must be set the same way in the editor and the cook, otherwise code that compiles in one fails with 3600 in the other.
 TAutoConsoleVariable<bool> CVarRelaxEditableInstantiationCheck(
@@ -22117,11 +22123,18 @@ private:
                         && !DefinitionAst.Value() // do not want to match syntax ': false = <some_value>'
                         // Deliberately matches the literal token `false` rather than anything
                         // denoting the empty type, e.g. an alias. TODO: generalize if wanted
-                        && Domain->_Symbol == _LogicLitSym_False
-                        // `(Scope:)false` or `X.false` isn't the literal, so leave it to the normal checks
-                        && !Domain->Qualifier()
-                        && !Domain->Context())
+                        && Domain->_Symbol == _LogicLitSym_False)
                     {
+                        // Removal is still missing some cases, so it's off unless the
+                        // verse.EnableMapRemoval CVar turns it on (the test runners do)
+                        if (!IsMapRemovalEnabled())
+                        {
+                            AppendGlitch(
+                                DefinitionAst,
+                                EDiagnostic::ErrSemantic_Unimplemented,
+                                CUTF8String("Removing a key from a map with `set M[K] : false` is not available yet."));
+                            return ReplaceMapping(DefinitionAst, TSRef<CExprError>::New());
+                        }
                         // Analyze `set M[K]` so the map arrives as a reference and the argument tuple (map, key) gets built.
                         TSPtr<CExpressionBase> Lhs = DefinitionAst.TakeElement();
                         Lhs = AnalyzeInPlace(

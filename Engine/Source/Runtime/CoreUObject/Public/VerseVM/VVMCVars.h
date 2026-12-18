@@ -54,6 +54,7 @@ extern COREUOBJECT_API TAutoConsoleVariable<bool> CVarSamplingProfilerMinimizeTi
 #endif
 #endif // WITH_VERSE_VM
 
+extern COREUOBJECT_API TAutoConsoleVariable<bool> CVarEnableMapRemoval;
 extern COREUOBJECT_API TAutoConsoleVariable<bool> CVarUseDynamicSubobjectInstancing;
 extern COREUOBJECT_API TAutoConsoleVariable<bool> CVarEnableAssetClassRedirectors;
 extern COREUOBJECT_API TAutoConsoleVariable<bool> CVarFullyQualifyModulesInManifest;
