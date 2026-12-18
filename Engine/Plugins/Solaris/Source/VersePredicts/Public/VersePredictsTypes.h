@@ -345,15 +345,51 @@ struct FVersePredictsServerStats
 	uint64 BytesSent = 0;
 	uint64 NumClientErrorReports = 0;
 	int32 PeakClients = 0;
-	/** Clients the server stopped replicating to after their circuit breaker tripped, and connections whose <predicts> data streams it found the connection couldn't carry. */
+	/** Cut-offs per client node, excluding split-screen cut-offs and nodes that join already cut off. */
 	uint64 NumClientsCutOff = 0;
 	uint64 NumNetworkTrips = 0;
 	/** Connections cut off because the definitions stream couldn't take a player's initial sync. */
 	uint64 NumInitialSyncOverflows = 0;
+	/** Connection closures requested by <predicts> on the server. */
+	uint64 NumConnectionsClosed = 0;
 	/** `<predicts>` functions and vars declared by the still-loaded UVerseClasses of every object the server registered, inherited ones included, a shared base and a var <override> counted once. */
 	uint32 NumPredictsFunctionsLoaded = 0;
 	uint32 NumPredictsVarsLoaded = 0;
 };
+
+/** Why <predicts> closed the network connection on the client or server. */
+enum class EPredictsConnectionCloseReason : uint8
+{
+	/** The server couldn't queue a definitions payload and couldn't disable <predicts> alone. */
+	DefinitionsBacklog,
+	/** The definitions data stream failed. */
+	DefinitionsStreamError,
+	/** The client sent data on the server-only field stream. */
+	UnexpectedClientData,
+	/** The client couldn't read the definitions payload header. */
+	MalformedDefinitions,
+	/** The client couldn't decompress field records on the definitions stream. */
+	MalformedFields,
+};
+
+/** Returns the close reason's name or "Unknown" for an unrecognized value. */
+inline const TCHAR* LexToString(EPredictsConnectionCloseReason Reason)
+{
+	switch (Reason)
+	{
+	case EPredictsConnectionCloseReason::DefinitionsBacklog:
+		return TEXT("DefinitionsBacklog");
+	case EPredictsConnectionCloseReason::DefinitionsStreamError:
+		return TEXT("DefinitionsStreamError");
+	case EPredictsConnectionCloseReason::UnexpectedClientData:
+		return TEXT("UnexpectedClientData");
+	case EPredictsConnectionCloseReason::MalformedDefinitions:
+		return TEXT("MalformedDefinitions");
+	case EPredictsConnectionCloseReason::MalformedFields:
+		return TEXT("MalformedFields");
+	}
+	return TEXT("Unknown");
+}
 
 /** Client <predicts> runtime counters for one client node (IVersePredictsModule::ConsumeLocalClientStats). */
 struct FVersePredictsClientStats
@@ -362,7 +398,14 @@ struct FVersePredictsClientStats
 	uint64 NumInvokes = 0;
 	/** `<predicts>` calls aborted by an InfiniteLoop or AbortExecution script exception (the ones the circuit breaker sees); a trip is the abort that stops further calls until the breaker is reset. */
 	uint64 NumAborts = 0;
+	/** Total circuit breaker trips. Each server-initiated trip counts once per connection. */
 	uint64 NumCircuitBreakerTrips = 0;
+	uint64 NumExecutionFailureTrips = 0;
+	uint64 NumDataStreamDesyncTrips = 0;
+	uint64 NumConnectionOverloadTrips = 0;
+	uint64 NumInitialSyncOverflowTrips = 0;
+	/** Cut-offs for split-screen play count once per connection and are excluded from the trip total. */
+	uint64 NumSplitScreenCutOffs = 0;
 	uint64 BytesReceived = 0;
 	/** Field records received over the data streams that carry every field of their object, and ones the server sent again after their packet was lost. */
 	uint64 NumFullFieldRecordsReceived = 0;
@@ -380,6 +423,11 @@ struct FVersePredictsClientStats
 		NumInvokes += Other.NumInvokes;
 		NumAborts += Other.NumAborts;
 		NumCircuitBreakerTrips += Other.NumCircuitBreakerTrips;
+		NumExecutionFailureTrips += Other.NumExecutionFailureTrips;
+		NumDataStreamDesyncTrips += Other.NumDataStreamDesyncTrips;
+		NumConnectionOverloadTrips += Other.NumConnectionOverloadTrips;
+		NumInitialSyncOverflowTrips += Other.NumInitialSyncOverflowTrips;
+		NumSplitScreenCutOffs += Other.NumSplitScreenCutOffs;
 		BytesReceived += Other.BytesReceived;
 		NumFullFieldRecordsReceived += Other.NumFullFieldRecordsReceived;
 		NumResentFieldRecordsReceived += Other.NumResentFieldRecordsReceived;

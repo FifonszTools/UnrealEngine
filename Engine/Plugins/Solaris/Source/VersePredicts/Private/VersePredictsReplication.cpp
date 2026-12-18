@@ -55,6 +55,16 @@ using FRepContext = VersePredictsNet::FReplicationContext;
 static constexpr float MaxRearmResyncWaitSeconds = 30.0f;
 
 
+void UE::VersePredicts::CloseConnection(UNetConnection& Connection, EPredictsConnectionCloseReason Reason)
+{
+	const UNetDriver* Driver = Connection.GetDriver();
+	if (Driver && Driver->IsServer() && Connection.GetConnectionState() != USOCK_Closed)
+	{
+		PredictsHooks::ServerOnConnectionClosed(Connection, Reason);
+	}
+	Connection.Close();
+}
+
 void UE::VersePredicts::ClientReceiveDefinitions(UNetConnection& Connection, TConstArrayView64<uint8> Payload)
 {
 	FMemoryReaderView Reader{MakeMemoryView(Payload)};
@@ -63,7 +73,7 @@ void UE::VersePredicts::ClientReceiveDefinitions(UNetConnection& Connection, TCo
 	if (Reader.IsError())
 	{
 		UE_LOGF(LogVersePredicts, Error, "Malformed <predicts> definitions payload on %ls; closing the connection", *Connection.Describe());
-		Connection.Close();
+		CloseConnection(Connection, EPredictsConnectionCloseReason::MalformedDefinitions);
 		return;
 	}
 
@@ -273,7 +283,7 @@ void FVersePredictsReplication::OnPlayerJoined(APlayerController* Player)
 	{
 		Info.State = FClientInfo::EState::CutOff;
 		Info.CutOffReason = EClientCircuitBreakerTripReason::SplitScreen;
-		Conn->Server_SetCutOff(true);
+		Conn->Server_CutOff(Info.CutOffReason);
 		UE_LOGF(LogVersePredicts, Log, "%ls: <predicts> off for split screen: it joins a connection that carries splitscreen players", *DebugStr(Conn->NodeID()));
 	}
 	else if (bJoinsOverloadedConnection && bWantsStreams)
@@ -283,7 +293,7 @@ void FVersePredictsReplication::OnPlayerJoined(APlayerController* Player)
 		Info.ParentConnectionId = ParentConnectionId;
 		Info.State = FClientInfo::EState::CutOff;
 		Info.CutOffReason = Overloaded ? Overloaded->Reason : EClientCircuitBreakerTripReason::ConnectionOverload;
-		Conn->Server_SetCutOff(true);
+		Conn->Server_CutOff(Info.CutOffReason);
 		PREDICTS_LOG(Log, FVersePredictsNode::Server(), "%ls joins a connection whose <predicts> is cut off for overload", *DebugStr(Conn->NodeID()));
 	}
 	else if (NetConn && bWantsStreams && Transport && ParentConn && Transport->AreStreamsClosing(*ParentConn))
@@ -700,7 +710,10 @@ void FVersePredictsReplication::ServerCutOffClient(FVersePredictsNode ClientNode
 	// A reset that arrived while this cut-off was pending still applies after it.
 	Client->bCutOffPending = false;
 	Client->bReopenStreamsOnReady = false;
-	++Stats.NumClientsCutOff;
+	if (Reason != EClientCircuitBreakerTripReason::SplitScreen)
+	{
+		++Stats.NumClientsCutOff;
+	}
 
 	VersePredictsNet::FNodeSet CutNodes;
 	CutNodes.Add(ClientNode);
@@ -709,7 +722,7 @@ void FVersePredictsReplication::ServerCutOffClient(FVersePredictsNode ClientNode
 #if WITH_ENGINE
 	if (AVersePredictsClientConnection* Connection = Client->Connection.Get())
 	{
-		Connection->Server_SetCutOff(true);
+		Connection->Server_CutOff(Reason);
 	}
 #endif
 }
@@ -851,7 +864,7 @@ bool FVersePredictsReplication::ServerTryRearm(FVersePredictsNode ClientNode, FC
 	Client.State = FClientInfo::EState::WaitForConnection;
 	Client.bSentOwnStreamState = false;
 	Client.bJoinedSharedStreamState = false;
-	Connection->Server_SetCutOff(false);
+	Connection->Server_Rearm();
 	return true;
 }
 #endif
@@ -1296,7 +1309,7 @@ void FVersePredictsReplication::ServerEnqueueDefinitionsOrClose(FClientInfo& Cli
 		UE_LOGF(LogVersePredicts, Error, "%ls: <predicts> definitions stream can't take more data; closing the connection", *DebugStr(Node));
 		if (ParentConn)
 		{
-			ParentConn->Close();
+			UE::VersePredicts::CloseConnection(*ParentConn, EPredictsConnectionCloseReason::DefinitionsBacklog);
 		}
 	}
 }
@@ -1390,6 +1403,7 @@ void AVersePredictsClientConnection::GetLifetimeReplicatedProps(TArray<FLifetime
 	Params.bIsPushBased = true;
 	DOREPLIFETIME_WITH_PARAMS_FAST(AVersePredictsClientConnection, RawNodeID, Params);
 	DOREPLIFETIME_WITH_PARAMS_FAST(AVersePredictsClientConnection, ServerCutOffCount, Params);
+	DOREPLIFETIME_WITH_PARAMS_FAST(AVersePredictsClientConnection, ServerCutOffReason, Params);
 }
 #endif
 
@@ -1666,7 +1680,7 @@ void AVersePredictsClientConnection::ClientReceiveDefinitions(TConstArrayView64<
 			UE_LOGF(LogVersePredicts, Error, "%ls: malformed compressed <predicts> fields payload (%" INT64_FMT " bytes); closing the connection", *DebugStr(NodeID()), Payload.Num());
 			if (UNetConnection* NetConnection = GetNetConnection())
 			{
-				NetConnection->Close();
+				UE::VersePredicts::CloseConnection(*NetConnection, EPredictsConnectionCloseReason::MalformedFields);
 			}
 			return;
 		}
@@ -1868,10 +1882,28 @@ void AVersePredictsClientConnection::OnRep_ServerCutOff()
 	}
 }
 
-#if WITH_ENGINE
-void AVersePredictsClientConnection::Server_SetCutOff(bool bCutOff)
+EClientCircuitBreakerTripReason AVersePredictsClientConnection::GetServerCutOffReason() const
 {
-	if (IsServerCutOff() != bCutOff)
+	return ServerCutOffReason <= static_cast<uint8>(EClientCircuitBreakerTripReason::SplitScreen)
+		? static_cast<EClientCircuitBreakerTripReason>(ServerCutOffReason)
+		: EClientCircuitBreakerTripReason::ConnectionOverload;
+}
+
+#if WITH_ENGINE
+void AVersePredictsClientConnection::Server_CutOff(EClientCircuitBreakerTripReason Reason)
+{
+	if (!IsServerCutOff())
+	{
+		ServerCutOffReason = static_cast<uint8>(Reason);
+		MARK_PROPERTY_DIRTY_FROM_NAME(AVersePredictsClientConnection, ServerCutOffReason, this);
+		++ServerCutOffCount;
+		MARK_PROPERTY_DIRTY_FROM_NAME(AVersePredictsClientConnection, ServerCutOffCount, this);
+	}
+}
+
+void AVersePredictsClientConnection::Server_Rearm()
+{
+	if (IsServerCutOff())
 	{
 		++ServerCutOffCount;
 		MARK_PROPERTY_DIRTY_FROM_NAME(AVersePredictsClientConnection, ServerCutOffCount, this);

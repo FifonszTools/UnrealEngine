@@ -13,6 +13,9 @@
 
 #define UE_API VERSEPREDICTS_API
 
+class UNetConnection;
+enum class EClientCircuitBreakerTripReason : uint8;
+
 /// the <predicts> runtime
 UE_API class IVersePredictsModule& VersePredicts();
 
@@ -95,6 +98,10 @@ public:
 
 	/// Returns the counters of every client node in this process summed (one on a game client) and zeroes them, so a caller reporting once per session sees that session only.
 	UE_API FVersePredictsClientStats ConsumeLocalClientStats();
+#if WITH_ENGINE
+	/** Returns the server's <predicts> close reason for Player, or nullptr if none was recorded. */
+	UE_API const TCHAR* ServerGetConnectionCloseReason(const class APlayerController& Player) const;
+#endif
 	/// Returns the counters of every client node in this process summed, cut-off nodes included, and leaves them as they are.
 	UE_API FVersePredictsClientStats PeekLocalClientStats() const;
 	/// Server: the counters the next "VersePredicts.ServerStats" net analytics event would send, left as they are; zeros when this process has no server state.
@@ -341,6 +348,18 @@ public:
 	/** The client state of a node the server cut off ends once the call that learned of the cut-off has unwound. */
 	void ClientEndCutOffState(FVersePredictsNode Node);
 #if WITH_ENGINE
+	/** Tracks which local players have seen the last server cut-off on a network connection. */
+	struct FCountedServerCutOff
+	{
+		EClientCircuitBreakerTripReason Reason{};
+		TArray<FObjectKey, TInlineAllocator<4>> PlayerConnections;
+	};
+	TMap<TWeakObjectPtr<UNetConnection>, FCountedServerCutOff, FDefaultSetAllocator, TWeakObjectPtrMapKeyFuncs<TWeakObjectPtr<UNetConnection>, FCountedServerCutOff>> _CountedServerCutOffs;
+	/** The server records the same close reason for all players sharing a connection. */
+	TMap<TWeakObjectPtr<const class APlayerController>, EPredictsConnectionCloseReason, FDefaultSetAllocator,
+		 TWeakObjectPtrMapKeyFuncs<TWeakObjectPtr<const class APlayerController>, EPredictsConnectionCloseReason>> _ServerClosedConnectionPlayers;
+	/** Claims the server cut-off for this local player. Returns false if another player already counted it. */
+	bool ClientClaimServerCutOff(const class AVersePredictsClientConnection* PlayerConnection, EClientCircuitBreakerTripReason Reason);
 	/** The connection of World's first cut-off node. */
 	class AVersePredictsClientConnection* FindCutOffClientConnection(const UWorld* World) const;
 #endif

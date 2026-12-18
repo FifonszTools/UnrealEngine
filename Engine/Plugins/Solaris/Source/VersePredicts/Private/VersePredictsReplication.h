@@ -515,6 +515,8 @@ public:
 	void ClientRestartAfterRearm();
 
 	bool IsServerCutOff() const { return (ServerCutOffCount & 1U) != 0U; }
+	/** Returns the last server cut-off reason, or ConnectionOverload for an unknown value. */
+	EClientCircuitBreakerTripReason GetServerCutOffReason() const;
 	/** The server's cut-off count, stamped on what it sends the client, and the count the client last acted on, which what it applies must carry. */
 	uint32 GetServerCutOffCount() const { return ServerCutOffCount; }
 	uint32 GetAppliedServerCutOffCount() const { return AppliedServerCutOffCount; }
@@ -522,8 +524,10 @@ public:
 	bool IsAwaitingRearmResync() const { return bAwaitingRearmResync; }
 
 #if WITH_ENGINE
-	/** Server: whether the client gets <predicts> data. Cutting off trips the client's circuit breaker if nothing has yet; re-arming restarts its sync. */
-	void Server_SetCutOff(bool bCutOff);
+	/** Notifies the client of the <predicts> cut-off and its reason. */
+	void Server_CutOff(EClientCircuitBreakerTripReason Reason);
+	/** Signals the client to request a fresh <predicts> sync. */
+	void Server_Rearm();
 	/**
 	 * One payload from the predicts definitions stream: applies a definitions payload's OOB section now and queues its main section, or takes a
 	 * fields payload's records. A payload every player on the connection gets counts in the stats of one of them only.
@@ -609,6 +613,9 @@ private:
 	 */
 	UPROPERTY(ReplicatedUsing=OnRep_ServerCutOff)
 	uint32 ServerCutOffCount{0};
+	/** Replicated EClientCircuitBreakerTripReason for the last cut-off, retained across re-arms. */
+	UPROPERTY(Replicated)
+	uint8 ServerCutOffReason{0};
 	/** Client: the count it last acted on. */
 	uint32 AppliedServerCutOffCount{0};
 	/** Client: a request for its initial sync waits for the connection's old <predicts> streams to finish closing. */

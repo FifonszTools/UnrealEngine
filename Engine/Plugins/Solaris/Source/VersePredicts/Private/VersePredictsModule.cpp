@@ -2931,9 +2931,42 @@ struct IVersePredictsModule::FClientState final : public FGCObject
 	}
 #endif
 
-	void ReportCircuitBreakerTrip(const FFrame* Frame, EClientCircuitBreakerTripReason Reason)
+	void CountCircuitBreakerTrip(EClientCircuitBreakerTripReason Reason)
 	{
+		switch (Reason)
+		{
+		case EClientCircuitBreakerTripReason::ExecutionFailures:
+			++Stats.NumExecutionFailureTrips;
+			break;
+		case EClientCircuitBreakerTripReason::DataStreamDesync:
+			++Stats.NumDataStreamDesyncTrips;
+			break;
+		case EClientCircuitBreakerTripReason::ConnectionOverload:
+			++Stats.NumConnectionOverloadTrips;
+			break;
+		case EClientCircuitBreakerTripReason::InitialSyncOverflow:
+			++Stats.NumInitialSyncOverflowTrips;
+			break;
+		case EClientCircuitBreakerTripReason::SplitScreen:
+			++Stats.NumSplitScreenCutOffs;
+			return;
+		}
 		++Stats.NumCircuitBreakerTrips;
+	}
+
+	enum class ETripSource : uint8
+	{
+		Client,
+		Server,
+	};
+
+	void ReportCircuitBreakerTrip(const FFrame* Frame, EClientCircuitBreakerTripReason Reason, ETripSource Source)
+	{
+		if (Source == ETripSource::Client)
+		{
+			CountCircuitBreakerTrip(Reason);
+		}
+		const bool bReportToServer = Source == ETripSource::Client && !IsServerTripReason(Reason);
 
 		bool bWarnOnly = false;
 		switch (Reason)
@@ -2941,9 +2974,9 @@ struct IVersePredictsModule::FClientState final : public FGCObject
 		case EClientCircuitBreakerTripReason::ExecutionFailures:
 			// Iterating on island code in vkedit doesn't turn client <predicts> off.
 #if WITH_ENGINE
-			bWarnOnly = IsVkEdit();
+			bWarnOnly = Source == ETripSource::Client && IsVkEdit();
 #else
-			bWarnOnly = TestEnv::bCircuitBreakerWarnOnly;
+			bWarnOnly = Source == ETripSource::Client && TestEnv::bCircuitBreakerWarnOnly;
 #endif
 			break;
 		case EClientCircuitBreakerTripReason::DataStreamDesync:
@@ -2981,14 +3014,14 @@ struct IVersePredictsModule::FClientState final : public FGCObject
 
 		// The server decides whether to cut the client off; the client stops applying its data once told so.
 		AVersePredictsClientConnection* Conn = Connection.Get();
-		if (Conn && !IsServerTripReason(Reason))
+		if (Conn && bReportToServer)
 		{
 			Conn->Server_OnCircuitBreakerTripped(static_cast<uint8>(Reason));
 			bTripReportedToServer = true;
 		}
 #endif
 
-		if (!IsServerTripReason(Reason))
+		if (bReportToServer)
 		{
 			SendErrorReport(Frame, Reason);
 		}
@@ -3056,7 +3089,7 @@ struct IVersePredictsModule::FClientState final : public FGCObject
 		// A runtime error or access violation aborts only the call that raised it; only execution-limit aborts count toward the breaker.
 		if (ExceptionInfo.GetType() == EBlueprintExceptionType::InfiniteLoop && RecordBreakerAbort())
 		{
-			ReportCircuitBreakerTrip(&Frame, EClientCircuitBreakerTripReason::ExecutionFailures);
+			ReportCircuitBreakerTrip(&Frame, EClientCircuitBreakerTripReason::ExecutionFailures, ETripSource::Client);
 		}
 	}
 
@@ -3068,7 +3101,7 @@ struct IVersePredictsModule::FClientState final : public FGCObject
 		++Stats.NumAborts;
 		if (RecordBreakerAbort())
 		{
-			ReportCircuitBreakerTrip(nullptr, EClientCircuitBreakerTripReason::ExecutionFailures);
+			ReportCircuitBreakerTrip(nullptr, EClientCircuitBreakerTripReason::ExecutionFailures, ETripSource::Client);
 		}
 		return !CircuitBreaker.IsTripped();
 	}
@@ -4540,6 +4573,10 @@ void IVersePredictsModule::ResetAllDataAndCallbacks()
 	_Clients = {};
 	_FuncRegListeners.Empty();
 	_CutOffClients.Empty();
+#if WITH_ENGINE
+	_CountedServerCutOffs.Empty();
+	_ServerClosedConnectionPlayers.Empty();
+#endif
 	_EndedClientFrameStats = {};
 
 #if !WITH_ENGINE
@@ -5978,6 +6015,7 @@ void PredictsHooks::ServerAppendNetAnalytics(TArray<FAnalyticsEventAttribute>& O
 		TEXT("ClientsCutOff"), Stats.NumClientsCutOff,
 		TEXT("NetworkTrips"), Stats.NumNetworkTrips,
 		TEXT("InitialSyncOverflows"), Stats.NumInitialSyncOverflows,
+		TEXT("ConnectionsClosed"), Stats.NumConnectionsClosed,
 		TEXT("PredictsFunctionsLoaded"), Stats.NumPredictsFunctionsLoaded,
 		TEXT("PredictsVarsLoaded"), Stats.NumPredictsVarsLoaded
 	);
@@ -5987,16 +6025,16 @@ void PredictsHooks::ServerAppendNetAnalytics(TArray<FAnalyticsEventAttribute>& O
 #if !UE_BUILD_SHIPPING
 FString PredictsHooks::FormatClientStatsLine(int32 NodeID, const FVersePredictsClientStats& Stats)
 {
-	const auto& [NumInvokes, NumAborts, NumCircuitBreakerTrips, BytesReceived, NumFullFieldRecordsReceived, NumResentFieldRecordsReceived] = Stats;
-	return FString::Printf(TEXT("VERSEPREDICTSSTATS|side=client|node=%d|NumInvokes=%llu|NumAborts=%llu|NumCircuitBreakerTrips=%llu|BytesReceived=%llu|NumFullFieldRecordsReceived=%llu|NumResentFieldRecordsReceived=%llu"),
-		NodeID, NumInvokes, NumAborts, NumCircuitBreakerTrips, BytesReceived, NumFullFieldRecordsReceived, NumResentFieldRecordsReceived);
+	const auto& [NumInvokes, NumAborts, NumCircuitBreakerTrips, NumExecutionFailureTrips, NumDataStreamDesyncTrips, NumConnectionOverloadTrips, NumInitialSyncOverflowTrips, NumSplitScreenCutOffs, BytesReceived, NumFullFieldRecordsReceived, NumResentFieldRecordsReceived] = Stats;
+	return FString::Printf(TEXT("VERSEPREDICTSSTATS|side=client|node=%d|NumInvokes=%llu|NumAborts=%llu|NumCircuitBreakerTrips=%llu|NumExecutionFailureTrips=%llu|NumDataStreamDesyncTrips=%llu|NumConnectionOverloadTrips=%llu|NumInitialSyncOverflowTrips=%llu|NumSplitScreenCutOffs=%llu|BytesReceived=%llu|NumFullFieldRecordsReceived=%llu|NumResentFieldRecordsReceived=%llu"),
+		NodeID, NumInvokes, NumAborts, NumCircuitBreakerTrips, NumExecutionFailureTrips, NumDataStreamDesyncTrips, NumConnectionOverloadTrips, NumInitialSyncOverflowTrips, NumSplitScreenCutOffs, BytesReceived, NumFullFieldRecordsReceived, NumResentFieldRecordsReceived);
 }
 
 FString PredictsHooks::FormatServerStatsLine(int32 NodeID, const FVersePredictsServerStats& Stats)
 {
-	const auto& [NumFuncCellsRegistered, NumObjectsRegistered, NumFieldDirtyMarks, NumPayloads, BytesSent, NumClientErrorReports, PeakClients, NumClientsCutOff, NumNetworkTrips, NumInitialSyncOverflows, NumPredictsFunctionsLoaded, NumPredictsVarsLoaded] = Stats;
-	return FString::Printf(TEXT("VERSEPREDICTSSTATS|side=server|node=%d|NumFuncCellsRegistered=%llu|NumObjectsRegistered=%llu|NumFieldDirtyMarks=%llu|NumPayloads=%llu|BytesSent=%llu|NumClientErrorReports=%llu|PeakClients=%d|NumClientsCutOff=%llu|NumNetworkTrips=%llu|NumInitialSyncOverflows=%llu|NumPredictsFunctionsLoaded=%u|NumPredictsVarsLoaded=%u"),
-		NodeID, NumFuncCellsRegistered, NumObjectsRegistered, NumFieldDirtyMarks, NumPayloads, BytesSent, NumClientErrorReports, PeakClients, NumClientsCutOff, NumNetworkTrips, NumInitialSyncOverflows, NumPredictsFunctionsLoaded, NumPredictsVarsLoaded);
+	const auto& [NumFuncCellsRegistered, NumObjectsRegistered, NumFieldDirtyMarks, NumPayloads, BytesSent, NumClientErrorReports, PeakClients, NumClientsCutOff, NumNetworkTrips, NumInitialSyncOverflows, NumConnectionsClosed, NumPredictsFunctionsLoaded, NumPredictsVarsLoaded] = Stats;
+	return FString::Printf(TEXT("VERSEPREDICTSSTATS|side=server|node=%d|NumFuncCellsRegistered=%llu|NumObjectsRegistered=%llu|NumFieldDirtyMarks=%llu|NumPayloads=%llu|BytesSent=%llu|NumClientErrorReports=%llu|PeakClients=%d|NumClientsCutOff=%llu|NumNetworkTrips=%llu|NumInitialSyncOverflows=%llu|NumConnectionsClosed=%llu|NumPredictsFunctionsLoaded=%u|NumPredictsVarsLoaded=%u"),
+		NodeID, NumFuncCellsRegistered, NumObjectsRegistered, NumFieldDirtyMarks, NumPayloads, BytesSent, NumClientErrorReports, PeakClients, NumClientsCutOff, NumNetworkTrips, NumInitialSyncOverflows, NumConnectionsClosed, NumPredictsFunctionsLoaded, NumPredictsVarsLoaded);
 }
 
 #if WITH_ENGINE
@@ -6096,7 +6134,7 @@ void PredictsHooks::ClientOnDataStreamDesync(FVersePredictsNode ClientNode)
 	Client->ClassLoadState->PinnedClasses.Empty();
 	if (Client->CircuitBreaker.Trip())
 	{
-		Client->ReportCircuitBreakerTrip(nullptr, EClientCircuitBreakerTripReason::DataStreamDesync);
+		Client->ReportCircuitBreakerTrip(nullptr, EClientCircuitBreakerTripReason::DataStreamDesync, IVersePredictsModule::FClientState::ETripSource::Client);
 	}
 	else
 	{
@@ -6113,20 +6151,29 @@ void PredictsHooks::ClientOnServerCutOff(FVersePredictsNode ClientNode)
 	}
 
 	EClientCircuitBreakerTripReason Reason = EClientCircuitBreakerTripReason::ConnectionOverload;
+	bool bCountsForConnection = true;
 #if WITH_ENGINE
-	UNetConnection* NetConn = Client->Connection.IsValid() ? Client->Connection->GetNetConnection() : nullptr;
-	UChildConnection* ChildConn = NetConn ? NetConn->GetUChildConnection() : nullptr;
-	const UNetConnection* ParentConn = ChildConn ? ChildConn->GetParentConnection() : NetConn;
-	if (!Verse::GPredictsEnableWithSplitScreen && ParentConn && !ParentConn->Children.IsEmpty())
+	const AVersePredictsClientConnection* Conn = Client->Connection.Get();
+	if (Conn)
 	{
-		Reason = EClientCircuitBreakerTripReason::SplitScreen;
+		Reason = Conn->GetServerCutOffReason();
+	}
+	if (Reason == EClientCircuitBreakerTripReason::SplitScreen)
+	{
 		PREDICTS_LOG(Log, ClientNode, "<predicts> off for split screen: the server cut off <predicts> for this connection, which carries splitscreen players");
 	}
 #endif
 
 	if (Client->CircuitBreaker.Trip())
 	{
-		Client->ReportCircuitBreakerTrip(nullptr, Reason);
+#if WITH_ENGINE
+		bCountsForConnection = GVersePredictsModule->ClientClaimServerCutOff(Conn, Reason);
+#endif
+		if (bCountsForConnection)
+		{
+			Client->CountCircuitBreakerTrip(Reason);
+		}
+		Client->ReportCircuitBreakerTrip(nullptr, Reason, IVersePredictsModule::FClientState::ETripSource::Server);
 	}
 #if WITH_ENGINE
 	// The notice can come while a call runs on this state, such as a payload being applied.
@@ -6143,6 +6190,36 @@ void PredictsHooks::ClientOnServerCutOff(FVersePredictsNode ClientNode)
 	}
 #endif
 }
+
+#if WITH_ENGINE
+bool IVersePredictsModule::ClientClaimServerCutOff(const AVersePredictsClientConnection* PlayerConnection, EClientCircuitBreakerTripReason Reason)
+{
+	UNetConnection* NetConn = PlayerConnection ? PlayerConnection->GetNetConnection() : nullptr;
+	if (!NetConn)
+	{
+		return true;
+	}
+	for (auto It = _CountedServerCutOffs.CreateIterator(); It; ++It)
+	{
+		if (!It->Key.IsValid())
+		{
+			It.RemoveCurrent();
+		}
+	}
+	const FObjectKey PlayerKey(PlayerConnection);
+	FCountedServerCutOff& Counted = _CountedServerCutOffs.FindOrAdd(NetConn);
+	// After a re-arm, the same player can trip again for the same reason.
+	if (Counted.PlayerConnections.IsEmpty() || Counted.Reason != Reason || Counted.PlayerConnections.Contains(PlayerKey))
+	{
+		Counted.Reason = Reason;
+		Counted.PlayerConnections.Reset();
+		Counted.PlayerConnections.Add(PlayerKey);
+		return true;
+	}
+	Counted.PlayerConnections.Add(PlayerKey);
+	return false;
+}
+#endif
 
 void IVersePredictsModule::ClientEndCutOffState(FVersePredictsNode Node)
 {
@@ -6164,6 +6241,50 @@ void IVersePredictsModule::ClientEndCutOffState(FVersePredictsNode Node)
 	delete Client;
 #endif
 }
+
+void PredictsHooks::ServerOnConnectionClosed(UNetConnection& Connection, EPredictsConnectionCloseReason Reason)
+{
+#if WITH_ENGINE
+	if (!GVersePredictsModule || !GVersePredictsModule->_Server)
+	{
+		return;
+	}
+	IVersePredictsModule& Module = *GVersePredictsModule;
+	++Module._Server->Stats.NumConnectionsClosed;
+	for (auto It = Module._ServerClosedConnectionPlayers.CreateIterator(); It; ++It)
+	{
+		if (!It->Key.IsValid())
+		{
+			It.RemoveCurrent();
+		}
+	}
+	UChildConnection* ChildConn = Connection.GetUChildConnection();
+	UNetConnection* ParentConn = ChildConn ? ChildConn->GetParentConnection() : &Connection;
+	if (!ParentConn)
+	{
+		return;
+	}
+	if (const APlayerController* Player = ParentConn->PlayerController)
+	{
+		Module._ServerClosedConnectionPlayers.Add(Player, Reason);
+	}
+	for (const UChildConnection* Child : ParentConn->Children)
+	{
+		if (const APlayerController* Player = Child ? Child->PlayerController.Get() : nullptr)
+		{
+			Module._ServerClosedConnectionPlayers.Add(Player, Reason);
+		}
+	}
+#endif
+}
+
+#if WITH_ENGINE
+const TCHAR* IVersePredictsModule::ServerGetConnectionCloseReason(const APlayerController& Player) const
+{
+	const EPredictsConnectionCloseReason* Reason = _ServerClosedConnectionPlayers.Find(&Player);
+	return Reason ? LexToString(*Reason) : nullptr;
+}
+#endif
 
 void PredictsHooks::ClientOnServerRearm(FVersePredictsNode ClientNode, AVersePredictsClientConnection& Connection)
 {

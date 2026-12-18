@@ -112,7 +112,7 @@ void UVersePredictsDefinitionsDataStream::DispatchReceivedDefinitions()
 		if (UNetConnection* NetConnection = UE::VersePredicts::GetDataStreamNetConnection(GetInitParameters()))
 		{
 			UE_LOGF(LogNet, Error, "<predicts> definitions stream on %ls failed; closing the connection", *NetConnection->Describe());
-			NetConnection->Close();
+			UE::VersePredicts::CloseConnection(*NetConnection, EPredictsConnectionCloseReason::DefinitionsStreamError);
 		}
 		RequestClose();
 	}
@@ -193,7 +193,7 @@ void UVersePredictsFieldDataStream::ReadData(UE::Net::FNetSerializationContext& 
 		if (NetConnection)
 		{
 			UE_LOGF(LogNet, Error, "<predicts> field stream on %ls received data from the client; closing the connection", *NetConnection->Describe());
-			NetConnection->Close();
+			UE::VersePredicts::CloseConnection(*NetConnection, EPredictsConnectionCloseReason::UnexpectedClientData);
 		}
 		return;
 	}

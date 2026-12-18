@@ -39,6 +39,8 @@ struct PredictsHooks
 	static void ClientOnServerCutOff(FVersePredictsNode ClientNode);
 	/** Client: the server re-armed ClientNode after a breaker reset, perhaps after a cut-off the client never saw: Connection restarts its sync on a fresh client state with an untripped breaker. */
 	static void ClientOnServerRearm(FVersePredictsNode ClientNode, AVersePredictsClientConnection& Connection);
+	/** Counts the closure and records the reason for each player sharing the connection. */
+	static void ServerOnConnectionClosed(UNetConnection& Connection, EPredictsConnectionCloseReason Reason);
 	/** Client: the server didn't cut ClientNode off for its reported trip, so its circuit breaker reset is its own. */
 	static void ClientResetOwnCircuitBreaker(FVersePredictsNode ClientNode);
 	/** Client: unbinds any currently bound object re-entering scope that is already destroyed (including garbage outer). */

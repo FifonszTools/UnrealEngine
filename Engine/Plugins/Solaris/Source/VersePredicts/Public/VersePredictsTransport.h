@@ -11,6 +11,7 @@
 #include "Features/IModularFeature.h"
 #include "Features/IModularFeatures.h"
 #include "UObject/NameTypes.h"
+#include "VersePredictsTypes.h"
 
 class UNetConnection;
 
@@ -114,6 +115,9 @@ namespace UE::VersePredicts
 
 	/** Client: one definitions payload received on Connection, in the order the server queued it. */
 	VERSEPREDICTS_API void ClientReceiveDefinitions(UNetConnection& Connection, TConstArrayView64<uint8> Payload);
+
+	/** Closes the network connection. Only the server counts the closure and records the reason for each player. */
+	VERSEPREDICTS_API void CloseConnection(UNetConnection& Connection, EPredictsConnectionCloseReason Reason);
 
 	/**
 	 * Server, during Connection's send (any thread): whether the field lane of a client on Connection has fields waiting to be written.
