@@ -100,9 +100,9 @@ bool FIoDispatcherFilesystemStats::CsvTick(float DeltaTime)
 	CSV_CUSTOM_STAT_DEFINED(QueuedFilesystemReadMB, BytesToApproxMB(QueuedFilesystemReadBytes.load(std::memory_order_relaxed)), ECsvCustomStatOp::Set);
 	CSV_CUSTOM_STAT_DEFINED(QueuedFilesystemReads, (int32)QueuedFilesystemReads.load(std::memory_order_relaxed), ECsvCustomStatOp::Set);
 
-	CSV_CUSTOM_STAT_DEFINED(QueuedUncompressBlocks, int32(QueuedUncompressBlocks), ECsvCustomStatOp::Set);
-	CSV_CUSTOM_STAT_DEFINED(QueuedUncompressInMB, BytesToApproxMB(QueuedUncompressBytesIn), ECsvCustomStatOp::Set);
-	CSV_CUSTOM_STAT_DEFINED(QueuedUncompressOutMB, BytesToApproxMB(QueuedUncompressBytesOut), ECsvCustomStatOp::Set);
+	CSV_CUSTOM_STAT_DEFINED(QueuedUncompressBlocks, int32(QueuedUncompressBlocks.load(std::memory_order_relaxed)), ECsvCustomStatOp::Set);
+	CSV_CUSTOM_STAT_DEFINED(QueuedUncompressInMB, BytesToApproxMB(QueuedUncompressBytesIn.load(std::memory_order_relaxed)), ECsvCustomStatOp::Set);
+	CSV_CUSTOM_STAT_DEFINED(QueuedUncompressOutMB, BytesToApproxMB(QueuedUncompressBytesOut.load(std::memory_order_relaxed)), ECsvCustomStatOp::Set);
 #endif
 
 	return true;
@@ -154,8 +154,8 @@ void FIoDispatcherFilesystemStats::OnFilesystemReadCompleted(uint64 FileHandle, 
 void FIoDispatcherFilesystemStats::OnReadRequestsCompleted(uint64 ByteCount, uint64 ReadCount)
 {
 #if CSV_PROFILER_STATS
-	QueuedFilesystemReadBytes -= ByteCount;
-	QueuedFilesystemReads -= ReadCount;
+	QueuedFilesystemReadBytes.fetch_sub(ByteCount, std::memory_order_relaxed);
+	QueuedFilesystemReads.fetch_sub(ReadCount, std::memory_order_relaxed);
 #endif
 
 	CSV_CUSTOM_STAT_DEFINED(FrameBytesReadKB, IoDispatcherFilesystemStats::BytesToApproxKB(ByteCount), ECsvCustomStatOp::Accumulate); // TODO: Send to insights if CSV is disabled
@@ -169,9 +169,9 @@ void FIoDispatcherFilesystemStats::OnReadRequestsCompleted(uint64 ByteCount, uin
 void FIoDispatcherFilesystemStats::OnDecompressQueued(uint64 CompressedSize, uint64 UncompressedSize)
 {
 #if CSV_PROFILER_STATS
-	++QueuedUncompressBlocks;
-	QueuedUncompressBytesIn += CompressedSize;
-	QueuedUncompressBytesOut += UncompressedSize;
+	QueuedUncompressBlocks.fetch_add(1, std::memory_order_relaxed);
+	QueuedUncompressBytesIn.fetch_add(CompressedSize, std::memory_order_relaxed);
+	QueuedUncompressBytesOut.fetch_add(UncompressedSize, std::memory_order_relaxed);
 #endif
 
 #if COUNTERSTRACE_ENABLED
@@ -184,9 +184,9 @@ void FIoDispatcherFilesystemStats::OnDecompressComplete(uint64 CompressedSize, u
 {
 	using namespace IoDispatcherFilesystemStats;
 #if CSV_PROFILER_STATS
-	--QueuedUncompressBlocks;
-	QueuedUncompressBytesIn -= CompressedSize;
-	QueuedUncompressBytesOut -= UncompressedSize;
+	QueuedUncompressBlocks.fetch_sub(1, std::memory_order_relaxed);
+	QueuedUncompressBytesIn.fetch_sub(CompressedSize, std::memory_order_relaxed);
+	QueuedUncompressBytesOut.fetch_sub(UncompressedSize, std::memory_order_relaxed);
 #endif
 
 	CSV_CUSTOM_STAT_DEFINED(FrameBytesUncompressedInKB, BytesToApproxKB(CompressedSize), ECsvCustomStatOp::Accumulate); 

@@ -47,11 +47,11 @@ private:
 
 #if COUNTERSTRACE_ENABLED
 	FCountersTrace::FCounterAtomicInt	QueuedReadRequestsSizeCounter;
-	FCountersTrace::FCounterInt			CompletedReadRequestsSizeCounter;
-	FCountersTrace::FCounterInt 		QueuedCompressedSizeCounter;
-	FCountersTrace::FCounterInt 		QueuedUncompressedSizeCounter;
-	FCountersTrace::FCounterInt 		CompletedCompressedSizeCounter;
-	FCountersTrace::FCounterInt 		CompletedUncompressedSizeCounter;
+	FCountersTrace::FCounterAtomicInt	CompletedReadRequestsSizeCounter;
+	FCountersTrace::FCounterAtomicInt	QueuedCompressedSizeCounter;
+	FCountersTrace::FCounterAtomicInt	QueuedUncompressedSizeCounter;
+	FCountersTrace::FCounterAtomicInt	CompletedCompressedSizeCounter;
+	FCountersTrace::FCounterAtomicInt	CompletedUncompressedSizeCounter;
 	FCountersTrace::FCounterInt 		FileSystemSeeksTotalDistanceCounter;
 	FCountersTrace::FCounterInt 		FileSystemSeeksForwardCountCounter;
 	FCountersTrace::FCounterInt 		FileSystemSeeksBackwardCountCounter;
@@ -60,16 +60,16 @@ private:
 	FCountersTrace::FCounterInt 		BlockCacheStoredSizeCounter;
 	FCountersTrace::FCounterInt 		BlockCacheHitSizeCounter;
 	FCountersTrace::FCounterInt 		BlockCacheMissedSizeCounter;
-	FCountersTrace::FCounterInt 		ScatteredSizeCounter;
+	FCountersTrace::FCounterAtomicInt	ScatteredSizeCounter;
 	FCountersTrace::FCounterInt 		TocMemoryCounter;
 	FCountersTrace::TCounter<std::atomic<int64>, TraceCounterType_Int> AvailableBuffersCounter;
 #endif
 #if CSV_PROFILER_STATS
 	std::atomic_uint64_t				QueuedFilesystemReadBytes = 0;
 	std::atomic_uint64_t 				QueuedFilesystemReads = 0;
-	uint64 								QueuedUncompressBytesIn = 0;
-	uint64 								QueuedUncompressBytesOut = 0;
-	uint64 								QueuedUncompressBlocks = 0;
+	std::atomic_uint64_t				QueuedUncompressBytesIn = 0;
+	std::atomic_uint64_t				QueuedUncompressBytesOut = 0;
+	std::atomic_uint64_t				QueuedUncompressBlocks = 0;
 #endif
 	FTSTicker::FDelegateHandle			TickerHandle;
 	FFileReadInfo						LastFileReadInfo;
