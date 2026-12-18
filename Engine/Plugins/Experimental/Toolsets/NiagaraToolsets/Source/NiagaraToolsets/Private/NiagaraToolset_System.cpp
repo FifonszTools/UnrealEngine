@@ -14,6 +14,8 @@
 #include "Containers/Ticker.h"
 #include "Engine/Engine.h"
 #include "Engine/EngineTypes.h"
+#include "RenderingThread.h"
+#include "Shader.h"
 
 #include "ScopedTransaction.h"
 
@@ -28,6 +30,13 @@
 #include UE_INLINE_GENERATED_CPP_BY_NAME(NiagaraToolset_System)
 
 #define LOCTEXT_NAMESPACE "UNiagaraToolset_System"
+
+#if WITH_DEV_AUTOMATION_TESTS
+namespace UE::NiagaraToolsets::Private
+{
+	bool GForceRenderingBringUpForTest = false;
+}
+#endif
 
 static float NiagaraToolsetCompileWaitTimeoutSeconds = 120.0f;
 static FAutoConsoleVariableRef CVarNiagaraToolsetCompileWaitTimeoutSeconds(
@@ -537,6 +546,31 @@ namespace
 		{
 			OnDone(nullptr, TEXT("System is null."));
 			return;
+		}
+
+		// Ask the host to bring up rendering on demand before requesting or polling a compile.
+		// Runs once per entry (never per ticker poll), so ApplyStackIssueFix's post-fix call is a no-op.
+		if (!FShaderTypeRegistration::AreShaderTypesInitialized()
+#if WITH_DEV_AUTOMATION_TESTS
+			|| UE::NiagaraToolsets::Private::GForceRenderingBringUpForTest
+#endif
+		)
+		{
+			FString BringUpReason;
+			const FCoreRenderDelegates::ERenderingBringUpResult BringUpResult = FCoreRenderDelegates::TryEnsureRendering(&BringUpReason);
+			if (BringUpResult == FCoreRenderDelegates::ERenderingBringUpResult::Failed
+				|| BringUpResult == FCoreRenderDelegates::ERenderingBringUpResult::InProgress)
+			{
+				OnDone(System, FString::Printf(TEXT("Cannot compile Niagara system '%s': %s."), *System->GetPathName(), *BringUpReason));
+				return;
+			}
+			if (BringUpResult == FCoreRenderDelegates::ERenderingBringUpResult::Succeeded
+				&& !FShaderTypeRegistration::AreShaderTypesInitialized())
+			{
+				OnDone(System, FString::Printf(TEXT("Cannot compile Niagara system '%s': the host's on-demand rendering bring-up reported success, but shader types are still unavailable."), *System->GetPathName()));
+				return;
+			}
+			// NotSupported preserves existing behavior in headless editors without on-demand rendering bring-up.
 		}
 
 		if (System->NeedsRequestCompile())

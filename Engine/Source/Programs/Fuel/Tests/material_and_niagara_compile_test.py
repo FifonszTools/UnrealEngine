@@ -5,8 +5,8 @@ Run it with a normal Python 3, not the engine's; it boots the host with itself a
     python material_and_niagara_compile_test.py --exe <Engine>/Binaries/Win64/UnrealEditor-Cmd.exe    the editor with -fuel
 Exit code 0 = every check passed, 1 = a check failed or the host died, 2 = usage or setup error.
 
-Runs two independent cold-boot sub-sessions (material, then niagara) so neither can rely on the other having
-already brought rendering up.
+Runs three independent cold-boot sub-sessions (material, niagara, niagara_toolset) so none can rely on another
+having already brought rendering up.
 """
 
 import json
@@ -85,18 +85,72 @@ def run_checks(mode, out_path):
             and check("material.recompile_catches_hlsl_error", recompile_catches_hlsl_error)
 
     elif mode == "niagara":
-        def create_and_compile_niagara():
+        def create_and_save_niagara():
             tools = unreal.AssetToolsHelpers.get_asset_tools()
             factory = unreal.NiagaraSystemFactoryNew()
             sys_asset = tools.create_asset("NS_CompileTest", "/Game", unreal.NiagaraSystem, factory)
             require(sys_asset is not None, "create_asset(NiagaraSystem) returned None")
-            # Saving invokes UNiagaraSystem::PreSave -> WaitForCompilationComplete(), ensuring the compile finishes.
-            saved = unreal.EditorAssetLibrary.save_loaded_asset(sys_asset, only_if_is_dirty=False)
-            require(saved, "save_loaded_asset(NS_CompileTest) returned False")
+            edit_api = unreal.get_editor_subsystem(unreal.NiagaraEditApiSubsystem)
+            require(edit_api is not None, "NiagaraEditApiSubsystem is None")
+            edit_api.systems.add_empty_emitter(sys_asset, False)
+            compile_state = edit_api.compilation.save(sys_asset)
+            require(
+                compile_state.status == unreal.NiagaraEditApiCompileStatus.UP_TO_DATE,
+                f"expected UP_TO_DATE after edit api save, got {compile_state.status}",
+            )
             state["sys"] = sys_asset
-            return sys_asset.get_path_name()
+            return {"path": sys_asset.get_path_name(), "status": str(compile_state.status)}
 
-        check("niagara.create_and_compile", create_and_compile_niagara)
+        check("niagara.create_and_save", create_and_save_niagara)
+
+    elif mode == "niagara_toolset":
+        def create_and_query_niagara_toolset():
+            tools = unreal.AssetToolsHelpers.get_asset_tools()
+            factory = unreal.NiagaraSystemFactoryNew()
+            sys_asset = tools.create_asset("NS_ToolsetCompileTest", "/Game", unreal.NiagaraSystem, factory)
+            require(sys_asset is not None, "create_asset(NiagaraSystem) returned None")
+            edit_api = unreal.get_editor_subsystem(unreal.NiagaraEditApiSubsystem)
+            require(edit_api is not None, "NiagaraEditApiSubsystem is None")
+            edit_api.systems.add_empty_emitter(sys_asset, False)
+            # Touching the class triggers Fuel's lazy module load and ToolsetRegistry registration.
+            _ = unreal.NiagaraToolset_System
+            tool_args = json.dumps({"System": sys_asset.get_path_name()})
+            result = unreal.ToolsetRegistry.execute_tool(
+                "NiagaraToolsets.NiagaraToolset_System",
+                "GetSystemCompileState",
+                tool_args,
+            )
+            require(result is not None, "ToolsetRegistry.execute_tool returned None")
+            err = result.get_editor_property("error")
+            require(not err, f"GetSystemCompileState returned error: {err}")
+            if not result.get_editor_property("is_complete"):
+                # PythonScriptCommandlet does not pump FTSTicker while a script runs, so drain the
+                # in-flight compile via PreSave -> WaitForCompilationComplete() and re-query.
+                saved = unreal.EditorAssetLibrary.save_loaded_asset(sys_asset, only_if_is_dirty=False)
+                require(saved, "save_loaded_asset(NS_ToolsetCompileTest) returned False")
+                result = unreal.ToolsetRegistry.execute_tool(
+                    "NiagaraToolsets.NiagaraToolset_System",
+                    "GetSystemCompileState",
+                    tool_args,
+                )
+                require(result is not None, "second ToolsetRegistry.execute_tool returned None")
+                require(result.get_editor_property("is_complete"), "GetSystemCompileState did not complete after compile finished")
+                err = result.get_editor_property("error")
+                require(not err, f"GetSystemCompileState returned error: {err}")
+            raw_value = result.get_editor_property("value")
+            payload = json.loads(raw_value)
+            compile_state = payload.get("returnValue", {})
+            require(
+                compile_state.get("aggregateStatus") == "UpToDate",
+                f"expected UpToDate aggregateStatus, got {compile_state.get('aggregateStatus')!r}",
+            )
+            require(not compile_state.get("bHasErrors"), f"expected bHasErrors=False, got {compile_state}")
+            require(not compile_state.get("bIsStale"), f"expected bIsStale=False, got {compile_state}")
+            require(not compile_state.get("bIsCompiling"), f"expected bIsCompiling=False, got {compile_state}")
+            state["sys"] = sys_asset
+            return {"path": sys_asset.get_path_name(), "aggregateStatus": compile_state.get("aggregateStatus")}
+
+        check("niagara_toolset.create_and_query", create_and_query_niagara_toolset)
 
     else:
         raise ValueError(f"unknown mode: {mode}")
@@ -139,13 +193,16 @@ def run_submode(mode, exe, out, timeout, extra):
     os.makedirs(sub_out, exist_ok=True)
     shutil.rmtree(project, ignore_errors=True)
     os.makedirs(os.path.join(project, "Content"))
+    plugins = [{"Name": "Niagara", "Enabled": True}]
+    if mode == "niagara_toolset":
+        plugins.append({"Name": "NiagaraToolsets", "Enabled": True})
     with open(uproject_path, "w", encoding="utf-8") as f:
         json.dump({
             "FileVersion": 3,
             "EngineAssociation": "",
             "Category": "",
             "Description": sentinel,
-            "Plugins": [{"Name": "Niagara", "Enabled": True}],
+            "Plugins": plugins,
         }, f)
     if os.path.exists(results_path):
         os.remove(results_path)
@@ -181,15 +238,25 @@ def run_submode(mode, exe, out, timeout, extra):
         with open(log_path, encoding="utf-8", errors="replace") as f:
             log_text = f.read()
 
-    if mode == "niagara":
+    if mode in ("niagara", "niagara_toolset"):
         cant_compile_msg = "Can't compile Niagara"
         hit_cant_compile = cant_compile_msg in log_text
         niagara_errors = [
             line.strip() for line in log_text.splitlines()
             if "LogNiagaraEditor: Error:" in line or "LogNiagaraCompiler: Error:" in line
         ]
+        skip_log_msg = "LogNiagaraEditor: Skipping compile of Niagara system"
+        hit_skip_log = skip_log_msg in log_text
         results["checks"].append({
-            "name": "niagara.compile_errors_absent",
+            "name": f"{mode}.pre_bringup_skip_logged",
+            "status": "pass" if hit_skip_log else "fail",
+            "value": (
+                "pre-bring-up compile logged at Log" if hit_skip_log
+                else f"missing '{skip_log_msg}' in log"
+            ),
+        })
+        results["checks"].append({
+            "name": f"{mode}.compile_errors_absent",
             "status": "fail" if (hit_cant_compile or niagara_errors) else "pass",
             "value": (
                 f"found '{cant_compile_msg}' in log" if hit_cant_compile
@@ -237,7 +304,7 @@ def drive():
     engine_dir = os.path.normpath(os.path.join(tests_dir, "..", "..", "..", ".."))
     parser = argparse.ArgumentParser(description="Check Fuel's on-demand Material and Niagara compilation.")
     parser.add_argument("--exe", default=os.path.join(engine_dir, "Binaries", "Win64", "Fuel.exe"))
-    parser.add_argument("--mode", choices=["all", "material", "niagara"], default="all")
+    parser.add_argument("--mode", choices=["all", "material", "niagara", "niagara_toolset"], default="all")
     parser.add_argument("--out", help="directory for the scratch projects, logs and results (default: a new temporary one)")
     parser.add_argument("--timeout", type=int, default=600, help="seconds per sub-run")
     parser.add_argument("--extra", nargs=argparse.REMAINDER, default=[], help="extra arguments for the host")
@@ -247,7 +314,7 @@ def drive():
         return 2
 
     out = args.out or tempfile.mkdtemp(prefix="fuel_compile_")
-    modes = ["material", "niagara"] if args.mode == "all" else [args.mode]
+    modes = ["material", "niagara", "niagara_toolset"] if args.mode == "all" else [args.mode]
     rc = 0
     for mode in modes:
         sub_rc = run_submode(mode, args.exe, out, args.timeout, args.extra)

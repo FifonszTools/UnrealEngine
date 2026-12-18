@@ -166,15 +166,3 @@ private:
 	bool bDDCGetCompleted = false;
 };
 
-#if WITH_EDITOR
-namespace UE::Niagara
-{
-	/**
-	 * Requests on-demand rendering bring-up from the host when shader types are not yet initialized.
-	 * Returns true if compilation may proceed (shader types are ready, PostLoad is in progress, or the
-	 * host has no bring-up callback so downstream compile backstops should handle it). Returns false and
-	 * logs when bring-up is in progress, failed, or reported success without initializing shader types.
-	 */
-	bool EnsureShaderTypesForCompile(const UObject& Asset);
-}
-#endif // WITH_EDITOR

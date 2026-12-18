@@ -30,6 +30,8 @@
 #include "NiagaraSpriteRendererProperties.h"
 #include "NiagaraSystem.h"
 #include "PreviewScene.h"
+#include "RenderingThread.h"
+#include "Shader.h"
 #include "ShaderCompilerCore.h"
 #include "Subsystems/EditorAssetSubsystem.h"
 #include "UObject/Package.h"
@@ -84,6 +86,13 @@ TArray<ENiagaraEditApiScriptUsage> UE::Niagara::EditApi::GetModuleUsages(int32 M
 	}
 	return Usages;
 }
+
+#if WITH_DEV_AUTOMATION_TESTS
+namespace UE::Niagara::EditApi::Private
+{
+	bool GForceRenderingBringUpForTest = false;
+}
+#endif
 
 namespace NiagaraEditApiCompilationPrivate
 {
@@ -994,6 +1003,35 @@ namespace NiagaraEditApiCompilationPrivate
 	{
 		return FString::Printf(TEXT("%s: %s"), *Handle.GetName().ToString(), *Line);
 	}
+
+	bool EnsureRenderingForCompile(const UNiagaraSystem& System, FString& OutError)
+	{
+		if (FShaderTypeRegistration::AreShaderTypesInitialized()
+#if WITH_DEV_AUTOMATION_TESTS
+			&& !UE::Niagara::EditApi::Private::GForceRenderingBringUpForTest
+#endif
+		)
+		{
+			return true;
+		}
+		FString BringUpReason;
+		const FCoreRenderDelegates::ERenderingBringUpResult BringUpResult = FCoreRenderDelegates::TryEnsureRendering(&BringUpReason);
+		if (BringUpResult == FCoreRenderDelegates::ERenderingBringUpResult::NotSupported)
+		{
+			return true;
+		}
+		if (BringUpResult == FCoreRenderDelegates::ERenderingBringUpResult::Succeeded)
+		{
+			if (FShaderTypeRegistration::AreShaderTypesInitialized())
+			{
+				return true;
+			}
+			OutError = FString::Printf(TEXT("Cannot compile Niagara system '%s': the host's on-demand rendering bring-up reported success, but shader types are still unavailable."), *System.GetPathName());
+			return false;
+		}
+		OutError = FString::Printf(TEXT("Cannot compile Niagara system '%s': %s."), *System.GetPathName(), *BringUpReason);
+		return false;
+	}
 }
 
 FNiagaraEditApiCompileState UNiagaraEditApiCompilation::GetCompileState(const UNiagaraSystem* System) const
@@ -1020,6 +1058,11 @@ FNiagaraEditApiCompileState UNiagaraEditApiCompilation::Compile(UNiagaraSystem* 
 	if (!(TimeoutSeconds >= 0.0f))
 	{
 		return RaiseError<FNiagaraEditApiCompileState>(FString::Printf(TEXT("TimeoutSeconds must be zero or more; got %g."), TimeoutSeconds));
+	}
+	FString BringUpError;
+	if (!EnsureRenderingForCompile(*System, BringUpError))
+	{
+		return RaiseError<FNiagaraEditApiCompileState>(BringUpError);
 	}
 
 	const double Deadline = FPlatformTime::Seconds() + TimeoutSeconds;
@@ -1087,6 +1130,12 @@ FNiagaraEditApiCompileState UNiagaraEditApiCompilation::Save(UNiagaraSystem* Sys
 	if (AssetSubsystem == nullptr)
 	{
 		return RaiseError<FNiagaraEditApiCompileState>(TEXT("Saving needs the editor's asset subsystem, which is not running."));
+	}
+	// Checked here rather than only in Compile: RaiseError does not unwind C++, so a failed Compile would return a default UpToDate state and Save would write an uncompiled asset. Compile's check is a no-op once rendering is up.
+	FString BringUpError;
+	if (!EnsureRenderingForCompile(*System, BringUpError))
+	{
+		return RaiseError<FNiagaraEditApiCompileState>(BringUpError);
 	}
 	// Saving runs the deferred load fixups, which can change the scripts, so they run before the compile is checked.
 	System->EnsureFullyLoaded();
@@ -1207,6 +1256,12 @@ FNiagaraEditApiValidationReport UNiagaraEditApiCompilation::Validate(UNiagaraSys
 	if (!(Seconds > 0.0f) || Seconds * ValidateFramesPerSecond > MaxSimulatedFrames)
 	{
 		return RaiseError<FNiagaraEditApiValidationReport>(FString::Printf(TEXT("Seconds must be positive and at most %g; got %g."), MaxSimulatedFrames / ValidateFramesPerSecond, Seconds));
+	}
+	// Checked here rather than only in Compile: RaiseError does not unwind C++, so a failed Compile would return a default UpToDate state and Validate would proceed to simulate an uncompiled system. Compile's check is a no-op once rendering is up.
+	FString BringUpError;
+	if (!EnsureRenderingForCompile(*System, BringUpError))
+	{
+		return RaiseError<FNiagaraEditApiValidationReport>(BringUpError);
 	}
 
 	FNiagaraEditApiValidationReport Report;

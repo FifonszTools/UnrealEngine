@@ -491,7 +491,7 @@ FNiagaraCompilationTaskHandle FNiagaraSystemCompilingManager::AddSystem(UNiagara
 	if (!NiagaraShaderType)
 	{
 		ensure(!FShaderTypeRegistration::AreShaderTypesInitialized());
-		UE_LOGF(LogNiagaraEditor, Error, "Can't compile Niagara system %ls: shader types aren't initialized in this process, so its scripts are left uncompiled.", *System->GetPathName());
+		UE_LOGF(LogNiagaraEditor, Log, "Skipping compile of Niagara system %ls: shader types aren't initialized in this process yet; it will compile once rendering is available.", *System->GetPathName());
 		return INDEX_NONE;
 	}
 
@@ -626,7 +626,7 @@ FNiagaraCompilationTaskHandle FNiagaraSystemCompilingManager::AddScript(UNiagara
 	if (!NiagaraShaderType)
 	{
 		ensure(!FShaderTypeRegistration::AreShaderTypesInitialized());
-		UE_LOGF(LogNiagaraEditor, Error, "Can't compile Niagara script %ls: shader types aren't initialized in this process, so it is left uncompiled.", *Script->GetPathName());
+		UE_LOGF(LogNiagaraEditor, Log, "Skipping compile of Niagara script %ls: shader types aren't initialized in this process yet; it will compile once rendering is available.", *Script->GetPathName());
 		return INDEX_NONE;
 	}
 

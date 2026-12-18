@@ -30,6 +30,9 @@
 #include "NiagaraScriptMergeManager.h"
 #include "NiagaraSpriteRendererProperties.h"
 #include "NiagaraSystem.h"
+#include "RenderingThread.h"
+#include "ShaderCompilerCore.h"
+#include "Templates/UnrealTemplate.h"
 #include "UObject/ObjectSaveContext.h"
 #include "UObject/Package.h"
 #include "UObject/StrongObjectPtr.h"
@@ -39,6 +42,11 @@
 #include "ViewModels/Stack/NiagaraStackFunctionInput.h"
 #include "ViewModels/Stack/NiagaraStackModuleItem.h"
 #include "ViewModels/Stack/NiagaraStackViewModel.h"
+
+namespace UE::Niagara::EditApi::Private
+{
+	extern bool GForceRenderingBringUpForTest;
+}
 
 namespace NiagaraEditApiCompilationTestsPrivate
 {
@@ -697,6 +705,86 @@ void FNiagaraEditApiCompilationSpec::Define()
 			return;
 		}
 		TestTrue(TEXT("A stale script is refused"), CaptureScriptErrors([this]() { Api()->GetGeneratedHlsl(System.Get(), FNiagaraEmitterHandle(), ENiagaraEditApiScriptUsage::SystemUpdate, FGuid()); }).Contains(TEXT("stale")));
+	});
+
+	It("On-demand rendering bring-up failures and re-entrancy raise errors", [this]()
+	{
+		// In a cold Fuel boot this probe would start rendering bring-up; skip when a host callback is already bound.
+		if (FCoreRenderDelegates::TryEnsureRendering() != FCoreRenderDelegates::ERenderingBringUpResult::NotSupported)
+		{
+			return;
+		}
+		ON_SCOPE_EXIT
+		{
+			FCoreRenderDelegates::SetRequestRenderingBringUp(FCoreRenderDelegates::FRequestRenderingBringUp());
+		};
+		TGuardValue<bool> ForceBringUp(UE::Niagara::EditApi::Private::GForceRenderingBringUpForTest, true);
+
+		if (!CreateFountain())
+		{
+			return;
+		}
+		const FString AssetName = FString::Printf(TEXT("NS_BringUpTest_%s"), *FGuid::NewGuid().ToString(EGuidFormats::Digits));
+		UPackage* Package = CreatePackage(*(TEXT("/Temp/NiagaraEditApiCompilationTests/") + AssetName));
+		System->Rename(*AssetName, Package, REN_DontCreateRedirectors | REN_NonTransactional);
+		System->ClearFlags(RF_Transient);
+		ForEachObjectWithOuter(System.Get(), [](UObject* Inner) { Inner->ClearFlags(RF_Transient); }, EGetObjectsFlags::IncludeNestedObjects);
+		System->SetFlags(RF_Public | RF_Standalone);
+		FAssetRegistryModule::AssetCreated(System.Get());
+		Package->MarkPackageDirty();
+		const FString Filename = FPackageName::LongPackageNameToFilename(Package->GetName(), FPackageName::GetAssetPackageExtension());
+		ON_SCOPE_EXIT
+		{
+			FAssetRegistryModule::AssetDeleted(System.Get());
+			System->ClearFlags(RF_Public | RF_Standalone);
+			System->SetFlags(RF_Transient);
+			IFileManager::Get().Delete(*Filename, false, true, true);
+			IAssetRegistry::GetChecked().RemoveEmptyPackage(Package->GetFName());
+		};
+
+		int32 BringUpCalls = 0;
+		FCoreRenderDelegates::SetRequestRenderingBringUp(
+			FCoreRenderDelegates::FRequestRenderingBringUp::CreateLambda([&BringUpCalls](FString* OutError) -> bool
+			{
+				++BringUpCalls;
+				if (OutError != nullptr)
+				{
+					*OutError = TEXT("test host failure");
+				}
+				return false;
+			}));
+
+		TestTrue(TEXT("Compile raises bring-up failure"), CaptureScriptErrors([this]() { Api()->Compile(System.Get()); }).Contains(TEXT("test host failure")));
+		if (AllowShaderCompiling())
+		{
+			TestTrue(TEXT("Save raises bring-up failure"), CaptureScriptErrors([this]() { Api()->Save(System.Get(), CompileTimeoutSeconds); }).Contains(TEXT("test host failure")));
+			TestFalse(TEXT("Save does not write the file on bring-up failure"), IFileManager::Get().FileExists(*Filename));
+			TestTrue(TEXT("Package remains dirty on bring-up failure"), Package->IsDirty());
+		}
+
+		const int32 CallsBeforeValidate = BringUpCalls;
+		FNiagaraEditApiValidationReport ValidateReport;
+		const FString ValidateError = CaptureScriptErrors([this, &ValidateReport]() { ValidateReport = Api()->Validate(System.Get()); });
+		TestTrue(TEXT("Validate raises bring-up failure"), ValidateError.Contains(TEXT("test host failure")));
+		TestEqual(TEXT("Validate stops on its own bring-up guard without calling Compile"), BringUpCalls - CallsBeforeValidate, 1);
+		TestTrue(TEXT("Validate returns an empty summary on bring-up failure"), ValidateReport.Summary.IsEmpty());
+		TestTrue(TEXT("Validate returns no diagnostics on bring-up failure"), ValidateReport.Diagnostics.IsEmpty());
+		TestTrue(TEXT("Validate returns no simulated emitters on bring-up failure"), ValidateReport.Emitters.IsEmpty());
+
+		FString NestedError;
+		FCoreRenderDelegates::SetRequestRenderingBringUp(
+			FCoreRenderDelegates::FRequestRenderingBringUp::CreateLambda([this, &NestedError](FString* OutError) -> bool
+			{
+				NestedError = CaptureScriptErrors([this]() { Api()->Compile(System.Get()); });
+				if (OutError != nullptr)
+				{
+					*OutError = TEXT("outer bring-up aborted");
+				}
+				return false;
+			}));
+
+		CaptureScriptErrors([this]() { Api()->Compile(System.Get()); });
+		TestTrue(TEXT("Re-entrant Compile reports bring-up still in progress"), NestedError.Contains(TEXT("still in progress")));
 	});
 }
 
