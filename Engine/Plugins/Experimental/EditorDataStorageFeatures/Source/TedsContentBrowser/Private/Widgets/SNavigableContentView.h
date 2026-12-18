@@ -23,6 +23,7 @@
 #include "Layout/Visibility.h"
 #include "Misc/Optional.h"
 #include "Palettes/ContentSourcePalettes.h"
+#include "Widgets/ContentSourceRowTree.h"
 #include "Styling/SlateColor.h"
 #include "Templates/Function.h"
 #include "Templates/SharedPointer.h"
@@ -59,15 +60,6 @@ namespace UE::Editor::DataStorage
 
 namespace TedsContentBrowser::Private
 {
-	/** The kind of row which SNavigableContentView::FindChildRowByName returns */
-	enum class EChildRowKind : uint8
-	{
-		Folder,
-		Item,
-		// A folder, else an item, for the last name of a path, which names a folder and an item of the same name alike
-		FolderFirst,
-	};
-
 	class FAllLevelQueryResultsNode;
 	class FChangedRowsNode;
 	class FContentSourceSearch;
@@ -534,11 +526,8 @@ private:
 	// Finds the searchers of the cell constructor of each column in CellWidgetPurpose, and the sorter of NameColumn
 	void FindColumnSearchersAndNameSorter();
 
-	// Returns the text of the first of Searchers which gives one for Row
-	static FString ReadCellText(
-		const UE::Editor::DataStorage::ICoreProvider& Storage,
-		TConstArrayView<TSharedPtr<const UE::Editor::DataStorage::FColumnSearcherInterface>> Searchers,
-		UE::Editor::DataStorage::RowHandle Row);
+	// The navigation tree of the rows, for a view with a hierarchy
+	TedsContentBrowser::Private::FContentSourceRowTree GetRowTree() const;
 
 	// Returns true for a row which the search of all the levels below the current folders lists: no FHideRowFromUITag on the row, and
 	// only folders with no FHideRowFromUITag between it and the deepest current folder above it

@@ -1273,26 +1273,15 @@ void SNavigableContentView::FindColumnSearchersAndNameSorter()
 	}
 }
 
-FString SNavigableContentView::ReadCellText(
-	const UE::Editor::DataStorage::ICoreProvider& Storage,
-	TConstArrayView<TSharedPtr<const UE::Editor::DataStorage::FColumnSearcherInterface>> Searchers,
-	UE::Editor::DataStorage::RowHandle Row)
+TedsContentBrowser::Private::FContentSourceRowTree SNavigableContentView::GetRowTree() const
 {
-	FString Text;
-	for (const TSharedPtr<const UE::Editor::DataStorage::FColumnSearcherInterface>& Searcher : Searchers)
-	{
-		Searcher->GetSearchableString(Text, Storage, Row);
-		if (!Text.IsEmpty())
-		{
-			break;
-		}
-	}
-	return Text;
+	check(Hierarchy.IsSet());
+	return { .Storage = *Storage, .Hierarchy = *Hierarchy, .RootLocation = RootLocation, .NameSearchers = NameSearchers };
 }
 
 FString SNavigableContentView::GetItemName(UE::Editor::DataStorage::RowHandle Row) const
 {
-	return ReadCellText(*Storage, NameSearchers, Row);
+	return TedsContentBrowser::Private::ReadCellText(*Storage, NameSearchers, Row);
 }
 
 TArray<SNavigableContentView::FColumnText> SNavigableContentView::GetColumnTexts(UE::Editor::DataStorage::RowHandle Row) const
@@ -1308,7 +1297,7 @@ TArray<SNavigableContentView::FColumnText> SNavigableContentView::GetColumnTexts
 		ColumnTexts.Add({
 			.Id = FName(Column.Type->GetPathName()),
 			.Label = Column.Type->GetDisplayNameText(),
-			.Value = Searchers ? ReadCellText(*Storage, *Searchers, Row) : FString() });
+			.Value = Searchers ? TedsContentBrowser::Private::ReadCellText(*Storage, *Searchers, Row) : FString() });
 	}
 	return ColumnTexts;
 }
@@ -1473,31 +1462,11 @@ void SNavigableContentView::NavigateToPath(FStringView Path)
 
 TArray<UE::Editor::DataStorage::RowHandle> SNavigableContentView::FindItemsByPathKey(TConstArrayView<FString> Keys) const
 {
-	using namespace UE::Editor::DataStorage;
-	using TedsContentBrowser::Private::EChildRowKind;
-
-	TArray<RowHandle> Rows;
-	if (!Hierarchy.IsSet() || !Storage->IsRowAssigned(RootLocation))
+	if (!Hierarchy.IsSet())
 	{
-		return Rows;
+		return {};
 	}
-	for (const FString& Key : Keys)
-	{
-		bool bIsFolder = false;
-		const TArray<FString> Names = TedsContentBrowser::Private::Favorites::ParsePathKey(Key, bIsFolder);
-		RowHandle Row = Names.IsEmpty() ? InvalidRowHandle : RootLocation;
-		for (int32 Index = 0; Index < Names.Num() && Row != InvalidRowHandle; ++Index)
-		{
-			const bool bIsLast = Index == Names.Num() - 1;
-			Row = FindChildRowByName(Row, Names[Index], !bIsLast || bIsFolder ? EChildRowKind::Folder : EChildRowKind::Item);
-		}
-		// The search of a name also finds a row with another case, which is another item in a content source with case-sensitive names
-		if (Row != InvalidRowHandle && GetItemPathKey(Row).Equals(Key, ESearchCase::CaseSensitive))
-		{
-			Rows.AddUnique(Row);
-		}
-	}
-	return Rows;
+	return GetRowTree().FindItemsByPathKey(Keys);
 }
 
 UE::Editor::DataStorage::RowHandle SNavigableContentView::FindItemByPath(FStringView Path, TedsContentBrowser::Private::EChildRowKind LastNameKind) const
@@ -1531,34 +1500,7 @@ UE::Editor::DataStorage::RowHandle SNavigableContentView::FindItemByPath(FString
 
 UE::Editor::DataStorage::RowHandle SNavigableContentView::FindChildRowByName(UE::Editor::DataStorage::RowHandle Row, const FString& Name, TedsContentBrowser::Private::EChildRowKind Kind) const
 {
-	using namespace UE::Editor::DataStorage;
-	using TedsContentBrowser::Private::EChildRowKind;
-
-	if (Name.IsEmpty())
-	{
-		return InvalidRowHandle;
-	}
-	// Verse names can differ by case only, so a name with the same case is chosen over one in another case
-	const TArray<RowHandle> Children = GetChildRows(Row);
-	for (const ESearchCase::Type SearchCase : { ESearchCase::CaseSensitive, ESearchCase::IgnoreCase })
-	{
-		for (const bool bIsFolder : { true, false })
-		{
-			const bool bTakesKind = bIsFolder ? Kind != EChildRowKind::Item : Kind != EChildRowKind::Folder;
-			if (!bTakesKind)
-			{
-				continue;
-			}
-			if (const RowHandle* Child = Children.FindByPredicate([this, &Name, SearchCase, bIsFolder](RowHandle Candidate)
-				{
-					return IsNavigableRow(Candidate) == bIsFolder && GetItemName(Candidate).Equals(Name, SearchCase);
-				}))
-			{
-				return *Child;
-			}
-		}
-	}
-	return InvalidRowHandle;
+	return GetRowTree().FindChildRowByName(Row, Name, Kind);
 }
 
 void SNavigableContentView::BrowseToRow(UE::Editor::DataStorage::RowHandle Row)
@@ -1603,35 +1545,7 @@ void SNavigableContentView::TurnOffFiltersHidingRows(TConstArrayView<UE::Editor:
 
 FString SNavigableContentView::GetItemPathKey(UE::Editor::DataStorage::RowHandle Row) const
 {
-	using namespace UE::Editor::DataStorage;
-
-	// Two folders or two items of one path share one key: they show the same name and path, so no saved data tells them apart
-	const TArray<RowHandle> Path = Hierarchy.IsSet() && Storage->IsRowAssigned(Row) ? BuildPathFromRoot(Row) : TArray<RowHandle>();
-	if (Path.Num() < 2)
-	{
-		return FString();
-	}
-	TArray<FString> FolderNames;
-	FString ItemName;
-	for (int32 Index = 1; Index < Path.Num(); ++Index)
-	{
-		const bool bIsFolder = IsNavigableRow(Path[Index]);
-		FString Name = GetItemName(Path[Index]);
-		// MakeItemPathKey makes the key of a folder for an empty item name
-		if (Name.IsEmpty() || (!bIsFolder && Index < Path.Num() - 1))
-		{
-			return FString();
-		}
-		if (bIsFolder)
-		{
-			FolderNames.Add(MoveTemp(Name));
-		}
-		else
-		{
-			ItemName = MoveTemp(Name);
-		}
-	}
-	return UE::Editor::ContentBrowser::MakeItemPathKey(FolderNames, ItemName);
+	return Hierarchy.IsSet() ? GetRowTree().GetItemPathKey(Row) : FString();
 }
 
 TArray<FString> SNavigableContentView::GetItemPaths(TConstArrayView<UE::Editor::DataStorage::RowHandle> Rows) const
@@ -1764,16 +1678,7 @@ bool SNavigableContentView::IsListedBelowCurrentFolders(UE::Editor::DataStorage:
 
 bool SNavigableContentView::IsListedInFolder(UE::Editor::DataStorage::RowHandle Row) const
 {
-	using namespace UE::Editor::DataStorage;
-
-	const TArray<RowHandle> Path = Hierarchy.IsSet() && Storage->IsRowAssigned(Row) ? BuildPathFromRoot(Row) : TArray<RowHandle>();
-	// The first entry of Path is RootLocation, which lists the rows below it as a folder does
-	return Path.Num() > 1
-		&& !Storage->HasColumns<FHideRowFromUITag>(Row)
-		&& Algo::AllOf(MakeArrayView(Path).Slice(1, Path.Num() - 2), [this](RowHandle Folder)
-		{
-			return IsNavigableRow(Folder) && !Storage->HasColumns<FHideRowFromUITag>(Folder);
-		});
+	return Hierarchy.IsSet() && GetRowTree().IsListedInFolder(Row);
 }
 
 void SNavigableContentView::OnContentSourceItemsChanged(TConstArrayView<UE::Editor::DataStorage::RowHandle> ChangedItems)
@@ -2190,7 +2095,7 @@ TedsContentBrowser::Private::FRowSearchText SNavigableContentView::ReadRowSearch
 			for (const TWeakObjectPtr<const UScriptStruct>& ColumnType : KeyColumns.Value)
 			{
 				// A column with no text has no value, so "Size!=1" leaves out a row with no size, as an asset with no tag in SAssetView
-				FString ColumnText = ReadCellText(*Storage, ColumnSearchersByType.FindChecked(ColumnType), Row);
+				FString ColumnText = TedsContentBrowser::Private::ReadCellText(*Storage, ColumnSearchersByType.FindChecked(ColumnType), Row);
 				if (!ColumnText.IsEmpty())
 				{
 					RowText.ColumnTexts.Emplace(KeyColumns.Key, MoveTemp(ColumnText));
@@ -4438,36 +4343,17 @@ void SNavigableContentView::UpdateViewsForCurrentPath()
 
 TArray<UE::Editor::DataStorage::RowHandle> SNavigableContentView::BuildPathFromRoot(UE::Editor::DataStorage::RowHandle Row) const
 {
-	using namespace UE::Editor::DataStorage;
-	TArray<RowHandle> Path;
-	for (RowHandle Current = Row;
-		Current != InvalidRowHandle && Path.Num() < TedsContentBrowser::Private::MaxPathDepth;
-		Current = Storage->GetRelationObject(Hierarchy->NavigationHierarchy, Current))
-	{
-		Path.Add(Current);
-		if (Current == RootLocation)
-		{
-			Algo::Reverse(Path);
-			return Path;
-		}
-	}
-	return {};
+	return GetRowTree().BuildPathFromRoot(Row);
 }
 
 bool SNavigableContentView::IsNavigableRow(UE::Editor::DataStorage::RowHandle Row) const
 {
-	return Hierarchy.IsSet() && Storage->MatchesColumns(Row, Hierarchy->NavigableConditions);
+	return Hierarchy.IsSet() && GetRowTree().IsNavigableRow(Row);
 }
 
 TArray<UE::Editor::DataStorage::RowHandle> SNavigableContentView::GetChildRows(UE::Editor::DataStorage::RowHandle Row) const
 {
-	using namespace UE::Editor::DataStorage;
-	TArray<RowHandle> Children;
-	if (Storage->IsRowAssigned(Row))
-	{
-		Storage->GetRelationSubjects(Hierarchy->NavigationHierarchy, Row, Children);
-	}
-	return Children;
+	return GetRowTree().GetChildRows(Row);
 }
 
 bool SNavigableContentView::HasNavigableChildRows(UE::Editor::DataStorage::RowHandle Row) const
