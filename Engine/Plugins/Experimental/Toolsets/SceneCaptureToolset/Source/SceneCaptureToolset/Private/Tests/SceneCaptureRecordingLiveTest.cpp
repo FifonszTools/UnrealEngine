@@ -805,7 +805,7 @@ void FSceneCaptureRecordingLiveSpec::Define()
 		{
 			// A red tile over the whole viewport, drawn on the debug canvas the way showdebug and stat text are
 			const FDebugDrawerHandle DebugDrawHandle = UDebugDrawService::Register(TEXT("Game"), FDebugDrawDelegate::CreateLambda(
-				[](UCanvas* Canvas, APlayerController*)
+				[] AUTORTFM_ENABLE (UCanvas* Canvas, APlayerController*)
 				{
 					Canvas->Canvas->DrawTile(0.0, 0.0, Canvas->ClipX, Canvas->ClipY, 0.f, 0.f, 1.f, 1.f, FLinearColor::Red);
 				}));
