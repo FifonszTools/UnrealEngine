@@ -6,6 +6,9 @@
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITORONLY_DATA
 
 #include "CQTest.h"
+#include "Interfaces/IPluginManager.h"
+#include "Metasound.h"
+#include "MetasoundAssetBase.h"
 #include "MetasoundBuilderSubsystem.h"
 #include "MetasoundDynamicInterfaceNodeConfiguration.h"
 #include "MetasoundFrontendDocument.h"
@@ -14,6 +17,7 @@
 #include "MetasoundFrontendNodeCookTransformRegistry.h"
 #include "MetasoundFrontendNodeUpdateTransform.h"
 #include "MetasoundFrontendRegistryKey.h"
+#include "MetasoundFrontendTransform.h"
 #include "MetasoundPrimitives.h"
 #include "MetasoundPrintLogNodeConfiguration.h"
 #include "Misc/EnumClassFlags.h"
@@ -58,6 +62,14 @@ namespace Metasound::Test::ConfigurablePrintLogTests
 		OutBuilds = BuildsProperty->GetPropertyValue_InContainer(Memory);
 		return true;
 	}
+
+	// The Type the node's configuration selects, or None if it selects none.
+	FName FindSelectedType(const FMetasoundFrontendNode& InNode)
+	{
+		const FMetaSoundDynamicInterfaceNodeConfiguration* Configuration = InNode.Configuration.GetPtr<FMetaSoundDynamicInterfaceNodeConfiguration>();
+		const FName* Type = Configuration ? Configuration->VariantSelections.Find("Type") : nullptr;
+		return Type ? *Type : FName();
+	}
 } // namespace Metasound::Test::ConfigurablePrintLogTests
 
 TEST_CLASS(MetasoundConfigurablePrintLogTests, "Audio.Metasound.Nodes.ConfigurablePrintLog")
@@ -72,6 +84,9 @@ TEST_CLASS(MetasoundConfigurablePrintLogTests, "Audio.Metasound.Nodes.Configurab
 		bIsRegistered = INodeClassRegistry::GetChecked().IsNodeRegistered(GetConfigurablePrintLogKey());
 		if (!bIsRegistered)
 		{
+			// If MetasoundExperimental is enabled, then fail, since only a project without the plugin may skip these tests.
+			ASSERT_THAT(IsFalse(IPluginManager::Get().FindEnabledPlugin(TEXT("MetasoundExperimental")).IsValid(),
+				TEXT("MetasoundExperimental is enabled, so its Print Log should be registered")));
 			TestRunner->AddInfo(TEXT("The configurable Print Log is not registered, so MetasoundExperimental is off."));
 		}
 	}
@@ -156,6 +171,101 @@ TEST_CLASS(MetasoundConfigurablePrintLogTests, "Audio.Metasound.Nodes.Configurab
 		ASSERT_THAT(IsNotNull(DynamicConfiguration));
 		const FName* Type = DynamicConfiguration->VariantSelections.Find("Type");
 		ASSERT_THAT(IsTrue(Type && *Type == GetMetasoundDataTypeName<float>()));
+	}
+
+	TEST_METHOD(UpdateFromStandardPrintLog_KeepsIncludeInCook)
+	{
+		using namespace Metasound;
+		using namespace Metasound::Frontend;
+		using namespace Metasound::Test::ConfigurablePrintLogTests;
+
+		if (!bIsRegistered)
+		{
+			return;
+		}
+
+		const FMetasoundFrontendClassName StandardClassName("Print Log", "Print Log", GetMetasoundDataTypeName<float>());
+		const TSharedPtr<const FBaseNodeUpdateTransform> Update = INodeClassRegistry::GetChecked().FindCustomNodeUpdateTransform(StandardClassName, 1);
+		ASSERT_THAT(IsTrue(Update.IsValid()));
+
+		EMetaSoundBuilderResult Result = EMetaSoundBuilderResult::Failed;
+		TStrongObjectPtr<UMetaSoundPatchBuilder> Builder(UMetaSoundBuilderSubsystem::GetChecked().CreatePatchBuilder("ConfigurablePrintLogIncludeInCookTest", Result));
+		ASSERT_THAT(IsTrue(Builder.IsValid() && Result == EMetaSoundBuilderResult::Succeeded));
+		FMetaSoundFrontendDocumentBuilder& DocBuilder = Builder->GetBuilder();
+
+		const FMetasoundFrontendNode* Node = DocBuilder.AddNodeByClassName(StandardClassName, 1);
+		ASSERT_THAT(IsNotNull(Node));
+		const FGuid NodeID = Node->GetID();
+		ASSERT_THAT(IsTrue(DocBuilder.SetNodeIncludeInCook(NodeID, true)));
+
+		ASSERT_THAT(IsTrue(Update->Update(DocBuilder, NodeID, nullptr)));
+
+		const FMetasoundFrontendNode* Replacement = DocBuilder.FindNode(NodeID);
+		ASSERT_THAT(IsNotNull(Replacement));
+		const FMetasoundFrontendClass* ReplacementClass = DocBuilder.FindDependency(Replacement->ClassID);
+		ASSERT_THAT(IsNotNull(ReplacementClass));
+		ASSERT_THAT(IsTrue(ReplacementClass->Metadata.GetClassName() == ConfigurablePrintLogClassName));
+		ASSERT_THAT(IsTrue(Replacement->bIncludeInCook, TEXT("The configurable Print Log keeps the standard node's Include in Cook")));
+	}
+
+	// Nodes saved before the class registered its options configuration hold the FMetaSoundDynamicInterfaceNodeConfiguration that
+	// every variant node gets by default. Auto-update on load keeps their Type and the connection to Value To Log.
+	TEST_METHOD(AutoUpdate_KeepsTypeSavedWithTheDynamicInterfaceConfiguration)
+	{
+		using namespace Metasound;
+		using namespace Metasound::Frontend;
+		using namespace Metasound::Test::ConfigurablePrintLogTests;
+
+		if (!bIsRegistered)
+		{
+			return;
+		}
+
+		EMetaSoundBuilderResult Result = EMetaSoundBuilderResult::Failed;
+		TStrongObjectPtr<UMetaSoundPatchBuilder> Builder(UMetaSoundBuilderSubsystem::GetChecked().CreatePatchBuilder("ConfigurablePrintLogSavedTypeTest", Result));
+		ASSERT_THAT(IsTrue(Builder.IsValid() && Result == EMetaSoundBuilderResult::Succeeded));
+		FMetaSoundFrontendDocumentBuilder& DocBuilder = Builder->GetBuilder();
+
+		const FMetasoundFrontendNode* Node = DocBuilder.AddNodeByClassName(ConfigurablePrintLogClassName, 1);
+		ASSERT_THAT(IsNotNull(Node));
+		const FGuid NodeID = Node->GetID();
+
+		TInstancedStruct<FMetaSoundFrontendNodeConfiguration> Configuration = INodeClassRegistry::GetChecked().CreateFrontendNodeConfiguration(GetConfigurablePrintLogKey());
+		FMetaSoundDynamicInterfaceNodeConfiguration* Options = Configuration.GetMutablePtr<FMetaSoundDynamicInterfaceNodeConfiguration>();
+		ASSERT_THAT(IsNotNull(Options));
+		Options->VariantSelections.Add("Type", GetMetasoundDataTypeName<float>());
+		ASSERT_THAT(IsTrue(DocBuilder.SetNodeConfiguration(NodeID, MoveTemp(Configuration))));
+
+		const FMetaSoundBuilderNodeOutputHandle GraphInput = Builder->AddGraphInputNode("GraphIn", GetMetasoundDataTypeName<float>(), FMetasoundFrontendLiteral(), Result);
+		ASSERT_THAT(IsTrue(Result == EMetaSoundBuilderResult::Succeeded));
+		const FMetaSoundBuilderNodeInputHandle ValueToLog = Builder->FindNodeInputByName(FMetaSoundNodeHandle(NodeID), "Value To Log", Result);
+		ASSERT_THAT(IsTrue(Result == EMetaSoundBuilderResult::Succeeded));
+		Builder->ConnectNodes(GraphInput, ValueToLog, Result);
+		ASSERT_THAT(IsTrue(Result == EMetaSoundBuilderResult::Succeeded));
+
+		// The builder only hands out a const document, so the saved configuration is put back through the asset.
+		FMetasoundFrontendDocument& Document = static_cast<FMetasoundAssetBase&>(DocBuilder.CastDocumentObjectChecked<UMetaSoundPatch>()).GetDocumentChecked();
+		FMetasoundFrontendNode* SavedNode = Document.RootGraph.GetDefaultGraph().Nodes.FindByPredicate(
+			[&NodeID](const FMetasoundFrontendNode& InNode) { return InNode.GetID() == NodeID; });
+		ASSERT_THAT(IsNotNull(SavedNode));
+		FMetaSoundDynamicInterfaceNodeConfiguration SavedConfiguration;
+		SavedConfiguration.VariantSelections.Add("Type", GetMetasoundDataTypeName<float>());
+		SavedNode->Configuration.InitializeAs<FMetaSoundDynamicInterfaceNodeConfiguration>(MoveTemp(SavedConfiguration));
+
+		FAutoUpdateRootGraph AutoUpdate(TEXT("ConfigurablePrintLogSavedTypeTest"), /*bInLogWarningOnDroppedConnection*/ false);
+		ASSERT_THAT(IsTrue(AutoUpdate.Transform(DocBuilder), TEXT("Auto-update replaces the saved configuration")));
+
+		const FMetasoundFrontendNode* UpdatedNode = DocBuilder.FindNode(NodeID);
+		ASSERT_THAT(IsNotNull(UpdatedNode));
+		EMetaSoundPrintLogSeverity Severity = EMetaSoundPrintLogSeverity::Verbose;
+		int32 Builds = 0;
+		ASSERT_THAT(IsTrue(ReadPrintLogOptions(UpdatedNode->Configuration, Severity, Builds), TEXT("The node holds the options configuration")));
+		ASSERT_THAT(IsTrue(FindSelectedType(*UpdatedNode) == GetMetasoundDataTypeName<float>(), TEXT("The saved Type is kept")));
+
+		const FMetasoundFrontendVertex* Input = DocBuilder.FindNodeInput(NodeID, "Value To Log");
+		ASSERT_THAT(IsNotNull(Input));
+		ASSERT_THAT(IsTrue(Input->TypeName == GetMetasoundDataTypeName<float>()));
+		ASSERT_THAT(IsTrue(DocBuilder.IsNodeInputConnected(NodeID, Input->VertexID), TEXT("Value To Log stays connected")));
 	}
 };
 

@@ -16,6 +16,7 @@
 #include "MetasoundDocumentInterface.h"
 #include "MetasoundFrontendDocument.h"
 #include "MetasoundFrontendLiteral.h"
+#include "MetasoundFrontendNodeCookTransformRegistry.h"
 #include "MetasoundFrontendSearchEngine.h"
 #include "MetasoundLog.h"
 #include "Misc/Guid.h"
@@ -122,6 +123,15 @@ namespace Metasound::Engine::CookDependenciesPrivate
 				InOutContext.Update(&ClassVersion.Minor, sizeof(ClassVersion.Minor));
 				HashInputs(InOutContext, Class.GetDefaultInterface().Inputs);
 				HashOutputs(InOutContext, Class.GetDefaultInterface().Outputs);
+
+				// If this class and major version have a cook transform, then hash a marker, since registering one changes
+				// the cooked graph without changing the class's version or interface. Versions without one add nothing, so
+				// packages that only use those keep the hashes they were cooked with.
+				if (Frontend::INodeCookTransformRegistry::Get().FindCookTransform(ClassName, ClassVersion.Major).IsValid())
+				{
+					constexpr uint8 HasCookTransform = 1;
+					InOutContext.Update(&HasCookTransform, sizeof(HasCookTransform));
+				}
 			}
 		}
 	}
