@@ -27,6 +27,7 @@ public class HarmonixMetasound : ModuleRules
 				"MetasoundStandardNodes",
 				"HarmonixDsp",
 				"HarmonixMidi",
+				"MusicTime",
 				"Harmonix"
 			});
 		PrivateDependencyModuleNames.AddRange(

@@ -9,7 +9,7 @@
 
 #include "Kismet/BlueprintFunctionLibrary.h"
 
-#include "MusicTimestamp.generated.h"
+#include "MusicTimestampDataType.generated.h"
 
 struct FMusicTimestamp;
 

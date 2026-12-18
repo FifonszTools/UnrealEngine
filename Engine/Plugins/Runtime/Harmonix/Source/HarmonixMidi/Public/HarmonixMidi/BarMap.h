@@ -4,7 +4,8 @@
 #include "HarmonixMidi/MusicMapBase.h"
 #include "HarmonixMidi/MidiConstants.h"
 #include "Math/UnrealMathUtility.h"
-#include "Misc/UEOps.h"
+#include "Music/MusicTime/MusicTimestamp.h"
+#include "Music/MusicTime/TimeSignature.h"
 #include <limits>
 
 #include "BarMap.generated.h"
@@ -12,122 +13,6 @@
 #define UE_API HARMONIXMIDI_API
 
 class UTempoMap;
-struct FTimeSignature;
-
-USTRUCT(BlueprintType)
-struct FMusicTimestamp
-{
-	GENERATED_BODY()
-
-public:
-	/** The musical bar: bar one is 1, and count-in bars are 0 or less. */
-	UPROPERTY(Category = "Music", EditAnywhere, BlueprintReadWrite)
-	int32 Bar = 1;
-	/**
-	 * The beat within the bar, from 1 up to 1 + the time signature numerator.
-	 * A beat is the time signature's denominator note, so a 6/8 bar counts eighth notes.
-	 */
-	UPROPERTY(Category = "Music", EditAnywhere, BlueprintReadWrite)
-	float Beat = 1.0f;
-
-	FMusicTimestamp() = default;
-	FMusicTimestamp(int32 InBar, float InBeat)
-		: Bar(InBar)
-		, Beat(InBeat)
-	{}
-
-	void Reset()
-	{
-		Bar = 1;
-		Beat = 1.0f;
-	}
-
-	// Moves by Beats, which may be negative, carrying bars of TimeSignature. Does nothing without a numerator.
-	UE_API void IncrementByBeats(float Beats, const FTimeSignature& TimeSignature);
-
-	// UEOps derives ==, !=, <, <=, > and >= from these. Equality is exact, as the hash is.
-	bool UEOpEquals(const FMusicTimestamp& Other) const
-	{
-		return Bar == Other.Bar && Beat == Other.Beat;
-	}
-
-	bool UEOpLessThan(const FMusicTimestamp& Other) const
-	{
-		return Bar < Other.Bar || (Bar == Other.Bar && Beat < Other.Beat);
-	}
-
-	friend FORCEINLINE uint32 GetTypeHash(const FMusicTimestamp& InTimestamp)
-	{
-		return HashCombineFast(GetTypeHash(InTimestamp.Bar), GetTypeHash(InTimestamp.Beat));
-	}
-};
-
-/** A simple container for a musical time signature (numerator and denominator.) */
-USTRUCT(BlueprintType)
-struct FTimeSignature
-{
-	GENERATED_BODY()
-
-public:
-	FTimeSignature()
-		: Numerator(4)
-		, Denominator(4)
-	{}
-	FTimeSignature(int32 InNumerator, int32 InDenominator)
-		: Numerator(InNumerator)
-		, Denominator(InDenominator)
-	{}
-
-	bool operator==(const FTimeSignature& Other) const
-	{
-		return Other.Numerator == Numerator && Other.Denominator == Denominator;
-	}
-
-	bool operator!=(const FTimeSignature& Other) const
-	{
-		return Other.Numerator != Numerator || Other.Denominator != Denominator;
-	}
-
-	/** Beats per quarter note: 2 in x/8, 0.5 in x/2. 0 when the denominator is 0. */
-	float GetBeatsPerQuarterNote() const
-	{
-		return Denominator / 4.0f;
-	}
-
-	/** Quarter notes per beat: 0.5 in x/8, 2 in x/2. 0 when the denominator is 0. */
-	float GetQuarterNotesPerBeat() const
-	{
-		return Denominator > 0 ? 4.0f / Denominator : 0.0f;
-	}
-
-	/** Quarter notes per bar: 4 in 4/4, 3 in 6/8. 0 when the denominator is 0. */
-	float GetQuarterNotesPerBar() const
-	{
-		return Numerator * GetQuarterNotesPerBeat();
-	}
-
-	/** Any part that is not positive becomes 4, so 0/8 is 4/8 and 0/0 is 4/4. */
-	FTimeSignature WithZerosFilled() const
-	{
-		return FTimeSignature{Numerator > 0 ? Numerator : 4, Denominator > 0 ? Denominator : 4};
-	}
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="TimeSignature", meta=(ClampMin=1, ClampMax=99))
-	int32 Numerator = 4;
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="TimeSignature", meta=(ClampMin=1, ClampMax=99))
-	int32 Denominator = 4;
-
-	friend FORCEINLINE uint32 GetTypeHash(const FTimeSignature& InTimeSignature)
-	{
-		return HashCombineFast(GetTypeHash(InTimeSignature.Numerator), GetTypeHash(InTimeSignature.Denominator));
-	}
-
-	// 0/0, what a missing time signature reads as.
-	// TODO: Make this the default constructed value, with callers that want 4/4 using FourFour.
-	static const FTimeSignature Zero;
-};
-
-inline const FTimeSignature FTimeSignature::Zero{0, 0};
 
 /** A time signature associated with a specific tick in a midi file. */
 USTRUCT()

@@ -19,6 +19,7 @@ public class HarmonixDsp : ModuleRules
 				"CoreUObject",
 				"DeveloperSettings",
 				"HarmonixMidi",
+				"MusicTime",
 				"AudioExtensions",
 				"Harmonix"
 			});

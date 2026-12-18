@@ -9,28 +9,6 @@
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(BarMap)
 
-void FMusicTimestamp::IncrementByBeats(float Beats, const FTimeSignature& TimeSignature)
-{
-	if (TimeSignature.Numerator <= 0)
-	{
-		return;
-	}
-
-	// Beats are 1-indexed, so in 4/4 beat 4.999 is still within the bar.
-	// Backward first, since rounding there can land on the next bar line.
-	Beat += Beats;
-	while (Beat < 1.0f)
-	{
-		--Bar;
-		Beat += TimeSignature.Numerator;
-	}
-	while (Beat >= static_cast<float>(TimeSignature.Numerator + 1))
-	{
-		++Bar;
-		Beat -= TimeSignature.Numerator;
-	}
-}
-
 const FTimeSignaturePoint FBarMap::sDefaultTimeSignature(0, 0, FTimeSignature(4, 4), 0, std::numeric_limits<int32>::max());
 
 bool FBarMap::operator==(const FBarMap& Other) const

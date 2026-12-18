@@ -78,6 +78,10 @@
 			"Enabled": true
 		},
 		{
+			"Name": "Music",
+			"Enabled": true
+		},
+		{
 			"Name": "MusicEnvironment",
 			"Enabled": true
 		},

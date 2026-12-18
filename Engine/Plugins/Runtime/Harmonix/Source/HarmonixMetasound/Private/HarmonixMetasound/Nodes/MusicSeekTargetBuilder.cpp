@@ -11,7 +11,7 @@
 
 #include "HarmonixMetasound/Common.h"
 #include "HarmonixMetasound/DataTypes/MusicSeekRequest.h"
-#include "HarmonixMetasound/DataTypes/MusicTimestamp.h"
+#include "HarmonixMetasound/DataTypes/MusicTimestampDataType.h"
 #include "HarmonixMetasound/Nodes/MusicSeekTargetBuilder.h"
 
 #define LOCTEXT_NAMESPACE "HarmonixMetaSound"

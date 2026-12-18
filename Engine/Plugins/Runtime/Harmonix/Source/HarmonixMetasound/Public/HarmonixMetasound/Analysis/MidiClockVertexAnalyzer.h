@@ -6,8 +6,8 @@
 #include "Analysis/MetasoundFrontendAnalyzerFactory.h"
 #include "Analysis/MetasoundFrontendVertexAnalyzer.h"
 
-#include "HarmonixMetasound/DataTypes/MusicTimestamp.h"
-#include "HarmonixMetasound/DataTypes/TimeSignature.h"
+#include "HarmonixMetasound/DataTypes/MusicTimestampDataType.h"
+#include "HarmonixMetasound/DataTypes/TimeSignatureDataType.h"
 
 #define UE_API HARMONIXMETASOUND_API
 

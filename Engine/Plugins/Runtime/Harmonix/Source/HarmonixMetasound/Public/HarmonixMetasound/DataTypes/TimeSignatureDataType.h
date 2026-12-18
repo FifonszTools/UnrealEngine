@@ -8,7 +8,7 @@
 
 #include "Kismet/BlueprintFunctionLibrary.h"
 
-#include "TimeSignature.generated.h"
+#include "TimeSignatureDataType.generated.h"
 
 struct FTimeSignature;
 

@@ -11,7 +11,7 @@
 
 #include "HarmonixMetasound/Common.h"
 #include "HarmonixMetasound/DataTypes/MusicTransport.h"
-#include "HarmonixMetasound/DataTypes/MusicTimestamp.h"
+#include "HarmonixMetasound/DataTypes/MusicTimestampDataType.h"
 #include "HarmonixMetasound/DataTypes/MusicSeekRequest.h"
 #include "HarmonixMetasound/Nodes/TriggerToTransportNode.h"
 

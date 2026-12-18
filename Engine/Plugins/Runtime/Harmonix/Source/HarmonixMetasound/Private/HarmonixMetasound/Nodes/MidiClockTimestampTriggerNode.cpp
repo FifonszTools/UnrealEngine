@@ -18,7 +18,7 @@
 
 #include "HarmonixMetasound/Common.h"
 #include "HarmonixMetasound/DataTypes/MidiClock.h"
-#include "HarmonixMetasound/DataTypes/MusicTimestamp.h"
+#include "HarmonixMetasound/DataTypes/MusicTimestampDataType.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogMidiClockTimestampTrigger, Log, All);
 

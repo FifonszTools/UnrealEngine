@@ -12,7 +12,7 @@
 
 #include "HarmonixMetasound/Common.h"
 #include "HarmonixMetasound/DataTypes/MusicTransport.h"
-#include "HarmonixMetasound/DataTypes/MusicTimestamp.h"
+#include "HarmonixMetasound/DataTypes/MusicTimestampDataType.h"
 
 #define LOCTEXT_NAMESPACE "HarmonixMetaSound"
 

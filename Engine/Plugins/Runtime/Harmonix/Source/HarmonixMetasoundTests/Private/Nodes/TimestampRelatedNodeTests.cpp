@@ -5,7 +5,7 @@
 #include "HarmonixDsp/AudioBuffer.h"
 #include "HarmonixMetasound/Common.h"
 #include "HarmonixMetasound/DataTypes/MidiStream.h"
-#include "HarmonixMetasound/DataTypes/MusicTimestamp.h"
+#include "HarmonixMetasound/DataTypes/MusicTimestampDataType.h"
 #include "HarmonixMetasound/Nodes/SecsUntilMusicTimestampNode.h"
 #include "Misc/AutomationTest.h"
 

@@ -13,7 +13,7 @@
 #include "MetasoundTrigger.h"
 #include "HarmonixMetasound/Common.h"
 #include "HarmonixMetasound/DataTypes/MidiClock.h"
-#include "HarmonixMetasound/DataTypes/MusicTimestamp.h"
+#include "HarmonixMetasound/DataTypes/MusicTimestampDataType.h"
 #include "MetasoundEnumRegistrationMacro.h"
 
 #include <limits>

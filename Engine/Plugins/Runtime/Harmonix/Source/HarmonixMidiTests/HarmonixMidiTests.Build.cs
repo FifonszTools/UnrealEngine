@@ -17,6 +17,7 @@ public class HarmonixMidiTests : ModuleRules
 				"Engine",
 				"UnrealEd",
 				"HarmonixMidi",
+				"MusicTime",
 			}
 		);
 		
