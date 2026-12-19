@@ -61,9 +61,6 @@ struct FStaticMeshRenderDataBuildData
 	/** Copies the data that has to persist when the render data is cached again for the same platform: the key, the platforms and the attempt count. Exported for EditorTests. */
 	UE_API void CopyCacheRetryData(const FStaticMeshRenderDataBuildData& Other);
 
-	/** Registers the Nanite resources of the render data with the streaming manager, with the derived data cache key and hash of their streaming pages. */
-	void InitNaniteResources(Nanite::FResources& Resources, const UObject* Owner) const;
-
 	/**
 	 * Returns whether the editor reports a fallback mesh for a platform that doesn't build fallback meshes: the mesh's fallback
 	 * setting when the render data was cached through the derived data cache, otherwise bDerivedDataHasFallbackMesh, the
@@ -125,16 +122,25 @@ struct FStaticMeshBuildEvents : public IStaticMeshBuildEditorEvents
 	 * Builds the render data of the meshes that can be built, asynchronously where the compiling manager allows it.
 	 * UStaticMesh::BatchBuild calls this on the class default object, since it builds a set of meshes rather than one.
 	 */
-	void BatchBuild(const TArray<UStaticMesh*>& InStaticMeshes, const UStaticMesh::FBuildParameters& BuildParameters, TFunction<bool(UStaticMesh*)> InProgressCallback);
+	virtual void BatchBuild(const TArray<UStaticMesh*>& InStaticMeshes, const UStaticMesh::FBuildParameters& BuildParameters, TFunction<bool(UStaticMesh*)> InProgressCallback) override;
 
 	/** First step of building the owner, on the game thread: prepares the collision and releases the render resources. Context is null for a build that isn't async. */
-	void BeginBuild(FStaticMeshBuildContext* Context);
+	virtual void BeginBuild(FStaticMeshBuildContext* Context) override;
 
 	/** Builds the owner's render data, collision and navigation data. Returns whether the render data changed. */
-	bool ExecuteBuild(const UStaticMesh::FBuildParameters& BuildParameters);
+	virtual bool ExecuteBuild(const UStaticMesh::FBuildParameters& BuildParameters) override;
 
 	/** Last step of building the owner, on the game thread: creates the render resources and updates the components that use it. */
-	void FinishBuild(const TArray<IStaticMeshComponent*>& InAffectedComponents, bool bHasRenderDataChanged, bool bShouldComputeExtendedBounds);
+	virtual void FinishBuild(const TArray<IStaticMeshComponent*>& InAffectedComponents, bool bHasRenderDataChanged, bool bShouldComputeExtendedBounds) override;
+
+	/** The key and raw hash the Nanite streaming pages of a render data the owner holds were cached under; false for any other render data. */
+	virtual bool GetNaniteStreamingDDCKey(const FStaticMeshRenderData& RenderData, UE::DerivedData::FCacheKeyProxy& OutKey, FIoHash& OutRawHash) const override;
+
+	/**
+	 * Records whether the cook platform uses ray tracing and keeps mesh cards, which decide what the owner's cooked data
+	 * keeps, so incremental cooks recook it when they change.
+	 */
+	virtual void RecordPlatformCookDependencies(UE::Cook::FCookEventContext& CookContext) override;
 
 	/**
 	 * Returns the render data of the owner for the target platform: the running render data when its key matches, otherwise one

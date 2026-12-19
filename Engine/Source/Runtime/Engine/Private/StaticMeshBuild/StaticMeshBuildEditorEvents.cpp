@@ -5,6 +5,7 @@
 
 #if WITH_EDITOR
 #include "Engine/StaticMesh.h"
+#include "EngineLogs.h"
 #include "RenderUtils.h"
 #include "StaticMeshNaniteData.h"
 #include "StaticMeshRenderData.h"
@@ -33,5 +34,13 @@ bool IStaticMeshBuildEditorEvents::HasNaniteFallbackMesh(const FStaticMeshRender
 {
 	check(RenderData.NaniteData->HasValidNaniteData());
 	return AreNaniteFallbackMeshesEnabledForPlatform(ShaderPlatform) || RenderData.NaniteData->HasNaniteFallbackMesh();
+}
+
+void IStaticMeshBuildEditorEvents::BatchBuild(const TArray<UStaticMesh*>& InStaticMeshes, const UStaticMesh::FBuildParameters& BuildParameters, TFunction<bool(UStaticMesh*)> InProgressCallback)
+{
+	if (!InStaticMeshes.IsEmpty())
+	{
+		UE_LOGF(LogStaticMesh, Warning, "This target has no static mesh build: %d static meshes were not built.", InStaticMeshes.Num());
+	}
 }
 #endif

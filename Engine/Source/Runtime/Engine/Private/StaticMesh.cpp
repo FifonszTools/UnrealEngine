@@ -66,19 +66,15 @@
 #include "MeshBudgetProjectSettings.h"
 #include "MeshUtilitiesCommon.h"
 #include "PlatformInfo.h"
-#include "Cooker/CookDependency.h"
-#include "Cooker/CookDependencyContext.h"
 #include "Cooker/CookEvents.h"
 #include "Interfaces/ITargetPlatform.h"
 #include "Interfaces/ITargetPlatformManagerModule.h"
 #include "Misc/ConfigAccessTracking.h"
-#include "Serialization/CompactBinaryWriter.h"
 #include "ObjectCacheContext.h"
 #include "Misc/DataValidation.h"
 #include "Engine/Texture2D.h"
 #include "Hash/xxhash.h"
 
-#include "Serialization/CompactBinary.h"
 #include "StaticMeshLODCache.h"
 #include "StaticMeshNaniteDataCache.h"
 #include "DataDrivenShaderPlatformInfo.h"
@@ -92,6 +88,7 @@
 #include "StaticMeshNaniteData.h"
 #include "StaticMeshEngineData.h"
 #include "StaticMeshPrivateConstants.h"
+#include "Engine/StaticMeshBuildEditorEvents.h"
 #include "Engine/StaticMeshSocket.h"
 #include "MaterialDomain.h"
 #include "ProfilingDebugging/CookStats.h"
@@ -107,9 +104,7 @@
 #include "StaticMeshBuild/StaticMeshDerivedDataKey.h"
 
 #if WITH_EDITOR
-#include "Engine/StaticMeshBuildEditorEvents.h"
 #include "StaticMeshBuild/IStaticMeshBuildHost.h"
-#include "StaticMeshBuild/StaticMeshBuildEvents.h"
 #include "StaticMeshEngineRenderData.h"
 #endif
 
@@ -1761,12 +1756,6 @@ void UStaticMesh::PostLoad()
 	}
 }
 
-namespace UE::StaticMesh::Private
-{
-// Bump when the rule for keeping card data changes. It's in the class schema, so incremental cooks recook every static mesh.
-constexpr int32 StaticMeshCardRepresentationForCookVersion = 1;
-}
-
 #if WITH_EDITORONLY_DATA
 void UStaticMesh::DeclareConstructClasses(TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass* SpecificSubclass)
 {
@@ -1786,87 +1775,12 @@ void UStaticMesh::AppendToClassSchema(FAppendToClassSchemaContext& Context)
 #endif
 
 #if WITH_EDITOR
-namespace UE::StaticMesh::Private
-{
-
-constexpr int32 StaticMeshRayTracingSupportForCookVersion = 1;
-
-void HashStaticMeshRayTracingSupportForCook(FCbFieldViewIterator Args, UE::Cook::FCookDependencyContext& Context)
-{
-	FCbFieldViewIterator ArgField(Args);
-	const int32 Version = (ArgField++).AsInt32();
-	if (Version != StaticMeshRayTracingSupportForCookVersion)
-	{
-		Context.LogError(FString::Printf(TEXT("Unsupported version %d."), Version));
-		return;
-	}
-	const FString PlatformName((ArgField++).AsString());
-	const ITargetPlatform* TargetPlatform = GetTargetPlatformManagerRef().FindTargetPlatform(PlatformName);
-	if (!TargetPlatform)
-	{
-		Context.LogError(FString::Printf(TEXT("Target platform %s is not available."), *PlatformName));
-		return;
-	}
-	const bool bUsesRayTracing = UStaticMesh::DoesTargetPlatformUseRayTracing(TargetPlatform);
-	Context.Update(&bUsesRayTracing, sizeof(bUsesRayTracing));
-}
-
-UE_COOK_DEPENDENCY_FUNCTION(HashStaticMeshRayTracingSupportForCook, HashStaticMeshRayTracingSupportForCook);
-
-void RecordStaticMeshRayTracingSupportForCook(UE::Cook::FCookEventContext& CookContext)
-{
-	// Cooked static mesh data keeps or strips its ray tracing data based on the target platform's ray tracing
-	// settings, and the reads of those settings are excluded from automatic config-access tracking (see
-	// UStaticMesh::DoesTargetPlatformUseRayTracing), so record the dependency explicitly for the platform being
-	// cooked.
-	FCbWriter Writer;
-	Writer << StaticMeshRayTracingSupportForCookVersion;
-	Writer << CookContext.GetTargetPlatform()->PlatformName();
-	CookContext.AddLoadBuildDependency(UE::Cook::FCookDependency::Function(
-		UE_COOK_DEPENDENCY_FUNCTION_CALL(HashStaticMeshRayTracingSupportForCook), Writer.Save()));
-}
-
-void HashStaticMeshCardRepresentationForCook(FCbFieldViewIterator Args, UE::Cook::FCookDependencyContext& Context)
-{
-	FCbFieldViewIterator ArgField(Args);
-	const int32 Version = (ArgField++).AsInt32();
-	if (Version != StaticMeshCardRepresentationForCookVersion)
-	{
-		Context.LogError(FString::Printf(TEXT("Unsupported version %d."), Version));
-		return;
-	}
-	const FString PlatformName((ArgField++).AsString());
-	const ITargetPlatform* TargetPlatform = GetTargetPlatformManagerRef().FindTargetPlatform(PlatformName);
-	if (!TargetPlatform)
-	{
-		Context.LogError(FString::Printf(TEXT("Target platform %s is not available."), *PlatformName));
-		return;
-	}
-	const bool bKeepsCards = FRenderDataEngine::KeepsCardRepresentationData(TargetPlatform);
-	Context.Update(&bKeepsCards, sizeof(bKeepsCards));
-}
-
-UE_COOK_DEPENDENCY_FUNCTION(HashStaticMeshCardRepresentationForCook, HashStaticMeshCardRepresentationForCook);
-
-void RecordStaticMeshCardRepresentationForCook(UE::Cook::FCookEventContext& CookContext)
-{
-	// Whether cooked meshes keep their cards, so incremental cooks recook them when that changes.
-	FCbWriter Writer;
-	Writer << StaticMeshCardRepresentationForCookVersion;
-	Writer << CookContext.GetTargetPlatform()->PlatformName();
-	CookContext.AddLoadBuildDependency(UE::Cook::FCookDependency::Function(
-		UE_COOK_DEPENDENCY_FUNCTION_CALL(HashStaticMeshCardRepresentationForCook), Writer.Save()));
-}
-
-} // namespace UE::StaticMesh::Private
-
 void UStaticMesh::OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext)
 {
 	Super::OnCookEvent(CookEvent, CookContext);
 	if (CookEvent == UE::Cook::ECookEvent::PlatformCookDependencies && CookContext.IsCooking())
 	{
-		UE::StaticMesh::Private::RecordStaticMeshRayTracingSupportForCook(CookContext);
-		UE::StaticMesh::Private::RecordStaticMeshCardRepresentationForCook(CookContext);
+		IStaticMeshBuildEditorEvents::Get(this).RecordPlatformCookDependencies(CookContext);
 	}
 }
 
@@ -3283,6 +3197,68 @@ void UStaticMesh::OnNaniteAssemblyReferenceBuilt(UStaticMesh* Reference)
 }
 
 #endif
+
+void UStaticMesh::Build(const FBuildParameters& BuildParameters)
+{
+#if WITH_EDITOR
+	FFormatNamedArguments Args;
+	Args.Add(TEXT("Path"), FText::FromString(GetPathName()));
+	const FText StatusUpdate = FText::Format(NSLOCTEXT("StaticMeshEditor", "BeginStaticMeshBuildingTask", "({Path}) Building"), Args);
+	FScopedSlowTask StaticMeshBuildingSlowTask(1, StatusUpdate);
+	if (!BuildParameters.bInSilent)
+	{
+		StaticMeshBuildingSlowTask.MakeDialogDelayed(1.0f);
+	}
+	StaticMeshBuildingSlowTask.EnterProgressFrame(1);
+#endif // #if WITH_EDITOR
+
+	BatchBuild({ this }, BuildParameters, nullptr);
+}
+
+void UStaticMesh::BatchBuild(const TArray<UStaticMesh*>& InStaticMeshes, const FBuildParameters& BuildParameters, TFunction<bool(UStaticMesh*)> InProgressCallback)
+{
+#if WITH_EDITOR
+	// The batch build covers a set of meshes, not one, so it runs on the class default object.
+	IStaticMeshBuildEditorEvents::Get(GetMutableDefault<UStaticMesh>()).BatchBuild(InStaticMeshes, BuildParameters, MoveTemp(InProgressCallback));
+#else
+	UE_LOGF(LogStaticMesh, Fatal, "UStaticMesh::Build should not be called on non-editor builds.");
+#endif
+}
+
+void UStaticMesh::Build(bool bInSilent, TArray<FText>* OutErrors)
+{
+	FBuildParameters BuildParameters;
+	BuildParameters.bInSilent = bInSilent;
+	BuildParameters.OutErrors = OutErrors;
+	Build(BuildParameters);
+}
+
+void UStaticMesh::BatchBuild(const TArray<UStaticMesh*>& InStaticMeshes, bool bInSilent, TFunction<bool(UStaticMesh*)> InProgressCallback, TArray<FText>* OutErrors)
+{
+	FBuildParameters BuildParameters;
+	BuildParameters.bInSilent = bInSilent;
+	BuildParameters.OutErrors = OutErrors;
+	BatchBuild(InStaticMeshes, BuildParameters, InProgressCallback);
+}
+
+#if WITH_EDITOR
+
+void UStaticMesh::BeginBuildInternal(FStaticMeshBuildContext* Context)
+{
+	IStaticMeshBuildEditorEvents::Get(this).BeginBuild(Context);
+}
+
+bool UStaticMesh::ExecuteBuildInternal(const FBuildParameters& BuildParameters)
+{
+	return IStaticMeshBuildEditorEvents::Get(this).ExecuteBuild(BuildParameters);
+}
+
+void UStaticMesh::FinishBuildInternal(const TArray<IStaticMeshComponent*>& InAffectedComponents, bool bHasRenderDataChanged, bool bShouldComputeExtendedBounds)
+{
+	IStaticMeshBuildEditorEvents::Get(this).FinishBuild(InAffectedComponents, bHasRenderDataChanged, bShouldComputeExtendedBounds);
+}
+
+#endif // #if WITH_EDITOR
 
 void UStaticMesh::UpdateStaticMaterialsInfoCache(const TArray<FStaticMaterial>& InMaterials)
 {
