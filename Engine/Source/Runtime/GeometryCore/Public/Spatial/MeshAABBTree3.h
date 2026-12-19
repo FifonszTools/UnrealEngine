@@ -74,6 +74,7 @@ class TMeshAABBTree3 : public IMeshSpatial
 
 public:
 	using MeshType = TriangleMeshType;
+	// Returns the axis, 0 to 2, on which to split a set of triangles at tree depth Depth. Box is the bounds of the triangles' centroids.
 	using GetSplitAxisFunc = TUniqueFunction<int(int Depth, const FAxisAlignedBox3d& Box)>;
 
 private:
@@ -1624,13 +1625,15 @@ private:
 			return;
 		}
 
-		//compute interval along an axis and find midpoint
-		int axis = GetSplitAxis(Depth, Box);
-		FInterval1d interval = FInterval1d::Empty();
+		FAxisAlignedBox3d CenterBounds = FAxisAlignedBox3d::Empty();
 		for (int i = 0; i < ICount; ++i)
 		{
-			interval.Contain(Centers[IStart + i][axis]);
+			CenterBounds.Contain(Centers[IStart + i]);
 		}
+
+		//compute interval along an axis and find midpoint
+		int axis = GetSplitAxis(Depth, CenterBounds);
+		FInterval1d interval(CenterBounds.Min[axis], CenterBounds.Max[axis]);
 		double midpoint = interval.Center();
 
 		int n0, n1;
