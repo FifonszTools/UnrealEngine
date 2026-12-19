@@ -2,7 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 /**
- * MaterialExpressionCollectionTransform.h - a node that references a transform (5 consecutive vector elements) in a MaterialParameterCollection
+ * MaterialExpressionCollectionParameter.h - a node that references a single parameter in a MaterialParameterCollection
  */
 
 #pragma once
@@ -13,44 +13,41 @@
 #if WITH_EDITOR
 #include "Materials/MaterialExpression.h"
 #endif // WITH_EDITOR
-#include "MaterialExpressionCollectionTransform.generated.h"
+#include "MaterialExpressionCollectionParameter.generated.h"
+
+#define UE_API MATERIALBUILD_API
 
 struct FPropertyChangedEvent;
 
-UENUM()
-enum class EParameterCollectionTransformType : uint8
-{
-	Position UMETA(ToolTip = "Float 4x4 matrix (includes translation, 4 input elements, output float3 or float4 depending on input)"),
-	Vector UMETA(ToolTip = "Float 3x3 matrix (rotation only, 3 input elements, output float3)"),
-	Projection UMETA(ToolTip = "Float 4x4 projection matrix (optimized assuming only m11 m22 m33 m34 m43 m44 non-zero, 4 input elements, output float4)"),
-	LocalToWorld UMETA(ToolTip = "LWC matrix (float 4x4, post tile offset, 5 vector elements, output LWC float3)"),
-	WorldToLocal UMETA(ToolTip = "LWC inverse matrix (float 4x4, pre tile offset, 5 vector elements, output float3 or float4 depending on input)")
-};
-
 #if WITH_EDITOR
-// Node that uses 3 to 5 consecutive vector elements of a Material Parameter Collection as a Transform matrix
-UCLASS(hidecategories = object, MinimalAPI)
-class UMaterialExpressionCollectionTransform : public UMaterialExpression
+UCLASS(hidecategories=object, MinimalAPI, Partial, ScriptPackage=Engine)
+class UMaterialExpressionCollectionParameter : public UMaterialExpression
 {
 	GENERATED_UCLASS_BODY()
 
-	UPROPERTY()
-	FExpressionInput Input;
-
 	/** The Parameter Collection to use. */
-	UPROPERTY(EditAnywhere, Category=MaterialExpressionCollectionTransform)
+	UPROPERTY(EditAnywhere, Category=MaterialExpressionCollectionParameter)
 	TObjectPtr<class UMaterialParameterCollection> Collection;
 
 	/** Name of the parameter being referenced. */
-	UPROPERTY(EditAnywhere, Category=MaterialExpressionCollectionTransform)
+	UPROPERTY(EditAnywhere, Category=MaterialExpressionCollectionParameter)
 	FName ParameterName;
+
+	/** GUID that should be unique within the material, this is used for parameter renaming. */
+	UPROPERTY()
+	FGuid ExpressionGUID;
+
+	/** The name of the parameter Group to display in MaterialInstance Editor. Default is None group */
+	UPROPERTY(EditAnywhere, Category=MaterialExpressionCollectionParameter)
+	FName Group;
+
+	/** Controls where the this parameter is displayed in a material instance parameter list. The lower the number the higher up in the parameter list. */
+	UPROPERTY(EditAnywhere, Category=MaterialExpressionCollectionParameter)
+	int32 SortPriority = 32;
 
 	/** Id that is set from the name, and used to handle renaming of collection parameters. */
 	UPROPERTY()
 	FGuid ParameterId;
-
-	UPROPERTY(EditAnywhere, Category=MaterialExpressionCollectionTransform)
-	EParameterCollectionTransformType TransformType;
 
 	//~ Begin UObject Interface.
 #if WITH_EDITOR
@@ -62,7 +59,6 @@ class UMaterialExpressionCollectionTransform : public UMaterialExpression
 	//~ Begin UMaterialExpression Interface
 #if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual void AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis) override;
 	virtual FCacheAttemptDependency GetCacheAttemptDependency() const override { return { .Collection = Collection.Get() }; }
@@ -70,10 +66,17 @@ class UMaterialExpressionCollectionTransform : public UMaterialExpression
 	virtual bool HasAParameterName() const override { return true; }
 	virtual FName GetParameterName() const override { return ParameterName; }
 	virtual void SetParameterName(const FName& Name) override { ParameterName = Name; }
+
+	UE_API virtual bool GetParameterValue(FMaterialParameterMetadata& OutMeta) const override;
+	UE_API virtual bool SetParameterValue(const FName& Name, const FMaterialParameterMetadata& Meta, EMaterialExpressionSetParameterValueFlags Flags = EMaterialExpressionSetParameterValueFlags::None) override;
+
 	virtual void ValidateParameterName(const bool bAllowDuplicateName) override {};
 
 	virtual bool MatchesSearchQuery( const TCHAR* SearchQuery ) override;
+
 #endif
 	//~ End UMaterialExpression Interface
 };
 #endif // WITH_EDITOR
+
+#undef UE_API

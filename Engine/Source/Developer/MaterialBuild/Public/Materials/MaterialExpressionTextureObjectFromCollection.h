@@ -11,7 +11,7 @@
 #include "MaterialExpressionTextureObjectFromCollection.generated.h"
 
 /** Describes how textures are sampled for materials */
-UENUM(BlueprintType)
+UENUM(BlueprintType, ScriptPackage=Engine)
 enum class ETextureCollectionMemberType : uint8
 {
 	Texture2D        UMETA(DisplayName = "Texture 2D"),
@@ -37,7 +37,7 @@ inline EMaterialValueType MaterialValueTypeFromTextureCollectionMemberType(EText
 }
 
 #if WITH_EDITOR
-UCLASS(MinimalAPI)
+UCLASS(MinimalAPI, Partial, ScriptPackage=Engine)
 class UMaterialExpressionTextureObjectFromCollection : public UMaterialExpression
 {
 	GENERATED_BODY()
@@ -61,7 +61,6 @@ public:
 
 	//~ Begin UMaterialExpression Interface
 	virtual void Build(FMaterialEmitter& Emitter) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual EMaterialValueType GetInputValueType(int32 InputIndex) override;
 	virtual EMaterialValueType GetOutputValueType(int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;

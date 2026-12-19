@@ -8,8 +8,10 @@
 #endif // WITH_EDITOR
 #include "MaterialExpressionTextureCollectionParameter.generated.h"
 
+#define UE_API MATERIALBUILD_API
+
 #if WITH_EDITOR
-UCLASS(MinimalAPI)
+UCLASS(MinimalAPI, Partial, ScriptPackage=Engine)
 class UMaterialExpressionTextureCollectionParameter : public UMaterialExpressionTextureCollection
 {
 	GENERATED_UCLASS_BODY()
@@ -33,7 +35,6 @@ class UMaterialExpressionTextureCollectionParameter : public UMaterialExpression
 	//~ Begin UMaterialExpression Interface
 	virtual void  Build(FMaterialEmitter& Emitter) override;
 	virtual void  GetCaption(TArray<FString>& OutCaptions) const override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 
 	virtual bool    CanRenameNode() const override;
 	virtual FString GetEditableName() const override;
@@ -50,7 +51,10 @@ class UMaterialExpressionTextureCollectionParameter : public UMaterialExpression
 	virtual FGuid& GetParameterExpressionId() override;
 	//~ End UMaterialExpression Interface
 
-	bool TextureCollectionIsValid(UTextureCollection* InTextureCollection, FString& OutMessage);
+	/** Called by the legacy translation of this expression. */
+	UE_API bool TextureCollectionIsValid(UTextureCollection* InTextureCollection, FString& OutMessage);
 	bool SetParameterValue(const FName& InParameterName, UTextureCollection* InValue, EMaterialExpressionSetParameterValueFlags Flags = EMaterialExpressionSetParameterValueFlags::None);
 };
 #endif // WITH_EDITOR
+
+#undef UE_API
