@@ -175,6 +175,27 @@ bool ContainsName(const TArray64<uint8>& PackageBytes, FName Name)
 	return false;
 }
 
+/**
+ * True if the package bytes contain a name map entry that is exactly the ANSI string Name: its length with the terminator,
+ * its characters, then the terminator. Unlike ContainsName, a name inside a longer name, such as a package in an object path, doesn't match.
+ */
+bool ContainsNameEntry(const TArray64<uint8>& PackageBytes, const FString& Name)
+{
+	const FTCHARToUTF8 NameUtf8(*Name);
+	const int32 SerializedLength = NameUtf8.Length() + 1;
+	TArray<uint8> Entry;
+	Entry.Append(reinterpret_cast<const uint8*>(&SerializedLength), sizeof(SerializedLength));
+	Entry.Append(reinterpret_cast<const uint8*>(NameUtf8.Get()), SerializedLength);
+	for (int64 Offset = 0; Offset + Entry.Num() <= PackageBytes.Num(); ++Offset)
+	{
+		if (FMemory::Memcmp(PackageBytes.GetData() + Offset, Entry.GetData(), Entry.Num()) == 0)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
 } // namespace UE::Cook::SavePackageTests
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FObjectCreatedInPreSaveDeclaresCookDependenciesTest,
@@ -325,8 +346,10 @@ bool FCurveAtlasCurvesCookOnlyToOptionalTest::RunTest(const FString& Parameters)
 
 	if (TestTrue(TEXT("The cook-save succeeds"), Result.IsSuccessful() && !PackageBytes.IsEmpty()))
 	{
-		TestFalse(TEXT("The game package doesn't import the curve"), SavePackageTests::ContainsName(PackageBytes, CurvePackage->GetFName()));
-		TestTrue(TEXT("The optional package imports the curve"), SavePackageTests::ContainsName(OptionalPackageBytes, CurvePackage->GetFName()));
+		// Importing the curve would add its package's name; the game package only has the curve's path, for the runtime lookup
+		TestFalse(TEXT("The game package doesn't import the curve"), SavePackageTests::ContainsNameEntry(PackageBytes, CurvePackage->GetName()));
+		TestTrue(TEXT("The game package has the curve's path"), SavePackageTests::ContainsNameEntry(PackageBytes, Curve->GetPathName()));
+		TestTrue(TEXT("The optional package imports the curve"), SavePackageTests::ContainsNameEntry(OptionalPackageBytes, CurvePackage->GetName()));
 	}
 
 	Atlas->ClearFlags(RF_Standalone);
