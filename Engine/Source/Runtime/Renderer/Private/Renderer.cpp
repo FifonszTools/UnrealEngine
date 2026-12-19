@@ -219,9 +219,8 @@ void FRendererModule::ShutdownModule()
 	void CleanupOcclusionSubmittedFence();
 	CleanupOcclusionSubmittedFence();
 
-	// Once shut down, the renderer is not made again: a later GetRendererModule fails.
+	// The create function belongs to whoever registered it; only this module's own pointer is cleared.
 	SetRendererModule(nullptr);
-	SetCreateRendererFunc(nullptr);
 }
 
 void FRendererModule::OnWorldCleanup(UWorld* World, bool bSessionEnded, bool bCleanupResources, bool bWorldChanged)
