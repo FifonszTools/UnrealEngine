@@ -84,7 +84,7 @@ private:
 	int TopDownLeafMaxTriCount = 3;
 
 	// Minimum triangle count of a tree split that runs in parallel. Also the minimum batch size of the parallel centroid pass.
-	static constexpr int32 ParallelBuildMinTriangles = 2048;
+	static constexpr int32 ParallelBuildMinTriangles = 1024;
 	// Build steps at this depth and deeper run serially. Bounds the nesting of parallel splits on unbalanced trees.
 	static constexpr int32 ParallelBuildMaxDepth = 32;
 
@@ -223,6 +223,7 @@ public:
 	}
 
 	// Build can call GetSplitAxisIn from several threads at once.
+	// If the axis it returns has no centroid spread, Build splits on the widest axis instead.
 	void SetBuildOptions(int32 MaxBoxTriCount, GetSplitAxisFunc&& GetSplitAxisIn = MakeDefaultSplitAxisFunc())
 	{
 		TopDownLeafMaxTriCount = MaxBoxTriCount;
@@ -1630,6 +1631,10 @@ private:
 
 		//compute interval along an axis and find midpoint
 		int axis = GetSplitAxis(Depth, CenterBounds);
+		if (CenterBounds.Max[axis] - CenterBounds.Min[axis] <= FMathd::ZeroTolerance)
+		{
+			axis = MaxElementIndex(CenterBounds.Diagonal());
+		}
 		FInterval1d interval(CenterBounds.Min[axis], CenterBounds.Max[axis]);
 		double midpoint = interval.Center();
 
