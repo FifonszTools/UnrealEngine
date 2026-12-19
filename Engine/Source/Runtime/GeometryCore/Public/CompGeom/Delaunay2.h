@@ -102,7 +102,7 @@ public:
 	// Source for random permutations, used internally in the triangulation algorithm
 	FRandomStream RandomStream;
 
-	// Option to keep extra vertex->edge adjacency data; useful if you will call ConstrainEdges many times on the same triangulation
+	// Unused. Has no effect on results or speed.
 	bool bKeepFastEdgeAdjacencyData = false;
 
 	// Option to fail, returning false and setting EResult::MissingEdges, if a requested constraint edge is not in the result (e.g., it crosses another constraint, or was split at a vertex)
