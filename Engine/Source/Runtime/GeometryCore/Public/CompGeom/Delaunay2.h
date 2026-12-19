@@ -109,8 +109,9 @@ public:
 	// If false, insertion is best-effort. The call still reports success, and per-edge outcomes remain available via EdgeResultsOut.
 	bool bValidateEdges = true;
 
-	// Option to automatically track duplicate vertices and treat edges that reference them as if they referenced the instance that was actually used in the triangulation
-	// Note: Cannot change this to 'true' *after* triangulation and then call ConstrainEdges; duplicate vertices will only be detected on their initial insertion
+	// Option to count an edge to a dropped duplicate vertex as the edge to the vertex it coincides with, in per-edge results, edge validation, HasEdges and IsDelaunay.
+	// Either way, such edges are inserted and filled using the vertex the duplicate coincides with.
+	// Set it before Triangulate. Changing it before a later ConstrainEdges is not supported.
 	bool bAutomaticallyFixEdgesToDuplicateVertices = false;
 
 	// TODO: it would often be useful to pass in sparse vertex data
@@ -244,7 +245,7 @@ public:
 	 * If a Winding-Number-based fill mode is used, assumes edges are oriented and tracks the winding number across edges
 	 *
 	 * @param TrianglesOut				Will be filled with a subset of the triangulation that is 'inside' the given edges, as defined by the FillMode
-	 * @param Edges						The array of edges that were already constrained in the triangulation (by a previous call to Triangulate or ConstrainEdges)
+	 * @param Edges						The array of edges that were already constrained in the triangulation (by a previous call to Triangulate or ConstrainEdges), including any that were split at vertices lying on them or that end at a dropped duplicate vertex
 	 * @param FillMode					Strategy to use to define which triangles to include in the output
 	 * @return							true if the result was well defined and consistent; false otherwise. Solid fill mode always has a well defined result; Winding-number-based fills do not if the edges have open spans.
 	 *									Note the triangulation will still be filled by best-effort even if the function returns false.
@@ -272,8 +273,8 @@ public:
 	 * Get (by reference) the triangles that are inside the given edges, removing the outside-boundary triangles and the inside-hole triangles
 	 * 
 	 * @param TrianglesOut					Will be filled with a subset of the triangulation that is 'inside' the given edges, as defined by the FillMode
-	 * @param BoundaryEdges					Constrained edges in the triangulation that define the boundary of the desired shape
-	 * @param HoleEdges						Constrained edges in the triangulation that define inner holes of the desired shape
+	 * @param BoundaryEdges					Constrained edges in the triangulation that define the boundary of the desired shape, including any that were split at vertices lying on them or that end at a dropped duplicate vertex
+	 * @param HoleEdges						Constrained edges in the triangulation that define inner holes of the desired shape, including any that were split at vertices lying on them or that end at a dropped duplicate vertex
 	 * @return								true if any result was successfully computed (including an empty result).
 	 *										Currently only returns false if Triangulate() has not been called yet.
 	 */
@@ -301,7 +302,7 @@ public:
 	// @return true if the input had duplicate vertices, and so not all vertices could be used in the triangulation.
 	GEOMETRYCORE_API bool HasDuplicates() const;
 
-	// @return if bAutomaticallyFixEdgesToDuplicateVertices was set during triangulation, will return the remapped vertex index for any duplicate vertices, or Index if the vertex was not remapped.
+	// @return the vertex a dropped duplicate vertex coincides with, or Index if it is not a dropped duplicate
 	GEOMETRYCORE_API int32 RemapIfDuplicate(int32 Index) const;
 
 

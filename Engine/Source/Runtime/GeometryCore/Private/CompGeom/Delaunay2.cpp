@@ -11,6 +11,7 @@
 #include "Algo/RemoveIf.h"
 
 #include "Async/ParallelFor.h"
+#include "Templates/Function.h"
 
 namespace UE
 {
@@ -25,7 +26,7 @@ struct FDelaunay2Connectivity
 	static constexpr int32 GhostIndex = -1;
 	static constexpr int32 InvalidIndex = -2;
 
-	FDelaunay2Connectivity(bool bTrackDuplicateVertices) : bTrackDuplicateVertices(bTrackDuplicateVertices)
+	FDelaunay2Connectivity(bool bMatchEdgesToDuplicates) : bMatchEdgesToDuplicates(bMatchEdgesToDuplicates)
 	{}
 
 	void Empty(int32 ExpectedMaxVertices = 0)
@@ -34,6 +35,7 @@ struct FDelaunay2Connectivity
 		EdgeToVert.Empty(ExpectedMaxVertices * 2 * 3);
 		DisableVertexAdjacency();
 		ConstrainedEdges.Empty();
+		SplitConstraints.Empty();
 	}
 
 	// just turns on faster vertex->edge lookups, at cost of increased storage and bookkeeping
@@ -188,18 +190,17 @@ struct FDelaunay2Connectivity
 
 		TMap<FIndex2i, int> EdgeDelta;
 		EdgeDelta.Reserve(Edges.Num());
-		for (const FIndex2i& Edge : Edges)
+		for (FIndex2i Edge : Edges)
 		{
-			FIndex2i Unoriented = Edge;
-			if (bTrackDuplicateVertices)
+			// Constraints to a dropped duplicate are inserted to the vertex it coincides with, whatever MatchesEdgesToDuplicates() returns
+			FixDuplicatesOnEdge(Edge);
+			ForEachConstraintPiece(Edge, [&EdgeDelta, FillMode](const FIndex2i& Piece)
 			{
-				FixDuplicatesOnEdge(Unoriented);
-			}
-			bool bIsReversed = Unoriented.A > Unoriented.B;
-			Unoriented = AsUnorientedEdge(Unoriented);
-			int32 Sign = (bIsReversed && FillMode != FDelaunay2::EFillMode::Solid) ? -1 : 1;
-			int32& Delta = EdgeDelta.FindOrAdd(Unoriented, 0);
-			Delta += Sign;
+				bool bIsReversed = Piece.A > Piece.B;
+				int32 Sign = (bIsReversed && FillMode != FDelaunay2::EFillMode::Solid) ? -1 : 1;
+				int32& Delta = EdgeDelta.FindOrAdd(AsUnorientedEdge(Piece), 0);
+				Delta += Sign;
+			});
 		}
 
 
@@ -362,12 +363,11 @@ struct FDelaunay2Connectivity
 		{
 			for (FIndex2i Edge : Edges)
 			{
-				if (bTrackDuplicateVertices)
+				FixDuplicatesOnEdge(Edge);
+				ForEachConstraintPiece(Edge, [&Set](const FIndex2i& Piece)
 				{
-					FixDuplicatesOnEdge(Edge);
-				}
-				Edge = AsUnorientedEdge(Edge);
-				Set.Add(Edge);
+					Set.Add(AsUnorientedEdge(Piece));
+				});
 			}
 		};
 		AddToSet(BoundaryEdges, BoundarySet);
@@ -554,9 +554,9 @@ struct FDelaunay2Connectivity
 		DuplicateVertices.Add(Duplicate, Orig);
 	}
 
-	bool HasDuplicateTracking() const
+	bool MatchesEdgesToDuplicates() const
 	{
-		return bTrackDuplicateVertices;
+		return bMatchEdgesToDuplicates;
 	}
 
 	// called during triangulation when a duplicate vertex is found
@@ -602,9 +602,39 @@ struct FDelaunay2Connectivity
 		ConstrainedEdges.Add(AsUnorientedEdge(Edge));
 	}
 
-	void RemoveConstrainedEdge(const FIndex2i& Edge)
+	// Records that constraint Edge was split at Vertex, which lies strictly inside it
+	void AddSplitConstraint(const FIndex2i& Edge, int32 Vertex)
+	{
+		SplitConstraints.Add(AsUnorientedEdge(Edge), Vertex);
+	}
+
+	// Replaces constrained edge Edge with two constrained edges through Vertex, and records the split
+	void SplitConstrainedEdge(const FIndex2i& Edge, int32 Vertex)
 	{
 		ConstrainedEdges.Remove(AsUnorientedEdge(Edge));
+		AddConstrainedEdge(FIndex2i(Edge.A, Vertex));
+		AddConstrainedEdge(FIndex2i(Vertex, Edge.B));
+		AddSplitConstraint(Edge, Vertex);
+	}
+
+	// Calls PieceFn on each piece Edge was split into, in order from Edge.A to Edge.B, or on Edge itself if it wasn't split
+	void ForEachConstraintPiece(const FIndex2i& Edge, TFunctionRef<void(const FIndex2i&)> PieceFn) const
+	{
+		TArray<FIndex2i, TInlineAllocator<8>> ToExpand;
+		ToExpand.Add(Edge);
+		while (!ToExpand.IsEmpty())
+		{
+			FIndex2i Piece = ToExpand.Pop(EAllowShrinking::No);
+			if (const int32* SplitVertex = SplitConstraints.Find(AsUnorientedEdge(Piece)))
+			{
+				ToExpand.Add(FIndex2i(*SplitVertex, Piece.B));
+				ToExpand.Add(FIndex2i(Piece.A, *SplitVertex));
+			}
+			else
+			{
+				PieceFn(Piece);
+			}
+		}
 	}
 
 	bool IsEdgeConstrained(const FIndex2i& Edge) const
@@ -705,11 +735,17 @@ protected:
 	bool bUseAdjCache = false;
 
 	bool bHasDuplicates = false;
-	bool bTrackDuplicateVertices = false;
+	// Whether an edge to a dropped duplicate vertex counts as the edge to the vertex it coincides with, in per-edge results and queries.
+	// Insertion and fills use the coincident vertex either way.
+	bool bMatchEdgesToDuplicates = false;
 	TMap<int32, int32> DuplicateVertices;
 
 	// Unoriented edges inserted as constraints
 	TSet<FIndex2i> ConstrainedEdges;
+
+	// Constraints split at a vertex exactly on them, keyed by unoriented constraint after duplicate remapping.
+	// The value is the split vertex. Either half may have its own entry.
+	TMap<FIndex2i, int32> SplitConstraints;
 
 	static inline int32 VertexIDToAdjIndex(int32 VertexID)
 	{
@@ -934,9 +970,7 @@ namespace DelaunayInternal
 		}
 		for (const FIndex2i& SplitEdge : SplitConstrainedEdges)
 		{
-			Connectivity.RemoveConstrainedEdge(SplitEdge);
-			Connectivity.AddConstrainedEdge(FIndex2i(SplitEdge.A, ToInsertV));
-			Connectivity.AddConstrainedEdge(FIndex2i(ToInsertV, SplitEdge.B));
+			Connectivity.SplitConstrainedEdge(SplitEdge, ToInsertV);
 		}
 
 		return Border.Num() > 0 ? FIndex3i(Border[0].B, Border[0].A, ToInsertV) : FIndex3i::Invalid();
@@ -1231,7 +1265,7 @@ namespace DelaunayInternal
 		SkipSet.Reserve(SkipEdgesIn.Num());
 		for (FIndex2i Edge : SkipEdgesIn)
 		{
-			if (Connectivity.HasDuplicateTracking())
+			if (Connectivity.MatchesEdgesToDuplicates())
 			{
 				Connectivity.FixDuplicatesOnEdge(Edge);
 			}
@@ -1551,7 +1585,7 @@ namespace DelaunayInternal
 			FIndex2i Edge = Edges[EdgeIdx];
 			Connectivity.FixDuplicatesOnEdge(Edge);
 			int32 DroppedEndpoint = INDEX_NONE;
-			if (!Connectivity.HasDuplicateTracking())
+			if (!Connectivity.MatchesEdgesToDuplicates())
 			{
 				if (Edge.A != Edges[EdgeIdx].A)
 				{
@@ -1593,6 +1627,7 @@ namespace DelaunayInternal
 				{
 					break;
 				}
+				Connectivity.AddSplitConstraint(FIndex2i(PieceStart, Edge.B), PieceEnd);
 				bSplit = true;
 				PieceStart = PieceEnd;
 				// each piece looks up its endpoints' edges
@@ -1755,8 +1790,8 @@ bool FDelaunay2::Triangulate(TArrayView<const FVector2f> Vertices, TArrayView<co
 bool FDelaunay2::ConstrainEdges(TArrayView<const FVector2d> Vertices, TArrayView<const FIndex2i> Edges, TArray<FConstrainEdgeResult>* EdgeResultsOut)
 {
 	bIsConstrained = bIsConstrained || Edges.Num() > 0;
-	// Note: automatic edge-to-duplicate fixing will not work if duplicate tracking was not enabled
-	checkSlow(!bAutomaticallyFixEdgesToDuplicateVertices || Connectivity->HasDuplicateTracking());
+	// Connectivity reads bAutomaticallyFixEdgesToDuplicateVertices only at Triangulate. Turning it on afterward is not supported.
+	checkSlow(!bAutomaticallyFixEdgesToDuplicateVertices || Connectivity->MatchesEdgesToDuplicates());
 
 	bool bAllEdgesInserted = DelaunayInternal::ConstrainEdges<double>(RandomStream, *Connectivity, Vertices, Edges, bKeepFastEdgeAdjacencyData, EdgeResultsOut);
 	return ValidateEdgesResult(bAllEdgesInserted);
@@ -1765,8 +1800,8 @@ bool FDelaunay2::ConstrainEdges(TArrayView<const FVector2d> Vertices, TArrayView
 bool FDelaunay2::ConstrainEdges(TArrayView<const FVector2f> Vertices, TArrayView<const FIndex2i> Edges, TArray<FConstrainEdgeResult>* EdgeResultsOut)
 {
 	bIsConstrained = bIsConstrained || Edges.Num() > 0;
-	// Note: automatic edge-to-duplicate fixing will not work if duplicate tracking was not enabled
-	checkSlow(!bAutomaticallyFixEdgesToDuplicateVertices || Connectivity->HasDuplicateTracking());
+	// Connectivity reads bAutomaticallyFixEdgesToDuplicateVertices only at Triangulate. Turning it on afterward is not supported.
+	checkSlow(!bAutomaticallyFixEdgesToDuplicateVertices || Connectivity->MatchesEdgesToDuplicates());
 
 	bool bAllEdgesInserted = DelaunayInternal::ConstrainEdges<float>(RandomStream, *Connectivity, Vertices, Edges, bKeepFastEdgeAdjacencyData, EdgeResultsOut);
 	return ValidateEdgesResult(bAllEdgesInserted);
@@ -1925,7 +1960,7 @@ bool FDelaunay2::HasEdges(TArrayView<const FIndex2i> Edges) const
 
 void FDelaunay2::FixDuplicatesOnEdge(FIndex2i& Edge)
 {
-	checkSlow(Connectivity.IsValid() && Connectivity->HasDuplicateTracking());
+	checkSlow(Connectivity.IsValid());
 	Connectivity->FixDuplicatesOnEdge(Edge);
 }
 
@@ -1934,7 +1969,6 @@ bool FDelaunay2::HasEdge(const FIndex2i& Edge, bool bRemapDuplicates)
 	checkSlow(Connectivity.IsValid());
 	if (bRemapDuplicates)
 	{
-		checkSlow(Connectivity->HasDuplicateTracking());
 		FIndex2i RemapEdge = Edge;
 		Connectivity->FixDuplicatesOnEdge(RemapEdge);
 		return Connectivity->HasEdge(RemapEdge);
@@ -1949,7 +1983,6 @@ bool FDelaunay2::HasDuplicates() const
 
 int32 FDelaunay2::RemapIfDuplicate(int32 Index) const
 {
-	checkSlow(Connectivity->HasDuplicateTracking());
 	return Connectivity->RemapIfDuplicate(Index);
 }
 
