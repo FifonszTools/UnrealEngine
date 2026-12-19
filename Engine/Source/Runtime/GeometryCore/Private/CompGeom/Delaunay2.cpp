@@ -66,26 +66,44 @@ struct FDelaunay2Connectivity
 		return NumOrientedEdges;
 	}
 
+	void GetTriangles(TArray<FIndex3i>& Triangles) const
+	{
+		// One extra element for the triangle the loop writes before testing whether to keep it
+		Triangles.SetNumUninitialized(NumTriangles() + 1, EAllowShrinking::No);
+		FIndex3i* Out = Triangles.GetData();
+		int32 NumOut = 0;
+		for (int32 VID = 0; VID < Links.Num(); ++VID)
+		{
+			const FVertexLinks& VertexLinks = Links.GetData()[VID];
+			for (int32 Slot = 0; Slot < FVertexLinks::NumSlots; ++Slot)
+			{
+				const int32 B = VertexLinks.Keys[Slot];
+				const int32 C = VertexLinks.Values[Slot];
+				Out[NumOut] = FIndex3i(VID, B, C);
+				// Keep the triangle only if C is its smallest vertex. The unsigned compare rejects a negative C, and C < B then rejects a negative B.
+				NumOut += int32((uint32)C < (uint32)VID) & int32(C < B);
+			}
+		}
+		for (const TPair<FIndex2i, int32>& EdgeVert : Overflow)
+		{
+			if (EdgeVert.Value >= 0 && EdgeVert.Value < EdgeVert.Key.A && EdgeVert.Value < EdgeVert.Key.B)
+			{
+				Out[NumOut++] = FIndex3i(EdgeVert.Key.A, EdgeVert.Key.B, EdgeVert.Value);
+			}
+		}
+		Triangles.SetNum(NumOut, EAllowShrinking::No);
+	}
+
 	TArray<FIndex3i> GetTriangles() const
 	{
 		TArray<FIndex3i> Triangles;
-		Triangles.Reserve(NumTriangles());
-		EnumerateTriangles([&Triangles](const FIndex2i& Edge, int32 Vertex) -> bool
-		{
-			Triangles.Emplace(Edge.A, Edge.B, Vertex);
-			return true;
-		}, true /*bSkipGhosts*/);
+		GetTriangles(Triangles);
 		return Triangles;
 	}
 
 	void GetTrianglesAndAdjacency(TArray<FIndex3i>& Triangles, TArray<FIndex3i>& Adjacency) const
 	{
-		Triangles.Reset(NumTriangles());
-		EnumerateTriangles([&Triangles](const FIndex2i& Edge, int32 Vertex) -> bool
-		{
-			Triangles.Emplace(Edge.A, Edge.B, Vertex);
-			return true;
-		}, true /*bSkipGhosts*/);
+		GetTriangles(Triangles);
 
 		// Because the connectivity doesn't know anything about our triangle indices,
 		// it's easiest to build the Adjacency data from scratch with a new Map
@@ -1683,13 +1701,42 @@ namespace DelaunayInternal
 	
 	template<typename RealType>
 	void Update(FRandomStream& Random, FDelaunay2Connectivity& Connectivity,
-		TArrayView<const TVector2<RealType>> Vertices, TArray<int32> VertexOrder, FIndex3i StartSearchTri, bool bAssumeDelaunay)
+		TArrayView<const TVector2<RealType>> Vertices, TArray<int32> VertexOrder, FIndex3i StartSearchTri, bool bAssumeDelaunay, int32 NumOldVertices, int32 NumJumpSamples)
 	{
 		Connectivity.SetMinNumVertices(Vertices.Num());
 		FIndex3i SearchTri = StartSearchTri;
+		// Don't draw jump samples from Random. Its sequence determines later ConstrainEdges results.
+		FRandomStream JumpSamples(NumOldVertices);
 		for (int32 OrderIdx = 0; OrderIdx < VertexOrder.Num(); OrderIdx++)
 		{
 			int32 Vertex = VertexOrder[OrderIdx];
+			if (NumJumpSamples > 0)
+			{
+				// Start the walk at the closest of a few sampled old vertices, if one is closer than a vertex of SearchTri
+				const int32 LastVertex = SearchTri.A >= 0 ? SearchTri.A : SearchTri.B;
+				RealType BestDistSq = TVector2<RealType>::DistSquared(Vertices[LastVertex], Vertices[Vertex]);
+				int32 BestVertex = INDEX_NONE;
+				for (int32 Sample = 0; Sample < NumJumpSamples; ++Sample)
+				{
+					const int32 SampleVertex = JumpSamples.RandHelper(NumOldVertices);
+					const RealType DistSq = TVector2<RealType>::DistSquared(Vertices[SampleVertex], Vertices[Vertex]);
+					if (DistSq < BestDistSq)
+					{
+						BestDistSq = DistSq;
+						BestVertex = SampleVertex;
+					}
+				}
+				if (BestVertex != INDEX_NONE)
+				{
+					// A dropped duplicate has no triangles
+					BestVertex = Connectivity.RemapIfDuplicate(BestVertex);
+					const FIndex2i Edge = Connectivity.GetEdge(BestVertex);
+					if (Edge.A != FDelaunay2Connectivity::InvalidIndex)
+					{
+						SearchTri = FIndex3i(BestVertex, Edge.A, Edge.B);
+					}
+				}
+			}
 			int32 DuplicateOf = -1;
 			FIndex3i ContainingTri = WalkToContainingTri<RealType>(Random, Connectivity, Vertices, SearchTri, Vertex, bAssumeDelaunay, DuplicateOf);
 			if (DuplicateOf >= 0)
@@ -1782,7 +1829,7 @@ namespace DelaunayInternal
 		Order.RemoveAt(BootstrapIndices[2]);
 
 		constexpr bool bAssumeDelaunay = true; // initial construction, before constraint edges, so safe to assume Delaunay
-		Update(Random, Connectivity, Vertices, Order, FirstTri, bAssumeDelaunay);
+		Update(Random, Connectivity, Vertices, Order, FirstTri, bAssumeDelaunay, 0, 0);
 
 		bAllEdgesInsertedOut = ConstrainEdges(Random, Connectivity, Vertices, Edges, EdgeResultsOut);
 		OutResult = FDelaunay2::EResult::Success;
@@ -1860,7 +1907,11 @@ bool FDelaunay2::Update(TArrayView<const TVector2<double>> Vertices, int32 First
 	});
 
 	bool bAssumeDelaunay = !bIsConstrained; // this may have previously constrained edges in the original triangulation so we cannot assume Delaunay
-	DelaunayInternal::Update<double>(RandomStream, *Connectivity, Vertices, Order, SearchTri, bAssumeDelaunay);
+	// Jump only for a batch that is small next to the mesh. A larger batch is dense enough to walk from one new vertex to the next.
+	// The sample count grows with the cube root of the mesh size, as in jump-and-walk point location (Mucke, Saias and Zhu 1996).
+	const int32 NumNewVertices = Vertices.Num() - FirstNewIdx;
+	const int32 NumJumpSamples = (int64)NumNewVertices * 64 <= FirstNewIdx ? FMath::RoundToInt32(2.0 * FMath::Pow((double)FirstNewIdx, 1.0 / 3.0)) : 0;
+	DelaunayInternal::Update<double>(RandomStream, *Connectivity, Vertices, Order, SearchTri, bAssumeDelaunay, FirstNewIdx, NumJumpSamples);
 	return true;
 }
 
