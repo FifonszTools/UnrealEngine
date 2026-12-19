@@ -232,4 +232,11 @@ namespace UE::AIAssistant
 
 		friend class FSendAndReplySession;
 	};
+
+	/**
+	 * Use State for UAIAssistantInstance conversation calls without opening the panel or rebinding
+	 * the singleton. Get and GetWithoutOpeningPanel still return the singleton.
+	 * Call it on the game thread. The override lasts until the caller passes nullptr or State expires.
+	 */
+	void SetInstanceStateForTesting(const TSharedPtr<FAIAssistantInstanceState>& State);
 }

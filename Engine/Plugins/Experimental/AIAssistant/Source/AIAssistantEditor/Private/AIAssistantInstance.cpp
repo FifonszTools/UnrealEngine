@@ -33,6 +33,14 @@ namespace UE::AIAssistant
 	static const FString AIAssistantShutDownMessage =
 		TEXT("AI Assistant shut down before the operation completed");
 
+	static TWeakPtr<FAIAssistantInstanceState> InstanceStateForTesting;
+
+	// Override the state for conversation calls without extending its lifetime.
+	void SetInstanceStateForTesting(const TSharedPtr<FAIAssistantInstanceState>& State)
+	{
+		InstanceStateForTesting = State;
+	}
+
 	// Invoking the panel moves a tab hosted in a panel drawer into a floating window, so callers that only
 	// read pass bInvokePanel=false and get OnUnavailable when the panel isn't open.
 	static void WithAvailableWebApplication(
@@ -902,6 +910,12 @@ UAsyncFunctionResultString* UAIAssistantInstance::WithActiveState(
 		FAIAssistantInstanceState&)> UsingActiveState,
 	const bool bInvokePanel)
 {
+	// A state from SetInstanceStateForTesting takes the place of the singleton's state.
+	if (const TSharedPtr<UE::AIAssistant::FAIAssistantInstanceState> TestState =
+		UE::AIAssistant::InstanceStateForTesting.Pin())
+	{
+		return UsingActiveState(*TestState).Get();
+	}
 	UAIAssistantInstance* InstanceSingleton = EnsureSingleton();
 	TStrongObjectPtr<UAsyncFunctionResultString> Result;
 	UE::AIAssistant::WithAvailableWebApplication(
@@ -970,7 +984,11 @@ UAsyncFunctionResultString* UAIAssistantInstance::SendTextMessageWithoutInvoking
 	const FString& HiddenContext,
 	const FString& HostSurface)
 {
-	UAIAssistantSubsystem::GetAIAssistantModule().EnsureAssistantPanelAvailable();
+	// Only the singleton needs the panel's web application.
+	if (!UE::AIAssistant::InstanceStateForTesting.IsValid())
+	{
+		UAIAssistantSubsystem::GetAIAssistantModule().EnsureAssistantPanelAvailable();
+	}
 	return WithActiveState(
 		[&InConversationId, &Message, &HiddenContext, &HostSurface](FAIAssistantInstanceState& State)
 		{

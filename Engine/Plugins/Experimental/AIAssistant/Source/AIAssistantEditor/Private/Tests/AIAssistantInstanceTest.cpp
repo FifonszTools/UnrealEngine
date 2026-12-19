@@ -5,6 +5,7 @@
 #include "Containers/UnrealString.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/Optional.h"
+#include "Misc/ScopeExit.h"
 #include "Templates/SharedPointer.h"
 #include "Templates/UniquePtr.h"
 #include "Templates/ValueOrError.h"
@@ -19,6 +20,7 @@
 #include "AIAssistantInstanceState.h"
 #include "AIAssistantMessageUtils.h"
 #include "AIAssistantMessages.h"
+#include "AIAssistantSubsystem.h"
 #include "AIAssistantWebApplication.h"
 #include "Tests/AIAssistantTestFlags.h"
 #include "Tests/AIAssistantTestObject.h"
@@ -688,6 +690,39 @@ namespace UE::AIAssistant
 				TestTrue(
 					TEXT("ReturnClass"),
 					ReturnProperty->PropertyClass->IsChildOf(UAsyncFunctionResultString::StaticClass()));
+			});
+
+			// The reflected parameter list cannot show whether the static function forwards HostSurface.
+			It(TEXT("should pass HostSurface on to the web application"), [this]()
+			{
+				SetInstanceStateForTesting(State);
+				ON_SCOPE_EXIT
+				{
+					SetInstanceStateForTesting(nullptr);
+				};
+				const bool bPanelWasOpen = UAIAssistantSubsystem::GetAIAssistantWebBrowserWidget().IsValid();
+
+				const TStrongObjectPtr<UAsyncFunctionResultString> Result(
+					UAIAssistantInstance::SendTextMessageWithoutInvokingPanel(
+						TEXT(""), TEXT("Hello"), TEXT(""), TEXT("planning-chat")));
+
+				if (!TestTrue(TEXT("ResultObject"), Result.IsValid()))
+				{
+					return;
+				}
+				TestEqual(TEXT("Error"), Result->Error, FString());
+				TestEqual(
+					TEXT("PanelOpen"),
+					UAIAssistantSubsystem::GetAIAssistantWebBrowserWidget().IsValid(),
+					bPanelWasOpen);
+				if (!TestEqual(TEXT("MessageAdded"), FakeWebApp->AddedMessages.Num(), 1))
+				{
+					return;
+				}
+				TestEqual(
+					TEXT("HostSurface"),
+					FakeWebApp->AddedMessages[0].HostSurface.Get(FString()),
+					TEXT("planning-chat"));
 			});
 		});
 
