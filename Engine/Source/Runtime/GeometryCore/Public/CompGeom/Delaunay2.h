@@ -327,7 +327,7 @@ public:
 	 * @return					The cells of each Voronoi site, or an empty array if the Triangulation was not yet computed
 	 */
 	template<typename RealType>
-	static TArray<TArray<TVector2<RealType>>> ComputeVoronoiCells(TArrayView<const TVector2<RealType>> Sites, bool bIncludeBoundary = false, TAxisAlignedBox2<RealType> ClipBounds = FAxisAlignedBox2f::Empty(), RealType ExpandBounds = (RealType)0)
+	static TArray<TArray<TVector2<RealType>>> ComputeVoronoiCells(TArrayView<const TVector2<RealType>> Sites, bool bIncludeBoundary = false, TAxisAlignedBox2<RealType> ClipBounds = TAxisAlignedBox2<RealType>::Empty(), RealType ExpandBounds = (RealType)0)
 	{
 		FDelaunay2 Delaunay;
 		Delaunay.Triangulate(Sites);
