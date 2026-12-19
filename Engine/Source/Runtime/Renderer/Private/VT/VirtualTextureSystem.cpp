@@ -47,19 +47,7 @@ TRACE_DECLARE_INT_COUNTER(VTRegistryAllocationsDeferred, TEXT("VirtualTexturing/
 
 DECLARE_CYCLE_STAT(TEXT("VirtualTextureSystem Update"), STAT_VirtualTextureSystem_Update, STATGROUP_VirtualTexturing);
 
-DECLARE_CYCLE_STAT(TEXT("Finalize Requests"), STAT_ProcessRequests_Finalize, STATGROUP_VirtualTexturing);
 DECLARE_CYCLE_STAT(TEXT("Wait Tasks"), STAT_ProcessRequests_WaitTasks, STATGROUP_VirtualTexturing);
-
-DECLARE_CYCLE_STAT(TEXT("Finalize Adaptive Requests"), STAT_ProcessRequests_UpdateAdaptiveAllocations, STATGROUP_VirtualTexturing);
-
-DECLARE_CYCLE_STAT(TEXT("Feedback Map"), STAT_FeedbackMap, STATGROUP_VirtualTexturing);
-DECLARE_CYCLE_STAT(TEXT("Page Table Updates"), STAT_PageTableUpdates, STATGROUP_VirtualTexturing);
-DECLARE_CYCLE_STAT(TEXT("Flush Cache"), STAT_FlushCache, STATGROUP_VirtualTexturing);
-DECLARE_CYCLE_STAT(TEXT("Update Residency Tracking"), STAT_ResidencyTracking, STATGROUP_VirtualTexturing);
-
-DECLARE_DWORD_COUNTER_STAT(TEXT("Num page update"), STAT_NumPageUpdate, STATGROUP_VirtualTexturing);
-
-DECLARE_DWORD_COUNTER_STAT(TEXT("Num flush caches"), STAT_NumFlushCache, STATGROUP_VirtualTexturing);
 
 DECLARE_GPU_STAT(VirtualTexture);
 DECLARE_GPU_STAT(VirtualTextureAllocate);
@@ -165,8 +153,7 @@ void FVirtualTextureSystem::FlushCache(FVirtualTextureProducerHandle const& Prod
 	check(!bUpdating);
 	UE::TScopeLock Lock(Mutex);
 
-	SCOPE_CYCLE_COUNTER(STAT_FlushCache);
-	INC_DWORD_STAT_BY(STAT_NumFlushCache, 1);
+	TRACE_CPUPROFILER_EVENT_SCOPE(VirtualTexture_FlushCache);
 
 	FVirtualTextureProducer const* Producer = Producers.FindProducer(ProducerHandle);
 	if (Producer != nullptr)
@@ -264,7 +251,6 @@ uint8 FVirtualTextureSystem::GetFinestSampledMipInLastNFrames(const FAllocatedVi
 void FVirtualTextureSystem::UpdateResidencyTracking() const
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FVirtualTextureSystem::UpdateResidencyTracking);
-	SCOPE_CYCLE_COUNTER(STAT_ResidencyTracking);
 
 	for (int32 i = 0; i < PhysicalSpaces.Num(); ++i)
 	{
@@ -343,7 +329,7 @@ void FVirtualTextureSystem::LaunchUpdateTask(FRDGBuilder& GraphBuilder, FVirtual
 
 	if (Updater->Settings.bEnableFeedback)
 	{
-		SCOPE_CYCLE_COUNTER(STAT_FeedbackMap);
+		TRACE_CPUPROFILER_EVENT_SCOPE(VirtualTexture_FeedbackMap);
 		Updater->FeedbackMapResult = GVirtualTextureFeedback.Map(GraphBuilder.RHICmdList);
 	}
 
@@ -456,8 +442,7 @@ void FVirtualTextureSystem::CallDeferredAllocationCallbacks()
 
 void FVirtualTextureSystem::FlushPhysicalCaches()
 {
-	SCOPE_CYCLE_COUNTER(STAT_FlushCache);
-	INC_DWORD_STAT_BY(STAT_NumFlushCache, 1);
+	TRACE_CPUPROFILER_EVENT_SCOPE(VirtualTexture_FlushCache);
 
 	for (FVirtualTexturePhysicalSpace* PhysicalSpace : PhysicalSpaces)
 	{
@@ -513,7 +498,7 @@ void FVirtualTextureSystem::SyncRegistry(FRDGBuilder& GraphBuilder, ISceneRender
 
 	// Update Adaptive VTs. This can trigger allocation/destruction of VTs and must happen before the flush below.
 	{
-		SCOPE_CYCLE_COUNTER(STAT_ProcessRequests_UpdateAdaptiveAllocations);
+		TRACE_CPUPROFILER_EVENT_SCOPE(VirtualTexture_UpdateAdaptiveAllocations);
 		for (int32 ID = 0; ID < AdaptiveVTs.Num(); ID++)
 		{
 			if (AdaptiveVTs[ID])
@@ -750,7 +735,7 @@ void FVirtualTextureSystem::FinalizeRequests(FRDGBuilder& GraphBuilder, ISceneRe
 	// Finalize requests
 	if (Finalizers.Num())
 	{
-		SCOPE_CYCLE_COUNTER(STAT_ProcessRequests_Finalize);
+		TRACE_CPUPROFILER_EVENT_SCOPE(VirtualTexture_FinalizeRequests);
 		RDG_EVENT_SCOPE_STAT(GraphBuilder, VirtualTexture, "VirtualTextureFinalizeRequests");
 		TRACE_CPUPROFILER_EVENT_SCOPE(FVirtualTextureSystem::Finalize);
 
@@ -778,7 +763,7 @@ void FVirtualTextureSystem::FinalizeRequests(FRDGBuilder& GraphBuilder, ISceneRe
 
 	// Update page tables
 	{
-		SCOPE_CYCLE_COUNTER(STAT_PageTableUpdates);
+		TRACE_CPUPROFILER_EVENT_SCOPE(VirtualTexture_PageTableUpdates);
 		RDG_EVENT_SCOPE_STAT(GraphBuilder, VirtualTexture, "VirtualTexturePageTableUpdates");
 		TRACE_CPUPROFILER_EVENT_SCOPE(FVirtualTextureSystem::ApplyUpdates);
 		RDG_GPU_MASK_SCOPE(GraphBuilder, FRHIGPUMask::All());

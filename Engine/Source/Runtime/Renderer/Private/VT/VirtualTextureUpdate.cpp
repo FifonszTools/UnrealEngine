@@ -26,28 +26,24 @@
 #include "VT/VirtualTextureScalability.h"
 #include "VT/VirtualTextureSpace.h"
 
-DECLARE_CYCLE_STAT(TEXT("Gather Requests"), STAT_ProcessRequests_Gather, STATGROUP_VirtualTexturing);
-DECLARE_CYCLE_STAT(TEXT("Sort Requests"), STAT_ProcessRequests_Sort, STATGROUP_VirtualTexturing);
-DECLARE_CYCLE_STAT(TEXT("Submit Requests"), STAT_ProcessRequests_Submit, STATGROUP_VirtualTexturing);
-DECLARE_CYCLE_STAT(TEXT("Map Requests"), STAT_ProcessRequests_Map, STATGROUP_VirtualTexturing);
-DECLARE_CYCLE_STAT(TEXT("Map New VTs"), STAT_ProcessRequests_MapNew, STATGROUP_VirtualTexturing);
-DECLARE_CYCLE_STAT(TEXT("Queue Adaptive Requests"), STAT_ProcessRequests_QueueAdaptiveRequests, STATGROUP_VirtualTexturing);
+// Kept as stats for stat VirtualTexturing on screen. The rest are Unreal Insights counters below.
 DECLARE_DWORD_COUNTER_STAT(TEXT("Num page visible"), STAT_NumPageVisible, STATGROUP_VirtualTexturing);
 DECLARE_DWORD_COUNTER_STAT(TEXT("Num page visible resident"), STAT_NumPageVisibleResident, STATGROUP_VirtualTexturing);
-DECLARE_DWORD_COUNTER_STAT(TEXT("Num page visible not resident"), STAT_NumPageVisibleNotResident, STATGROUP_VirtualTexturing);
-DECLARE_DWORD_COUNTER_STAT(TEXT("Num page prefetch"), STAT_NumPagePrefetch, STATGROUP_VirtualTexturing);
-DECLARE_DWORD_COUNTER_STAT(TEXT("Num mapped page update"), STAT_NumMappedPageUpdate, STATGROUP_VirtualTexturing);
-DECLARE_DWORD_COUNTER_STAT(TEXT("Num continuous page update"), STAT_NumContinuousPageUpdate, STATGROUP_VirtualTexturing);
 DECLARE_DWORD_COUNTER_STAT(TEXT("Num page produced"), STAT_NumPagesProduced, STATGROUP_VirtualTexturing);
-DECLARE_DWORD_COUNTER_STAT(TEXT("Num page pending"), STAT_NumPagesPending, STATGROUP_VirtualTexturing);
 DECLARE_DWORD_COUNTER_STAT(TEXT("Num page throttled"), STAT_NumPagesThrottled, STATGROUP_VirtualTexturing);
 DECLARE_DWORD_COUNTER_STAT(TEXT("Num page saturated"), STAT_NumPagesSaturated, STATGROUP_VirtualTexturing);
-DECLARE_DWORD_COUNTER_STAT(TEXT("Num page invalid"), STAT_NumPagesInvalid, STATGROUP_VirtualTexturing);
-DECLARE_DWORD_COUNTER_STAT(TEXT("Num page fail allocate"), STAT_NumPagesFailAllocate, STATGROUP_VirtualTexturing);
-DECLARE_DWORD_COUNTER_STAT(TEXT("Num stacks requested"), STAT_NumStacksRequested, STATGROUP_VirtualTexturing);
-DECLARE_DWORD_COUNTER_STAT(TEXT("Num stacks produced"), STAT_NumStacksProduced, STATGROUP_VirtualTexturing);
 
 TRACE_DECLARE_INT_COUNTER(VTGatherPagesCut, TEXT("VirtualTexturing/Gather/PagesCut"));
+// Set by each gather and each submit: an update can gather and submit twice, each call is one sample.
+TRACE_DECLARE_INT_COUNTER(VTGatherPagesNotResident, TEXT("VirtualTexturing/Gather/PagesNotResident"));
+TRACE_DECLARE_INT_COUNTER(VTGatherPagesPrefetch, TEXT("VirtualTexturing/Gather/PagesPrefetch"));
+TRACE_DECLARE_INT_COUNTER(VTSubmitStacksRequested, TEXT("VirtualTexturing/Submit/StacksRequested"));
+TRACE_DECLARE_INT_COUNTER(VTSubmitStacksProduced, TEXT("VirtualTexturing/Submit/StacksProduced"));
+TRACE_DECLARE_INT_COUNTER(VTSubmitPagesPending, TEXT("VirtualTexturing/Submit/PagesPending"));
+TRACE_DECLARE_INT_COUNTER(VTSubmitPagesInvalid, TEXT("VirtualTexturing/Submit/PagesInvalid"));
+TRACE_DECLARE_INT_COUNTER(VTSubmitPagesFailAllocate, TEXT("VirtualTexturing/Submit/PagesFailAllocate"));
+TRACE_DECLARE_INT_COUNTER(VTSubmitMappedPageUpdates, TEXT("VirtualTexturing/Submit/MappedPageUpdates"));
+TRACE_DECLARE_INT_COUNTER(VTSubmitContinuousPageUpdates, TEXT("VirtualTexturing/Submit/ContinuousPageUpdates"));
 TRACE_DECLARE_INT_COUNTER(VTPendingProduceTiles, TEXT("VirtualTexturing/PendingProduce/Tiles"));
 TRACE_DECLARE_INT_COUNTER(VTPendingProduceAdded, TEXT("VirtualTexturing/PendingProduce/Added"));
 TRACE_DECLARE_INT_COUNTER(VTPendingProduceDropped, TEXT("VirtualTexturing/PendingProduce/Dropped"));
@@ -931,7 +927,6 @@ static void ProducePages(FProduceRequestsInputs const& InInputs, TConstArrayView
 		}
 
 		TRACE_CPUPROFILER_EVENT_SCOPE(FVirtualTextureSystem::ProcessRequests_Wait);
-		QUICK_SCOPE_CYCLE_COUNTER(ProcessRequests_Wait);
 		FTaskGraphInterface::Get().WaitUntilTasksComplete(ProducePageTasks);
 	}
 
@@ -1102,7 +1097,6 @@ static void MapRequestedPages(FMapRequestsInputs const& InInputs)
 /** Turns a list of requested pages into load and mapping requests, and adds the counts to the stats. */
 static FGatherRequestsStats GatherPageRequests(FUpdateContext const& InContext, FUniqueRequestList* InOutRequestList, FUniquePageList const* InUniquePageList, uint32 InFrameRequested, FVirtualTextureUpdateSettings const& InSettings, double InLoadRequestEndSeconds)
 {
-	SCOPE_CYCLE_COUNTER(STAT_ProcessRequests_Gather);
 	TRACE_CPUPROFILER_EVENT_SCOPE(FVirtualTextureSystem::GatherPageRequests);
 
 	FGatherRequestsInputs Inputs;
@@ -1123,8 +1117,8 @@ static FGatherRequestsStats GatherPageRequests(FUpdateContext const& InContext, 
 
 	INC_DWORD_STAT_BY(STAT_NumPageVisible, Stats.NumRequestsPages);
 	INC_DWORD_STAT_BY(STAT_NumPageVisibleResident, Stats.NumResidentPages);
-	INC_DWORD_STAT_BY(STAT_NumPageVisibleNotResident, Stats.NumNonResidentPages);
-	INC_DWORD_STAT_BY(STAT_NumPagePrefetch, Stats.NumPrefetchPages);
+	TRACE_COUNTER_SET_ALWAYS(VTGatherPagesNotResident, Stats.NumNonResidentPages);
+	TRACE_COUNTER_SET_ALWAYS(VTGatherPagesPrefetch, Stats.NumPrefetchPages);
 
 	TRACE_COUNTER_SET_ALWAYS(VTGatherPagesCut, Stats.NumPagesCut);
 	return Stats;
@@ -1149,7 +1143,7 @@ FSubmitRequestsStats SubmitRequests(
 	const TArrayView<uint32> RequestPhysicalAddress(InAllocator.MallocAndMemsetArray<uint32>(NumRequestPhysicalAddresses, 0xFF), NumRequestPhysicalAddresses);
 
 	{
-		SCOPE_CYCLE_COUNTER(STAT_ProcessRequests_Submit);
+		TRACE_CPUPROFILER_EVENT_SCOPE(VirtualTexture_ProduceRequests);
 
 		FProduceRequestsInputs Inputs;
 		Inputs.RequestList = &InRequestList;
@@ -1171,18 +1165,18 @@ FSubmitRequestsStats SubmitRequests(
 		const FSubmitRequestsStats Stats = ProduceLoadRequests(Inputs);
 		SubmitStats = Stats;
 
-		INC_DWORD_STAT_BY(STAT_NumStacksRequested, InRequestList.GetNumLoadRequests());
-		INC_DWORD_STAT_BY(STAT_NumStacksProduced, Stats.NumStacksProduced);
+		TRACE_COUNTER_SET_ALWAYS(VTSubmitStacksRequested, InRequestList.GetNumLoadRequests());
+		TRACE_COUNTER_SET_ALWAYS(VTSubmitStacksProduced, Stats.NumStacksProduced);
 		INC_DWORD_STAT_BY(STAT_NumPagesProduced, Stats.NumPagesProduced);
-		INC_DWORD_STAT_BY(STAT_NumPagesPending, Stats.NumPagesPending);
+		TRACE_COUNTER_SET_ALWAYS(VTSubmitPagesPending, Stats.NumPagesPending);
 		INC_DWORD_STAT_BY(STAT_NumPagesThrottled, Stats.NumPagesThrottled);
 		INC_DWORD_STAT_BY(STAT_NumPagesSaturated, Stats.NumPagesSaturated);
-		INC_DWORD_STAT_BY(STAT_NumPagesInvalid, Stats.NumPagesInvalid);
-		INC_DWORD_STAT_BY(STAT_NumPagesFailAllocate, Stats.NumPagesFailAllocate);
+		TRACE_COUNTER_SET_ALWAYS(VTSubmitPagesInvalid, Stats.NumPagesInvalid);
+		TRACE_COUNTER_SET_ALWAYS(VTSubmitPagesFailAllocate, Stats.NumPagesFailAllocate);
 	}
 
 	{
-		SCOPE_CYCLE_COUNTER(STAT_ProcessRequests_Map);
+		TRACE_CPUPROFILER_EVENT_SCOPE(VirtualTexture_MapRequests);
 
 		FMapRequestsInputs Inputs;
 		Inputs.RequestList = &InRequestList;
@@ -1196,7 +1190,7 @@ FSubmitRequestsStats SubmitRequests(
 
 	if (InContext.AllocatedVTsToMap->Num() > 0)
 	{
-		SCOPE_CYCLE_COUNTER(STAT_ProcessRequests_MapNew);
+		TRACE_CPUPROFILER_EVENT_SCOPE(VirtualTexture_MapNewAllocatedVTs);
 		InContext.System->MapNewAllocatedVTs();
 	}
 
@@ -1489,7 +1483,7 @@ static void ProduceInvalidatedTiles(FUpdateContext const& InContext, FRHICommand
 	const int32 NumPagesProduced = SubmitRequestsFromLocalTileRequests(InContext, InUpdater.Allocator, InRHICmdList, DeferredTilesToProduce, MappedTilesToProduce, EVTProducePageFlags::None, InUpdater.FeatureLevel, InUpdater.PageUploadBudgetRVT);
 	InUpdater.PageUploadBudgetRVT = FMath::Max(InUpdater.PageUploadBudgetRVT - NumPagesProduced, 0);
 
-	INC_DWORD_STAT_BY(STAT_NumMappedPageUpdate, MappedTilesToProduce.Num());
+	TRACE_COUNTER_SET_ALWAYS(VTSubmitMappedPageUpdates, MappedTilesToProduce.Num());
 
 	// Tiles that were not produced are kept for the next frame.
 	MappedTilesToProduce.Reset();
@@ -1504,14 +1498,14 @@ static void QueueAdaptiveAllocationRequests(FUpdateContext const& InContext, FUn
 		return;
 	}
 
-	SCOPE_CYCLE_COUNTER(STAT_ProcessRequests_QueueAdaptiveRequests);
+	TRACE_CPUPROFILER_EVENT_SCOPE(VirtualTexture_QueueAdaptiveRequests);
 	FAdaptiveVirtualTexture::QueuePackedAllocationRequests(InContext.System, MakeConstArrayView(&InRequestList.GetAdaptiveAllocationRequest(0), InRequestList.GetNumAdaptiveAllocationRequests()), InContext.Frame);
 }
 
 /** Sorts the load requests and drops the ones that are over the updater's remaining page budgets, which it then reduces. */
 static void ThrottleLoadRequests(FUpdateContext const& InContext, FVirtualTextureUpdater& InUpdater)
 {
-	SCOPE_CYCLE_COUNTER(STAT_ProcessRequests_Sort);
+	TRACE_CPUPROFILER_EVENT_SCOPE(VirtualTexture_ThrottleLoadRequests);
 
 	FUniqueRequestList* RequestList = InUpdater.MergedRequestList;
 	const bool bSortByPriority = CVarVTSortTileRequestsByPriority.GetValueOnRenderThread() != 0;
@@ -1615,7 +1609,7 @@ static int32 ProduceContinuousUpdates(FUpdateContext const& InContext, FRHIComma
 	const int32 NumPagesProduced = SubmitRequestsFromLocalTileRequests(InContext, InUpdater.Allocator, InRHICmdList, DroppedTiles, TilesToProduce, EVTProducePageFlags::ContinuousUpdate, InUpdater.FeatureLevel, 0);
 	InUpdater.PageUploadBudgetRVT = FMath::Max(InUpdater.PageUploadBudgetRVT - NumPagesProduced, 0);
 
-	INC_DWORD_STAT_BY(STAT_NumContinuousPageUpdate, TilesToProduce.Num());
+	TRACE_COUNTER_SET_ALWAYS(VTSubmitContinuousPageUpdates, TilesToProduce.Num());
 	TilesToProduce.Reset();
 	DroppedTiles.Reset();
 	return NumPagesProduced;
@@ -1672,7 +1666,7 @@ static bool GatherFeedbackRequests(FUpdateContext const& InContext, FConcurrentL
 	// If we are time slicing GatherRequests then sort the pages to ensure that we only skip lower priority work.
 	if (Settings.MaxGatherTime > 0 || InLoadRequestEndSeconds > 0.0)
 	{
-		SCOPE_CYCLE_COUNTER(STAT_ProcessRequests_Sort);
+		TRACE_CPUPROFILER_EVENT_SCOPE(VirtualTexture_SortPages);
 		MergedUniquePageList->SortPages();
 	}
 

@@ -508,7 +508,7 @@ void FVirtualTextureTranscodeCache::RetireTaskInternal(FRHICommandListBase& RHIC
 {
 	FTaskEntry& TaskEntry = Tasks[TaskIndex];
 
-	INC_DWORD_STAT(STAT_VTP_NumTranscodeRetired);
+	VT_PAGING_STAT_ADD(NumTranscodesRetired, 1);
 
 	++TaskEntry.Magic;
 	TaskEntry.GraphEvent.SafeRelease();
