@@ -507,7 +507,7 @@ public:
 		const int32 NumRevisions = Item->Revisions.Num();
 
 		// The key column plus one column per revision share the width equally.
-		const float PropertyColumnFillWidth = 1.f / (NumRevisions + 1);
+		const float PropertyColumnFillWidth = 1.f / float(NumRevisions + 1);
 
 		const auto MakePropertyHeaderRow = [this, NumRevisions, PropertyColumnFillWidth]()
 		{
