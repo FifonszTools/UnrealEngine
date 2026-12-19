@@ -6215,8 +6215,8 @@ private:
 	TArray<uLang::CUTF8String> SemaPartsPaths;
 };
 
-// The command line the trace is started from. Each run writes a file of its own: the start time is added to the
-// name. Without -tracefile or -tracehost the file is <project>_<start time>.utrace in the directory
+// The command line the trace is started from: with the VerseQuery channel unless -trace= names the channels. Each run
+// writes a file of its own: the start time is added to the name. Without -tracefile or -tracehost the file is <project>_<start time>.utrace in the directory
 // VerseQueryTraceView lists.
 static FString MakeTraceCommandLine()
 {
@@ -6245,18 +6245,24 @@ static FString MakeTraceCommandLine()
 		CommandLine += FString::Printf(TEXT(" -tracefile=\"%s\""), *FPaths::Combine(Directory, Name + TEXT(".utrace")));
 	}
 
+	FString Channels;
+	if (!FParse::Value(*CommandLine, TEXT("-trace="), Channels, false))
+	{
+		CommandLine += TEXT(" -trace=VerseQuery");
+	}
+
 	CommandLine += TEXT(" -tracefiletimestamps");
 	return CommandLine;
 }
 
 static void PrintUsage()
 {
-	UE_LOGF(LogVerseTestIncremental, Display, "Usage: VerseTestIncremental [project] [-run=\"command;command;...\"] [-dialect=BPVerse] [-trace=VerseQuery]");
+	UE_LOGF(LogVerseTestIncremental, Display, "Usage: VerseTestIncremental [project] [-run=\"command;command;...\"] [-dialect=BPVerse] [-notrace]");
 	UE_LOGF(LogVerseTestIncremental, Display, "");
 	UE_LOGF(LogVerseTestIncremental, Display, "With -dialect=BPVerse, every package is compiled as BPVerse.");
 	UE_LOGF(LogVerseTestIncremental, Display, "With -run, the commands are executed in order and the program exits. Without it, commands are read from");
 	UE_LOGF(LogVerseTestIncremental, Display, "standard input until `exit`.");
-	UE_LOGF(LogVerseTestIncremental, Display, "With -trace=VerseQuery, the executions of the queries are traced to a file for VerseQueryTraceView.");
+	UE_LOGF(LogVerseTestIncremental, Display, "The executions of the queries are traced to a file for VerseQueryTraceView. With -notrace, they are not.");
 }
 
 AUTORTFM_DISABLE int main(int ArgC, char* ArgV[])
@@ -6282,9 +6288,8 @@ AUTORTFM_DISABLE int main(int ArgC, char* ArgV[])
 		}
 	};
 
-	// -trace=VerseQuery writes the query engine's events for VerseQueryTraceView
-	FString TraceChannels;
-	const bool bTrace = FParse::Value(FCommandLine::Get(), TEXT("-trace="), TraceChannels, false);
+	// The query engine's events are written for VerseQueryTraceView unless -notrace is given
+	const bool bTrace = !FParse::Param(FCommandLine::Get(), TEXT("notrace"));
 	if (bTrace)
 	{
 		FTraceAuxiliary::Initialize(*MakeTraceCommandLine());

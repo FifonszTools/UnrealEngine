@@ -45,7 +45,7 @@ public class VerseTestIncrementalTarget : TargetRules
 		// This is a console application, not a Windows app (sets entry point to main(), instead of WinMain())
 		bIsBuildingConsoleApplication = true;
 
-		// The query engine's events, see Private/QueryEngine/QueryTrace.h. Nothing is traced without -trace.
+		// The query engine's events, see Private/QueryEngine/QueryTrace.h. Traced unless -notrace is given.
 		bEnableTrace = true;
 	}
 }
