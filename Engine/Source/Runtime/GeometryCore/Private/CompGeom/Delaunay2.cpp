@@ -602,6 +602,16 @@ struct FDelaunay2Connectivity
 		ConstrainedEdges.Add(AsUnorientedEdge(Edge));
 	}
 
+	// Reserves for the first batch of constraints only. TSet::Reserve allocates exactly, with no growth slack.
+	// TODO: reserve every batch once TSet has a ReserveWithSlack like TArray's?
+	void ReserveInitialConstrainedEdges(int32 Num)
+	{
+		if (ConstrainedEdges.IsEmpty())
+		{
+			ConstrainedEdges.Reserve(Num);
+		}
+	}
+
 	// Records that constraint Edge was split at Vertex, which lies strictly inside it
 	void AddSplitConstraint(const FIndex2i& Edge, int32 Vertex)
 	{
@@ -1359,13 +1369,10 @@ namespace DelaunayInternal
 		return true;
 	}
 
-	// Walks the path EdgeToConnect would be dug along and reports what blocks insertion. Doesn't mutate the mesh.
-	// PathEndOut is EdgeToConnect.B, or the first vertex exactly on the segment, for result SplitAtVertices.
-	// For Inserted and SplitAtVertices, records the path from A to PathEndOut for digging without re-evaluating predicates.
-	// TrianglesToDeleteOut gets the crossed triangles, and CavityLOut/CavityROut the cavity boundary on each side, ordered from A to PathEndOut.
-	// All three are empty if edge A-PathEndOut already exists.
+	// ScanConstraintPath without the check that EdgeToConnect.B is in the mesh.
+	// If B is in range but not in the mesh, returns SplitAtVertices, BlockedByEdge or Failed.
 	template<typename RealType>
-	FDelaunay2::FConstrainEdgeResult ScanConstraintPath(FDelaunay2Connectivity& Connectivity, TArrayView<const TVector2<RealType>> Vertices, const FIndex2i& EdgeToConnect,
+	FDelaunay2::FConstrainEdgeResult WalkConstraintPath(FDelaunay2Connectivity& Connectivity, TArrayView<const TVector2<RealType>> Vertices, const FIndex2i& EdgeToConnect,
 		TArray<FIndex3i>& TrianglesToDeleteOut, TArray<int32>& CavityLOut, TArray<int32>& CavityROut, int32& PathEndOut)
 	{
 		FDelaunay2::FConstrainEdgeResult Scan;
@@ -1378,11 +1385,12 @@ namespace DelaunayInternal
 			Scan.Result = FDelaunay2::EConstrainEdgeResult::Degenerate;
 			return Scan;
 		}
-		// a negative index would match a ghost edge below
-		if (EdgeToConnect.A < 0 || EdgeToConnect.B < 0)
+		// A negative index would match a ghost edge in HasEdge. B's position is read without checking that B is in the mesh.
+		const bool bValidA = Vertices.IsValidIndex(EdgeToConnect.A);
+		if (!bValidA || !Vertices.IsValidIndex(EdgeToConnect.B))
 		{
 			Scan.Result = FDelaunay2::EConstrainEdgeResult::MissingEndpoint;
-			Scan.BlockingElement.A = EdgeToConnect.A < 0 ? EdgeToConnect.A : EdgeToConnect.B;
+			Scan.BlockingElement.A = bValidA ? EdgeToConnect.B : EdgeToConnect.A;
 			return Scan;
 		}
 		if (Connectivity.HasEdge(EdgeToConnect))
@@ -1395,12 +1403,6 @@ namespace DelaunayInternal
 		{
 			Scan.Result = FDelaunay2::EConstrainEdgeResult::MissingEndpoint;
 			Scan.BlockingElement.A = EdgeToConnect.A;
-			return Scan;
-		}
-		if (Connectivity.GetEdge(EdgeToConnect.B).A == FDelaunay2Connectivity::InvalidIndex)
-		{
-			Scan.Result = FDelaunay2::EConstrainEdgeResult::MissingEndpoint;
-			Scan.BlockingElement.A = EdgeToConnect.B;
 			return Scan;
 		}
 
@@ -1431,7 +1433,6 @@ namespace DelaunayInternal
 				int32 NextVertex = Connectivity.GetVertex(FIndex2i(EdgeToConnect.A, WalkEdge.B));
 				WalkEdge = FIndex2i(WalkEdge.B, NextVertex);
 			} while (WalkEdge != StartWalk);
-			ensure(false);
 			return Scan;
 		}
 
@@ -1465,9 +1466,8 @@ namespace DelaunayInternal
 				Scan.Result = FDelaunay2::EConstrainEdgeResult::Inserted;
 				return Scan;
 			}
-			if (NextV < 0) // ghost or missing: walking off the triangulation implies inconsistent connectivity
+			if (NextV < 0) // walked off the triangulation
 			{
-				ensure(false);
 				return Scan;
 			}
 			RealType OrientNextV = ExactPredicates::Orient2<RealType>(VA, VB, Vertices[NextV]);
@@ -1500,6 +1500,36 @@ namespace DelaunayInternal
 			TrianglesToDeleteOut.Add(FIndex3i(WalkCross.A, WalkCross.B, NextV));
 			WalkCross = NextCross;
 		}
+	}
+
+	// Walks the path EdgeToConnect would be dug along and reports what blocks insertion. Doesn't mutate the mesh.
+	// PathEndOut is EdgeToConnect.B, or the first vertex exactly on the segment, for result SplitAtVertices.
+	// For Inserted and SplitAtVertices, records the path from A to PathEndOut for digging without re-evaluating predicates.
+	// TrianglesToDeleteOut gets the crossed triangles, and CavityLOut/CavityROut the cavity boundary on each side, ordered from A to PathEndOut.
+	// All three are empty if edge A-PathEndOut already exists.
+	template<typename RealType>
+	FDelaunay2::FConstrainEdgeResult ScanConstraintPath(FDelaunay2Connectivity& Connectivity, TArrayView<const TVector2<RealType>> Vertices, const FIndex2i& EdgeToConnect,
+		TArray<FIndex3i>& TrianglesToDeleteOut, TArray<int32>& CavityLOut, TArray<int32>& CavityROut, int32& PathEndOut)
+	{
+		FDelaunay2::FConstrainEdgeResult Scan = WalkConstraintPath<RealType>(Connectivity, Vertices, EdgeToConnect, TrianglesToDeleteOut, CavityLOut, CavityROut, PathEndOut);
+		// A walk that reaches B proves B is in the mesh. GetEdge scans every edge unless B is in the adjacency cache.
+		const bool bMayHaveMissedB = Scan.Result == FDelaunay2::EConstrainEdgeResult::SplitAtVertices
+			|| Scan.Result == FDelaunay2::EConstrainEdgeResult::BlockedByEdge
+			|| Scan.Result == FDelaunay2::EConstrainEdgeResult::Failed;
+		if (bMayHaveMissedB && Connectivity.GetEdge(EdgeToConnect.B).A == FDelaunay2Connectivity::InvalidIndex)
+		{
+			TrianglesToDeleteOut.Reset();
+			CavityLOut.Reset();
+			CavityROut.Reset();
+			PathEndOut = EdgeToConnect.B;
+			Scan = FDelaunay2::FConstrainEdgeResult();
+			Scan.Result = FDelaunay2::EConstrainEdgeResult::MissingEndpoint;
+			Scan.BlockingElement.A = EdgeToConnect.B;
+			return Scan;
+		}
+		// With B in the mesh, the walk fails only on inconsistent connectivity
+		ensure(Scan.Result != FDelaunay2::EConstrainEdgeResult::Failed);
+		return Scan;
 	}
 
 	// Note: previously this implemented the cavity CDT algorithm from "Delaunay Mesh Generation" page 76, 77, but that algorithm appears incorrect; see
@@ -1565,6 +1595,7 @@ namespace DelaunayInternal
 		}
 
 		bool bAllInserted = true;
+		Connectivity.ReserveInitialConstrainedEdges(Edges.Num());
 
 		TArray<FIndex3i> TrianglesToDelete;
 		TArray<int32> CavityVerts[2];
