@@ -344,6 +344,9 @@ void FLoreSourceControlModule::PreUnloadCallback()
 	// game thread once the module manager starts unloading this module. Closing the provider here drains pending commands (and the
 	// ones it issues itself to release locks and back up) and stops those threads while Get() still works.
 	LoreSourceControlProvider->Close();
+
+	// Detached tasks call into FLoreSourceControlModule::Get() as well, so they are waited for here too
+	LoreSourceControlTasks::ProcessDetachedUntilIdle();
 }
 
 void FLoreSourceControlModule::SetAutoUndoOnFailedCheckout(bool bUse)
