@@ -512,6 +512,11 @@ FLoreVersionCompatible& FLoreSourceControlModule::OnVersionCompatible()
 	return VersionCompatibleDelegate;
 }
 
+FLoreDiffFile& FLoreSourceControlModule::OnDiffFile()
+{
+	return DiffFileDelegate;
+}
+
 FLoreMergeFile& FLoreSourceControlModule::OnMergeFile()
 {
 	return MergeFileDelegate;
