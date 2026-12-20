@@ -160,24 +160,46 @@ struct FDelaunay2Connectivity
 		}
 	}
 
+	bool GetEdgeWindingChanges(TArrayView<const FIndex2i> Edges, TMap<FIndex2i, int32>& WindingChangesOut) const
+	{
+		bool bHasAllEdges = true;
+		WindingChangesOut.Reset();
+		WindingChangesOut.Reserve(Edges.Num());
+		for (FIndex2i Edge : Edges)
+		{
+			// A negative index would match a ghost edge in HasEdge
+			if (!Links.IsValidIndex(Edge.A) || !Links.IsValidIndex(Edge.B) || Edge.A == Edge.B)
+			{
+				bHasAllEdges = false;
+				continue;
+			}
+			// Remap dropped duplicates even if !MatchesEdgesToDuplicates()
+			FixDuplicatesOnEdge(Edge);
+			if (Edge.A == Edge.B)
+			{
+				continue;
+			}
+			ForEachConstraintPiece(Edge, [this, &WindingChangesOut, &bHasAllEdges](const FIndex2i& Piece)
+			{
+				if (HasEdge(Piece))
+				{
+					WindingChangesOut.FindOrAdd(AsUnorientedEdge(Piece), 0) += Piece.A < Piece.B ? 1 : -1;
+				}
+				else
+				{
+					bHasAllEdges = false;
+				}
+			});
+		}
+		return bHasAllEdges;
+	}
+
 	bool GetFilledTriangles(TArray<FIndex3i>& TrianglesOut, TArrayView<const FIndex2i> Edges, FDelaunay2::EFillMode FillMode) const
 	{
 		bool bWellDefinedResult = true;
 
-		TMap<FIndex2i, int> EdgeDelta;
-		EdgeDelta.Reserve(Edges.Num());
-		for (FIndex2i Edge : Edges)
-		{
-			// Constraints to a dropped duplicate are inserted to the vertex it coincides with, whatever MatchesEdgesToDuplicates() returns
-			FixDuplicatesOnEdge(Edge);
-			ForEachConstraintPiece(Edge, [&EdgeDelta, FillMode](const FIndex2i& Piece)
-			{
-				bool bIsReversed = Piece.A > Piece.B;
-				int32 Sign = (bIsReversed && FillMode != FDelaunay2::EFillMode::Solid) ? -1 : 1;
-				int32& Delta = EdgeDelta.FindOrAdd(AsUnorientedEdge(Piece), 0);
-				Delta += Sign;
-			});
-		}
+		TMap<FIndex2i, int32> EdgeDelta;
+		GetEdgeWindingChanges(Edges, EdgeDelta);
 
 
 		TMap<FIndex3i, int32> Windings;
@@ -516,7 +538,7 @@ struct FDelaunay2Connectivity
 		return InvalidIndex;
 	}
 
-	// Records a dropped duplicate even without duplicate tracking
+	// Records a dropped duplicate even if !MatchesEdgesToDuplicates()
 	void MarkDuplicateVertex(int32 Orig, int32 Duplicate)
 	{
 		DuplicateVertices.Add(Duplicate, Orig);
@@ -1689,7 +1711,12 @@ namespace DelaunayInternal
 				EdgeResult.Result = FDelaunay2::EConstrainEdgeResult::InsertedToDuplicate;
 				EdgeResult.BlockingElement.A = DroppedEndpoint;
 			}
-			bAllInserted = bAllInserted && EdgeResult.Result == FDelaunay2::EConstrainEdgeResult::Inserted;
+			// Edge between two coincident vertices
+			const bool bJoinsMatchedDuplicate = EdgeResult.Result == FDelaunay2::EConstrainEdgeResult::Degenerate
+				&& Edges[EdgeIdx].A != Edges[EdgeIdx].B && Connectivity.MatchesEdgesToDuplicates();
+			bAllInserted = bAllInserted && (EdgeResult.Result == FDelaunay2::EConstrainEdgeResult::Inserted
+				|| EdgeResult.Result == FDelaunay2::EConstrainEdgeResult::SplitAtVertices
+				|| bJoinsMatchedDuplicate);
 			if (EdgeResultsOut)
 			{
 				(*EdgeResultsOut)[EdgeIdx] = EdgeResult;
@@ -2050,6 +2077,15 @@ bool FDelaunay2::HasEdge(const FIndex2i& Edge, bool bRemapDuplicates)
 		return Connectivity->HasEdge(RemapEdge);
 	}
 	return Connectivity->HasEdge(Edge);
+}
+
+bool FDelaunay2::GetEdgeWindingChanges(TArrayView<const FIndex2i> Edges, TMap<FIndex2i, int32>& WindingChangesOut) const
+{
+	if (!ensure(Connectivity.IsValid()))
+	{
+		return false;
+	}
+	return Connectivity->GetEdgeWindingChanges(Edges, WindingChangesOut);
 }
 
 bool FDelaunay2::HasDuplicates() const
