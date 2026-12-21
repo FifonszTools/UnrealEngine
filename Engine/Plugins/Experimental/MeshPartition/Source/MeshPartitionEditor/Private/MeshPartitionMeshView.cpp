@@ -302,20 +302,26 @@ void FMeshView::Build()
 		{
 			VertexIDs.Reset(0);
 			
+			TArray<uint8> VertexInBounds;
+			VertexInBounds.SetNumUninitialized(MeshInternal->MaxVertexID());
+			for (int32 VertexID : MeshInternal->VertexIndicesItr())
+			{
+				VertexInBounds[VertexID] = Bounds.IsInside(MeshInternal->GetVertex(VertexID)) ? 1 : 0;
+			}
+
 			TSet<Geometry::FIndex2i> EdgesOnSubmeshBoundary;
 			for (int TriangleID : MeshInternal->TriangleIndicesItr())
 			{
-				FVector3d VA, VB, VC;
-				MeshInternal->GetTriVertices(TriangleID, VA, VB, VC);
-				if (Bounds.IsInside(VA) && Bounds.IsInside(VB) && Bounds.IsInside(VC))
+				const Geometry::FIndex3i Triangle = MeshInternal->GetTriangle(TriangleID);
+				const int32 NumVerticesInBounds = VertexInBounds[Triangle.A] + VertexInBounds[Triangle.B] + VertexInBounds[Triangle.C];
+				if (NumVerticesInBounds == 3)
 				{
 					TriangleIDs.Add(TriangleID);
-				} 
-				else if (Bounds.IsInside(VA) || Bounds.IsInside(VB) || Bounds.IsInside(VC))
+				}
+				else if (NumVerticesInBounds > 0)
 				{
 					TriangleIDsTouchingBounds.Add(TriangleID);
 					
-					const Geometry::FIndex3i Triangle = MeshInternal->GetTriangle(TriangleID);
 					Geometry::FIndex2i EdgeA(Triangle.A, Triangle.B);
 					Geometry::FIndex2i EdgeB(Triangle.B, Triangle.C);
 					Geometry::FIndex2i EdgeC(Triangle.C, Triangle.A);
@@ -641,11 +647,6 @@ void FMeshView::Writeback()
 
 		Geometry::FDynamicMesh3& DynamicMesh = Submesh.GetSubmesh();
 
-		for (int TriangleID : TriangleIDs)
-		{
-			MeshInternal->RemoveTriangle(TriangleID, /* bRemoveIsolatedVertices = */ true);
-		}
-
 		const TArray<FName>& WeightLayerNames = MeshInternal->GetWeightLayerNames();
 		TMap<FName, Geometry::FDynamicMeshWeightAttribute*> SubmeshWeightLayers = Submesh.GetSubmeshWeightLayers();
 
@@ -687,19 +688,95 @@ void FMeshView::Writeback()
 
 		ensureMsgf(SubmeshBaseIDLayer, TEXT("MegaMeshMeshView's DynamicSubmesh is missing the polygroup layer to indicate the source Base index. This is required for channel texture generation"));
 
+		// Keep view triangle i in place if submesh triangle i maps to the same source vertices in the same order.
+		// Write the vertices of kept triangles back to their source vertices, and append the other submesh vertices.
+		// Writing a vertex to its MapVertexToBaseMesh source vertex is only safe for vertices of kept triangles, because a modifier can free a submesh vertex and reuse its ID for a new vertex.
 		TArray<int32> SubmeshToFinalVID;
 		SubmeshToFinalVID.Init(INDEX_NONE, DynamicMesh.MaxVertexID());
+		TBitArray<> KeptTriangles(false, TriangleIDs.Num());
+		int32 NumKeptTriangles = 0;
+		for (int32 Index = 0; Index < FMath::Min(TriangleIDs.Num(), DynamicMesh.MaxTriangleID()); ++Index)
+		{
+			if (!DynamicMesh.IsTriangle(Index))
+			{
+				continue;
+			}
+			const Geometry::FIndex3i SubmeshTriangle = DynamicMesh.GetTriangle(Index);
+			const Geometry::FIndex3i SourceTriangle(
+				Submesh.MapVertexToBaseMesh(SubmeshTriangle.A), Submesh.MapVertexToBaseMesh(SubmeshTriangle.B), Submesh.MapVertexToBaseMesh(SubmeshTriangle.C));
+			if (SourceTriangle == MeshInternal->GetTriangle(TriangleIDs[Index]))
+			{
+				KeptTriangles[Index] = true;
+				++NumKeptTriangles;
+				for (int32 Corner = 0; Corner < 3; ++Corner)
+				{
+					SubmeshToFinalVID[SubmeshTriangle[Corner]] = SourceTriangle[Corner];
+				}
+			}
+		}
+
+		// Remove the view triangles that aren't kept, and any vertices this leaves isolated
+		for (int32 Index = 0; Index < TriangleIDs.Num(); ++Index)
+		{
+			if (!KeptTriangles[Index])
+			{
+				MeshInternal->RemoveTriangle(TriangleIDs[Index], /* bRemoveIsolatedVertices = */ true);
+			}
+		}
+
+		// Find the submesh vertices to append that must merge with their source vertex.
+		// Merge only across edges that were on the submesh boundary when the submesh was created.
+		// Check that the source vertex still exists.
+		TArray<TPair<int32, int32>> SubmeshAndSourceVIDsToMerge;
+		int32 NumAppendedVertices = 0;
+		for (int32 SubmeshVID : DynamicMesh.VertexIndicesItr())
+		{
+			if (SubmeshToFinalVID[SubmeshVID] != INDEX_NONE)
+			{
+				continue;
+			}
+			++NumAppendedVertices;
+			const int32 SourceVID = Submesh.MapVertexToBaseMesh(SubmeshVID);
+			if (SourceVID == INDEX_NONE || !MeshInternal->IsVertex(SourceVID))
+			{
+				continue;
+			}
+			for (int32 SubmeshEID : DynamicMesh.VtxEdgesItr(SubmeshVID))
+			{
+				if (!DynamicMesh.IsBoundaryEdge(SubmeshEID))
+				{
+					continue;
+				}
+				const Geometry::FIndex2i EdgeV = DynamicMesh.GetEdgeV(SubmeshEID);
+				Geometry::FIndex2i SourceEdge(SourceVID, Submesh.MapVertexToBaseMesh(EdgeV.A == SubmeshVID ? EdgeV.B : EdgeV.A));
+				SourceEdge.Sort();
+				if (Submesh.EdgesOnSubmeshBoundary.Contains(SourceEdge))
+				{
+					SubmeshAndSourceVIDsToMerge.Emplace(SubmeshVID, SourceVID);
+					break;
+				}
+			}
+		}
+
+		// AppendVertex fills freed IDs first, so reserve only for the vertices that don't fit in them
+		MeshInternal->ReserveAdditionalVertices(FMath::Max(0, NumAppendedVertices - (MeshInternal->MaxVertexID() - MeshInternal->VertexCount())));
 		TArray<int32> CopiedSubmeshVIDs;
 		CopiedSubmeshVIDs.Reserve(DynamicMesh.VertexCount());
 		TArray<int32> FinalVIDs;
 		FinalVIDs.Reserve(DynamicMesh.VertexCount());
-		MeshInternal->ReserveAdditionalVertices(DynamicMesh.VertexCount());
-		for (int SubmeshVertexIndex : DynamicMesh.VertexIndicesItr())
+		for (int32 SubmeshVID : DynamicMesh.VertexIndicesItr())
 		{
-			const FVector3d Position = DynamicMesh.GetVertex(SubmeshVertexIndex);
-			const int FinalVID = MeshInternal->AppendVertex(Position);
-			SubmeshToFinalVID[SubmeshVertexIndex] = FinalVID;
-			CopiedSubmeshVIDs.Add(SubmeshVertexIndex);
+			const FVector3d Position = DynamicMesh.GetVertex(SubmeshVID);
+			int32& FinalVID = SubmeshToFinalVID[SubmeshVID];
+			if (FinalVID == INDEX_NONE)
+			{
+				FinalVID = MeshInternal->AppendVertex(Position);
+			}
+			else
+			{
+				MeshInternal->SetVertex(FinalVID, Position);
+			}
+			CopiedSubmeshVIDs.Add(SubmeshVID);
 			FinalVIDs.Add(FinalVID);
 		}
 
@@ -720,7 +797,7 @@ void FMeshView::Writeback()
 			MeshInternal->SetWeightLayerValues(WeightLayerName, FinalVIDs, WeightLayerValues);
 		}
 
-		MeshInternal->ReserveAdditionalTriangles(DynamicMesh.TriangleCount());
+		MeshInternal->ReserveAdditionalTriangles(FMath::Max(0, DynamicMesh.TriangleCount() - NumKeptTriangles - (MeshInternal->MaxTriangleID() - MeshInternal->TriangleCount())));
 		const int32 CopyNumUVLayers = FMath::Min(MeshInternal->GetNumSourceUVChannels(), SubmeshUVOverlays.Num());
 		for (int SubmeshTriangleIndex : DynamicMesh.TriangleIndicesItr())
 		{
@@ -729,7 +806,8 @@ void FMeshView::Writeback()
 			FinalTriangle.A = SubmeshToFinalVID[Triangle.A];
 			FinalTriangle.B = SubmeshToFinalVID[Triangle.B];
 			FinalTriangle.C = SubmeshToFinalVID[Triangle.C];
-			const int FinalTID = MeshInternal->AppendTriangle(FinalTriangle);
+			const bool bKept = SubmeshTriangleIndex < KeptTriangles.Num() && KeptTriangles[SubmeshTriangleIndex];
+			const int FinalTID = bKept ? TriangleIDs[SubmeshTriangleIndex] : MeshInternal->AppendTriangle(FinalTriangle);
 
 			int BaseID = 0;
 			if (SubmeshBaseIDLayer)
@@ -755,35 +833,16 @@ void FMeshView::Writeback()
 			}
 		}
 
-		TArray<TPair<int, int>> MergePairs;
-		
-		// Find all boundary vertices which were present before the submesh operation and merge them with the corresponding vertices of the source mesh.
-		for (int SubmeshEdgeID : DynamicMesh.BoundaryEdgeIndicesItr())
+		if (!SubmeshAndSourceVIDsToMerge.IsEmpty())
 		{
-			const Geometry::FDynamicMesh3::FEdge Edge = DynamicMesh.GetEdge(SubmeshEdgeID);
-
-			// Only merge vertex pairs of the submesh for vertices on the submesh boundary at the time of the submesh creation.
-			Geometry::FIndex2i SourceMeshEdge = { Submesh.MapVertexToBaseMesh(Edge.Vert.A), Submesh.MapVertexToBaseMesh(Edge.Vert.B) };
-			SourceMeshEdge.Sort();
-
-			if (!Submesh.EdgesOnSubmeshBoundary.Contains(SourceMeshEdge))
+			TArray<TPair<int, int>> MergePairs;
+			MergePairs.Reserve(SubmeshAndSourceVIDsToMerge.Num());
+			for (const TPair<int32, int32>& SubmeshAndSourceVID : SubmeshAndSourceVIDsToMerge)
 			{
-				continue;
+				MergePairs.Emplace(SubmeshToFinalVID[SubmeshAndSourceVID.Key], SubmeshAndSourceVID.Value);
 			}
-
-			for (int SubmeshVertexID : { Edge.Vert.A, Edge.Vert.B })
-			{
-				if (!Submesh.VertexExistsInBaseMesh(SubmeshVertexID))
-				{
-					continue;
-				}
-				const int BaseVertexID = Submesh.MapVertexToBaseMesh(SubmeshVertexID);
-
-				MergePairs.Emplace(SubmeshToFinalVID[SubmeshVertexID], BaseVertexID);
-			}
+			MeshInternal->MergeVertexPairs(MergePairs, { TriangleIDsTouchingBounds });
 		}
-
-		MeshInternal->MergeVertexPairs(MergePairs, { TriangleIDsTouchingBounds });
 	}
 	else if (EnumHasAnyFlags(WriteComponents, EMeshViewComponents::VertexPos))
 	{
