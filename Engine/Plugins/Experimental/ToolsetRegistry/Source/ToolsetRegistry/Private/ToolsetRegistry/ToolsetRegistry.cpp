@@ -8,6 +8,7 @@
 #include "Containers/ContainerAllocationPolicies.h"
 #include "Containers/Set.h"
 #include "Containers/StringView.h"
+#include "Containers/Ticker.h"
 #include "Containers/UnrealString.h"
 #include "CoreGlobals.h"
 #include "Delegates/IDelegateInstance.h"
@@ -16,6 +17,10 @@
 #if WITH_EDITOR
 #include "Editor.h"
 #include "Editor/EditorEngine.h"
+#include "Editor/EditorEngineDelegates.h"
+#include "PlayInEditorDataTypes.h"
+#include "Settings/LevelEditorPlaySettings.h"
+#include "UObject/WeakObjectPtrTemplates.h"
 #endif
 #include "HAL/PlatformTime.h"
 #include "Logging/LogVerbosity.h"
@@ -77,6 +82,77 @@ namespace UE::ToolsetRegistry::Internal
 		return IsRegexNamePattern(FirstPattern) ? FCaseSensitiveToolNameKeyFuncs::Matches(FirstPattern, SecondPattern) : FCaseInsensitiveToolNameKeyFuncs::Matches(FirstPattern, SecondPattern);
 	}
 
+#if WITH_EDITOR
+	static void RemoveCPUThrottlingOptOut(const FDelegateHandle ThrottleOptOutHandle)
+	{
+		if (ThrottleOptOutHandle.IsValid() && GEditor)
+		{
+			const int32 Index = GEditor->ShouldDisableCPUThrottlingDelegates.IndexOfByPredicate(
+				[ThrottleOptOutHandle](const UEditorEngine::FShouldDisableCPUThrottling& Delegate)
+				{
+					return Delegate.GetHandle() == ThrottleOptOutHandle;
+				});
+			if (ensure(Index != INDEX_NONE))
+			{
+				GEditor->ShouldDisableCPUThrottlingDelegates.RemoveAtSwap(Index);
+			}
+		}
+	}
+
+	// A module-wide throttling opt-out, taken when a tool call starts or queues a play session and kept
+	// until no session is in progress, so the session keeps running at full rate after the call returns.
+	// Ending, canceling or failing to start a session checks on the next tick, because a restart ends the
+	// old session before it starts the new one. A failed start that reports none of these leaves it
+	// registered but inactive until the next session ends. A failed start that leaves the engine reporting
+	// a session in progress keeps it until that state clears.
+	static FDelegateHandle PlaySessionThrottleOptOutHandle;
+	static FDelegateHandle PlaySessionCancelHandle;
+	static FDelegateHandle PlaySessionStartupFailedHandle;
+	static FTSTicker::FDelegateHandle PlaySessionEndCheckHandle;
+
+	static void ReleasePlaySessionThrottleOptOut()
+	{
+		UE::Editor::PIE::OnCancel.Remove(PlaySessionCancelHandle);
+		UE::Editor::PIE::OnStartupFailed.Remove(PlaySessionStartupFailedHandle);
+		PlaySessionCancelHandle.Reset();
+		PlaySessionStartupFailedHandle.Reset();
+		RemoveCPUThrottlingOptOut(PlaySessionThrottleOptOutHandle);
+		PlaySessionThrottleOptOutHandle.Reset();
+	}
+
+	static bool ReleasePlaySessionThrottleOptOutIfEnded(float /*DeltaTime*/)
+	{
+		PlaySessionEndCheckHandle.Reset();
+		if (!GEditor || !GEditor->IsPlaySessionInProgress())
+		{
+			ReleasePlaySessionThrottleOptOut();
+		}
+		return false;
+	}
+
+	static void CheckPlaySessionEndedNextTick()
+	{
+		if (!PlaySessionEndCheckHandle.IsValid())
+		{
+			PlaySessionEndCheckHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateStatic(&ReleasePlaySessionThrottleOptOutIfEnded));
+		}
+	}
+
+	static void HoldThrottleOptOutForPlaySession()
+	{
+		if (PlaySessionThrottleOptOutHandle.IsValid() || !GEditor)
+		{
+			return;
+		}
+		// Some failed starts report neither event, so the opt-out only applies while a session is in progress.
+		PlaySessionThrottleOptOutHandle = GEditor->ShouldDisableCPUThrottlingDelegates.Add_GetRef(
+			UEditorEngine::FShouldDisableCPUThrottling::CreateLambda([]() { return GEditor && GEditor->IsPlaySessionInProgress(); }))
+			.GetHandle();
+		PlaySessionCancelHandle = UE::Editor::PIE::OnCancel.AddStatic(&CheckPlaySessionEndedNextTick);
+		PlaySessionStartupFailedHandle = UE::Editor::PIE::OnStartupFailed.AddLambda([](const FText& /*FailureReason*/) { CheckPlaySessionEndedNextTick(); });
+	}
+#endif
+
 	// Editor state held for one tool call. Release() must run on the game thread when the tool
 	// completes: the last shared reference can drop on any thread.
 	class FEditorStateGuard
@@ -99,6 +175,8 @@ namespace UE::ToolsetRegistry::Internal
 				ThrottleOptOutHandle = GEditor->ShouldDisableCPUThrottlingDelegates.Add_GetRef(
 					UEditorEngine::FShouldDisableCPUThrottling::CreateLambda([]() { return true; }))
 					.GetHandle();
+				PlayingSessionSettingsAtStart = GetPlayingSessionSettings();
+				QueuedPlaySettingsAtStart = GetQueuedPlaySettings();
 			}
 #endif
 		}
@@ -116,18 +194,18 @@ namespace UE::ToolsetRegistry::Internal
 			bReleased = true;
 
 #if WITH_EDITOR
+			// A play session that was queued or started during the call, such as by StartPIE or a Python
+			// request, outlives the call. Each request duplicates its play settings and the session keeps
+			// them, so the settings identify a session from its request on, before its world exists, and
+			// a restart counts too.
 			if (ThrottleOptOutHandle.IsValid() && GEditor)
 			{
-				const int32 Index = GEditor->ShouldDisableCPUThrottlingDelegates.IndexOfByPredicate(
-					[this](const UEditorEngine::FShouldDisableCPUThrottling& Delegate)
-					{
-						return Delegate.GetHandle() == ThrottleOptOutHandle;
-					});
-				if (ensure(Index != INDEX_NONE))
+				if (IsNewPlaySession(GetQueuedPlaySettings()) || IsNewPlaySession(GetPlayingSessionSettings()))
 				{
-					GEditor->ShouldDisableCPUThrottlingDelegates.RemoveAtSwap(Index);
+					HoldThrottleOptOutForPlaySession();
 				}
 			}
+			RemoveCPUThrottlingOptOut(ThrottleOptOutHandle);
 #endif
 
 			UnattendedScriptScope.Reset();
@@ -135,7 +213,34 @@ namespace UE::ToolsetRegistry::Internal
 
 	private:
 #if WITH_EDITOR
+		static ULevelEditorPlaySettings* GetQueuedPlaySettings()
+		{
+			if (!GEditor->IsPlaySessionRequestQueued())
+			{
+				return nullptr;
+			}
+			const TOptional<FRequestPlaySessionParams> Request = GEditor->GetPlaySessionRequest();
+			return Request.IsSet() ? Request->EditorPlaySettings.Get() : nullptr;
+		}
+
+		static ULevelEditorPlaySettings* GetPlayingSessionSettings()
+		{
+			if (!GEditor->IsPlayingSessionInEditor())
+			{
+				return nullptr;
+			}
+			const TOptional<FPlayInEditorSessionInfo> Session = GEditor->GetPlayInEditorSessionInfo();
+			return Session.IsSet() ? Session->OriginalRequestParams.EditorPlaySettings.Get() : nullptr;
+		}
+
+		bool IsNewPlaySession(const ULevelEditorPlaySettings* PlaySettings) const
+		{
+			return PlaySettings && PlaySettings != PlayingSessionSettingsAtStart.Get() && PlaySettings != QueuedPlaySettingsAtStart.Get();
+		}
+
 		FDelegateHandle ThrottleOptOutHandle;
+		TWeakObjectPtr<ULevelEditorPlaySettings> PlayingSessionSettingsAtStart;
+		TWeakObjectPtr<ULevelEditorPlaySettings> QueuedPlaySettingsAtStart;
 #endif
 		bool bReleased = false;
 		TOptional<UE::FUnattendedScriptScope> UnattendedScriptScope;

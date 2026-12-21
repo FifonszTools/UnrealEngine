@@ -7,6 +7,7 @@
 
 #include "AnalyticsEventAttribute.h"
 #include "Async/TaskGraphInterfaces.h"
+#include "Containers/Ticker.h"
 #include "CoreGlobals.h"
 #include "Delegates/IDelegateInstance.h"
 #include "Dom/JsonObject.h"
@@ -18,6 +19,7 @@
 #include "Misc/AutomationTest.h"
 #include "Misc/Guid.h"
 #include "Logging/LogScopedVerbosityOverride.h"
+#include "PlayInEditorDataTypes.h"
 #include "Tasks/Task.h"
 #include "Templates/UnrealTemplate.h"
 #include "Tests/EnsureScope.h"
@@ -1261,6 +1263,108 @@ namespace UE::ToolsetRegistry
 				{
 					TestTrue(TEXT("Pre-existing throttle delegate retained"), After.Contains(Handle));
 				}
+			});
+
+			It("keeps background CPU throttling disabled for a play session the tool started until it is canceled", [this]()
+			{
+				if (!GEditor || GEditor->IsPlaySessionInProgress())
+				{
+					AddInfo(TEXT("Test skipped: No GEditor available, or a play session is already in progress."));
+					return;
+				}
+
+				TSharedPtr<FToolsetRegistry> Registry = FToolsetRegistryTestFactory::CreateForTesting();
+				TSharedPtr<FFakeToolset> Fake = MakeShared<FFakeToolset>(TEXT("Fake"));
+				Registry->RegisterToolset(Fake);
+				TSharedPtr<TPromise<TValueOrError<FString, FString>>> Promise =
+					Fake->AddFakeToolCall(TEXT("Deferred"));
+
+				const TArray<FDelegateHandle> Before = SnapshotThrottleDelegateHandles();
+				TFuture<TValueOrError<FString, FString>> Future =
+					Registry->ExecuteTool(TEXT("Fake.Deferred"), FString());
+
+				// Queued like a Python EditorRequestBeginPlay; the session would start on a later tick.
+				GEditor->RequestPlaySession(FRequestPlaySessionParams());
+				Promise->SetValue(MakeValue(FFakeToolset::SUCCESSFUL_RESULT));
+				Future.Wait();
+				const UEditorEngine::FShouldDisableCPUThrottling* Held = GEditor->ShouldDisableCPUThrottlingDelegates.FindByPredicate(
+					[&Before](const UEditorEngine::FShouldDisableCPUThrottling& Delegate) { return !Before.Contains(Delegate.GetHandle()); });
+				if (TestNotNull(TEXT("The opt-out outlives the tool call while the play session is queued"), Held))
+				{
+					TestTrue(TEXT("The held opt-out disables throttling"), Held->IsBound() && Held->Execute());
+				}
+
+				// Canceling checks on the next tick whether any session is still in progress.
+				GEditor->CancelRequestPlaySession();
+				FTSTicker::GetCoreTicker().Tick(0.0f);
+				TestEqual(TEXT("Canceling the play session removes the opt-out"),
+					SnapshotThrottleDelegateHandles().Num(), Before.Num());
+			});
+
+			It("keeps background CPU throttling disabled for a play session the tool replaces, across a restart", [this]()
+			{
+				if (!GEditor || GEditor->IsPlaySessionInProgress())
+				{
+					AddInfo(TEXT("Test skipped: No GEditor available, or a play session is already in progress."));
+					return;
+				}
+
+				TSharedPtr<FToolsetRegistry> Registry = FToolsetRegistryTestFactory::CreateForTesting();
+				TSharedPtr<FFakeToolset> Fake = MakeShared<FFakeToolset>(TEXT("Fake"));
+				Registry->RegisterToolset(Fake);
+				TSharedPtr<TPromise<TValueOrError<FString, FString>>> Promise =
+					Fake->AddFakeToolCall(TEXT("Deferred"));
+
+				// A session requested before the call, which the tool replaces with its own.
+				GEditor->RequestPlaySession(FRequestPlaySessionParams());
+				const int32 NumberBefore = SnapshotThrottleDelegateHandles().Num();
+				TFuture<TValueOrError<FString, FString>> Future =
+					Registry->ExecuteTool(TEXT("Fake.Deferred"), FString());
+				GEditor->CancelRequestPlaySession();
+				GEditor->RequestPlaySession(FRequestPlaySessionParams());
+				Promise->SetValue(MakeValue(FFakeToolset::SUCCESSFUL_RESULT));
+				Future.Wait();
+				TestEqual(TEXT("The opt-out outlives the tool call for the replacing session"),
+					SnapshotThrottleDelegateHandles().Num(), NumberBefore + 1);
+
+				// A restart cancels the old session before it queues the new one, as EndPlayMap does.
+				GEditor->CancelRequestPlaySession();
+				GEditor->RequestPlaySession(FRequestPlaySessionParams());
+				FTSTicker::GetCoreTicker().Tick(0.0f);
+				TestEqual(TEXT("The opt-out survives a restart"),
+					SnapshotThrottleDelegateHandles().Num(), NumberBefore + 1);
+
+				GEditor->CancelRequestPlaySession();
+				FTSTicker::GetCoreTicker().Tick(0.0f);
+				TestEqual(TEXT("Canceling the restarted session removes the opt-out"),
+					SnapshotThrottleDelegateHandles().Num(), NumberBefore);
+			});
+
+			It("restores background CPU throttling after a call that leaves an earlier play session request alone", [this]()
+			{
+				if (!GEditor || GEditor->IsPlaySessionInProgress())
+				{
+					AddInfo(TEXT("Test skipped: No GEditor available, or a play session is already in progress."));
+					return;
+				}
+
+				TSharedPtr<FToolsetRegistry> Registry = FToolsetRegistryTestFactory::CreateForTesting();
+				TSharedPtr<FFakeToolset> Fake = MakeShared<FFakeToolset>(TEXT("Fake"));
+				Registry->RegisterToolset(Fake);
+				TSharedPtr<TPromise<TValueOrError<FString, FString>>> Promise =
+					Fake->AddFakeToolCall(TEXT("Deferred"));
+
+				GEditor->RequestPlaySession(FRequestPlaySessionParams());
+				const int32 NumberBefore = SnapshotThrottleDelegateHandles().Num();
+				TFuture<TValueOrError<FString, FString>> Future =
+					Registry->ExecuteTool(TEXT("Fake.Deferred"), FString());
+				Promise->SetValue(MakeValue(FFakeToolset::SUCCESSFUL_RESULT));
+				Future.Wait();
+				TestEqual(TEXT("The call takes no opt-out for a session it did not request"),
+					SnapshotThrottleDelegateHandles().Num(), NumberBefore);
+
+				GEditor->CancelRequestPlaySession();
+				FTSTicker::GetCoreTicker().Tick(0.0f);
 			});
 		});
 	}
