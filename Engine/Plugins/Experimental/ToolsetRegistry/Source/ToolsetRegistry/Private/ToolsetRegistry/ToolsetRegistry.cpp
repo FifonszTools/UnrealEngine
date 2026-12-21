@@ -32,6 +32,7 @@
 #include "Templates/Casts.h"
 #include "Templates/SharedPointer.h"
 #include "UObject/Class.h"
+#include "UObject/GarbageCollection.h"
 #include "UObject/Reload.h"
 #include "UObject/UObjectGlobals.h"
 
@@ -44,10 +45,12 @@
 #include "ToolsetRegistry/GuidConverter.h"
 #include "ToolsetRegistry/Module.h"
 #include "ToolsetRegistry/NamePatternFilter.h"
+#include "ToolsetRegistry/ObjectAccess.h"
 #include "ToolsetRegistry/ReferenceConverter.h"
 #include "ToolsetRegistry/RotatorConverter.h"
 #include "ToolsetRegistry/RunOnMainThread.h"
 #include "ToolsetRegistry/SpatialConverter.h"
+#include "ToolsetRegistry/ToolAccessMode.h"
 #include "ToolsetRegistry/ToolsetErrorReporting.h"
 #include "ToolsetRegistry/ToolsetRegistryAnalyticsPrivate.h"
 #include "ToolsetRegistry/ToolsetRegistryManifest.h"
@@ -756,6 +759,66 @@ namespace UE::ToolsetRegistry
 		return FoundToolsetHandler && FoundToolsetHandler->IsValid() && (*FoundToolsetHandler)->IsValid() ? *FoundToolsetHandler : nullptr;
 	}
 
+	namespace Private
+	{
+		/** The annotations Toolset publishes for RegisteredToolName, a name within that toolset as it registered it. */
+		static TSharedPtr<const FJsonObject> FindToolAnnotationsInToolset(const FToolset& Toolset, const FString& RegisteredToolName)
+		{
+			const FString ToolsetPrefix = Toolset.GetToolsetName() + TEXT(".");
+
+			// Held by value: the schema owns the objects the reads below go through.
+			const FToolsetJsonSchema Schema = Toolset.GetJsonSchema();
+			const TSharedPtr<FJsonObject>& SchemaObject = Schema.GetJsonObject();
+			const TArray<TSharedPtr<FJsonValue>>* Tools = nullptr;
+			if (!SchemaObject.IsValid() || !SchemaObject->TryGetArrayField(TEXT("tools"), Tools))
+			{
+				return nullptr;
+			}
+			for (const TSharedPtr<FJsonValue>& ToolValue : *Tools)
+			{
+				TOptional<FString> SchemaToolName = FToolsetJsonSchema::TryGetToolName(ToolValue);
+				if (!SchemaToolName.IsSet())
+				{
+					continue;
+				}
+				if (Toolset.AllowsCaseDistinctToolNames())
+				{
+					if (Algo::Compare(MakeStringView(SchemaToolName.GetValue()).Left(ToolsetPrefix.Len()), MakeStringView(ToolsetPrefix)))
+					{
+						SchemaToolName->RightChopInline(ToolsetPrefix.Len());
+					}
+				}
+				else
+				{
+					SchemaToolName->RemoveFromStart(ToolsetPrefix, ESearchCase::IgnoreCase);
+				}
+				if (!Algo::Compare(MakeStringView(SchemaToolName.GetValue()), MakeStringView(RegisteredToolName)))
+				{
+					continue;
+				}
+				const TSharedPtr<FJsonObject>* Annotations = nullptr;
+				if (ToolValue->AsObject()->TryGetObjectField(TEXT("annotations"), Annotations))
+				{
+					return *Annotations;
+				}
+				return nullptr;
+			}
+			return nullptr;
+		}
+
+		/** The accessMode in Annotations; Execute when it is missing or not recognized. */
+		static EToolAccessMode GetAccessMode(const TSharedPtr<const FJsonObject>& Annotations)
+		{
+			FString AccessMode;
+			if (!Annotations.IsValid()
+				|| !Annotations->TryGetStringField(TEXT("accessMode"), AccessMode))
+			{
+				return EToolAccessMode::Execute;
+			}
+			return ParseAccessMode(AccessMode).Get(EToolAccessMode::Execute);
+		}
+	}
+
 	TSharedPtr<const FJsonObject> FToolsetRegistry::FindToolAnnotations(const FString& ToolName)
 	{
 		const TValueOrError<FToolDescriptor, FString> Descriptor =
@@ -769,60 +832,12 @@ namespace UE::ToolsetRegistry
 		{
 			return nullptr;
 		}
-		const FString RegisteredToolName =
-			Toolset->ResolveRegisteredToolName(Descriptor.GetValue().ToolName);
-		const FString ToolsetPrefix = Toolset->GetToolsetName() + TEXT(".");
-
-		// Held by value: the schema owns the objects the reads below go through.
-		const FToolsetJsonSchema Schema = Toolset->GetJsonSchema();
-		const TSharedPtr<FJsonObject>& SchemaObject = Schema.GetJsonObject();
-		const TArray<TSharedPtr<FJsonValue>>* Tools = nullptr;
-		if (!SchemaObject.IsValid() || !SchemaObject->TryGetArrayField(TEXT("tools"), Tools))
-		{
-			return nullptr;
-		}
-		for (const TSharedPtr<FJsonValue>& ToolValue : *Tools)
-		{
-			TOptional<FString> SchemaToolName = FToolsetJsonSchema::TryGetToolName(ToolValue);
-			if (!SchemaToolName.IsSet())
-			{
-				continue;
-			}
-			if (Toolset->AllowsCaseDistinctToolNames())
-			{
-				if (Algo::Compare(MakeStringView(SchemaToolName.GetValue()).Left(ToolsetPrefix.Len()), MakeStringView(ToolsetPrefix)))
-				{
-					SchemaToolName->RightChopInline(ToolsetPrefix.Len());
-				}
-			}
-			else
-			{
-				SchemaToolName->RemoveFromStart(ToolsetPrefix, ESearchCase::IgnoreCase);
-			}
-			if (!Algo::Compare(MakeStringView(SchemaToolName.GetValue()), MakeStringView(RegisteredToolName)))
-			{
-				continue;
-			}
-			const TSharedPtr<FJsonObject>* Annotations = nullptr;
-			if (ToolValue->AsObject()->TryGetObjectField(TEXT("annotations"), Annotations))
-			{
-				return *Annotations;
-			}
-			return nullptr;
-		}
-		return nullptr;
+		return Private::FindToolAnnotationsInToolset(*Toolset, Toolset->ResolveRegisteredToolName(Descriptor.GetValue().ToolName));
 	}
 
 	EToolAccessMode FToolsetRegistry::FindToolAccessMode(const FString& ToolName)
 	{
-		const TSharedPtr<const FJsonObject> Annotations = FindToolAnnotations(ToolName);
-		FString AccessMode;
-		if (!Annotations.IsValid()
-			|| !Annotations->TryGetStringField(TEXT("accessMode"), AccessMode))
-		{
-			return EToolAccessMode::Execute;
-		}
-		return ParseAccessMode(AccessMode).Get(EToolAccessMode::Execute);
+		return Private::GetAccessMode(FindToolAnnotations(ToolName));
 	}
 
 	TFuture<TValueOrError<FString, FString>> FToolsetRegistry::ExecuteTool(
@@ -859,6 +874,23 @@ namespace UE::ToolsetRegistry
 			UE_LOGF(LogToolsetRegistry, Error, "%ls", *Message);
 			return MakeFulfilledPromise<TValueOrError<FString, FString>>(
 				MakeError(Message)).GetFuture();
+		}
+
+		// Only read tools resolve objects safely while a package is saving or garbage collection holds the object hash
+		// lock. Callers outside the MCP server's modal-loop filter, such as Python and Blueprint, reach here too.
+		if (UE::IsSavingPackage(nullptr) || IsGarbageCollectingAndLockingUObjectHashTables())
+		{
+			// Look up the tool dispatch runs: rejoining the names and splitting at the last dot can find another
+			// toolset's tool when the tool name contains a dot.
+			const FString FullToolName = ToolDescriptor.ToolsetName + TEXT(".") + ToolDescriptor.ToolName;
+			const EToolAccessMode AccessMode = Private::GetAccessMode(
+				Private::FindToolAnnotationsInToolset(**FoundToolsetHandler, (*FoundToolsetHandler)->ResolveRegisteredToolName(ToolDescriptor.ToolName)));
+			if (AccessMode != EToolAccessMode::Read)
+			{
+				return MakeFulfilledPromise<TValueOrError<FString, FString>>(MakeError(MakeUnsafeReadError(
+					FString::Printf(TEXT("Tool '%s', whose access mode is '%s',"), *FullToolName, ToAccessModeString(AccessMode)),
+					TEXT("run")))).GetFuture();
+			}
 		}
 
 		// Editor state adjusted for the duration of the call (CPU throttle opt-out, modal
