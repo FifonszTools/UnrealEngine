@@ -19,6 +19,7 @@
 #include "MathUtil.h"
 #include "PlaneTypes.h"
 #include "Polygon2.h"
+#include "Templates/Function.h"
 #include "Templates/PimplPtr.h"
 #include "Templates/UnrealTemplate.h"
 #include "VectorTypes.h"
@@ -112,6 +113,34 @@ public:
 	// If false, insertion is best-effort. The call still reports success, and per-edge outcomes remain available via EdgeResultsOut.
 	bool bValidateEdges = true;
 
+	/**
+	 * Predicates on vertex indices, for Triangulate, ConstrainEdges and Update to use in place of the orientation and comparison tests on the vertex coordinates.
+	 * Used e.g. to provide exact predicates when the vertex coordinates are rounded from separately kept, higher-precision points.
+	 * Not a way to triangulate faster. The tests on vertex coordinates are already exact, and each of these is a function call.
+	 *
+	 * For example, to triangulate float coordinates by the double points they were rounded from:
+	 *   Predicates.Orient = [&Points](int32 A, int32 B, int32 C) { return (int32)FMath::Sign(ExactPredicates::Orient2<double>(Points[A], Points[B], Points[C])); };
+	 *   Predicates.Compare = [&Points](int32 A, int32 B, int32 Axis) { return Points[A][Axis] < Points[B][Axis] ? -1 : (Points[A][Axis] > Points[B][Axis] ? 1 : 0); };
+	 *
+	 * The requirements on the predicates are:
+	 *  - Both must be set.
+	 *  - Both must be exact, and consistent with one position per vertex.
+	 *    Approximate versions are not supported. They can give an invalid triangulation, or fail to triangulate.
+	 *
+	 * The vertex coordinates are still used where they only affect speed or which valid triangulation results: the in-circle test, the insertion order and the search start.
+	 * On success, every triangle of the result has positive Orient. The result is Delaunay only where the coordinates agree with Orient.
+	 * IsDelaunay and GetVoronoiCells always use the coordinates passed to them.
+	 */
+	struct FIndexPredicates
+	{
+		/** Sign of the orientation of A, B, C. Positive if counterclockwise, zero if collinear. */
+		TFunction<int32(int32 A, int32 B, int32 C)> Orient;
+		/** Sign of A minus B along coordinate Axis (0 or 1) */
+		TFunction<int32(int32 A, int32 B, int32 Axis)> Compare;
+	};
+	/** Optional custom predicates. If provided, must outlive Triangulate, ConstrainEdges and Update calls. If null, exact predicates are used on the input Vertices. */
+	const FIndexPredicates* IndexPredicates = nullptr;
+
 	// Option to treat coincident vertices as one vertex in per-edge results, edge validation, HasEdges and IsDelaunay.
 	// Either way, coincident vertices are treated as one vertex when inserting and filling edges.
 	// Set it before Triangulate. Changing it before a later ConstrainEdges is not supported.
@@ -156,8 +185,10 @@ public:
 	// Triangulate a polygon, and optionally pass back the resulting triangles
 	// Uses a winding-number-based fill mode, and relies on the general polygon having correct orientations
 	// (Uses TGeneralPolygon2's OuterIsClockwise() to automatically choose between positive or negative winding)
+	// OuterIsClockwise() is computed from the polygon's coordinates, also when IndexPredicates is set. To choose the fill mode, call Triangulate with vertices and edges, then GetFilledTriangles.
 	// Note: TrianglesOut may be empty or incomplete if the input is self-intersecting.
 	// Note this clears any previously-held triangulation data, and triangulates the passed-in general polygon from scratch
+	// Vertices are numbered in the outer polygon's order, followed by each hole's vertices. TrianglesOut, VerticesOut and IndexPredicates use this numbering.
 	template<typename RealType>
 	bool Triangulate(const TGeneralPolygon2<RealType>& GeneralPolygon, TArray<FIndex3i>* TrianglesOut = nullptr, TArray<TVector2<RealType>>* VerticesOut = nullptr, bool bFallbackToGeneralizedWinding = false)
 	{
