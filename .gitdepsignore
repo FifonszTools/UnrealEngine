@@ -1,0 +1,45 @@
+# UE 5.9, tylko Windows x64. Plik musi lezec obok Setup.bat PRZED pierwszym uruchomieniem.
+
+# Inne platformy
+**/WinArm64/
+**/Unix/
+**/Linux/
+**/LinuxArm64/
+**/Mac/
+**/Android/
+**/IOS/
+**/TVOS/
+**/VisionOS/
+
+# .NET SDK dla innych systemow (win-x64 zostaje, jest potrzebny do budowania)
+/Engine/Binaries/ThirdParty/DotNet/*/win-arm64/
+/Engine/Binaries/ThirdParty/DotNet/*/linux-*/
+/Engine/Binaries/ThirdParty/DotNet/*/mac-*/
+
+# Biblioteki zewnetrzne dla ARM64 / Mac / Linux
+/Engine/Source/ThirdParty/**/arm64/
+/Engine/Source/ThirdParty/**/LinuxAArch64/
+/Engine/Source/ThirdParty/CEF3/*_windowsarm64/
+/Engine/Source/ThirdParty/CEF3/*_macos_universal/
+/Engine/Source/ThirdParty/CEF3/*_linux64/
+
+# Tlumaczenia edytora: zostaje tylko angielski
+/Engine/Content/Localization/
+!/Engine/Content/Localization/**/en/*
+!/Engine/Content/Localization/**.locmeta
+
+# Opcjonalne: usun linie, jesli tego potrzebujesz
+/Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/
+/Engine/Plugins/MetaHuman/MetaHumanAnimator/Content/
+/Samples/StarterContent/
+/Engine/Extras/Maya_AnimationRiggingTools/
+/Engine/Extras/UnrealEngineLauncher/
+/Engine/Plugins/VirtualProduction/Avalanche/Content/
+# /Engine/Documentation/
+# /Engine/Extras/Horde/
+
+# Szablon studia fotograficznego
+/Templates/TP_PhotoStudioBP/
+
+# Wyjątek do RiderLink
+!/Engine/Source/Programs/AutomationTool/IOS/

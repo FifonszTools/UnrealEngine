@@ -273,3 +273,9 @@ Engine/Extras/ThirdPartyNotUE/SDKs/HostLinux/**
 # Ignore large FB data files
 /Engine/Source/ThirdParty/Facebook/IOS/**/*.yml
 /Engine/Source/ThirdParty/Facebook/IOS/**/*.json
+
+# Ignore custom engine files
+/Engine/Plugins/Marketplace/Developer/RiderLink
+
+# Ignore Projects
+/Playground
