@@ -37,6 +37,7 @@
 
 #if WITH_EDITOR
 #include "LODUtilities.h"
+#include "StaticMeshEditorData.h"
 #endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(InterchangeMeshUtilities)
@@ -263,11 +264,12 @@ void UInterchangeMeshUtilities::ApplyStaticMeshBuildSettings(UStaticMesh& Static
 		return;
 	}
 
-	for (int32 LodIndex = 0; LodIndex < StaticMesh.GetNumSourceModels(); ++LodIndex)
+	FStaticMeshEditorData& EditorData = StaticMesh.GetPartial<FStaticMeshEditorData>();
+	for (int32 LodIndex = 0; LodIndex < EditorData.GetNumSourceModels(); ++LodIndex)
 	{
-		if (StaticMesh.IsSourceModelValid(LodIndex))
+		if (EditorData.IsSourceModelValid(LodIndex))
 		{
-			FStaticMeshSourceModel& SrcModel = StaticMesh.GetSourceModel(LodIndex);
+			FStaticMeshSourceModel& SrcModel = EditorData.GetSourceModel(LodIndex);
 			const int32 PreservedDstLightmapIndex = SrcModel.BuildSettings.DstLightmapIndex;
 			SrcModel.BuildSettings = PresetBuildSettings;
 			SrcModel.BuildSettings.DstLightmapIndex = PreservedDstLightmapIndex;
@@ -337,11 +339,11 @@ TFuture<bool> UInterchangeMeshUtilities::InternalImportCustomLod(TSharedPtr<TPro
 	{
 		SourceImportData = StaticMesh->GetPartial<FStaticMeshEngineData>().GetAssetImportData();
 		InterchangeAssetImportData = Cast<UInterchangeAssetImportData>(SourceImportData);
-		if (StaticMesh->GetNumSourceModels() > LodIndex)
+		if (StaticMesh->GetPartial<FStaticMeshEditorData>().GetNumSourceModels() > LodIndex)
 		{
 			ImportType = EInterchangePipelineContext::AssetCustomLODReimport;
 		}
-		if (LodIndex > StaticMesh->GetNumSourceModels())
+		if (LodIndex > StaticMesh->GetPartial<FStaticMeshEditorData>().GetNumSourceModels())
 		{
 			bInvalidLodIndex = true;
 		}
@@ -458,7 +460,7 @@ TFuture<bool> UInterchangeMeshUtilities::InternalImportCustomLod(TSharedPtr<TPro
 					// To circumvent any potential LOD addition after import, make sure the imported mesh has only LOD0 which is the one requested
 					for (int32 LODIndex = SourceStaticMesh->GetNumLODs() - 1; LODIndex > 0; --LODIndex)
 					{
-						SourceStaticMesh->RemoveSourceModel(LODIndex);
+						SourceStaticMesh->GetPartial<FStaticMeshEditorData>().RemoveSourceModel(LODIndex);
 					}
 					Promise->SetValue(StaticMesh->GetPartial<FStaticMeshEngineData>().SetCustomLOD(SourceStaticMesh, LodIndex, SourceDataFilename));
 				}
@@ -602,15 +604,16 @@ TFuture<bool> UInterchangeMeshUtilities::ImportMorphTarget(USkeletalMesh* Skelet
 
 			if (SourceStaticMesh)
 			{
-				const int32 SourceLodCount = SourceStaticMesh->GetNumSourceModels();
+				FStaticMeshEditorData& SourceEditorData = SourceStaticMesh->GetPartial<FStaticMeshEditorData>();
+				const int32 SourceLodCount = SourceEditorData.GetNumSourceModels();
 				if (SourceLodCount == 0)
 				{
 					UE_LOGF(LogInterchangeEngine, Warning, "FInterchangeMeshUtilities::ImportMorphTarget: Cannot import skeletal mesh morph targets, There was no geometry in the provided source file. [%ls]", *(SourceDataFilename));
 					LambdaCleanup(false);
 					return;
 				}
-				const int32 SourceLodIndex = SourceStaticMesh->IsMeshDescriptionValid(LodIndex) ? LodIndex : 0;
-				FMeshDescription* SourceMeshDescription = SourceStaticMesh->GetMeshDescription(SourceLodIndex);
+				const int32 SourceLodIndex = SourceEditorData.IsMeshDescriptionValid(LodIndex) ? LodIndex : 0;
+				FMeshDescription* SourceMeshDescription = SourceEditorData.GetMeshDescription(SourceLodIndex);
 				if (!SourceMeshDescription)
 				{
 					UE_LOGF(LogInterchangeEngine, Warning, "FInterchangeMeshUtilities::ImportMorphTarget: Cannot import skeletal mesh morph targets, There was no geometry for LOD index %d in the provided source file. [%ls]", LodIndex, *(SourceDataFilename));
