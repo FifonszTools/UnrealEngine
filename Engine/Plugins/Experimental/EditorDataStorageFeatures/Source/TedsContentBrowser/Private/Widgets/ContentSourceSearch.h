@@ -41,7 +41,7 @@ namespace TedsContentBrowser::Private
 		// False for a badge turned off by the user, which filters no row
 		bool bIsActive = true;
 
-		// The filter of the badge, made from the FSearchBadge of the content source. Null in a suggestion
+		// The filter of the badge, made from the FSearchFilter of the content source. Null in a suggestion
 		TSharedPtr<const FContentSourceItemFilter> Filter;
 
 		// Returns the text of the badge, such as "type:mesh" or "not(type:mesh)"

@@ -139,11 +139,11 @@ namespace TedsContentBrowser::Tests
 			return {};
 		}
 
-		virtual TOptional<UE::Editor::ContentBrowser::FSearchBadge> MakeSearchBadge(FStringView Key, FStringView Value) const override
+		virtual TOptional<UE::Editor::ContentBrowser::FSearchFilter> MakeSearchFilter(FStringView Key, FStringView Value) const override
 		{
 			if (Key.Equals(TEXT("food"), ESearchCase::IgnoreCase))
 			{
-				return UE::Editor::ContentBrowser::FSearchBadge{
+				return UE::Editor::ContentBrowser::FSearchFilter{
 					.PassesFilter = [&Storage = Storage, Label = FString(Value)](RowHandle Row)
 					{
 						return FContentBrowserItemLabelWidgetConstructor::ReadLabel(Storage, Row).Equals(Label, ESearchCase::IgnoreCase);
@@ -156,7 +156,7 @@ namespace TedsContentBrowser::Tests
 			{
 				int32 SlashIndex = INDEX_NONE;
 				Value.FindLastChar(TEXT('/'), SlashIndex);
-				return UE::Editor::ContentBrowser::FSearchBadge{
+				return UE::Editor::ContentBrowser::FSearchFilter{
 					.PassesFilter = [&Storage = Storage, Name = FString(Value.RightChop(SlashIndex + 1))](RowHandle Row)
 					{
 						return FContentBrowserItemLabelWidgetConstructor::ReadLabel(Storage, Row).Equals(Name, ESearchCase::IgnoreCase);
@@ -164,11 +164,11 @@ namespace TedsContentBrowser::Tests
 			}
 			if (Key.Equals(TEXT("kind"), ESearchCase::IgnoreCase) && Value.Equals(TEXT("folder"), ESearchCase::IgnoreCase))
 			{
-				return UE::Editor::ContentBrowser::FSearchBadge{ .Conditions = Queries::FConditions(Queries::TColumn<FFolderTag>()) };
+				return UE::Editor::ContentBrowser::FSearchFilter{ .Conditions = Queries::FConditions(Queries::TColumn<FFolderTag>()) };
 			}
 			if ((Key.Equals(TEXT("kind"), ESearchCase::IgnoreCase) || Key.Equals(TEXT("type"), ESearchCase::IgnoreCase)) && Value.Equals(TEXT("item"), ESearchCase::IgnoreCase))
 			{
-				return UE::Editor::ContentBrowser::FSearchBadge{ .PassesFilter = [&Storage = Storage](RowHandle Row)
+				return UE::Editor::ContentBrowser::FSearchFilter{ .PassesFilter = [&Storage = Storage](RowHandle Row)
 				{
 					return !Storage.HasColumns<FFolderTag>(Row);
 				} };

@@ -992,16 +992,16 @@ namespace TedsContentBrowser::Private
 		Badge.bHidesRows = Badge.bHidesRows != Parts->bNotEqual;
 		Badge.Key = FString(Parts->Key);
 		Badge.Value = FString(Parts->Value);
-		TOptional<UE::Editor::ContentBrowser::FSearchBadge> SourceBadge = ContentSource->MakeSearchBadge(Badge.Key, Badge.Value);
-		if (!SourceBadge.IsSet() || (!SourceBadge->PassesFilter && !SourceBadge->Conditions.IsSet()))
+		TOptional<UE::Editor::ContentBrowser::FSearchFilter> SourceFilter = ContentSource->MakeSearchFilter(Badge.Key, Badge.Value);
+		if (!SourceFilter.IsSet() || (!SourceFilter->PassesFilter && !SourceFilter->Conditions.IsSet()))
 		{
 			return {};
 		}
-		ensureMsgf(!SourceBadge->PassesFilter || !SourceBadge->Conditions.IsSet(),
+		ensureMsgf(!SourceFilter->PassesFilter || !SourceFilter->Conditions.IsSet(),
 			TEXT("The search badge %s sets both PassesFilter and Conditions, so the view tests only its conditions."), *Badge.GetQueryText());
-		if (SourceBadge->Conditions.IsSet() && !SourceBadge->Conditions->IsCompiled())
+		if (SourceFilter->Conditions.IsSet() && !SourceFilter->Conditions->IsCompiled())
 		{
-			SourceBadge->Conditions->Compile(UE::Editor::DataStorage::Queries::FEditorStorageQueryConditionCompileContext(&Storage));
+			SourceFilter->Conditions->Compile(UE::Editor::DataStorage::Queries::FEditorStorageQueryConditionCompileContext(&Storage));
 		}
 		// The badge shows the key and the value as the content source suggests them, so "KIND=Folder" shows "kind:folder"
 		if (const FQueryKeySuggestions* QueryKey = QueryKeys.FindByPredicate([&Badge](const FQueryKeySuggestions& Key)
@@ -1018,7 +1018,7 @@ namespace TedsContentBrowser::Private
 				Badge.Value = *Value;
 			}
 		}
-		Badge.Filter = MakeShared<const FContentSourceItemFilter>(Badge.GetQueryText(), MoveTemp(SourceBadge.GetValue()), Storage);
+		Badge.Filter = MakeShared<const FContentSourceItemFilter>(Badge.GetQueryText(), MoveTemp(SourceFilter.GetValue()), Storage);
 		return Badge;
 	}
 
@@ -1068,7 +1068,7 @@ namespace TedsContentBrowser::Private
 				{
 					return Value.Contains(Parts->Value, ESearchCase::IgnoreCase);
 				})
-				|| ContentSource->MakeSearchBadge(QueryKey->Key, Parts->Value).IsSet());
+				|| ContentSource->MakeSearchFilter(QueryKey->Key, Parts->Value).IsSet());
 		}
 		// A part of a key with an operator of the search, such as "<ke" for a key "<key>", is a search with an error. A part of another
 		// key, such as "ty" for a key "type", is a valid search, so the view searches for it at once

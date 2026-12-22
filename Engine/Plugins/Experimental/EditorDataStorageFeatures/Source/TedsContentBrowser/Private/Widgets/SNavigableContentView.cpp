@@ -3202,9 +3202,9 @@ TArray<FString> SNavigableContentView::GetPaletteBadgeQueries() const
 			return Queries;
 		}
 		// Only a path which matches the folder itself, as a folder of the tree, such as All, can have no path in the content source
-		const TOptional<UE::Editor::ContentBrowser::FSearchBadge> Badge = !FolderPath.IsEmpty()
-			? ContentSource->MakeSearchBadge(TEXTVIEW("path"), FolderPath) : TOptional<UE::Editor::ContentBrowser::FSearchBadge>();
-		if (Badge.IsSet() && Badge->PassesFilter && Badge->PassesFilter(Folder))
+		const TOptional<UE::Editor::ContentBrowser::FSearchFilter> PathFilter = !FolderPath.IsEmpty()
+			? ContentSource->MakeSearchFilter(TEXTVIEW("path"), FolderPath) : TOptional<UE::Editor::ContentBrowser::FSearchFilter>();
+		if (PathFilter.IsSet() && PathFilter->PassesFilter && PathFilter->PassesFilter(Folder))
 		{
 			PathQueries.AddUnique(TEXT("path:") + FolderPath);
 		}
