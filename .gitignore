@@ -279,3 +279,6 @@ Engine/Extras/ThirdPartyNotUE/SDKs/HostLinux/**
 
 # Ignore Projects
 /Playground
+
+# Ignore Plugins
+/SharedPlugins
