@@ -51,6 +51,7 @@
 #include "Settings/ContentBrowserSettings.h"
 #include "Widgets/ContentBrowserItemWidgetFactory.h"
 #include "Widgets/ContentBrowserNewItem.h"
+#include "Widgets/ContentSourceCollections.h"
 #include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Layout/SSplitter.h"
 #include "Widgets/NavigationTreeRowWidget.h"
@@ -1909,22 +1910,22 @@ void FNavigableContentViewSpec::Define()
 			const TSharedRef<SNavigableContentView> View = Fixture->MakeView(EAssetViewType::Tile, NAME_None,
 				MakeShared<TedsContentBrowser::Tests::FFixtureContentSource>(*Storage));
 			View->Search->AddSearchPill(TArray<FString>({ TEXT("food:Apple") }));
-			TestEqual(TEXT("At the root, no path"), View->GetPaletteBadgeQueries(), TArray<FString>());
+			TestEqualStringsSensitive(TEXT("At the root, no path"), View->GetBadgeQueriesToSave(), TArray<FString>());
 
 			View->NavigateTo(Fruits);
-			TestEqual(TEXT("The current folder is a path badge"), View->GetPaletteBadgeQueries(), TArray<FString>({ TEXT("path:/Fruits") }));
+			TestEqualStringsSensitive(TEXT("The current location is a path badge"), View->GetBadgeQueriesToSave(), TArray<FString>({ TEXT("path:/Fruits") }));
 
 			View->NavigateToFolders({ Fixture->Root, Fruits });
-			TestEqual(TEXT("With the root among the current folders, no path"), View->GetPaletteBadgeQueries(), TArray<FString>());
+			TestEqualStringsSensitive(TEXT("With the root among the current locations, no path"), View->GetBadgeQueriesToSave(), TArray<FString>());
 
 			View->NavigateTo(Fruits);
 			View->Search->AddSearchBadge(TEXT("not(path:/Elsewhere)"));
-			TestEqual(TEXT("A path which hides its rows keeps the current folder"), View->GetPaletteBadgeQueries(),
+			TestEqualStringsSensitive(TEXT("A path which hides its rows keeps the current location"), View->GetBadgeQueriesToSave(),
 				TArray<FString>({ TEXT("not(path:/Elsewhere)"), TEXT("path:/Fruits") }));
 			View->Search->RemoveSearchBadge(0);
 
 			View->Search->AddSearchBadge(TEXT("path:/Elsewhere"));
-			TestEqual(TEXT("A path badge of the search replaces the current folder"), View->GetPaletteBadgeQueries(),
+			TestEqualStringsSensitive(TEXT("A path badge of the search replaces the current location"), View->GetBadgeQueriesToSave(),
 				TArray<FString>({ TEXT("path:/Elsewhere") }));
 		});
 
@@ -2721,6 +2722,73 @@ void FNavigableContentViewSpec::Define()
 			View->Search->SetSearchText(FText::FromString(TEXT("(apple) AND (food:'Apple' OR food:'Beet') ")));
 			TestEqualStringsSensitive(TEXT("A badge for each query of the group"), GetBadgeQueries(*View), TArray<FString>({ TEXT("food:Apple"), TEXT("food:Beet") }));
 			TestEqualSensitive(TEXT("The group and the AND go with the badges"), View->Search->GetSearchText().ToString().TrimStartAndEnd(), FString(TEXT("(apple)")));
+		});
+
+		It("Saves the badges of one key of a dynamic collection as one group joined by OR", [this]()
+		{
+			const TSharedRef<SNavigableContentView> View = Fixture->MakeView();
+			View->Search->SetSearchText(FText::FromString(TEXT("food:Apple kind:item food:Beet not(food:Corn) ")));
+			const FString Query = View->MakeDynamicCollectionQuery();
+			TestEqualSensitive(TEXT("The badges of one key in one group"), Query, FString(TEXT("(food:Apple OR food:Beet) kind:item not(food:Corn)")));
+			const TSharedRef<SNavigableContentView> OtherView = Fixture->MakeView();
+			OtherView->Search->SetSearchText(FText::FromString(Query + TEXT(" ")));
+			TestEqualStringsSensitive(TEXT("The saved search shows the same badges"), GetBadgeQueries(*OtherView),
+				TArray<FString>({ TEXT("food:Apple"), TEXT("food:Beet"), TEXT("kind:item"), TEXT("not(food:Corn)") }));
+		});
+
+		It("Saves a badge value with a space in quotes", [this]()
+		{
+			const TSharedRef<SNavigableContentView> View = Fixture->MakeView();
+			View->Search->SetSearchText(FText::FromString(TEXT("food:\"Red Apple\" ")));
+			const FString Query = View->MakeDynamicCollectionQuery();
+			TestEqualSensitive(TEXT("The value in quotes"), Query, FString(TEXT("food:\"Red Apple\"")));
+			const TSharedRef<SNavigableContentView> OtherView = Fixture->MakeView();
+			OtherView->Search->SetSearchText(FText::FromString(Query + TEXT(" ")));
+			const TArray<FString> Badges = GetBadgeQueries(*OtherView);
+			if (TestEqual(TEXT("One badge"), Badges.Num(), 1))
+			{
+				TestEqualSensitive(TEXT("The saved search shows the badge of the whole value"), Badges[0], FString(TEXT("food:Red Apple")));
+			}
+		});
+
+		It("Saves the badge values of a group with a bracket in quotes", [this]()
+		{
+			const TSharedRef<SNavigableContentView> View = Fixture->MakeView();
+			View->Search->AddSearchBadge(TEXT("food:Red Apple"));
+			View->Search->AddSearchBadge(TEXT("food:Apple(1)"));
+			const FString Query = View->MakeDynamicCollectionQuery();
+			TestEqualSensitive(TEXT("The values in quotes"), Query, FString(TEXT("(food:\"Red Apple\" OR food:\"Apple(1)\")")));
+			const TSharedRef<SNavigableContentView> OtherView = Fixture->MakeView();
+			OtherView->Search->SetSearchText(FText::FromString(Query + TEXT(" ")));
+			TestEqualStringsSensitive(TEXT("The saved search shows the same badges"), GetBadgeQueries(*OtherView), TArray<FString>({ TEXT("food:Red Apple"), TEXT("food:Apple(1)") }));
+		});
+
+		It("Saves badge values with a quote or a starting plus as the same badges", [this]()
+		{
+			const TSharedRef<SNavigableContentView> View = Fixture->MakeView();
+			View->Search->AddSearchBadge(TEXT("food:Bob's"));
+			// The first plus marks the whole value, so the value is +Apple
+			View->Search->AddSearchBadge(TEXT("food:++Apple"));
+			const FString Query = View->MakeDynamicCollectionQuery();
+			const TSharedRef<SNavigableContentView> OtherView = Fixture->MakeView();
+			OtherView->Search->SetSearchText(FText::FromString(Query + TEXT(" ")));
+			TestEqualStringsSensitive(TEXT("The saved search shows the same badges"), GetBadgeQueries(*OtherView), GetBadgeQueries(*View));
+			TestTrue(TEXT("No search text"), OtherView->Search->GetSearchText().ToString().TrimStartAndEnd().IsEmpty());
+		});
+
+		It("Saves badge values with an operator of the search, or with a space and a mark, as the same badges", [this]()
+		{
+			const TSharedRef<SNavigableContentView> View = Fixture->MakeView();
+			View->Search->AddSearchBadge(TEXT("food:Salt|Pepper"));
+			View->Search->AddSearchBadge(TEXT("food:Salt&Pepper"));
+			// The first plus marks the whole value, so the values are +Red Apple and Red Apple...
+			View->Search->AddSearchBadge(TEXT("food:++Red Apple"));
+			View->Search->AddSearchBadge(TEXT("food:+Red Apple..."));
+			const FString Query = View->MakeDynamicCollectionQuery();
+			const TSharedRef<SNavigableContentView> OtherView = Fixture->MakeView();
+			OtherView->Search->SetSearchText(FText::FromString(Query + TEXT(" ")));
+			TestEqualStringsSensitive(TEXT("The saved search shows the same badges"), GetBadgeQueries(*OtherView), GetBadgeQueries(*View));
+			TestTrue(TEXT("No search text"), OtherView->Search->GetSearchText().ToString().TrimStartAndEnd().IsEmpty());
 		});
 
 		It("Makes a badge of each query of one key in a group joined by ||", [this]()
@@ -4294,6 +4362,44 @@ void FNavigableContentViewSpec::Define()
 			{
 				TestEqualSensitive(TEXT("The badge of the user stays"), Badges[0], FString(TEXT("food:Beet")));
 			}
+		});
+
+		It("Creates a dynamic collection with the search of the view", [this]()
+		{
+			const TedsContentBrowser::Tests::FTestCollectionContainer Collections;
+			if (!TestTrue(TEXT("The container is added"), Collections.Container.IsValid()))
+			{
+				return;
+			}
+			const TSharedRef<SNavigableContentView> View = Fixture->MakeView();
+			View->Search->SetSearchText(FText::FromString(TEXT("food:Apple kind:item ")));
+			const TOptional<FCollectionRef> Collection = TedsContentBrowser::Private::Collections::CreateCollection({ .Container = Collections.Container,
+				.ShareType = ECollectionShareType::CST_Local, .StorageMode = ECollectionStorageMode::Dynamic, .DynamicQuery = View->MakeDynamicCollectionQuery() },
+				TEXT("Fruits"));
+			if (!TestTrue(TEXT("The collection is created"), Collection.IsSet()))
+			{
+				return;
+			}
+			ECollectionStorageMode::Type StorageMode = ECollectionStorageMode::Static;
+			TestTrue(TEXT("A dynamic collection"), Collection->Container->GetCollectionStorageMode(Collection->Name, Collection->Type, StorageMode)
+				&& StorageMode == ECollectionStorageMode::Dynamic);
+			FString SavedQuery;
+			TestTrue(TEXT("The search is read"), Collection->Container->GetDynamicQueryText(Collection->Name, Collection->Type, SavedQuery));
+			TestEqualSensitive(TEXT("The saved search of the view"), SavedQuery, FString(TEXT("food:Apple kind:item")));
+		});
+
+		It("Refuses a move of a collection below its own child collection", [this]()
+		{
+			const TedsContentBrowser::Tests::FTestCollectionContainer Collections;
+			const FCollectionRef Fruits = Collections.CreateCollection(TEXT("Fruits"), ECollectionStorageMode::Static);
+			const FCollectionRef Apples = Collections.CreateCollection(TEXT("Apples"), ECollectionStorageMode::Static);
+			if (!TestTrue(TEXT("The collections are created"), Fruits.IsValid() && Apples.IsValid())
+				|| !TestTrue(TEXT("Apples is a child of Fruits"), Collections.Container->ReparentCollection(Apples.Name, Apples.Type, Fruits.Name, Fruits.Type)))
+			{
+				return;
+			}
+			const TOptional<FText> Error = TedsContentBrowser::Private::Collections::GetReparentError(Fruits, *Collections.Container, FCollectionNameType(Apples.Name, Apples.Type));
+			TestTrue(TEXT("The move below the child collection is refused"), Error.IsSet());
 		});
 
 		It("Keeps a pinned filter on in a dynamic collection", [this]()

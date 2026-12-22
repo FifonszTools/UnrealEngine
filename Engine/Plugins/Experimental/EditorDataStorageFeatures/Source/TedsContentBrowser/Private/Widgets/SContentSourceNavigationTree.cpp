@@ -8,10 +8,12 @@
 #include "Algo/Compare.h"
 #include "CollectionManagerModule.h"
 #include "Columns/SlateDelegateColumns.h"
+#include "ContentSourceCollectionMenus.h"
 #include "ContentSourceCollections.h"
 #include "ContentSourceFavorites.h"
 #include "ContentSources/Columns/ContentSourcesColumns.h"
 #include "DataStorage/Features.h"
+#include "DragAndDrop/Widgets/WidgetDropHandler.h"
 #include "Elements/Columns/TypedElementMiscColumns.h"
 #include "Elements/Framework/TypedElementQueryBuilder.h"
 #include "Elements/Framework/TypedElementQueryContext.h"
@@ -19,11 +21,17 @@
 #include "Elements/Framework/TypedElementSorter.h"
 #include "Elements/Interfaces/TypedElementDataStorageInterface.h"
 #include "Elements/Interfaces/TypedElementDataStorageUiInterface.h"
+#include "Framework/Application/SlateApplication.h"
+#include "Framework/Commands/GenericCommands.h"
+#include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "HierarchyViewerIntefaces.h"
 #include "ICollectionContainer.h"
 #include "ICollectionManager.h"
+#include "ICollectionSource.h"
+#include "InputCoreTypes.h"
 #include "ISourceControlModule.h"
 #include "ISourceControlProvider.h"
+#include "NavigationTreeDrop.h"
 #include "NavigationTreeRowWidget.h"
 #include "QueryStack/HierarchyAncestorsNode.h"
 #include "Styling/AppStyle.h"
@@ -36,6 +44,7 @@
 #include "TedsRowSortNode.h"
 #include "TedsTableViewerColumn.h"
 #include "TedsTableViewerUtils.h"
+#include "TedsTableViewerWidgetColumns.h"
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Input/SSearchBox.h"
@@ -229,6 +238,9 @@ namespace TedsContentBrowser::Private
 
 		View = InView;
 		Storage = &InView->GetStorage();
+		CollectionCommands->MapAction(FGenericCommands::Get().Rename, FUIAction(
+			FExecuteAction::CreateSPLambda(this, [this]() { RequestCollectionRename(FindRenamableCollectionRow()); }),
+			FCanExecuteAction::CreateSPLambda(this, [this]() { return Storage->IsRowAvailable(FindRenamableCollectionRow()); })));
 		const bool bHasKeptExpansion = !InView->GetSettingsName().IsNone()
 			&& ExpandedTreePathsBySettingsName.RemoveAndCopyValue(InView->GetSettingsName(), PendingExpandedTreePaths);
 		// The first view of the editor session shows the folders below the All folder, so the tree does not start as one closed row
@@ -242,6 +254,7 @@ namespace TedsContentBrowser::Private
 		InView->OnRootChanged.AddSP(this, &SContentSourceNavigationTree::RebuildNavigationTree);
 		InView->OnFavoritesChanged.AddSP(this, &SContentSourceNavigationTree::UpdateFavoriteRows);
 		InView->OnActiveCollectionChanged.AddSP(this, &SContentSourceNavigationTree::SelectCurrentFoldersInTree);
+		InView->OnSearchSavedAsCollection.AddSP(this, &SContentSourceNavigationTree::ShowNewCollection);
 
 		// A heading row for each section, which only this tree shows
 		const TableHandle SectionTable = Storage->FindTable(UNavigationTreeRowWidgetFactory::SectionTableName);
@@ -252,6 +265,18 @@ namespace TedsContentBrowser::Private
 			if (SectionRows[SectionIndex] != InvalidRowHandle)
 			{
 				const TWeakPtr<SContentSourceNavigationTree> WeakThis = SharedThis(this);
+				// Only the Collections heading has an add button, as the collections header of SContentBrowser
+				TSharedPtr<const TFunction<TSharedRef<SWidget>()>> MakeAddMenu;
+				FText AddButtonToolTip;
+				if (Section == ESourcesSection::Collections)
+				{
+					MakeAddMenu = MakeShared<const TFunction<TSharedRef<SWidget>()>>([WeakThis]()
+					{
+						const TSharedPtr<SContentSourceNavigationTree> PinnedThis = WeakThis.Pin();
+						return PinnedThis ? PinnedThis->MakeAddCollectionMenu() : SNullWidget::NullWidget;
+					});
+					AddButtonToolTip = LOCTEXT("AddCollectionButtonTooltip", "Add a collection.");
+				}
 				Storage->ChangeColumns(SectionRows[SectionIndex]).AddData(FSourcesTreeSectionColumn{
 					.GetTitle = MakeShared<const TFunction<FText()>>([WeakThis, Section]()
 					{
@@ -260,7 +285,9 @@ namespace TedsContentBrowser::Private
 					}),
 					.LeadingIconName = SectionIconNames[SectionIndex],
 					.IconName = Section == ESourcesSection::ReadOnlyTree ? FName("Icons.Lock") : NAME_None,
-					.Order = SectionIndex }).Commit();
+					.Order = SectionIndex,
+					.MakeAddMenu = MoveTemp(MakeAddMenu),
+					.AddButtonToolTip = MoveTemp(AddButtonToolTip) }).Commit();
 			}
 		}
 		SectionRowsNode = MakeShared<QueryStack::FRowArrayNode>();
@@ -274,6 +301,7 @@ namespace TedsContentBrowser::Private
 		ISourceControlModule& SourceControl = ISourceControlModule::Get();
 		SourceControlProviderChangedHandle = SourceControl.RegisterProviderChanged(FSourceControlProviderChanged::FDelegate::CreateSP(this, &SContentSourceNavigationTree::OnSourceControlProviderChanged));
 		BindSourceControlStateChanged(SourceControl.GetProvider());
+		Collections::QueueContainerStatusUpdate();
 		UpdateCollectionRows();
 		UpdateSectionRows();
 
@@ -430,6 +458,7 @@ namespace TedsContentBrowser::Private
 		{
 			UpdateCollectionRows();
 		}
+		OpenCreatedCollection();
 		if (bCollectionStatusUpdateQueued)
 		{
 			UpdateCollectionStatuses();
@@ -648,6 +677,7 @@ namespace TedsContentBrowser::Private
 			.GenerateRowToolTip(true)
 			.OnSelectionChanged(this, &SContentSourceNavigationTree::OnNavigationTreeSelectionChanged)
 			.OnModelChanged(this, &SContentSourceNavigationTree::OnNavigableRowsChanged);
+		NavigationTree->SetDropHandler(MakeCollectionDropHandler(SectionRows[static_cast<int32>(ESourcesSection::Collections)], NavigationTree));
 		// Expand or collapse the folder on a double click, as in SPathView. The expansion toggle of STableRow runs only for an
 		// unhandled double click, and STedsTreeView handles each one through this column
 		if (FWidgetDoubleClickedColumn* DoubleClickedColumn = Storage->GetColumn<FWidgetDoubleClickedColumn>(NavigationTree->GetWidgetRowHandle()))
@@ -656,6 +686,14 @@ namespace TedsContentBrowser::Private
 			DoubleClickedColumn->OnMouseButtonDoubleClick->BindSPLambda(this, [this](FTedsRowHandle Row)
 			{
 				NavigationTree->SetRowExpansion(Row, !NavigationTree->IsRowExpanded(Row));
+			});
+		}
+		if (FWidgetRowScrolledIntoView* ScrolledIntoViewColumn = Storage->GetColumn<FWidgetRowScrolledIntoView>(NavigationTree->GetWidgetRowHandle()))
+		{
+			ScrolledIntoViewColumn->OnItemScrolledIntoView = MakeShared<FWidgetRowScrolledIntoView::FOnItemScrolledIntoView>();
+			ScrolledIntoViewColumn->OnItemScrolledIntoView->BindSPLambda(this, [this](FTedsRowHandle Row, const TSharedPtr<ITableRow>&)
+			{
+				OnTreeRowScrolledIntoView(Row);
 			});
 		}
 		// The open state of each folder, as the folder icon reads it: a current folder, or a folder expanded in the tree. The
@@ -677,7 +715,7 @@ namespace TedsContentBrowser::Private
 					const TSharedPtr<SNavigableContentView> CurrentView = WeakView.Pin();
 					return CurrentView && CurrentView->IsNavigableRow(Row);
 				}) }).Commit();
-		// The menu of the items of the selected rows: the item of a favorite, and no heading or collection
+		// The menu of the items of the selected rows: the item of a favorite, and no heading
 		if (FWidgetContextMenuColumn* ContextMenuColumn = Storage->GetColumn<FWidgetContextMenuColumn>(NavigationTree->GetWidgetRowHandle()))
 		{
 			ContextMenuColumn->OnContextMenuOpening = MakeShared<FOnContextMenuOpening>();
@@ -689,14 +727,35 @@ namespace TedsContentBrowser::Private
 					return nullptr;
 				}
 				TArray<RowHandle, TInlineAllocator<8>> SelectedRows;
-				NavigationTree->ForEachSelectedRow([this, &SelectedRows](RowHandle Row)
+				TArray<FCollectionRef> SelectedCollections;
+				NavigationTree->ForEachSelectedRow([this, &SelectedRows, &SelectedCollections](RowHandle Row)
 				{
+					if (Storage->HasColumns<FSourcesTreeCollectionColumn>(Row))
+					{
+						if (const TOptional<FCollectionRef> Collection = FindSourcesTreeCollection(*Storage, Row))
+						{
+							SelectedCollections.Add(Collection.GetValue());
+						}
+						return;
+					}
 					const RowHandle Target = GetTargetRow(Row);
 					if (!IsSourcesRow(Target) && Storage->IsRowAvailable(Target))
 					{
 						SelectedRows.AddUnique(Target);
 					}
 				});
+				if (!SelectedCollections.IsEmpty())
+				{
+					const TWeakPtr<SContentSourceNavigationTree> WeakThis = SharedThis(this);
+					return Collections::MakeCollectionMenu(SelectedCollections, CollectionCommands,
+						[WeakThis](const Collections::FNewCollection& NewCollection)
+						{
+							if (const TSharedPtr<SContentSourceNavigationTree> PinnedThis = WeakThis.Pin())
+							{
+								PinnedThis->ShowNewCollection(NewCollection);
+							}
+						});
+				}
 				return SelectedRows.IsEmpty() ? nullptr : CurrentView->MakeItemContextMenu(SelectedRows);
 			});
 		}
@@ -908,7 +967,23 @@ namespace TedsContentBrowser::Private
 		{
 			Synced.Reset();
 		}
+		// The name box of a new collection goes with the old tree, so the new collection goes too, as nothing can name it
+		if (NewCollectionRow != UE::Editor::DataStorage::InvalidRowHandle)
+		{
+			NewCollectionRow = UE::Editor::DataStorage::InvalidRowHandle;
+			bCollectionRowsUpdateQueued = true;
+		}
 		NavigationTreeBox->SetContent(MakeNavigationTree());
+		// A pinned heading forwards its drops to the tree which made it, so the next update makes the headings again
+		TopPinnedSections.Reset();
+		BottomPinnedSections.Reset();
+		for (const TSharedPtr<SVerticalBox>& Stack : { TopHeadingStack, BottomHeadingStack })
+		{
+			if (Stack)
+			{
+				Stack->ClearChildren();
+			}
+		}
 	}
 
 	void SContentSourceNavigationTree::UpdatePinnedHeadings()
@@ -975,11 +1050,13 @@ namespace TedsContentBrowser::Private
 
 		const RowHandle SectionRow = SectionRows[SectionIndex];
 		const FSourcesTreeSectionColumn* Section = Storage->GetColumn<FSourcesTreeSectionColumn>(SectionRow);
-		if (!Section)
+		if (!Section || !NavigationTree)
 		{
 			return SNullWidget::NullWidget;
 		}
-		return SNew(SBorder)
+		// The copy covers its heading row, so the copy passes its drags to the tree and shows the drop target as the row does
+		const RowHandle TreeWidgetRow = NavigationTree->GetWidgetRowHandle();
+		const TSharedRef<SWidget> Heading = SNew(SBorder)
 			.BorderImage(FAppStyle::GetBrush("Brushes.Header"))
 			.Padding(FMargin(0.f, 0.f, 2.f, 0.f))
 			.Cursor(EMouseCursor::Hand)
@@ -994,33 +1071,38 @@ namespace TedsContentBrowser::Private
 				return FReply::Handled();
 			})
 			[
-				// The height of the heading row
-				SNew(SBox)
-				.HeightOverride(SourcesSectionHeadingHeight)
+				SNew(SHorizontalBox)
+				// The arrow of the heading row, at the indent of SExpanderArrow
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
 				.VAlign(VAlign_Center)
+				.Padding(0.f, 0.f, 2.f, 0.f)
 				[
-					SNew(SHorizontalBox)
-					// The arrow of the heading row, at the indent of SExpanderArrow
-					+ SHorizontalBox::Slot()
-					.AutoWidth()
-					.VAlign(VAlign_Center)
-					.Padding(0.f, 0.f, 2.f, 0.f)
+					SNew(SImage)
+					.Image_Lambda([this, SectionRow]()
+					{
+						return FAppStyle::GetBrush(NavigationTree && NavigationTree->IsRowExpanded(SectionRow) ? "TreeArrow_Expanded" : "TreeArrow_Collapsed");
+					})
+					.ColorAndOpacity(FSlateColor::UseSubduedForeground())
+				]
+				// The border and the height of the cell of the heading row, after its arrow
+				+ SHorizontalBox::Slot()
+				.FillWidth(1.f)
+				[
+					SNew(SBorder)
+					.BorderImage(MakeDropTargetBorder(Storage, TreeWidgetRow, SectionRow))
+					.Padding(0.f)
 					[
-						SNew(SImage)
-						.Image_Lambda([this, SectionRow]()
-						{
-							return FAppStyle::GetBrush(NavigationTree && NavigationTree->IsRowExpanded(SectionRow) ? "TreeArrow_Expanded" : "TreeArrow_Collapsed");
-						})
-						.ColorAndOpacity(FSlateColor::UseSubduedForeground())
-					]
-					+ SHorizontalBox::Slot()
-					.AutoWidth()
-					.VAlign(VAlign_Center)
-					[
-						MakeSourcesSectionHeading(*Section)
+						SNew(SBox)
+						.HeightOverride(SourcesSectionHeadingHeight)
+						.VAlign(VAlign_Center)
+						[
+							MakeSourcesSectionHeading(*Section)
+						]
 					]
 				]
 			];
+		return MakeTreeDropForwarder(*Storage, NavigationTree.ToSharedRef(), SectionRow, Heading);
 	}
 
 	void SContentSourceNavigationTree::OnShowSettingChanged()
@@ -1088,6 +1170,8 @@ namespace TedsContentBrowser::Private
 				return true;
 			});
 		}
+		ScrollToPendingRenameRow();
+		OpenCreatedCollection();
 		if (PinnedView && !PendingExpandedTreePaths.IsEmpty() && HasTreeRows())
 		{
 			// Keeps each path which the content source did not add yet, or which the tree does not show yet, for a later update
@@ -1366,6 +1450,35 @@ namespace TedsContentBrowser::Private
 		}
 	}
 
+	FReply SContentSourceNavigationTree::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent)
+	{
+		if (CollectionCommands->ProcessCommandBindings(InKeyEvent))
+		{
+			return FReply::Handled();
+		}
+		return SCompoundWidget::OnKeyDown(MyGeometry, InKeyEvent);
+	}
+
+	UE::Editor::DataStorage::RowHandle SContentSourceNavigationTree::FindRenamableCollectionRow() const
+	{
+		if (!NavigationTree)
+		{
+			return UE::Editor::DataStorage::InvalidRowHandle;
+		}
+		TArray<FCollectionRef, TInlineAllocator<2>> SelectedCollections;
+		UE::Editor::DataStorage::RowHandle CollectionRow = UE::Editor::DataStorage::InvalidRowHandle;
+		NavigationTree->ForEachSelectedRow([this, &SelectedCollections, &CollectionRow](UE::Editor::DataStorage::RowHandle Row)
+		{
+			if (const TOptional<FCollectionRef> Collection = FindSourcesTreeCollection(*Storage, Row))
+			{
+				SelectedCollections.Add(Collection.GetValue());
+				CollectionRow = Row;
+			}
+		});
+		const bool bIsOneChangeable = SelectedCollections.Num() == 1 && Collections::CanChangeCollection(SelectedCollections[0]);
+		return bIsOneChangeable ? CollectionRow : UE::Editor::DataStorage::InvalidRowHandle;
+	}
+
 	void SContentSourceNavigationTree::UpdateCollectionRows()
 	{
 		using namespace UE::Editor::DataStorage;
@@ -1394,7 +1507,15 @@ namespace TedsContentBrowser::Private
 		{
 			const FSourcesTreeCollectionColumn* Collection = Storage->GetColumn<FSourcesTreeCollectionColumn>(Row);
 			OldParents.Add(Collection ? Collection->ParentRow : InvalidRowHandle);
-			if (Collection)
+			// The row of a new collection stays while the user names it, and has no collection to match
+			if (Collection && Collection->NewCollection)
+			{
+				if (Row != NewCollectionRow)
+				{
+					RowsToRemove.Add(Row);
+				}
+			}
+			else if (Collection)
 			{
 				OldRows.Add(FCollectionRowKey(Collection->Container.Get(), Collection->Name, Collection->ShareType), Row);
 			}
@@ -1413,17 +1534,8 @@ namespace TedsContentBrowser::Private
 			{
 				return Row;
 			}
-			const TableHandle Table = Storage->FindTable(UNavigationTreeRowWidgetFactory::CollectionTableName);
-			if (Table == InvalidTableHandle)
-			{
-				return InvalidRowHandle;
-			}
-			Row = Storage->AddRow(Table);
-			Storage->ChangeColumns(Row).AddData(FSourcesTreeCollectionColumn{
-				.Container = Container,
-				.Name = Name,
-				.ShareType = ShareType }).Commit();
-			if (!Name.IsNone())
+			Row = AddCollectionRow(FSourcesTreeCollectionColumn{ .Container = Container, .Name = Name, .ShareType = ShareType });
+			if (Row != InvalidRowHandle && !Name.IsNone())
 			{
 				CollectionsToRefresh.Emplace(Container, Name, ShareType);
 			}
@@ -1431,6 +1543,8 @@ namespace TedsContentBrowser::Private
 		};
 
 		CollectionOrder->Reset();
+		FSourcesTreeCollectionColumn* NewCollectionColumn = Storage->IsRowAvailable(NewCollectionRow) ? Storage->GetColumn<FSourcesTreeCollectionColumn>(NewCollectionRow) : nullptr;
+		bool bIsNewCollectionShown = false;
 		// A heading for each container while there are several, as the areas of SContentBrowser
 		const bool bShowsContainerHeadings = Containers.Num() > 1;
 		for (const TSharedPtr<ICollectionContainer>& Container : Containers)
@@ -1439,6 +1553,13 @@ namespace TedsContentBrowser::Private
 			if (ContainerRow != InvalidRowHandle)
 			{
 				CollectionOrder->Add(ContainerRow);
+			}
+			// A new collection shows first below its parent while the user names it
+			const bool bHasNewCollection = NewCollectionColumn && NewCollectionColumn->NewCollection && NewCollectionColumn->Container == Container;
+			if (bHasNewCollection)
+			{
+				CollectionOrder->Add(NewCollectionRow);
+				bIsNewCollectionShown = true;
 			}
 			TMap<FCollectionNameType, RowHandle> RowsByCollection;
 			for (const FCollectionNameType& Collection : Collections::GetShownCollections(*Container))
@@ -1462,6 +1583,18 @@ namespace TedsContentBrowser::Private
 					Column->ParentRow = ParentRow ? *ParentRow : ContainerRow;
 				}
 			}
+			if (bHasNewCollection)
+			{
+				const TOptional<FCollectionNameType>& Parent = NewCollectionColumn->NewCollection->ParentCollection;
+				const RowHandle* ParentRow = Parent.IsSet() ? RowsByCollection.Find(Parent.GetValue()) : nullptr;
+				NewCollectionColumn->ParentRow = ParentRow ? *ParentRow : ContainerRow;
+			}
+		}
+		// The new collection goes when the view stops showing its container
+		if (NewCollectionRow != InvalidRowHandle && !bIsNewCollectionShown)
+		{
+			RowsToRemove.Add(NewCollectionRow);
+			NewCollectionRow = InvalidRowHandle;
 		}
 		for (int32 Index = 0; Index < CollectionOrder->Num(); ++Index)
 		{
@@ -1469,8 +1602,9 @@ namespace TedsContentBrowser::Private
 			if (FSourcesTreeCollectionColumn* Column = Storage->GetColumn<FSourcesTreeCollectionColumn>(Row))
 			{
 				Column->Order = Index;
-				const TOptional<FCollectionRef> Collection = FindSourcesTreeCollection(*Storage, Row);
-				Column->Color = Collection.IsSet() ? Collections::GetColor(Collection.GetValue()) : FLinearColor::White;
+				// The heading of a container has the default color. GetColor gives a new collection the default color too, as its container
+				// has no color for it
+				Column->Color = Column->Name.IsNone() ? FLinearColor::White : Collections::GetColor(FCollectionRef(Column->Container, Column->Name, Column->ShareType));
 			}
 		}
 		for (const TPair<FCollectionRowKey, RowHandle>& OldRow : OldRows)
@@ -1553,6 +1687,7 @@ namespace TedsContentBrowser::Private
 			}
 		}
 		Collections::QueueStatusUpdate(CollectionsToRefresh);
+		Collections::QueueContainerStatusUpdate();
 	}
 
 	void SContentSourceNavigationTree::BindCollectionContainerEvents()
@@ -1600,13 +1735,22 @@ namespace TedsContentBrowser::Private
 					for (const UE::Editor::DataStorage::RowHandle Row : *CollectionOrder)
 					{
 						FSourcesTreeCollectionColumn* Collection = Storage->GetColumn<FSourcesTreeCollectionColumn>(Row);
-						if (Collection && Collection->Container.Get() == &RenamedContainer && Collection->Name == OldCollection.Name
-							&& Collection->ShareType == OldCollection.Type)
+						if (Collection && !Collection->NewCollection && Collection->Container.Get() == &RenamedContainer
+							&& Collection->Name == OldCollection.Name && Collection->ShareType == OldCollection.Type)
 						{
 							Collection->Name = NewCollection.Name;
 							Collection->ShareType = NewCollection.Type;
 							break;
 						}
+					}
+					// A new child collection keeps its parent under the new name, so its commit creates it below that parent
+					FSourcesTreeCollectionColumn* NewColumn = Storage->IsRowAvailable(NewCollectionRow) ? Storage->GetColumn<FSourcesTreeCollectionColumn>(NewCollectionRow) : nullptr;
+					if (NewColumn && NewColumn->NewCollection && NewColumn->Container.Get() == &RenamedContainer
+						&& NewColumn->NewCollection->ParentCollection.IsSet() && NewColumn->NewCollection->ParentCollection.GetValue() == OldCollection)
+					{
+						Collections::FNewCollection RenamedParent = *NewColumn->NewCollection;
+						RenamedParent.ParentCollection = NewCollection;
+						NewColumn->NewCollection = MakeShared<const Collections::FNewCollection>(MoveTemp(RenamedParent));
 					}
 					UpdateCollectionRows();
 					// The search of the tree tests the new name, and the active collection selects its row again
@@ -1643,6 +1787,199 @@ namespace TedsContentBrowser::Private
 			}
 		}
 		return UE::Editor::DataStorage::InvalidRowHandle;
+	}
+
+	UE::Editor::DataStorage::RowHandle SContentSourceNavigationTree::AddCollectionRow(FSourcesTreeCollectionColumn&& Collection)
+	{
+		using namespace UE::Editor::DataStorage;
+
+		const TableHandle Table = Storage->FindTable(UNavigationTreeRowWidgetFactory::CollectionTableName);
+		if (Table == InvalidTableHandle)
+		{
+			return InvalidRowHandle;
+		}
+		const RowHandle Row = Storage->AddRow(Table);
+		Collection.OnRenameRequested = MakeShared<FOnCollectionRenameRequested>();
+		Collection.OnNameCommitted = MakeShared<FOnCollectionNameCommitted>(FOnCollectionNameCommitted::CreateSPLambda(this,
+			[this, Row](const FText& Name, ETextCommit::Type CommitType)
+			{
+				CommitCollectionName(Row, Name, CommitType);
+			}));
+		Storage->ChangeColumns(Row).AddData(MoveTemp(Collection)).Commit();
+		return Row;
+	}
+
+	void SContentSourceNavigationTree::RequestCollectionRename(UE::Editor::DataStorage::RowHandle Row)
+	{
+		PendingRenameRow = Row;
+		ScrollToPendingRenameRow();
+	}
+
+	void SContentSourceNavigationTree::ScrollToPendingRenameRow()
+	{
+		if (!Storage->IsRowAvailable(PendingRenameRow))
+		{
+			PendingRenameRow = UE::Editor::DataStorage::InvalidRowHandle;
+			return;
+		}
+		if (NavigationTree && HierarchyData && NavigationTreeRows && NavigationTreeRows->GetRows().Contains(PendingRenameRow))
+		{
+			NavigationTree->ExpandWithParents(HierarchyData->GetParent(*Storage, PendingRenameRow));
+			NavigationTree->ScrollIntoView(PendingRenameRow);
+		}
+	}
+
+	void SContentSourceNavigationTree::OnTreeRowScrolledIntoView(UE::Editor::DataStorage::RowHandle Row)
+	{
+		if (Row != PendingRenameRow)
+		{
+			return;
+		}
+		const FSourcesTreeCollectionColumn* Collection = Storage->IsRowAvailable(Row) ? Storage->GetColumn<FSourcesTreeCollectionColumn>(Row) : nullptr;
+		const TSharedPtr<FOnCollectionRenameRequested> OnRenameRequested = Collection ? Collection->OnRenameRequested : nullptr;
+		const bool bIsRenaming = OnRenameRequested && OnRenameRequested->IsBound() && OnRenameRequested->Execute();
+		// The rename cannot start while a widget has the mouse capture, so the tree scrolls to the row again, which calls this on the next
+		// frame
+		if (!bIsRenaming && FSlateApplication::Get().HasAnyMouseCaptor() && NavigationTree)
+		{
+			NavigationTree->ScrollIntoView(Row);
+			return;
+		}
+		PendingRenameRow = UE::Editor::DataStorage::InvalidRowHandle;
+		// A new collection which the user cannot name goes, such as a shared collection after a loss of revision control
+		if (!bIsRenaming && Row == NewCollectionRow)
+		{
+			NewCollectionRow = UE::Editor::DataStorage::InvalidRowHandle;
+			bCollectionRowsUpdateQueued = true;
+		}
+	}
+
+	void SContentSourceNavigationTree::ShowNewCollection(const Collections::FNewCollection& NewCollection)
+	{
+		if (!NewCollection.Container)
+		{
+			return;
+		}
+		// The new collection replaces a created collection which waits for its row
+		CreatedCollection.Reset();
+		// The new row replaces the row of an earlier new collection, which UpdateCollectionRows removes
+		NewCollectionRow = AddCollectionRow(FSourcesTreeCollectionColumn{
+			.Container = NewCollection.Container,
+			.Name = NewCollection.DefaultName,
+			.ShareType = NewCollection.ShareType,
+			.NewCollection = MakeShared<const Collections::FNewCollection>(NewCollection) });
+		ClearSearchWhichHides(NewCollection.DefaultName.ToString());
+		UpdateCollectionRows();
+		RequestCollectionRename(NewCollectionRow);
+	}
+
+	void SContentSourceNavigationTree::CommitCollectionName(UE::Editor::DataStorage::RowHandle Row, const FText& Name, ETextCommit::Type CommitType)
+	{
+		const FSourcesTreeCollectionColumn* Collection = Storage->IsRowAvailable(Row) ? Storage->GetColumn<FSourcesTreeCollectionColumn>(Row) : nullptr;
+		if (!Collection)
+		{
+			return;
+		}
+		// Escape cancels the name. While the name is selected, the first Escape only clears the selection, as in SCollectionTreeItem, which
+		// uses the same SInlineEditableTextBlock
+		const bool bIsCanceled = CommitType == ETextCommit::OnCleared;
+		const FString NewName = Name.ToString();
+		if (const TSharedPtr<const Collections::FNewCollection> NewCollection = Collection->NewCollection)
+		{
+			// The collection gets its own row once created, so the next update of the rows removes the row of the new collection
+			if (Row == NewCollectionRow)
+			{
+				NewCollectionRow = UE::Editor::DataStorage::InvalidRowHandle;
+			}
+			bCollectionRowsUpdateQueued = true;
+			CreatedCollection = bIsCanceled ? TOptional<FCollectionRef>() : Collections::CreateCollection(*NewCollection, FName(NewName));
+			if (CreatedCollection.IsSet())
+			{
+				ClearSearchWhichHides(NewName);
+			}
+			return;
+		}
+		const TOptional<FCollectionRef> RenamedCollection = FindSourcesTreeCollection(*Storage, Row);
+		if (!bIsCanceled && RenamedCollection.IsSet() && Collections::RenameCollection(RenamedCollection.GetValue(), NewName))
+		{
+			ClearSearchWhichHides(NewName);
+		}
+	}
+
+	void SContentSourceNavigationTree::OpenCreatedCollection()
+	{
+		using namespace UE::Editor::DataStorage;
+
+		const TSharedPtr<SNavigableContentView> PinnedView = View.Pin();
+		if (!CreatedCollection.IsSet() || !PinnedView || !NavigationTree || !HierarchyData || !NavigationTreeRows || bCollectionRowsUpdateQueued)
+		{
+			return;
+		}
+		const RowHandle Row = FindCollectionRow(CreatedCollection.GetValue());
+		// A collection which the tree does not show stays closed, such as a collection of a container which the view no longer shows
+		if (Row == InvalidRowHandle)
+		{
+			CreatedCollection.Reset();
+			return;
+		}
+		// OnNavigableRowsChanged calls this again once the tree has the row
+		if (!NavigationTreeRows->GetRows().Contains(Row))
+		{
+			return;
+		}
+		const FCollectionRef Collection = CreatedCollection.GetValue();
+		CreatedCollection.Reset();
+		PinnedView->SetActiveCollection(Collection);
+		NavigationTree->ExpandWithParents(HierarchyData->GetParent(*Storage, Row));
+		NavigationTree->ScrollIntoView(Row);
+	}
+
+	void SContentSourceNavigationTree::ClearSearchWhichHides(const FString& CollectionName)
+	{
+		// As SCollectionView, so the new or renamed collection stays in sight
+		if (!SearchText.IsEmpty() && !CollectionName.Contains(SearchText) && SearchBox)
+		{
+			SearchBox->SetText(FText::GetEmpty());
+			SetSearchText(FString());
+		}
+	}
+
+	TSharedRef<SWidget> SContentSourceNavigationTree::MakeAddCollectionMenu() const
+	{
+		FMenuBuilder MenuBuilder(/*bInShouldCloseWindowAfterMenuSelection=*/ true, /*InCommandList=*/ nullptr);
+		const TWeakPtr<SContentSourceNavigationTree> WeakThis = ConstCastSharedRef<SContentSourceNavigationTree>(SharedThis(this));
+		const Collections::FNewCollectionCallback OnNewCollectionPicked = [WeakThis](const Collections::FNewCollection& NewCollection)
+		{
+			if (const TSharedPtr<SContentSourceNavigationTree> PinnedThis = WeakThis.Pin())
+			{
+				PinnedThis->ShowNewCollection(NewCollection);
+			}
+		};
+		TArray<TSharedPtr<ICollectionContainer>> Containers;
+		FCollectionManagerModule::GetModule().Get().GetVisibleCollectionContainers(Containers);
+		// With no container which the user can change, the menu is empty. SContentBrowser hides its add button then, but the heading
+		// builds its add button once, with the heading row
+		Containers.RemoveAll([](const TSharedPtr<ICollectionContainer>& Container)
+		{
+			return Container->IsReadOnly(ECollectionShareType::CST_All);
+		});
+		if (Containers.Num() == 1)
+		{
+			Collections::AddNewCollectionEntries(MenuBuilder, Containers[0].ToSharedRef(), ECollectionStorageMode::Static, OnNewCollectionPicked);
+			return MenuBuilder.MakeWidget();
+		}
+		// A submenu for each container, as each area of SContentBrowser has its own add button
+		for (const TSharedPtr<ICollectionContainer>& Container : Containers)
+		{
+			MenuBuilder.AddSubMenu(
+				Container->GetCollectionSource()->GetTitle(),
+				FText::GetEmpty(),
+				FNewMenuDelegate::CreateLambda([Container = Container.ToSharedRef(), OnNewCollectionPicked](FMenuBuilder& SubMenu)
+				{
+					Collections::AddNewCollectionEntries(SubMenu, Container, ECollectionStorageMode::Static, OnNewCollectionPicked);
+				}));
+		}
+		return MenuBuilder.MakeWidget();
 	}
 }
 

@@ -8,6 +8,7 @@
 #include "Containers/Set.h"
 #include "DataStorage/Handles.h"
 #include "Delegates/IDelegateInstance.h"
+#include "Framework/Commands/UICommandList.h"
 #include "SNavigableContentView.h"
 #include "Templates/SharedPointer.h"
 #include "Types/SlateEnums.h"
@@ -22,6 +23,7 @@ class SBox;
 class SScrollBar;
 class SSearchBox;
 class SVerticalBox;
+struct FSourcesTreeCollectionColumn;
 
 namespace UE::Editor::DataStorage
 {
@@ -60,6 +62,7 @@ namespace TedsContentBrowser::Private
 
 		// SWidget
 		virtual void Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime) override;
+		virtual FReply OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent) override;
 		// ~SWidget
 
 		// Shows only the rows whose names contain Text, with their parents, expanded. An empty text shows every row, with the expansion
@@ -120,8 +123,39 @@ namespace TedsContentBrowser::Private
 		void BindSourceControlStateChanged(ISourceControlProvider& Provider);
 		void OnSourceControlProviderChanged(ISourceControlProvider& OldProvider, ISourceControlProvider& NewProvider);
 
+		// Adds a row with the given column, of a collection or of the heading of a container, and binds the name commit of the row
+		UE::Editor::DataStorage::RowHandle AddCollectionRow(FSourcesTreeCollectionColumn&& Collection);
+
 		// Returns the row of the given collection, or no row while the tree does not show it
 		UE::Editor::DataStorage::RowHandle FindCollectionRow(const FCollectionRef& Collection) const;
+
+		// Starts the rename of the collection of the given row in that row, once the tree has scrolled the row into view
+		void RequestCollectionRename(UE::Editor::DataStorage::RowHandle Row);
+
+		// Scrolls PendingRenameRow into view once the tree has the row, as the tree scrolls only to the rows which it has
+		void ScrollToPendingRenameRow();
+
+		// Starts the rename of PendingRenameRow when the tree has scrolled it into view, as SCollectionView does
+		void OnTreeRowScrolledIntoView(UE::Editor::DataStorage::RowHandle Row);
+
+		// Returns the row of the one selected collection when the user can rename it, else no row
+		UE::Editor::DataStorage::RowHandle FindRenamableCollectionRow() const;
+
+		// Shows the given new collection in a row at the top of its parent, and starts the rename of its name, as in SCollectionView
+		void ShowNewCollection(const Collections::FNewCollection& NewCollection);
+
+		// Renames the collection of the given row to the given name. The row of a new collection creates the collection with the name, or
+		// goes when the user cancels the name
+		void CommitCollectionName(UE::Editor::DataStorage::RowHandle Row, const FText& Name, ETextCommit::Type CommitType);
+
+		// Clears the search of the tree when it hides a collection of the given name
+		void ClearSearchWhichHides(const FString& CollectionName);
+
+		// Opens CreatedCollection and scrolls the tree to its row once the tree has the row, as SCollectionView does after a create
+		void OpenCreatedCollection();
+
+		// Returns the menu of the add button of the Collections heading, which creates a static collection
+		TSharedRef<SWidget> MakeAddCollectionMenu() const;
 
 		// Rebuilds the tree when the view shows or hides its root as the All folder, and shows or hides the favorites
 		void OnShowSettingChanged();
@@ -187,6 +221,18 @@ namespace TedsContentBrowser::Private
 
 		// True while a collection container is visible, which shows the Collections heading
 		bool bHasVisibleCollectionContainers = false;
+
+		// The Rename command of the collection rows, for its shortcut and its menu entry, as in SCollectionView
+		TSharedRef<FUICommandList> CollectionCommands = MakeShared<FUICommandList>();
+
+		// The collection row which waits for the tree to scroll it into view to start a rename
+		UE::Editor::DataStorage::RowHandle PendingRenameRow = UE::Editor::DataStorage::InvalidRowHandle;
+
+		// The row of the new collection which the user names, from ShowNewCollection, or no row
+		UE::Editor::DataStorage::RowHandle NewCollectionRow = UE::Editor::DataStorage::InvalidRowHandle;
+
+		// The collection created by the commit of a name, which the tree opens once it has its row
+		TOptional<FCollectionRef> CreatedCollection;
 
 		// The rows selected in the tree at the last change of its selection
 		TSet<UE::Editor::DataStorage::RowHandle> LastSelectedTreeRows;

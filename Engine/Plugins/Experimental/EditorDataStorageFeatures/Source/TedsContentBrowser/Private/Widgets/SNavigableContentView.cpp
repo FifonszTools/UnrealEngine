@@ -12,6 +12,7 @@
 #include "Elements/Columns/TypedElementLabelColumns.h"
 #include "ContentBrowserTileViewWidget.h"
 #include "CollectionManagerModule.h"
+#include "ContentSourceCollectionMenus.h"
 #include "ContentSourceCollections.h"
 #include "ContentSourceFavorites.h"
 #include "ContentSourceSearch.h"
@@ -1259,6 +1260,14 @@ void SNavigableContentView::ReturnFromActiveCollection()
 const TOptional<FCollectionRef>& SNavigableContentView::GetActiveCollection() const
 {
 	return ActiveCollection;
+}
+
+FString SNavigableContentView::MakeDynamicCollectionQuery() const
+{
+	// Leaves out the active pills, as the Content Browser saves no filter of its filter bar in a search
+	TArray<FString> Words = { Search->JoinSearchBadgeQueries(GetBadgeQueriesToSave()), Search->GetFilteringSearchText() };
+	Words.RemoveAll([](const FString& Word) { return Word.TrimStartAndEnd().IsEmpty(); });
+	return FString::Join(Words, TEXT(" "));
 }
 
 void SNavigableContentView::ApplyActiveCollection()
@@ -3193,6 +3202,7 @@ bool SNavigableContentView::FillItemEntries(FMenuBuilder& MenuBuilder, TConstArr
 	if (!GetFavoritePathKeys(SelectedRows).IsEmpty())
 	{
 		AddPaletteMenuEntries(MenuBuilder, SelectedRows);
+		AddCollectionMenuEntries(MenuBuilder, SelectedRows);
 		bHasEntry = true;
 	}
 	return bHasEntry;
@@ -3339,6 +3349,56 @@ void SNavigableContentView::RemoveNewItemRow(bool bUpdatesRows)
 	}
 }
 
+void SNavigableContentView::AddCollectionMenuEntries(FMenuBuilder& MenuBuilder, TConstArrayView<UE::Editor::DataStorage::RowHandle> SelectedRows) const
+{
+	using namespace TedsContentBrowser::Private;
+
+	if (IsPalette())
+	{
+		return;
+	}
+	// A collection holds items, not locations
+	TArray<UE::Editor::DataStorage::RowHandle> ItemRows(SelectedRows);
+	ItemRows.RemoveAll([this](UE::Editor::DataStorage::RowHandle Row) { return IsNavigableRow(Row); });
+	// Remove From needs a selected item which the active collection holds itself: the menu of a favorite in the sources tree also comes
+	// here, and with Show Folders off the view also lists the items of the child collections
+	const TSet<UE::Editor::DataStorage::RowHandle> HeldRows = IsStaticCollectionActive()
+		? TSet<UE::Editor::DataStorage::RowHandle>(ContentSource->GetRowsInCollection(ActiveCollection.GetValue())) : TSet<UE::Editor::DataStorage::RowHandle>();
+	const bool bCanRemoveFromCollection = ItemRows.ContainsByPredicate([&HeldRows](UE::Editor::DataStorage::RowHandle Row)
+	{
+		return HeldRows.Contains(Row);
+	});
+	const bool bCanManageCollections = Collections::CanManageCollections();
+	if (ItemRows.IsEmpty() || (!bCanManageCollections && !bCanRemoveFromCollection))
+	{
+		return;
+	}
+	// The entries of FAssetContextMenu
+	MenuBuilder.BeginSection("Collections", LOCTEXT("CollectionsSection", "Collections"));
+	if (bCanManageCollections)
+	{
+		Collections::AddManageCollectionsEntry(MenuBuilder, ContentSource.ToSharedRef(), ItemRows);
+	}
+	if (bCanRemoveFromCollection)
+	{
+		MenuBuilder.AddMenuEntry(
+			FText::Format(NSLOCTEXT("ContentBrowser", "RemoveFromCollectionFmt", "Remove From {0}"), FText::FromName(ActiveCollection->Name)),
+			NSLOCTEXT("ContentBrowser", "RemoveFromCollection_ToolTip", "Removes the selected item from the current collection."),
+			FSlateIcon(),
+			FUIAction(
+				FExecuteAction::CreateLambda([ContentSource = ContentSource.ToSharedRef(), Collection = ActiveCollection.GetValue(), ItemRows]()
+				{
+					Collections::RemoveRowsFromCollection(*ContentSource, Collection, ItemRows);
+				}),
+				// As FAssetContextMenu::CanExecuteRemoveFromCollection
+				FCanExecuteAction::CreateLambda([Collection = ActiveCollection.GetValue()]()
+				{
+					return !Collection.Container->IsReadOnly(Collection.Type);
+				})));
+	}
+	MenuBuilder.EndSection();
+}
+
 void SNavigableContentView::AddPaletteMenuEntries(FMenuBuilder& MenuBuilder, TConstArrayView<UE::Editor::DataStorage::RowHandle> SelectedRows) const
 {
 	using namespace TedsContentBrowser::Private;
@@ -3465,7 +3525,7 @@ void SNavigableContentView::UpdateUnsavedPaletteSearch()
 		.SearchPills = MoveTemp(Pills) });
 }
 
-TArray<FString> SNavigableContentView::GetPaletteBadgeQueries() const
+TArray<FString> SNavigableContentView::GetBadgeQueriesToSave() const
 {
 	using namespace UE::Editor::DataStorage;
 
@@ -3506,11 +3566,36 @@ TArray<FString> SNavigableContentView::GetPaletteBadgeQueries() const
 	return Queries;
 }
 
+TSharedRef<SWidget> SNavigableContentView::MakeSaveSearchMenu()
+{
+	FMenuBuilder MenuBuilder(/*bInShouldCloseWindowAfterMenuSelection=*/ true, /*InCommandList=*/ nullptr);
+	MenuBuilder.BeginSection("NewPalette", LOCTEXT("NewPaletteMenuHeading", "New Palette"));
+	MenuBuilder.AddMenuEntry(
+		LOCTEXT("SaveAsPalette", "Save as Palette"),
+		LOCTEXT("SaveAsPaletteToolTip", "Save this search as a palette in the content sources bar"),
+		FSlateIcon(),
+		FUIAction(FExecuteAction::CreateSP(this, &SNavigableContentView::SaveSearchAsPalette)));
+	MenuBuilder.EndSection();
+	TedsContentBrowser::Private::Collections::AddSaveSearchEntries(MenuBuilder, MakeDynamicCollectionQuery(),
+		[WeakThis = TWeakPtr<SNavigableContentView>(SharedThis(this))](const TedsContentBrowser::Private::Collections::FNewCollection& NewCollection)
+		{
+			if (const TSharedPtr<SNavigableContentView> PinnedThis = WeakThis.Pin())
+			{
+				// The new collection is named in the tree, so the Sources panel and its Collections section show, as SContentBrowser opens
+				// its collection view
+				PinnedThis->SetShowSetting(PinnedThis->bShowSourcesPanel, true);
+				PinnedThis->SetShowsCollections(true);
+				PinnedThis->OnSearchSavedAsCollection.Broadcast(NewCollection);
+			}
+		});
+	return MenuBuilder.MakeWidget();
+}
+
 void SNavigableContentView::SaveSearchAsPalette()
 {
 	using namespace TedsContentBrowser::Private;
 
-	TArray<FString> Queries = GetPaletteBadgeQueries();
+	TArray<FString> Queries = GetBadgeQueriesToSave();
 	FString Text = Search->GetFilteringSearchText();
 	TArray<FNavigableContentViewSearchPill> Pills = MakeSavedSearchPills(*Search, /*bOnlyActive*/ true);
 	FString DefaultName = Text;
@@ -4125,7 +4210,7 @@ TSharedRef<SWidget> SNavigableContentView::MakeSearchButtons()
 				.ColorAndOpacity(FSlateColor::UseForeground())
 			]
 		]
-		// Saves the search as a palette of the content sources bar, or the changed search of the palette of the view
+		// Saves the changed search of the palette of the view. A palette always shows it, enabled while its search has unsaved changes
 		+ SHorizontalBox::Slot()
 		.AutoWidth()
 		.VAlign(VAlign_Center)
@@ -4135,47 +4220,55 @@ TSharedRef<SWidget> SNavigableContentView::MakeSearchButtons()
 			.ButtonStyle(FAppStyle::Get(), "SimpleButton")
 			.ToolTipText_Lambda([this]()
 			{
-				if (!IsSearchPalette())
-				{
-					return LOCTEXT("SaveAsPaletteToolTip", "Save this search as a palette in the content sources bar");
-				}
 				return TedsContentBrowser::Private::Palettes::FindUnsavedSearch(PaletteId)
 					? LOCTEXT("SavePaletteSearchToolTip", "Save the changes to the search of this palette")
 					: LOCTEXT("PaletteSearchSavedToolTip", "The search of this palette has no unsaved changes");
 			})
-			// A palette always shows it, enabled while its search has unsaved changes
 			.Visibility_Lambda([this]()
 			{
-				const bool bShows = IsSearchPalette()
-					|| (Hierarchy.IsSet() && !IsPalette()
-						&& (!Search->GetFilteringSearchText().IsEmpty() || !Search->GetActiveSearchBadgeQueries().IsEmpty()
-							|| !Search->GetActiveSearchPillKeys().IsEmpty()));
-				return bShows ? EVisibility::Visible : EVisibility::Collapsed;
+				return IsSearchPalette() ? EVisibility::Visible : EVisibility::Collapsed;
 			})
 			// A search with nothing in it lists picked items, so it is not saved
 			.IsEnabled_Lambda([this]()
 			{
-				return !IsSearchPalette() || TedsContentBrowser::Private::Palettes::CanSaveUnsavedSearch(PaletteId);
+				return TedsContentBrowser::Private::Palettes::CanSaveUnsavedSearch(PaletteId);
 			})
 			.OnClicked_Lambda([this]()
 			{
-				if (IsSearchPalette())
-				{
-					TedsContentBrowser::Private::Palettes::SaveUnsavedSearch(PaletteId);
-				}
-				else
-				{
-					SaveSearchAsPalette();
-				}
+				TedsContentBrowser::Private::Palettes::SaveUnsavedSearch(PaletteId);
 				return FReply::Handled();
 			})
 			[
 				SNew(SImage)
 				.Image_Lambda([this]()
 				{
-					const bool bIsUnsaved = IsSearchPalette() && TedsContentBrowser::Private::Palettes::FindUnsavedSearch(PaletteId);
-					return FAppStyle::Get().GetBrush(bIsUnsaved ? "Icons.SaveChanged" : "Icons.Save");
+					return FAppStyle::Get().GetBrush(TedsContentBrowser::Private::Palettes::FindUnsavedSearch(PaletteId) ? "Icons.SaveChanged" : "Icons.Save");
 				})
+				.ColorAndOpacity(FSlateColor::UseForeground())
+			]
+		]
+		// Saves the search as a palette of the content sources bar or as a dynamic collection, as the save search menu of SContentBrowser
+		+ SHorizontalBox::Slot()
+		.AutoWidth()
+		.VAlign(VAlign_Center)
+		.Padding(4.f, 0.f, 0.f, 0.f)
+		[
+			SNew(SComboButton)
+			.ComboButtonStyle(&FAppStyle::Get().GetWidgetStyle<FComboButtonStyle>("SimpleComboButton"))
+			.HasDownArrow(false)
+			.ToolTipText(LOCTEXT("SaveSearchToolTip", "Save this search as a palette in the content sources bar, or as a dynamic collection"))
+			.Visibility_Lambda([this]()
+			{
+				const bool bShows = Hierarchy.IsSet() && !IsPalette()
+					&& (!Search->GetFilteringSearchText().IsEmpty() || !Search->GetActiveSearchBadgeQueries().IsEmpty()
+						|| !Search->GetActiveSearchPillKeys().IsEmpty());
+				return bShows ? EVisibility::Visible : EVisibility::Collapsed;
+			})
+			.OnGetMenuContent(this, &SNavigableContentView::MakeSaveSearchMenu)
+			.ButtonContent()
+			[
+				SNew(SImage)
+				.Image(FAppStyle::Get().GetBrush("Icons.Save"))
 				.ColorAndOpacity(FSlateColor::UseForeground())
 			]
 		]

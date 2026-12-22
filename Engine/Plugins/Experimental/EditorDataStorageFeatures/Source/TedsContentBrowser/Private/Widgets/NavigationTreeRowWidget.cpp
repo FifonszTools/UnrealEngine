@@ -8,6 +8,7 @@
 #include "ContentSourceCollections.h"
 #include "ContentSourceFavorites.h"
 #include "TedsTableViewerUtils.h"
+#include "TedsTableViewerWidgetColumns.h"
 #include "ContentSources/Columns/ContentSourcesColumns.h"
 #include "Elements/Columns/TypedElementMiscColumns.h"
 #include "Elements/Columns/TypedElementSlateWidgetColumns.h"
@@ -17,13 +18,17 @@
 #include "ICollectionContainer.h"
 #include "ICollectionSource.h"
 #include "Styling/AppStyle.h"
+#include "Styling/SlateTypes.h"
 #include "Styling/StyleColors.h"
 #include "Widgets/Images/SImage.h"
+#include "Widgets/Input/SComboButton.h"
+#include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SSeparator.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/SNullWidget.h"
 #include "Widgets/SRowToolTip.h"
+#include "Widgets/Text/SInlineEditableTextBlock.h"
 #include "Widgets/Text/STextBlock.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(NavigationTreeRowWidget)
@@ -65,15 +70,25 @@ void UNavigationTreeRowWidgetFactory::RegisterWidgetConstructors(UE::Editor::Dat
 		UE::Editor::DataStorage::Queries::TColumn<FSourcesTreeCollectionColumn>());
 }
 
+namespace TedsContentBrowser::Private::NavigationTreeRow
+{
+	// Returns the collection named in a collection row, also a collection not created yet, which the name box shows and checks
+	TOptional<FCollectionRef> FindNamedCollection(const UE::Editor::DataStorage::ICoreProvider& DataStorage, UE::Editor::DataStorage::RowHandle Row)
+	{
+		const FSourcesTreeCollectionColumn* Collection = DataStorage.IsRowAvailable(Row) ? DataStorage.GetColumn<FSourcesTreeCollectionColumn>(Row) : nullptr;
+		if (!Collection || !Collection->Container || Collection->Name.IsNone())
+		{
+			return {};
+		}
+		return FCollectionRef(Collection->Container, Collection->Name, Collection->ShareType);
+	}
+}
+
 TOptional<FCollectionRef> TedsContentBrowser::Private::FindSourcesTreeCollection(const UE::Editor::DataStorage::ICoreProvider& DataStorage,
 	UE::Editor::DataStorage::RowHandle Row)
 {
 	const FSourcesTreeCollectionColumn* Collection = DataStorage.IsRowAvailable(Row) ? DataStorage.GetColumn<FSourcesTreeCollectionColumn>(Row) : nullptr;
-	if (!Collection || !Collection->Container || Collection->Name.IsNone())
-	{
-		return {};
-	}
-	return FCollectionRef(Collection->Container, Collection->Name, Collection->ShareType);
+	return Collection && !Collection->NewCollection ? NavigationTreeRow::FindNamedCollection(DataStorage, Row) : TOptional<FCollectionRef>();
 }
 
 namespace TedsContentBrowser::Private::NavigationTreeRow
@@ -89,6 +104,49 @@ namespace TedsContentBrowser::Private::NavigationTreeRow
 				.Text(Collection.Container ? Collection.Container->GetCollectionSource()->GetTitle() : FText::GetEmpty())
 				.Font(FAppStyle::GetFontStyle("NormalFont"))
 				.ColorAndOpacity(FSlateColor::UseSubduedForeground());
+		}
+		UE::Editor::DataStorage::FAttributeBinder WidgetRowBinder(WidgetRow, DataStorage);
+		const TSharedRef<SInlineEditableTextBlock> NameBlock = SNew(SInlineEditableTextBlock)
+			.Font(FAppStyle::GetFontStyle("NormalFont"))
+			.Text_Lambda([DataStorage, Row]()
+			{
+				const TOptional<FCollectionRef> CurrentCollection = FindNamedCollection(*DataStorage, Row);
+				return CurrentCollection.IsSet() ? FText::FromName(CurrentCollection->Name) : FText::GetEmpty();
+			})
+			.HighlightText(UE::Editor::DataStorage::TableViewerUtils::GetHighlightTextAttribute(DataStorage, WidgetRow))
+			.IsReadOnly_Lambda([DataStorage, Row]()
+			{
+				const TOptional<FCollectionRef> CurrentCollection = FindNamedCollection(*DataStorage, Row);
+				return !CurrentCollection.IsSet() || !Collections::CanChangeCollection(CurrentCollection.GetValue());
+			})
+			.IsSelected(WidgetRowBinder.BindEvent(&FExternalWidgetExclusiveSelectionColumn::IsSelectedExclusively))
+			// A name which differs only by case is the same name, as in SCollectionView
+			.OnVerifyTextChanged_Lambda([DataStorage, Row](const FText& NewName, FText& OutError)
+			{
+				const TOptional<FCollectionRef> CurrentCollection = FindNamedCollection(*DataStorage, Row);
+				return !CurrentCollection.IsSet()
+					|| NewName.ToString().Equals(CurrentCollection->Name.ToString(), ESearchCase::IgnoreCase)
+					|| CurrentCollection->Container->IsValidCollectionName(NewName.ToString(), ECollectionShareType::CST_All, &OutError);
+			})
+			.OnTextCommitted_Lambda([DataStorage, Row](const FText& NewName, ETextCommit::Type CommitType)
+			{
+				const FSourcesTreeCollectionColumn* Column = DataStorage->IsRowAvailable(Row) ? DataStorage->GetColumn<FSourcesTreeCollectionColumn>(Row) : nullptr;
+				if (Column && Column->OnNameCommitted)
+				{
+					// A copy, as the commit can remove the row and its column
+					const TSharedRef<FOnCollectionNameCommitted> OnNameCommitted = Column->OnNameCommitted.ToSharedRef();
+					OnNameCommitted->ExecuteIfBound(NewName, CommitType);
+				}
+			});
+		if (Collection.OnRenameRequested)
+		{
+			// EnterEditingMode does nothing while a widget has the mouse capture
+			Collection.OnRenameRequested->BindSPLambda(NameBlock, [WeakNameBlock = TWeakPtr<SInlineEditableTextBlock>(NameBlock)]()
+			{
+				const TSharedPtr<SInlineEditableTextBlock> PinnedNameBlock = WeakNameBlock.Pin();
+				PinnedNameBlock->EnterEditingMode();
+				return PinnedNameBlock->IsInEditMode();
+			});
 		}
 		// The tree keeps the status and the color in the column, as GetStatus and GetColor lock the collection container
 		auto GetCachedStatusWarning = [DataStorage, Row]()
@@ -117,14 +175,7 @@ namespace TedsContentBrowser::Private::NavigationTreeRow
 			.FillWidth(1.f)
 			.VAlign(VAlign_Center)
 			[
-				SNew(STextBlock)
-				.Font(FAppStyle::GetFontStyle("NormalFont"))
-				.Text_Lambda([DataStorage, Row]()
-				{
-					const TOptional<FCollectionRef> CurrentCollection = FindSourcesTreeCollection(*DataStorage, Row);
-					return CurrentCollection.IsSet() ? FText::FromName(CurrentCollection->Name) : FText::GetEmpty();
-				})
-				.HighlightText(UE::Editor::DataStorage::TableViewerUtils::GetHighlightTextAttribute(DataStorage, WidgetRow))
+				NameBlock
 			]
 			+ SHorizontalBox::Slot()
 			.AutoWidth()
@@ -190,23 +241,34 @@ TSharedPtr<SWidget> FNavigationTreeRowWidgetConstructor::CreateWidget(
 		return SNullWidget::NullWidget;
 	}
 
+	const RowHandle TableViewerRow = TableViewerUtils::GetTableViewerUiRow(DataStorage, WidgetRow);
+	// A heading or a collection row shows when a drag of collections would drop on it
+	auto AddDropTargetBorder = [DataStorage, TableViewerRow, TargetRow](const TSharedRef<SWidget>& Content) -> TSharedRef<SWidget>
+	{
+		return SNew(SBorder)
+			.BorderImage(TedsContentBrowser::Private::MakeDropTargetBorder(DataStorage, TableViewerRow, TargetRow))
+			.Padding(0.f)
+			[
+				Content
+			];
+	};
+
 	// The heading of a section, in the look of the headers of the details panel
 	if (const FSourcesTreeSectionColumn* Section = DataStorage->GetColumn<FSourcesTreeSectionColumn>(TargetRow))
 	{
-		return SNew(SBox)
+		return AddDropTargetBorder(SNew(SBox)
 			.HeightOverride(TedsContentBrowser::Private::SourcesSectionHeadingHeight)
 			.VAlign(VAlign_Center)
 			[
 				TedsContentBrowser::Private::MakeSourcesSectionHeading(*Section)
-			];
+			]);
 	}
 
 	if (const FSourcesTreeCollectionColumn* Collection = DataStorage->GetColumn<FSourcesTreeCollectionColumn>(TargetRow))
 	{
-		return TedsContentBrowser::Private::NavigationTreeRow::MakeCollectionRowWidget(DataStorage, TargetRow, WidgetRow, *Collection);
+		return AddDropTargetBorder(TedsContentBrowser::Private::NavigationTreeRow::MakeCollectionRowWidget(DataStorage, TargetRow, WidgetRow, *Collection));
 	}
 
-	const RowHandle TableViewerRow = TableViewerUtils::GetTableViewerUiRow(DataStorage, WidgetRow);
 	const FContentSourceViewParamsColumn* ViewParamsColumn = DataStorage->GetColumn<FContentSourceViewParamsColumn>(TableViewerRow);
 	const FNavigationTreeFolderOpenColumn* FolderOpenColumn = DataStorage->GetColumn<FNavigationTreeFolderOpenColumn>(TableViewerRow);
 
@@ -292,9 +354,38 @@ TSharedPtr<SWidget> FNavigationTreeRowWidgetConstructor::CreateWidget(
 		];
 }
 
+TAttribute<const FSlateBrush*> TedsContentBrowser::Private::MakeDropTargetBorder(UE::Editor::DataStorage::ICoreProvider* DataStorage,
+	UE::Editor::DataStorage::RowHandle TreeWidgetRow, UE::Editor::DataStorage::RowHandle Row)
+{
+	// The default row style of STedsTableViewerRow, as the navigation tree gives its rows no style
+	const FSlateBrush* DropIndicator = &FAppStyle::Get().GetWidgetStyle<FTableRowStyle>("SceneOutliner.TableViewRow").DropIndicator_Onto;
+	UE::Editor::DataStorage::FAttributeBinder TreeBinder(TreeWidgetRow, DataStorage);
+	return TreeBinder.BindData(&FNavigationTreeDropTargetColumn::Row, [Row, DropIndicator](const UE::Editor::DataStorage::RowHandle& DropTargetRow)
+		{
+			return DropTargetRow == Row ? DropIndicator : FAppStyle::GetNoBrush();
+		},
+		UE::Editor::DataStorage::InvalidRowHandle);
+}
+
 TSharedRef<SWidget> TedsContentBrowser::Private::MakeSourcesSectionHeading(const FSourcesTreeSectionColumn& Section)
 {
 	const TSharedPtr<const TFunction<FText()>> GetTitle = Section.GetTitle;
+	// The same add button as the collections header of SContentBrowser
+	TSharedRef<SWidget> AddButton = SNullWidget::NullWidget;
+	if (Section.MakeAddMenu)
+	{
+		AddButton = SNew(SComboButton)
+			.ComboButtonStyle(&FAppStyle::Get().GetWidgetStyle<FComboButtonStyle>("SimpleComboButton"))
+			.HasDownArrow(false)
+			.ToolTipText(Section.AddButtonToolTip)
+			.OnGetMenuContent_Lambda([MakeAddMenu = Section.MakeAddMenu]() { return (*MakeAddMenu)(); })
+			.ButtonContent()
+			[
+				SNew(SImage)
+				.Image(FAppStyle::Get().GetBrush("Icons.PlusCircle"))
+				.ColorAndOpacity(FSlateColor::UseForeground())
+			];
+	}
 	auto MakeIcon = [](FName IconName, float Size)
 	{
 		return SNew(SImage)
@@ -329,6 +420,17 @@ TSharedRef<SWidget> TedsContentBrowser::Private::MakeSourcesSectionHeading(const
 		.Padding(4.f, 0.f, 0.f, 0.f)
 		[
 			MakeIcon(Section.IconName, 12.f)
+		]
+		+ SHorizontalBox::Slot()
+		.FillWidth(1.f)
+		[
+			SNullWidget::NullWidget
+		]
+		+ SHorizontalBox::Slot()
+		.AutoWidth()
+		.VAlign(VAlign_Center)
+		[
+			AddButton
 		];
 }
 
@@ -349,9 +451,19 @@ TSharedPtr<SWidget> FSourcesTreeCollectionToolTipConstructor::CreateWidget(
 	const TOptional<FCollectionRef> Collection = FindSourcesTreeCollection(*DataStorage, TargetRow);
 	if (!Collection.IsSet())
 	{
-		// The heading of a collection container has the column too, and the tooltip opens once a factory matches, so it shows the title
-		const FSourcesTreeCollectionColumn* Heading = DataStorage->GetColumn<FSourcesTreeCollectionColumn>(TargetRow);
-		return SNew(STextBlock).Text(Heading && Heading->Container ? Heading->Container->GetCollectionSource()->GetTitle() : FText::GetEmpty());
+		// The heading of a collection container has the column too, and the tooltip opens once a factory matches, so it shows the title. A
+		// collection not created yet shows its name
+		const FSourcesTreeCollectionColumn* Column = DataStorage->GetColumn<FSourcesTreeCollectionColumn>(TargetRow);
+		FText Text = FText::GetEmpty();
+		if (Column && Column->NewCollection)
+		{
+			Text = FText::FromName(Column->Name);
+		}
+		else if (Column && Column->Container)
+		{
+			Text = Column->Container->GetCollectionSource()->GetTitle();
+		}
+		return SNew(STextBlock).Text(Text);
 	}
 	ECollectionStorageMode::Type StorageMode = ECollectionStorageMode::Static;
 	Collection->Container->GetCollectionStorageMode(Collection->Name, Collection->Type, StorageMode);

@@ -69,6 +69,11 @@ namespace TedsContentBrowser::Private
 	struct FRowSearchText;
 	struct FSearchBadgeFilters;
 
+	namespace Collections
+	{
+		struct FNewCollection;
+	}
+
 	/** The sort of one column of the header of the List or the Column view */
 	struct FHeaderColumnSort
 	{
@@ -112,6 +117,7 @@ class SNavigableContentView : public SCompoundWidget
 {
 public:
 	DECLARE_MULTICAST_DELEGATE_OneParam(FOnSaveSessionState, const SNavigableContentView& /* View */);
+	DECLARE_MULTICAST_DELEGATE_OneParam(FOnSearchSavedAsCollection, const TedsContentBrowser::Private::Collections::FNewCollection& /* NewCollection */);
 
 	SLATE_BEGIN_ARGS(SNavigableContentView)
 		: _InitialViewType(EAssetViewType::Column)
@@ -353,6 +359,10 @@ public:
 	// Returns the collection which the view shows, or unset while it shows its current locations
 	const TOptional<FCollectionRef>& GetActiveCollection() const;
 
+	// Returns the search of the view as the search of a new dynamic collection: its active badges, its search text, and a path query for
+	// each current location. The pills of the Filters panel stay out
+	FString MakeDynamicCollectionQuery() const;
+
 	// Walks up the NavigationHierarchy from the given row. Returns the chain from RootLocation down to that row, both included.
 	// Returns an empty array if the row is outside RootLocation (a row moved out of it), or while the RootLocationKey of Hierarchy is
 	// not mapped
@@ -492,6 +502,9 @@ public:
 	// Broadcasts after the active collection changes, or after no collection is active
 	FSimpleMulticastDelegate OnActiveCollectionChanged;
 
+	// Broadcasts the new dynamic collection picked in the save menu of the search, so the navigation tree shows it for the user to name
+	FOnSearchSavedAsCollection OnSearchSavedAsCollection;
+
 	// Broadcasts after the rows of GetFavoriteRows change
 	FSimpleMulticastDelegate OnFavoritesChanged;
 
@@ -583,12 +596,18 @@ private:
 	// Saves the search of the view as a new palette
 	void SaveSearchAsPalette();
 
-	// Returns the queries of the active badges which a new palette saves, with a path badge for each current location, as the search
-	// lists the rows below them, unless a badge already sets a path or a collection is active
-	TArray<FString> GetPaletteBadgeQueries() const;
+	// Returns the menu of the save button of the search: Save as Palette, then the entries which save the search as a dynamic collection
+	TSharedRef<SWidget> MakeSaveSearchMenu();
+
+	// Returns the queries of the active badges which a new palette or dynamic collection saves, with a path badge for each current
+	// location, as the search lists the rows below them, unless a badge already sets a path or a collection is active
+	TArray<FString> GetBadgeQueriesToSave() const;
 
 	// Adds the palette entries of the right-click menu of SelectedRows: save them as a palette, add them to one, remove them from this one
 	void AddPaletteMenuEntries(FMenuBuilder& MenuBuilder, TConstArrayView<UE::Editor::DataStorage::RowHandle> SelectedRows) const;
+
+	// Adds the collection entries of the right-click menu of SelectedRows: Manage Collections, and Remove From the active static collection
+	void AddCollectionMenuEntries(FMenuBuilder& MenuBuilder, TConstArrayView<UE::Editor::DataStorage::RowHandle> SelectedRows) const;
 
 	// Puts the search of the user back for the active static collection, or puts the search of the active dynamic collection in the search
 	// box
