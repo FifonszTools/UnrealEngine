@@ -6,6 +6,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Algo/Compare.h"
+#include "CollectionManagerModule.h"
 #include "Containers/Array.h"
 #include "ContentBrowserItemWidgets.h"
 #include "ContentSources/Columns/ContentSourcesColumns.h"
@@ -21,9 +22,15 @@
 #include "Elements/Framework/TypedElementQueryBuilder.h"
 #include "Elements/Interfaces/TypedElementDataStorageInterface.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
+#include "HAL/FileManager.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/PlatformTime.h"
+#include "ICollectionContainer.h"
+#include "ICollectionManager.h"
+#include "ICollectionSource.h"
 #include "Math/RandomStream.h"
+#include "Misc/ConfigCacheIni.h"
+#include "Misc/Paths.h"
 #include "ITedsTableViewer.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/Guid.h"
@@ -70,7 +77,8 @@ namespace TedsContentBrowser::Tests
 	/**
 	 * A content source for the rows of FContentViewFixture, which records the double-clicks and fills the context menu, with the query
 	 * keys "food", which matches the label, "kind", which matches the folders by a condition and the items by a test, and "path",
-	 * which matches the rows named as the last folder of the path
+	 * which matches the rows named as the last folder of the path. A collection holds an item by an object path made from its row, as a
+	 * content source of assets holds the object path of its asset
 	 */
 	class FFixtureContentSource final : public UE::Editor::ContentBrowser::IContentSource
 	{
@@ -176,6 +184,48 @@ namespace TedsContentBrowser::Tests
 			return {};
 		}
 
+		virtual TArray<RowHandle> GetRowsInCollection(const FCollectionRef& Collection) const override
+		{
+			TArray<FSoftObjectPath> ObjectPaths;
+			Collection.Container->GetAssetsInCollection(Collection.Name, Collection.Type, ObjectPaths);
+			TArray<RowHandle> Rows;
+			for (const FSoftObjectPath& ObjectPath : ObjectPaths)
+			{
+				// A path of another test names no row of this test
+				const FString AssetName = ObjectPath.GetAssetName();
+				uint64 RowNumber = 0;
+				if (!FStringView(ObjectPath.GetLongPackageName()).StartsWith(FolderMount) || !FStringView(AssetName).StartsWith(RowAssetPrefix)
+					|| !LexTryParseString(RowNumber, *AssetName.RightChop(RowAssetPrefix.Len())))
+				{
+					continue;
+				}
+				const RowHandle Row{ RowNumber };
+				if (Storage.IsRowAvailable(Row))
+				{
+					Rows.Add(Row);
+				}
+			}
+			return Rows;
+		}
+
+		virtual bool AddRowsToCollection(const FCollectionRef& Collection, TConstArrayView<RowHandle> Rows, int32* OutNumAdded = nullptr, FText* OutError = nullptr) const override
+		{
+			return Collection.Container->AddToCollection(Collection.Name, Collection.Type, MakeObjectPaths(Rows), OutNumAdded, OutError);
+		}
+
+		virtual bool RemoveRowsFromCollection(const FCollectionRef& Collection, TConstArrayView<RowHandle> Rows, int32* OutNumRemoved = nullptr, FText* OutError = nullptr) const override
+		{
+			return Collection.Container->RemoveFromCollection(Collection.Name, Collection.Type, MakeObjectPaths(Rows), OutNumRemoved, OutError);
+		}
+
+		// An old search of the Content Browser, which a dynamic collection shows as "food:Apple"
+		virtual TOptional<FString> GetSearchTextOfCollection(const FCollectionRef& Collection) const override
+		{
+			FString SavedText;
+			Collection.Container->GetDynamicQueryText(Collection.Name, Collection.Type, SavedText);
+			return SavedText.Equals(TEXT("Class=RedFruit")) ? TOptional<FString>(TEXT("food:Apple")) : TOptional<FString>();
+		}
+
 		virtual bool OnItemDoubleClicked(RowHandle Row) override
 		{
 			DoubleClickedRows.Add(Row);
@@ -244,6 +294,21 @@ namespace TedsContentBrowser::Tests
 
 	private:
 		mutable FName AddNewMenuName;
+
+		// The rows of a test live as long as its collections, so an object path names its row, such as "/TedsContentBrowserTests/Row42.Row42"
+		static TArray<FSoftObjectPath> MakeObjectPaths(TConstArrayView<RowHandle> Rows)
+		{
+			TArray<FSoftObjectPath> ObjectPaths;
+			for (const RowHandle Row : Rows)
+			{
+				const FString AssetName = FString(RowAssetPrefix) + LexToString(Row.AsNumber());
+				ObjectPaths.Emplace(FString(FolderMount) + AssetName + TEXT(".") + AssetName);
+			}
+			return ObjectPaths;
+		}
+
+		static constexpr FStringView RowAssetPrefix = TEXTVIEW("Row");
+
 		const ICoreProvider& Storage;
 	};
 
@@ -417,6 +482,91 @@ namespace TedsContentBrowser::Tests
 		RelationTypeHandle Relation = InvalidRelationTypeHandle;
 		FString RootKey;
 		TArray<RowHandle> Rows;
+	};
+
+	/**
+	 * The collections of the tests, in a folder for each share type below RootFolder. FAutomationTestFramework::ResetTests deletes the
+	 * folder of a run which stopped early, at the start of the next test session
+	 */
+	class FTestCollectionSource final : public ICollectionSource
+	{
+	public:
+		FTestCollectionSource()
+			: RootFolder(FPaths::Combine(FPaths::AutomationTransientDir(), TEXT("NavigableContentViewCollections"), FGuid::NewGuid().ToString()))
+		{
+			for (int32 ShareType = 0; ShareType < ECollectionShareType::CST_All; ++ShareType)
+			{
+				Folders[ShareType] = FPaths::Combine(RootFolder, ECollectionShareType::ToString(static_cast<ECollectionShareType::Type>(ShareType)));
+			}
+		}
+
+		const FString& GetRootFolder() const
+		{
+			return RootFolder;
+		}
+
+		virtual FName GetName() const override
+		{
+			return TEXT("NavigableContentViewTests");
+		}
+
+		virtual FText GetTitle() const override
+		{
+			return FText::FromString(TEXT("Test Collections"));
+		}
+
+		virtual const FString& GetCollectionFolder(const ECollectionShareType::Type ShareType) const override
+		{
+			return Folders[FMath::Clamp(static_cast<int32>(ShareType), 0, ECollectionShareType::CST_All - 1)];
+		}
+
+		virtual FString GetEditorPerProjectIni() const override
+		{
+			return GEditorPerProjectIni;
+		}
+
+		virtual FString GetSourceControlStatusHintFilename() const override
+		{
+			return GetRootFolder();
+		}
+
+		virtual TArray<FText> GetSourceControlCheckInDescription(FName CollectionName) const override
+		{
+			return {};
+		}
+
+	private:
+		FString RootFolder;
+		FString Folders[ECollectionShareType::CST_All];
+	};
+
+	/** A collection container of FTestCollectionSource, which the destructor removes with its files */
+	struct FTestCollectionContainer
+	{
+		FTestCollectionContainer()
+			: Source(MakeShared<FTestCollectionSource>())
+		{
+			Container = FCollectionManagerModule::GetModule().Get().AddCollectionContainer(Source);
+		}
+
+		~FTestCollectionContainer()
+		{
+			if (Container)
+			{
+				FCollectionManagerModule::GetModule().Get().RemoveCollectionContainer(Container.ToSharedRef());
+			}
+			IFileManager::Get().DeleteDirectory(*Source->GetRootFolder(), /*RequireExists=*/ false, /*Tree=*/ true);
+		}
+
+		/** Creates a local collection of the given storage mode and name. Returns it, or an invalid collection when the container fails */
+		FCollectionRef CreateCollection(FName Name, ECollectionStorageMode::Type StorageMode) const
+		{
+			const bool bIsCreated = Container && Container->CreateCollection(Name, ECollectionShareType::CST_Local, StorageMode);
+			return FCollectionRef(bIsCreated ? Container : nullptr, Name, ECollectionShareType::CST_Local);
+		}
+
+		TSharedRef<FTestCollectionSource> Source;
+		TSharedPtr<ICollectionContainer> Container;
 	};
 } // namespace TedsContentBrowser::Tests
 
@@ -1298,6 +1448,8 @@ void FNavigableContentViewSpec::Define()
 			const RowHandle Beet = Fixture->AddFolder(TEXT("Beet"), Fixture->Root);
 			Storage->AddColumn<FReadOnlyNavigableRowTag>(Apple);
 			const FName SettingsName = MakeSavedSettingsName();
+			// A visible collection container shows the Collections heading
+			const TedsContentBrowser::Tests::FTestCollectionContainer Collections;
 			const TSharedRef<SNavigableContentView> View = Fixture->MakeView(EAssetViewType::Tile, SettingsName);
 			View->ToggleFavorite(Beet);
 			const TSharedPtr<TedsContentBrowser::Private::SContentSourceNavigationTree> Tree = GetUpdatedNavigationTree(*View);
@@ -1326,13 +1478,14 @@ void FNavigableContentViewSpec::Define()
 				}
 			};
 			FindWidgets(Tree->AsShared());
-			if (!TestEqual(TEXT("The search, then the Favorites and Dependencies toggles"), Widgets.Num(), 3)
+			if (!TestEqual(TEXT("The search, then the Favorites, Dependencies and Collections toggles"), Widgets.Num(), 4)
 				|| !TestTrue(TEXT("The search first"), Widgets[0]->GetType() == FName("SSearchBox")))
 			{
 				return;
 			}
 			const TSharedRef<SCheckBox> FavoritesToggle = StaticCastSharedRef<SCheckBox>(Widgets[1]);
 			const TSharedRef<SCheckBox> DependenciesToggle = StaticCastSharedRef<SCheckBox>(Widgets[2]);
+			const TSharedRef<SCheckBox> CollectionsToggle = StaticCastSharedRef<SCheckBox>(Widgets[3]);
 			auto HoldsRow = [&Tree](RowHandle Row)
 			{
 				return Tree->NavigationTreeRows->GetRows().Contains(Row);
@@ -1354,9 +1507,15 @@ void FNavigableContentViewSpec::Define()
 			TestTrue(TEXT("The read-only section shows again"), UpdateTreeUntilItHolds(Tree,
 				{ Apple, Seed, Beet, Tree->SectionRows[static_cast<int32>(SNavigableContentView::ESourcesSection::ReadOnlyTree)] }));
 
-			// The next view of the settings name hides the favorites
+			const RowHandle CollectionsHeading = Tree->SectionRows[static_cast<int32>(SNavigableContentView::ESourcesSection::Collections)];
+			TestTrue(TEXT("A heading of the collections"), UpdateTreeUntil(Tree, [&HoldsRow, CollectionsHeading]() { return HoldsRow(CollectionsHeading); }));
+			CollectionsToggle->ToggleCheckedState();
+			TestFalse(TEXT("The toggle sets the Collections setting"), View->ShowsCollections());
+			TestTrue(TEXT("No heading of the collections once hidden"), UpdateTreeUntil(Tree, [&HoldsRow, CollectionsHeading]() { return !HoldsRow(CollectionsHeading); }));
+
+			// The next view of the settings name hides the favorites and the collections
 			const TSharedRef<SNavigableContentView> NextView = Fixture->MakeView(EAssetViewType::Tile, SettingsName);
-			TestTrue(TEXT("The next view keeps the settings"), !NextView->ShowsFavorites() && NextView->ShowsDependencies());
+			TestTrue(TEXT("The next view keeps the settings"), !NextView->ShowsFavorites() && NextView->ShowsDependencies() && !NextView->ShowsCollections());
 		});
 
 		It("TogglesASectionWithAClickOnItsHeadingAndSavesIt", [this]()
@@ -1655,6 +1814,30 @@ void FNavigableContentViewSpec::Define()
 			TestNotNull(TEXT("Back to the old text is a change"), FindUnsavedSearch(Id));
 			View->Search->SetSearchText(FText::FromString(TEXT("banana")));
 			TestNull(TEXT("Back to the saved text is no change"), FindUnsavedSearch(Id));
+		});
+
+		It("Lists the items of every level which match the search of a palette with no picked item", [this]()
+		{
+			using namespace TedsContentBrowser::Private::Palettes;
+			const RowHandle Fruits = Fixture->AddFolder(TEXT("Fruits"), Fixture->Root);
+			const RowHandle Apple = Fixture->AddItem(TEXT("Apple"), Fruits);
+			const RowHandle Apricot = Fixture->AddItem(TEXT("Apricot"), Fixture->Root);
+			Fixture->AddItem(TEXT("Banana"), Fruits);
+			// A location with a name which matches the search. A search of items leaves it out
+			Fixture->AddFolder(TEXT("Apricots"), Fixture->Root);
+			const TArray<FContentSourcePalette> SavedPalettes = UContentSourcePaletteSettings::Get()->Palettes;
+			ON_SCOPE_EXIT
+			{
+				UContentSourcePaletteSettings::Get()->Palettes = SavedPalettes;
+				UContentSourcePaletteSettings::Get()->SaveConfig();
+				SyncWithSettings();
+			};
+			const FName Id = CreatePalette(TEXT("NavigableContentViewTestSource"), TEXT("Fruit"), {}, TEXT("ap"), {});
+			const TSharedRef<FPaletteContentSource> Palette = MakeShared<FPaletteContentSource>(Id, EPaletteKind::Custom,
+				MakeShared<TedsContentBrowser::Tests::FFixtureContentSource>(*Storage));
+			const TSharedRef<SNavigableContentView> View = Fixture->MakeView(EAssetViewType::Tile, NAME_None, Palette);
+			UpdateShownRows(*View);
+			TestEqual(TEXT("The items of all the levels which match the saved word, with no location"), GetShownRows(*View), TArray<RowHandle>({ Apple, Apricot }));
 		});
 
 		It("ShowsThePillsOfAPaletteAndSavesTheirChanges", [this]()
@@ -3908,6 +4091,231 @@ void FNavigableContentViewSpec::Define()
 			Texts = GetVisibleTexts(OtherSourceDetails);
 			TestTrue(TEXT("The lines of another content source stay"), Texts.Contains(TEXT("Size")) && !Texts.Contains(TEXT("Color")));
 			Settings->DetailsLayouts.Remove(ContentSourceName);
+		});
+	});
+
+	Describe("Collections", [this]()
+	{
+		It("Lists the items of a static collection", [this]()
+		{
+			const RowHandle Fruits = Fixture->AddFolder(TEXT("Fruits"), Fixture->Root);
+			const RowHandle Apple = Fixture->AddItem(TEXT("Apple"), Fruits);
+			const RowHandle Pear = Fixture->AddItem(TEXT("Pear"), Fruits);
+			Fixture->AddItem(TEXT("Beet"), Fixture->Root);
+			const TedsContentBrowser::Tests::FTestCollectionContainer Collections;
+			const FCollectionRef Collection = Collections.CreateCollection(TEXT("Fruits"), ECollectionStorageMode::Static);
+			if (!TestTrue(TEXT("The collection is created"), Collection.IsValid()))
+			{
+				return;
+			}
+			const TSharedRef<SNavigableContentView> View = Fixture->MakeView();
+			TestTrue(TEXT("The items are added to the collection"), View->GetContentSource()->AddRowsToCollection(Collection, { Apple, Pear }));
+			View->NavigateTo(Fruits);
+
+			View->SetActiveCollection(Collection);
+			UpdateShownRows(*View);
+			TestEqual(TEXT("The items of the collection"), GetShownRows(*View), TArray<RowHandle>({ Apple, Pear }));
+			TestTrue(TEXT("No current location"), View->GetCurrentFolders().IsEmpty());
+
+			TestTrue(TEXT("The item is removed from the collection"), View->GetContentSource()->RemoveRowsFromCollection(Collection, { Pear }));
+			UpdateShownRows(*View);
+			TestEqual(TEXT("A removed line leaves the view"), GetShownRows(*View), TArray<RowHandle>({ Apple }));
+		});
+
+		It("Hides an item of a static collection which its location does not list", [this]()
+		{
+			const RowHandle Fruits = Fixture->AddFolder(TEXT("Fruits"), Fixture->Root);
+			const RowHandle Apple = Fixture->AddItem(TEXT("Apple"), Fruits);
+			const RowHandle Hidden = Fixture->AddFolder(TEXT("Hidden"), Fixture->Root);
+			Storage->ChangeColumns(Hidden).AddZeroed<FHideRowFromUITag>().Commit();
+			const RowHandle Pear = Fixture->AddItem(TEXT("Pear"), Hidden);
+			const TedsContentBrowser::Tests::FTestCollectionContainer Collections;
+			const FCollectionRef Collection = Collections.CreateCollection(TEXT("Fruits"), ECollectionStorageMode::Static);
+			if (!TestTrue(TEXT("The collection is created"), Collection.IsValid()))
+			{
+				return;
+			}
+			const TSharedRef<SNavigableContentView> View = Fixture->MakeView();
+			TestTrue(TEXT("The items are added to the collection"), View->GetContentSource()->AddRowsToCollection(Collection, { Apple, Pear }));
+			View->SetActiveCollection(Collection);
+			UpdateShownRows(*View);
+			TestEqual(TEXT("No item of a hidden folder"), GetShownRows(*View), TArray<RowHandle>({ Apple }));
+		});
+
+		It("Hides an item of an open static collection once its location becomes hidden", [this]()
+		{
+			const TSharedRef<TedsContentBrowser::Tests::FFixtureContentSource> ContentSource = MakeShared<TedsContentBrowser::Tests::FFixtureContentSource>(*Storage);
+			const RowHandle Fruits = Fixture->AddFolder(TEXT("Fruits"), Fixture->Root);
+			const RowHandle Apple = Fixture->AddItem(TEXT("Apple"), Fruits);
+			const RowHandle Pear = Fixture->AddItem(TEXT("Pear"), Fixture->Root);
+			const TedsContentBrowser::Tests::FTestCollectionContainer Collections;
+			const FCollectionRef Collection = Collections.CreateCollection(TEXT("Fruits"), ECollectionStorageMode::Static);
+			if (!TestTrue(TEXT("The collection is created"), Collection.IsValid()))
+			{
+				return;
+			}
+			const TSharedRef<SNavigableContentView> View = Fixture->MakeView(EAssetViewType::Tile, NAME_None, ContentSource);
+			TestTrue(TEXT("The items are added to the collection"), ContentSource->AddRowsToCollection(Collection, { Apple, Pear }));
+			View->SetActiveCollection(Collection);
+			UpdateShownRows(*View);
+			TestEqual(TEXT("The items of the collection"), GetShownRows(*View), TArray<RowHandle>({ Apple, Pear }));
+
+			Storage->ChangeColumns(Fruits).AddZeroed<FHideRowFromUITag>().Commit();
+			ContentSource->OnItemsChanged().Broadcast({ Fruits });
+			UpdateShownRows(*View);
+			TestEqual(TEXT("No item of the hidden location"), GetShownRows(*View), TArray<RowHandle>({ Pear }));
+		});
+
+		It("Hides an item of a static collection which the query of the content source does not match", [this]()
+		{
+			const RowHandle Apple = Fixture->AddItem(TEXT("Apple"), Fixture->Root);
+			const RowHandle Pear = Fixture->AddItem(TEXT("Pear"), Fixture->Root);
+			const TedsContentBrowser::Tests::FTestCollectionContainer Collections;
+			const FCollectionRef Collection = Collections.CreateCollection(TEXT("Fruits"), ECollectionStorageMode::Static);
+			if (!TestTrue(TEXT("The collection is created"), Collection.IsValid()))
+			{
+				return;
+			}
+			const TSharedRef<SNavigableContentView> View = Fixture->MakeView();
+			TestTrue(TEXT("The items are added to the collection"), View->GetContentSource()->AddRowsToCollection(Collection, { Apple, Pear }));
+			// The query of a view with a navigation tree matches the rows with a label
+			Storage->ChangeColumns(Pear).Remove<FTypedElementLabelColumn>().Commit();
+			View->SetActiveCollection(Collection);
+			UpdateShownRows(*View);
+			TestEqual(TEXT("No item which the query does not match"), GetShownRows(*View), TArray<RowHandle>({ Apple }));
+		});
+
+		It("Lists the items of the child collections of a static collection with the folders hidden", [this]()
+		{
+			const RowHandle Apple = Fixture->AddItem(TEXT("Apple"), Fixture->Root);
+			const RowHandle Beet = Fixture->AddItem(TEXT("Beet"), Fixture->Root);
+			const RowHandle Pear = Fixture->AddItem(TEXT("Pear"), Fixture->Root);
+			const TedsContentBrowser::Tests::FTestCollectionContainer Collections;
+			const FCollectionRef Food = Collections.CreateCollection(TEXT("Food"), ECollectionStorageMode::Static);
+			const FCollectionRef Fruits = Collections.CreateCollection(TEXT("Fruits"), ECollectionStorageMode::Static);
+			const FCollectionRef Pears = Collections.CreateCollection(TEXT("Pears"), ECollectionStorageMode::Static);
+			if (!TestTrue(TEXT("The collections are created"), Food.IsValid() && Fruits.IsValid() && Pears.IsValid()))
+			{
+				return;
+			}
+			TestTrue(TEXT("Fruits is a child of Food"), Collections.Container->ReparentCollection(Fruits.Name, Fruits.Type, Food.Name, Food.Type));
+			TestTrue(TEXT("Pears is a child of Fruits"), Collections.Container->ReparentCollection(Pears.Name, Pears.Type, Fruits.Name, Fruits.Type));
+			const TSharedRef<SNavigableContentView> View = Fixture->MakeView();
+			TestTrue(TEXT("The items are added to Food"), View->GetContentSource()->AddRowsToCollection(Food, { Beet }));
+			TestTrue(TEXT("The items are added to Fruits"), View->GetContentSource()->AddRowsToCollection(Fruits, { Apple }));
+			TestTrue(TEXT("The items are added to Pears"), View->GetContentSource()->AddRowsToCollection(Pears, { Apple, Pear }));
+			View->SetActiveCollection(Food);
+			UpdateShownRows(*View);
+			TestEqual(TEXT("The items of the collection itself while the folders show"), GetShownRows(*View), TArray<RowHandle>({ Beet }));
+
+			View->SetShowSetting(View->bShowFolders, false);
+			UpdateShownRows(*View);
+			TestEqual(TEXT("The items of the collection and of its children at every level, each once"), GetShownRows(*View), TArray<RowHandle>({ Apple, Beet, Pear }));
+
+			TestTrue(TEXT("The item is removed from Pears"), View->GetContentSource()->RemoveRowsFromCollection(Pears, { Pear }));
+			UpdateShownRows(*View);
+			TestEqual(TEXT("An item removed from a child collection leaves the view"), GetShownRows(*View), TArray<RowHandle>({ Apple, Beet }));
+
+			TestTrue(TEXT("The items are added to Pears"), View->GetContentSource()->AddRowsToCollection(Pears, { Pear }));
+			UpdateShownRows(*View);
+			TestEqual(TEXT("An item added to a child collection shows"), GetShownRows(*View), TArray<RowHandle>({ Apple, Beet, Pear }));
+			TestTrue(TEXT("Pears is deleted"), Collections.Container->DestroyCollection(Pears.Name, Pears.Type));
+			UpdateShownRows(*View);
+			TestEqual(TEXT("The items of a deleted child collection leave the view"), GetShownRows(*View), TArray<RowHandle>({ Apple, Beet }));
+
+			TestTrue(TEXT("Fruits moves to the top level"), Collections.Container->ReparentCollection(Fruits.Name, Fruits.Type, NAME_None, ECollectionShareType::CST_All));
+			UpdateShownRows(*View);
+			TestEqual(TEXT("The items of a child collection which moves out leave the view"), GetShownRows(*View), TArray<RowHandle>({ Beet }));
+		});
+
+		It("Shows the search of a dynamic collection in place of the search of the user while it is open", [this]()
+		{
+			const RowHandle Fruits = Fixture->AddFolder(TEXT("Fruits"), Fixture->Root);
+			const RowHandle Apple = Fixture->AddItem(TEXT("Apple"), Fruits);
+			Fixture->AddItem(TEXT("Beet"), Fixture->Root);
+			const TedsContentBrowser::Tests::FTestCollectionContainer Collections;
+			const FCollectionRef Collection = Collections.CreateCollection(TEXT("Apples"), ECollectionStorageMode::Dynamic);
+			if (!TestTrue(TEXT("The collection is created"), Collection.IsValid()))
+			{
+				return;
+			}
+			TestTrue(TEXT("The search is saved"), Collection.Container->SetDynamicQueryText(Collection.Name, Collection.Type, TEXT("food=Apple")));
+			const TSharedRef<SNavigableContentView> View = Fixture->MakeView();
+			View->Search->AddSearchBadge(TEXT("kind:folder"));
+			View->Search->SetSearchText(FText::FromString(TEXT("beet")));
+
+			View->SetActiveCollection(Collection);
+			UpdateShownRows(*View);
+			TestEqualStringsSensitive(TEXT("The badge of the search of the collection"), GetBadgeQueries(*View), TArray<FString>({ TEXT("food:Apple") }));
+			TestTrue(TEXT("No search text of the user"), View->Search->GetSearchText().IsEmpty());
+			TestEqual(TEXT("The item of all the levels which matches the search"), GetShownRows(*View), TArray<RowHandle>({ Apple }));
+
+			View->NavigateTo(Fixture->Root);
+			TestEqualStringsSensitive(TEXT("The badge of the user is back"), GetBadgeQueries(*View), TArray<FString>({ TEXT("kind:folder") }));
+			TestEqualSensitive(TEXT("The search text of the user is back"), View->Search->GetSearchText().ToString(), FString(TEXT("beet")));
+		});
+
+		It("Puts the search which the content source gives for a dynamic collection in the search", [this]()
+		{
+			const RowHandle Apple = Fixture->AddItem(TEXT("Apple"), Fixture->Root);
+			Fixture->AddItem(TEXT("Beet"), Fixture->Root);
+			const TedsContentBrowser::Tests::FTestCollectionContainer Collections;
+			const FCollectionRef Collection = Collections.CreateCollection(TEXT("RedFruits"), ECollectionStorageMode::Dynamic);
+			if (!TestTrue(TEXT("The collection is created"), Collection.IsValid()))
+			{
+				return;
+			}
+			TestTrue(TEXT("The search is saved"), Collection.Container->SetDynamicQueryText(Collection.Name, Collection.Type, TEXT("Class=RedFruit")));
+			const TSharedRef<SNavigableContentView> View = Fixture->MakeView();
+
+			View->SetActiveCollection(Collection);
+			UpdateShownRows(*View);
+			TestEqualStringsSensitive(TEXT("The badge of the search of the content source"), GetBadgeQueries(*View), TArray<FString>({ TEXT("food:Apple") }));
+			TestEqual(TEXT("The item which matches the search"), GetShownRows(*View), TArray<RowHandle>({ Apple }));
+		});
+
+		It("Keeps the search which the user edits in a dynamic collection when the collection changes its color", [this]()
+		{
+			Fixture->AddItem(TEXT("Apple"), Fixture->Root);
+			const TedsContentBrowser::Tests::FTestCollectionContainer Collections;
+			const FCollectionRef Collection = Collections.CreateCollection(TEXT("RedFruits"), ECollectionStorageMode::Dynamic);
+			if (!TestTrue(TEXT("The collection is created"), Collection.IsValid()))
+			{
+				return;
+			}
+			TestTrue(TEXT("The search is saved"), Collection.Container->SetDynamicQueryText(Collection.Name, Collection.Type, TEXT("Class=RedFruit")));
+			const TSharedRef<SNavigableContentView> View = Fixture->MakeView();
+			View->SetActiveCollection(Collection);
+			View->Search->SetSearchBadges({ TEXT("food:Beet") }, {});
+
+			TestTrue(TEXT("The color is set"), Collection.Container->SetCollectionColor(Collection.Name, Collection.Type, FLinearColor::Red));
+			const TArray<FString> Badges = GetBadgeQueries(*View);
+			if (TestEqual(TEXT("One badge"), Badges.Num(), 1))
+			{
+				TestEqualSensitive(TEXT("The badge of the user stays"), Badges[0], FString(TEXT("food:Beet")));
+			}
+		});
+
+		It("Keeps a pinned filter on in a dynamic collection", [this]()
+		{
+			Fixture->AddItem(TEXT("Apple"), Fixture->Root);
+			const TedsContentBrowser::Tests::FTestCollectionContainer Collections;
+			const FCollectionRef Collection = Collections.CreateCollection(TEXT("Apples"), ECollectionStorageMode::Dynamic);
+			if (!TestTrue(TEXT("The collection is created"), Collection.IsValid())
+				|| !TestTrue(TEXT("The search is saved"), Collection.Container->SetDynamicQueryText(Collection.Name, Collection.Type, TEXT("food=Apple"))))
+			{
+				return;
+			}
+			const TSharedRef<SNavigableContentView> View = Fixture->MakeView();
+			View->SetPinnedFilters({ TEXT("kind:item") });
+
+			View->SetActiveCollection(Collection);
+			const int32 PinnedBadgeIndex = View->Search->FindSearchBadge(TEXT("kind:item"));
+			if (TestTrue(TEXT("The badge of the pinned filter stays"), View->Search->GetSearchBadges().IsValidIndex(PinnedBadgeIndex)))
+			{
+				TestTrue(TEXT("The pinned filter stays on"), View->Search->GetSearchBadges()[PinnedBadgeIndex].bIsActive);
+			}
+			TestTrue(TEXT("The badge of the search of the collection"), View->Search->FindSearchBadge(TEXT("food:Apple")) != INDEX_NONE);
 		});
 	});
 

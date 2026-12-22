@@ -3,9 +3,11 @@
 
 #pragma once
 
+#include "CollectionManagerTypes.h"
 #include "Containers/Array.h"
 #include "Containers/Set.h"
 #include "DataStorage/Handles.h"
+#include "Delegates/IDelegateInstance.h"
 #include "SNavigableContentView.h"
 #include "Templates/SharedPointer.h"
 #include "Types/SlateEnums.h"
@@ -14,6 +16,8 @@
 #include "Widgets/SCompoundWidget.h"
 
 class FNavigableContentViewSpec;
+class ICollectionContainer;
+class ISourceControlProvider;
 class SBox;
 class SScrollBar;
 class SSearchBox;
@@ -37,9 +41,10 @@ namespace TedsContentBrowser::Private
 
 	/**
 	 * The navigation tree of SNavigableContentView, in the sources panel: one tree with a heading for each section, the favorites, the
-	 * navigable rows below the root of the view, as the path view of SContentBrowser, and the rows below a navigable row with
-	 * FReadOnlyNavigableRowTag. A click on a folder goes to it, and a Ctrl+click goes to several folders. A search above the tree
-	 * shows the rows whose names match it in every section, with their parents
+	 * navigable rows below the root of the view, as the path view of SContentBrowser, the rows below a navigable row with
+	 * FReadOnlyNavigableRowTag, and the collections of the visible collection containers. A click on a navigable row goes to it, and
+	 * a Ctrl+click goes to several rows. A click on a collection makes it the active collection. A search above the tree shows the rows
+	 * whose names match it in every section, with their parents
 	 */
 	class SContentSourceNavigationTree final : public SCompoundWidget
 	{
@@ -80,7 +85,7 @@ namespace TedsContentBrowser::Private
 
 		bool HasTreeRows() const;
 
-		// Returns true for a heading row, the spacer row or a favorite row, which only this tree has
+		// Returns true for a heading row, a favorite row or a collection row, which only this tree has
 		bool IsSourcesRow(UE::Editor::DataStorage::RowHandle Row) const;
 
 		// Returns the item row of a favorite row, and Row for another row
@@ -92,6 +97,31 @@ namespace TedsContentBrowser::Private
 		// Updates the favorite rows and the headings which the tree shows
 		void UpdateFavoriteRows();
 		void UpdateSectionRows();
+
+		// Makes a row for each collection of the visible collection containers while the view shows the collections, and for each container
+		// while there are several. A collection which still exists keeps its row, so the tree keeps its expansion
+		void UpdateCollectionRows();
+
+		// Binds the events of each collection container which change the collection rows, or removes them
+		void BindCollectionContainerEvents();
+		void UnbindCollectionContainerEvents();
+
+		// Binds the events of the containers again when the collection manager adds or removes one, and updates the collection rows
+		void OnCollectionContainersChanged(const TSharedRef<ICollectionContainer>& ChangedContainer);
+
+		// Updates the revision control status of each collection row, as SCollectionView::UpdateCollectionItemStatus
+		void UpdateCollectionStatuses();
+
+		// Updates the status of each collection row on the next tick, so a burst of revision control state changes updates them once, as in
+		// SCollectionView
+		void UpdateCollectionStatusesOnNextTick();
+
+		// Binds the state changes of the given revision control provider, which change the status of the collection rows
+		void BindSourceControlStateChanged(ISourceControlProvider& Provider);
+		void OnSourceControlProviderChanged(ISourceControlProvider& OldProvider, ISourceControlProvider& NewProvider);
+
+		// Returns the row of the given collection, or no row while the tree does not show it
+		UE::Editor::DataStorage::RowHandle FindCollectionRow(const FCollectionRef& Collection) const;
 
 		// Rebuilds the tree when the view shows or hides its root as the All folder, and shows or hides the favorites
 		void OnShowSettingChanged();
@@ -129,23 +159,47 @@ namespace TedsContentBrowser::Private
 		// The parents of the rows of the tree, with the headings above the rows of their sections
 		TSharedPtr<FSourcesTreeHierarchyData> HierarchyData;
 
+		static constexpr int32 NumSections = 4;
+		static_assert(NumSections == static_cast<int32>(ESourcesSection::Collections) + 1, "NumSections must count each value of ESourcesSection");
+
 		// The heading row of each section, in the order of ESourcesSection
-		UE::Editor::DataStorage::RowHandle SectionRows[3] = {};
-		// The headings and the favorite rows which the tree shows
+		UE::Editor::DataStorage::RowHandle SectionRows[NumSections] = {};
+		// The headings, the favorite rows and the collection rows which the tree shows
 		TSharedPtr<UE::Editor::DataStorage::QueryStack::FRowArrayNode> SectionRowsNode;
 		TSharedPtr<UE::Editor::DataStorage::QueryStack::FRowArrayNode> FavoriteRowsNode;
+		TSharedPtr<UE::Editor::DataStorage::QueryStack::FRowArrayNode> CollectionRowsNode;
 
-		// The favorite rows in the order of the user, which sorts them
-		TSharedRef<TArray<UE::Editor::DataStorage::RowHandle>> FavoriteOrder = MakeShared<TArray<UE::Editor::DataStorage::RowHandle>>();
+		// The collection rows by container, each container heading before its collections, then by name
+		TSharedRef<TArray<UE::Editor::DataStorage::RowHandle>> CollectionOrder = MakeShared<TArray<UE::Editor::DataStorage::RowHandle>>();
 
-		// The rows which match the search, before their parents are added
-		TSharedPtr<UE::Editor::DataStorage::QueryStack::IRowNode> SearchMatchRows;
+		// The containers bound by BindCollectionContainerEvents
+		TArray<TSharedPtr<ICollectionContainer>> BoundCollectionContainers;
+
+		// The handles of BindSourceControlStateChanged and of the change of the revision control provider
+		FDelegateHandle SourceControlStateChangedHandle;
+		FDelegateHandle SourceControlProviderChangedHandle;
+
+		// True when UpdateCollectionStatusesOnNextTick was called after the last update of the status of the collection rows
+		bool bCollectionStatusUpdateQueued = false;
+
+		// True when a collection changed after the last update of the collection rows, which Tick then updates
+		bool bCollectionRowsUpdateQueued = false;
+
+		// True while a collection container is visible, which shows the Collections heading
+		bool bHasVisibleCollectionContainers = false;
+
+		// The rows selected in the tree at the last change of its selection
+		TSet<UE::Editor::DataStorage::RowHandle> LastSelectedTreeRows;
+
+		// The rows of each part of the tree which match the search, before their parents are added
+		TArray<TSharedPtr<UE::Editor::DataStorage::QueryStack::IRowNode>> SearchMatchRows;
 
 		// The number of rows which match the search in each section
-		int32 SectionMatchCounts[3] = {};
+		int32 SectionMatchCounts[NumSections] = {};
 
-		// True for a section with a row below the root, from UpdateSectionRows. Favorites are counted by FavoriteOrder
-		bool bSectionHasRows[3] = {};
+		// True for a section with a row below the root, from UpdateSectionRows. Favorites and collections are counted by FavoriteRowsNode
+		// and CollectionOrder
+		bool bSectionHasRows[NumSections] = {};
 
 		// Holds NavigationTree, which RebuildNavigationTree replaces
 		TSharedPtr<SBox> NavigationTreeBox;
@@ -166,10 +220,13 @@ namespace TedsContentBrowser::Private
 		TSet<UE::Editor::DataStorage::RowHandle> SearchExpandedRows;
 
 		// The expansion of each heading which the view saved, as the tree last showed it
-		TOptional<bool> SyncedSectionExpansion[3];
+		TOptional<bool> SyncedSectionExpansion[NumSections];
 
 		// The paths of the rows which OnNavigableRowsChanged expands once NavigationTree has its rows
 		TArray<FString> PendingExpandedTreePaths;
+
+		// The collection rows which OnNavigableRowsChanged expands once the tree made by RebuildNavigationTree has them
+		TArray<UE::Editor::DataStorage::RowHandle> PendingExpandedCollectionRows;
 
 		// The current folders of the view, and their paths, when SelectCurrentFoldersInTree last opened their parents in a tree with rows
 		TArray<UE::Editor::DataStorage::RowHandle> ParentsExpandedFolders;

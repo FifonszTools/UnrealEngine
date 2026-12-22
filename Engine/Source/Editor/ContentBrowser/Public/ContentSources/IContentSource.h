@@ -246,7 +246,8 @@ namespace UE::Editor::ContentBrowser
 		}
 
 		// Returns the rows of the items of the content source in the static collection. Leaves out a line of the collection which names no
-		// row of the content source
+		// row of the content source. The view reads the collection again on an update event of the collection, and on OnItemsChanged with
+		// no row, so broadcast OnItemsChanged with no row when a line of the collection gets its row after the update event
 		UE_INTERNAL virtual TArray<DataStorage::RowHandle> GetRowsInCollection(const FCollectionRef& Collection) const
 		{
 			return {};

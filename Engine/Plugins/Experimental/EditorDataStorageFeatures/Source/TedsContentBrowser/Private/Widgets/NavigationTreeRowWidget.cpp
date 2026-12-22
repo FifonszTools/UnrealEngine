@@ -5,18 +5,25 @@
 
 #include "ContentBrowserItemWidgetFactory.h"
 #include "ContentBrowserItemWidgets.h"
+#include "ContentSourceCollections.h"
 #include "ContentSourceFavorites.h"
 #include "TedsTableViewerUtils.h"
 #include "ContentSources/Columns/ContentSourcesColumns.h"
 #include "Elements/Columns/TypedElementMiscColumns.h"
 #include "Elements/Columns/TypedElementSlateWidgetColumns.h"
 #include "Elements/Framework/TypedElementAttributeBinding.h"
+#include "Elements/Framework/TypedElementQueryBuilder.h"
 #include "Elements/Interfaces/TypedElementDataStorageInterface.h"
+#include "ICollectionContainer.h"
+#include "ICollectionSource.h"
 #include "Styling/AppStyle.h"
+#include "Styling/StyleColors.h"
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Layout/SBox.h"
+#include "Widgets/Layout/SSeparator.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/SNullWidget.h"
+#include "Widgets/SRowToolTip.h"
 #include "Widgets/Text/STextBlock.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(NavigationTreeRowWidget)
@@ -31,9 +38,12 @@ UE::Editor::DataStorage::IUiProvider::FPurposeID UNavigationTreeRowWidgetFactory
 
 const FName UNavigationTreeRowWidgetFactory::SectionTableName(TEXT("Editor_SourcesTreeSectionTable"));
 
+const FName UNavigationTreeRowWidgetFactory::CollectionTableName(TEXT("Editor_SourcesTreeCollectionTable"));
+
 void UNavigationTreeRowWidgetFactory::RegisterTables(UE::Editor::DataStorage::ICoreProvider& DataStorage)
 {
 	DataStorage.RegisterTable(UE::Editor::DataStorage::TTypedElementColumnTypeList<FSourcesTreeSectionColumn>(), SectionTableName);
+	DataStorage.RegisterTable(UE::Editor::DataStorage::TTypedElementColumnTypeList<FSourcesTreeCollectionColumn>(), CollectionTableName);
 }
 
 void UNavigationTreeRowWidgetFactory::RegisterWidgetPurposes(UE::Editor::DataStorage::IUiProvider& DataStorageUi) const
@@ -50,6 +60,115 @@ void UNavigationTreeRowWidgetFactory::RegisterWidgetConstructors(UE::Editor::Dat
 {
 	// No row conditions, because the navigable rows of a content source can have any columns
 	DataStorageUi.RegisterWidgetFactory<FNavigationTreeRowWidgetConstructor>(DataStorageUi.FindPurpose(GetWidgetPurpose()));
+	DataStorageUi.RegisterWidgetFactory<FSourcesTreeCollectionToolTipConstructor>(
+		DataStorageUi.FindPurpose(UE::Editor::DataStorage::SRowToolTip::RowToolTipPurposeID),
+		UE::Editor::DataStorage::Queries::TColumn<FSourcesTreeCollectionColumn>());
+}
+
+TOptional<FCollectionRef> TedsContentBrowser::Private::FindSourcesTreeCollection(const UE::Editor::DataStorage::ICoreProvider& DataStorage,
+	UE::Editor::DataStorage::RowHandle Row)
+{
+	const FSourcesTreeCollectionColumn* Collection = DataStorage.IsRowAvailable(Row) ? DataStorage.GetColumn<FSourcesTreeCollectionColumn>(Row) : nullptr;
+	if (!Collection || !Collection->Container || Collection->Name.IsNone())
+	{
+		return {};
+	}
+	return FCollectionRef(Collection->Container, Collection->Name, Collection->ShareType);
+}
+
+namespace TedsContentBrowser::Private::NavigationTreeRow
+{
+	// Returns the widget of a collection row as SCollectionTreeItem shows it, or the title of the container for a container heading. Each
+	// lambda finds the collection again, as a rename changes the column in place
+	TSharedRef<SWidget> MakeCollectionRowWidget(UE::Editor::DataStorage::ICoreProvider* DataStorage, UE::Editor::DataStorage::RowHandle Row,
+		UE::Editor::DataStorage::RowHandle WidgetRow, const FSourcesTreeCollectionColumn& Collection)
+	{
+		if (Collection.Name.IsNone())
+		{
+			return SNew(STextBlock)
+				.Text(Collection.Container ? Collection.Container->GetCollectionSource()->GetTitle() : FText::GetEmpty())
+				.Font(FAppStyle::GetFontStyle("NormalFont"))
+				.ColorAndOpacity(FSlateColor::UseSubduedForeground());
+		}
+		// The tree keeps the status and the color in the column, as GetStatus and GetColor lock the collection container
+		auto GetCachedStatusWarning = [DataStorage, Row]()
+		{
+			const FSourcesTreeCollectionColumn* CurrentCollection = DataStorage->GetColumn<FSourcesTreeCollectionColumn>(Row);
+			return CurrentCollection ? CurrentCollection->StatusWarning : FText::GetEmpty();
+		};
+		return SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			.VAlign(VAlign_Center)
+			// The same padding as the folder icon of SAssetTreeItem
+			.Padding(0.f, 0.f, 2.f, 0.f)
+			[
+				SNew(SImage)
+				.Image(FAppStyle::GetBrush("ContentBrowser.Collections"))
+				.DesiredSizeOverride(FVector2D(16.f, 16.f))
+				.ColorAndOpacity_Lambda([DataStorage, Row]()
+				{
+					const FSourcesTreeCollectionColumn* CurrentCollection = DataStorage->GetColumn<FSourcesTreeCollectionColumn>(Row);
+					return FSlateColor(CurrentCollection ? CurrentCollection->Color : FLinearColor::White);
+				})
+			]
+			// The name takes the free width, so a long name is cut before the warning icon, as in SAssetTagItem
+			+ SHorizontalBox::Slot()
+			.FillWidth(1.f)
+			.VAlign(VAlign_Center)
+			[
+				SNew(STextBlock)
+				.Font(FAppStyle::GetFontStyle("NormalFont"))
+				.Text_Lambda([DataStorage, Row]()
+				{
+					const TOptional<FCollectionRef> CurrentCollection = FindSourcesTreeCollection(*DataStorage, Row);
+					return CurrentCollection.IsSet() ? FText::FromName(CurrentCollection->Name) : FText::GetEmpty();
+				})
+				.HighlightText(UE::Editor::DataStorage::TableViewerUtils::GetHighlightTextAttribute(DataStorage, WidgetRow))
+			]
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			.VAlign(VAlign_Center)
+			.Padding(4.f, 0.f, 0.f, 0.f)
+			[
+				SNew(SImage)
+				.Image(FAppStyle::GetBrush("Icons.Warning"))
+				.ColorAndOpacity(FAppStyle::Get().GetSlateColor("Colors.AccentYellow"))
+				.DesiredSizeOverride(FVector2D(16.f, 16.f))
+				.ToolTipText_Lambda(GetCachedStatusWarning)
+				.Visibility_Lambda([GetCachedStatusWarning]()
+				{
+					return GetCachedStatusWarning().IsEmpty() ? EVisibility::Collapsed : EVisibility::Visible;
+				})
+			];
+	}
+
+	// Adds a "Key: Value" line in the look of the tooltips of the Content Browser items
+	void AddToolTipLine(const TSharedRef<SVerticalBox>& Lines, const FText& Key, const FText& Value)
+	{
+		Lines->AddSlot()
+			.AutoHeight()
+			.Padding(0.f, 0.f, 0.f, 6.f)
+			[
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.Padding(0.f, 0.f, 4.f, 0.f)
+				[
+					SNew(STextBlock)
+					.Font(FAppStyle::GetFontStyle("ContentBrowser.Tooltip.EntryFont"))
+					.Text(FText::Format(LOCTEXT("ToolTipKeyFormat", "{0}:"), Key))
+				]
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				[
+					SNew(STextBlock)
+					.Font(FAppStyle::GetFontStyle("ContentBrowser.Tooltip.EntryFont"))
+					.ColorAndOpacity(FStyleColors::White)
+					.Text(Value)
+				]
+			];
+	}
 }
 
 FNavigationTreeRowWidgetConstructor::FNavigationTreeRowWidgetConstructor()
@@ -80,6 +199,11 @@ TSharedPtr<SWidget> FNavigationTreeRowWidgetConstructor::CreateWidget(
 			[
 				TedsContentBrowser::Private::MakeSourcesSectionHeading(*Section)
 			];
+	}
+
+	if (const FSourcesTreeCollectionColumn* Collection = DataStorage->GetColumn<FSourcesTreeCollectionColumn>(TargetRow))
+	{
+		return TedsContentBrowser::Private::NavigationTreeRow::MakeCollectionRowWidget(DataStorage, TargetRow, WidgetRow, *Collection);
 	}
 
 	const RowHandle TableViewerRow = TableViewerUtils::GetTableViewerUiRow(DataStorage, WidgetRow);
@@ -205,6 +329,78 @@ TSharedRef<SWidget> TedsContentBrowser::Private::MakeSourcesSectionHeading(const
 		.Padding(4.f, 0.f, 0.f, 0.f)
 		[
 			MakeIcon(Section.IconName, 12.f)
+		];
+}
+
+FSourcesTreeCollectionToolTipConstructor::FSourcesTreeCollectionToolTipConstructor()
+	: FSimpleWidgetConstructor(StaticStruct())
+{
+}
+
+TSharedPtr<SWidget> FSourcesTreeCollectionToolTipConstructor::CreateWidget(
+	UE::Editor::DataStorage::ICoreProvider* DataStorage,
+	UE::Editor::DataStorage::IUiProvider* DataStorageUi,
+	UE::Editor::DataStorage::RowHandle TargetRow,
+	UE::Editor::DataStorage::RowHandle WidgetRow,
+	const UE::Editor::DataStorage::FMetaDataView& Arguments)
+{
+	using namespace TedsContentBrowser::Private;
+
+	const TOptional<FCollectionRef> Collection = FindSourcesTreeCollection(*DataStorage, TargetRow);
+	if (!Collection.IsSet())
+	{
+		// The heading of a collection container has the column too, and the tooltip opens once a factory matches, so it shows the title
+		const FSourcesTreeCollectionColumn* Heading = DataStorage->GetColumn<FSourcesTreeCollectionColumn>(TargetRow);
+		return SNew(STextBlock).Text(Heading && Heading->Container ? Heading->Container->GetCollectionSource()->GetTitle() : FText::GetEmpty());
+	}
+	ECollectionStorageMode::Type StorageMode = ECollectionStorageMode::Static;
+	Collection->Container->GetCollectionStorageMode(Collection->Name, Collection->Type, StorageMode);
+	FCollectionStatusInfo StatusInfo;
+	const bool bHasStatusInfo = Collection->Container->GetCollectionStatusInfo(Collection->Name, Collection->Type, StatusInfo);
+	// The same lines as the tooltip of SCollectionTreeItem, and a line for the status, which SCollectionTreeItem shows as an icon
+	const TSharedRef<SVerticalBox> Lines = SNew(SVerticalBox);
+	NavigationTreeRow::AddToolTipLine(Lines, LOCTEXT("CollectionShareTypeKey", "Share Type"), ECollectionShareType::ToText(Collection->Type));
+	NavigationTreeRow::AddToolTipLine(Lines, LOCTEXT("CollectionStorageModeKey", "Storage Mode"), ECollectionStorageMode::ToText(StorageMode));
+	if (StorageMode == ECollectionStorageMode::Static && bHasStatusInfo)
+	{
+		NavigationTreeRow::AddToolTipLine(Lines, LOCTEXT("CollectionObjectCountKey", "Object Count"), FText::AsNumber(StatusInfo.NumObjects));
+	}
+	const FText StatusWarning = Collections::GetStatusWarning(Collections::GetStatus(Collection.GetValue()));
+	if (!StatusWarning.IsEmpty())
+	{
+		NavigationTreeRow::AddToolTipLine(Lines, LOCTEXT("CollectionStatusKey", "Status"), StatusWarning);
+	}
+	// The same padding as the folder tooltip of SAssetViewItemToolTip, as the other tooltips of the navigation tree
+	return SNew(SBox)
+		.Padding(FMargin(12.f, 8.f, 12.f, 2.f))
+		.MinDesiredWidth(180.f)
+		[
+			SNew(SVerticalBox)
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			.Padding(0.f, 0.f, 0.f, 6.f)
+			[
+				SNew(STextBlock)
+				.Font(FAppStyle::GetFontStyle("ContentBrowser.Tooltip.EntryFont"))
+				.ColorAndOpacity(FStyleColors::White)
+				.Text(FText::FromName(Collection->Name))
+			]
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			.Padding(0.f, 0.f, 0.f, 6.f)
+			[
+				// The color of the outline of the tooltips of the Content Browser
+				SNew(SSeparator)
+				.Orientation(Orient_Horizontal)
+				.Thickness(1.f)
+				.ColorAndOpacity(FAppStyle::GetBrush("AssetThumbnail.Tooltip.Border")->OutlineSettings.Color)
+				.SeparatorImage(FAppStyle::Get().GetBrush("WhiteBrush"))
+			]
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			[
+				Lines
+			]
 		];
 }
 

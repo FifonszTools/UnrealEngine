@@ -153,6 +153,12 @@ namespace TedsContentBrowser::Private
 		/** Returns the text of the search box without its badges, which filters the rows */
 		const FText& GetSearchText() const;
 
+		/** Returns true while the user types the search text, false once the user commits it */
+		bool IsTyping() const
+		{
+			return bIsTyping;
+		}
+
 		/**
 		 * Sets the search text, while the user types it. Each word which is a query of the content source and which a space follows,
 		 * such as "type:mesh", becomes a badge, and leaves the search text. Returns the text which stays in the search box
