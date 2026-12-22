@@ -31,10 +31,13 @@
 #include "DatasmithAreaLightActor.h"
 
 #include "StaticMeshAttributes.h"
-#include "StaticMeshEditorData.h"
 #include "Engine/StaticMeshActor.h"
-#include "Engine/StaticMeshSourceData.h"
 #include "Components/StaticMeshComponent.h"
+
+#if WITH_EDITORONLY_DATA
+#include "Engine/StaticMeshSourceData.h"
+#include "StaticMeshEditorData.h"
+#endif
 
 #define LOCTEXT_NAMESPACE "InterchangeDatasmithPipeline"
 

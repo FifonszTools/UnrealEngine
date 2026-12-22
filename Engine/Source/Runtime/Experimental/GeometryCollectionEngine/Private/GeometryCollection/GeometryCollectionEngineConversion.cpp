@@ -11,7 +11,6 @@
 #include "Engine/SkeletalMesh.h"
 #include "Engine/SkinnedAssetCommon.h"
 #include "Engine/StaticMesh.h"
-#include "Engine/StaticMeshSourceData.h"
 #include "GameFramework/Actor.h"
 #include "GeometryCollection/Facades/CollectionInstancedMeshFacade.h"
 #include "GeometryCollection/Facades/CollectionTransformFacade.h"
@@ -50,8 +49,11 @@
 #include "GeometryCollection/Facades/CollectionVertexBoneWeightsFacade.h"
 
 #if WITH_EDITOR
-#include "StaticMeshEditorData.h"
 #include "StaticToSkeletalMeshConverter.h"
+#endif
+#if WITH_EDITORONLY_DATA
+#include "Engine/StaticMeshSourceData.h"
+#include "StaticMeshEditorData.h"
 #endif
 
 DEFINE_LOG_CATEGORY_STATIC(UGeometryCollectionConversionLogging, Log, All);

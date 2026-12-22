@@ -20,7 +20,6 @@
 #include "DynamicMeshToMeshDescription.h"
 #include "MeshDescriptionToDynamicMesh.h"
 #include "StaticMeshAttributes.h"
-#include "StaticMeshEditorData.h"
 #include "DynamicMeshEditor.h"
 #include "VertexConnectedComponents.h"
 
@@ -41,6 +40,10 @@
 #include "DynamicMesh/MeshTransforms.h"
 #include "Parameterization/MeshApproximatePlanarSymmetry.h"
 #include "UDynamicMesh.h"
+
+#if WITH_EDITORONLY_DATA
+#include "StaticMeshEditorData.h"
+#endif
 
 #if WITH_EDITOR
 #include "Editor.h"		// For GEditor

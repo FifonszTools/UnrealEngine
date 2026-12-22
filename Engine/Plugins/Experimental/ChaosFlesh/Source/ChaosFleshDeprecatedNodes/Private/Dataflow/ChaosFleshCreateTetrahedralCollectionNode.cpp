@@ -22,7 +22,10 @@
 #include "SkeletalMeshLODModelToDynamicMesh.h" // MeshModelingBlueprints
 #include "Spatial/FastWinding.h"
 #include "Spatial/MeshAABBTree3.h"
+
+#if WITH_EDITORONLY_DATA
 #include "StaticMeshEditorData.h"
+#endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(ChaosFleshCreateTetrahedralCollectionNode)
 

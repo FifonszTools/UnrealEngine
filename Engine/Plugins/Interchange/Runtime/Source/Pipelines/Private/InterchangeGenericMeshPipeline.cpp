@@ -25,8 +25,11 @@
 #include "Nodes/InterchangeBaseNode.h"
 #include "Nodes/InterchangeBaseNodeContainer.h"
 #include "PhysicsEngine/PhysicsAsset.h"
-#include "StaticMeshEditorData.h"
 #include "InterchangeCustomVersion.h"
+
+#if WITH_EDITOR
+#include "StaticMeshEditorData.h"
+#endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(InterchangeGenericMeshPipeline)
 

@@ -14,7 +14,10 @@
 #include "Rendering/SkeletalMeshModel.h"
 #include "MeshDescription.h"
 #include "MeshDescriptionToDynamicMesh.h"
+
+#if WITH_EDITORONLY_DATA
 #include "StaticMeshEditorData.h"
+#endif
 
 DEFINE_LOG_CATEGORY_STATIC(LogGeometryCacheWriter, Log, All);
 

@@ -14,8 +14,11 @@
 #include "Graph/IPCGGraphCache.h"
 #include "Engine/StaticMesh.h"
 #include "StaticMeshBuild/StaticMeshBuildEvents.h"
-#include "StaticMeshEditorData.h"
 #include "StaticMeshResources.h"
+
+#if WITH_EDITOR
+#include "StaticMeshEditorData.h"
+#endif
 
 #define LOCTEXT_NAMESPACE "PVMeshImportSettings"
 

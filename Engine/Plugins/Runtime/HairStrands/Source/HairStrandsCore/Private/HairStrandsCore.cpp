@@ -8,8 +8,6 @@
 #include "GeometryCache.h"
 #include "GroomManager.h"
 #include "Engine/StaticMesh.h"
-#include "Engine/StaticMeshSourceData.h"
-#include "StaticMeshEditorData.h"
 #include "GroomAsset.h"
 #include "GroomBindingCompiler.h"
 #include "GroomCreateBindingOptions.h"
@@ -17,6 +15,11 @@
 #include "UObject/Package.h"
 #include "GroomVisualizationData.h"
 #include "CurveClusteringDebug.h"
+
+#if WITH_EDITOR
+#include "Engine/StaticMeshSourceData.h"
+#include "StaticMeshEditorData.h"
+#endif
 
 IMPLEMENT_MODULE(FHairStrandsCore, HairStrandsCore);
 DEFINE_LOG_CATEGORY(LogHairStrands);

@@ -10,7 +10,6 @@
 #include "NaniteSceneProxy.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "Engine/StaticMesh.h"
-#include "Engine/StaticMeshSourceData.h"
 #include "NaniteDefinitions.h"
 #include "StaticMeshEngineData.h"
 #include "UObject/Package.h"
@@ -27,6 +26,7 @@
 
 #if WITH_EDITOR
 #include "AssetCompilingManager.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "StaticMeshAttributes.h"
 #include "StaticMeshDescription.h"
 #include "StaticMeshEditorData.h"

@@ -4,7 +4,6 @@
 #include "ConversionUtils/SceneComponentToDynamicMesh.h"
 
 #include "Engine/StaticMesh.h"
-#include "Engine/StaticMeshSourceData.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/SkinnedAssetCommon.h"
 #include "UObject/Package.h"
@@ -35,10 +34,14 @@
 #include "PlanarCut.h"
 #include "SkeletalMeshOperations.h"
 #include "StaticMeshAttributes.h"
-#include "StaticMeshEditorData.h"
 #include "StaticMeshLODResourcesToDynamicMesh.h"
 #include "StaticMeshOperations.h"
 #include "Internationalization/Text.h"
+
+#if WITH_EDITOR
+#include "Engine/StaticMeshSourceData.h"
+#include "StaticMeshEditorData.h"
+#endif
 
 #define LOCTEXT_NAMESPACE "ModelingComponents_SceneComponentToDynamicMesh"
 

@@ -24,7 +24,6 @@
 #include "DynamicMesh/DynamicMesh3.h"
 #include "DynamicMeshToMeshDescription.h"
 #include "Engine/StaticMesh.h"
-#include "Engine/StaticMeshSourceData.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "MeshDescriptionToDynamicMesh.h"
@@ -36,7 +35,6 @@
 #include "StaticMeshAttributes.h"
 
 #include "SchemaHandlers/SchemaHandlerUtils.h"
-#include "StaticMeshEditorData.h"
 #include "StaticMeshEngineData.h"
 #include "UnrealUSDWrapper.h"
 #include "Usd/InterchangeUsdDefinitions.h"
@@ -47,9 +45,11 @@
 
 #if WITH_EDITOR
 #include "AssetUtils/Texture2DBuilder.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "Materials/MaterialExpressionSparseVolumeTextureSample.h"
 #include "Materials/MaterialExpressionTextureBase.h"
 #include "Materials/MaterialExpressionTextureSample.h"
+#include "StaticMeshEditorData.h"
 #endif	  // WITH_EDITOR
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(InterchangeUSDPipeline)

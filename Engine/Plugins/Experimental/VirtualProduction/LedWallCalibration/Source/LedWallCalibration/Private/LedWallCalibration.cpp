@@ -10,7 +10,10 @@
 #include "LedWallArucoGenerationOptions.h"
 #include "LedWallCalibrationLog.h"
 #include "StaticMeshAttributes.h"
+
+#if WITH_EDITORONLY_DATA
 #include "StaticMeshEditorData.h"
+#endif
 
 
 #if WITH_OPENCV

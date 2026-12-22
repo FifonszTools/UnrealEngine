@@ -10,8 +10,6 @@
 #include "DatasmithUtils.h"
 #include "Engine/CollisionProfile.h"
 #include "IDatasmithSceneElements.h"
-#include "Engine/StaticMeshSourceData.h"
-#include "StaticMeshEditorData.h"
 #include "StaticMeshEngineData.h"
 #include "StaticMeshResources.h"
 #include "Misc/Paths.h"
@@ -26,7 +24,9 @@
 #include "StaticMeshOperations.h"
 #include "UObject/Package.h"
 
-#if WITH_EDITOR
+#if WITH_EDITORONLY_DATA
+#include "Engine/StaticMeshSourceData.h"
+#include "StaticMeshEditorData.h"
 #endif
 
 namespace DatasmithRuntime

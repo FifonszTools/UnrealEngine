@@ -6,7 +6,6 @@
 #include "Components/ComponentInterfaces.h"
 #include "CoreGlobals.h"
 #include "Engine/StaticMesh.h"
-#include "Engine/StaticMeshSourceData.h"
 #include "Engine/World.h"
 #include "Entity.h"
 #include "EntityTestUtils.h"
@@ -18,9 +17,13 @@
 #include "Misc/ScopedCVar.h"
 #include "SceneGraphMassCVarNames.h"
 #include "StaticMeshCompiler.h"
-#include "StaticMeshEditorData.h"
 #include "TransformEntityComponent.h"
 #include "UObject/UObjectGlobals.h"
+
+#if WITH_EDITOR
+#include "Engine/StaticMeshSourceData.h"
+#include "StaticMeshEditorData.h"
+#endif
 
 #if WITH_AUTOMATION_WORKER && WITH_EDITOR
 

@@ -15,7 +15,6 @@
 #include "Components/StaticMeshComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "StaticMeshComponentLODInfo.h"
-#include "StaticMeshEditorData.h"
 #include "StaticMeshResources.h"
 #include "Rendering/MorphTargetVertexCodec.h"
 #include "Rendering/MorphTargetVertexInfoBuffers.h"
@@ -34,6 +33,7 @@
 #include "Utilities/GLTFLandscapeComponentDataInterface.h"
 
 #if WITH_EDITORONLY_DATA
+#include "StaticMeshEditorData.h"
 #include "Utilities/MeshParsingUtilities.h"
 #endif
 

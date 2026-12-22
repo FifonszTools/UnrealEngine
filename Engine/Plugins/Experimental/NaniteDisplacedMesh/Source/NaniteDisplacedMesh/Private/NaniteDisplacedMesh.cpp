@@ -3,7 +3,6 @@
 
 #include "NaniteDisplacedMesh.h"
 #include "Engine/Texture2D.h"
-#include "Engine/StaticMeshSourceData.h"
 #include "NaniteDisplacedMeshLog.h"
 #include "Engine/StaticMesh.h"
 #include "Interfaces/ITargetPlatform.h"
@@ -23,6 +22,7 @@
 #include "AssetToolsModule.h"
 #include "DerivedDataCache.h"
 #include "DerivedDataRequestOwner.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "Experimental/Misc/ExecutionResource.h"
 #include "MeshDescriptionHelper.h"
 #include "Misc/NamePermissionList.h"

@@ -27,13 +27,16 @@
 #include "Components/StaticMeshComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
-#include "Engine/StaticMeshSourceData.h"
-#include "StaticMeshEditorData.h"
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
 
 #include "Async/ParallelFor.h"
 #include "UObject/Package.h"
+
+#if WITH_EDITOR
+#include "Engine/StaticMeshSourceData.h"
+#include "StaticMeshEditorData.h"
+#endif
 
 using namespace UE::Geometry;
 

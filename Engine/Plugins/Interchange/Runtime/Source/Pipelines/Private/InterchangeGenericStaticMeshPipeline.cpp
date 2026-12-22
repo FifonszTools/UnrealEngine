@@ -16,7 +16,6 @@
 #include "Nodes/InterchangeBaseNode.h"
 #include "Nodes/InterchangeBaseNodeContainer.h"
 #include "Nodes/InterchangeSourceNode.h"
-#include "StaticMeshEditorData.h"
 #include "InterchangeLODDataParser.h"
 
 #include "Async/Async.h"
@@ -24,6 +23,10 @@
 #include "Tasks/Task.h"
 #include "UObject/Object.h"
 #include "UObject/ObjectMacros.h"
+
+#if WITH_EDITORONLY_DATA
+#include "StaticMeshEditorData.h"
+#endif
 
 // Returns true if MeshUid describes a Mesh node that is purely the collision mesh of some other mesh
 static bool IsJustCollisionMesh(TObjectPtr<UInterchangePipelineMeshesUtilities> PipelineMeshesUtilities, const UInterchangeBaseNodeContainer& NodeContainer, const FString& MeshUid, const TArray<FString>& MeshUids, bool bImportCollisionAccordingToMeshName)

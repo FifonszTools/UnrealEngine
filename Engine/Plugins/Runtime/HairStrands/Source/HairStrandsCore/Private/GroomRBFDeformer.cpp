@@ -17,10 +17,10 @@
 #include "GroomBindingBuilder.h"
 #include "GroomBindingCommon.h"
 #include "StaticMeshCompiler.h"
-#include "StaticMeshEditorData.h"
 
 #if WITH_EDITORONLY_DATA
 #include "RenderCooker/TextureBuildData.h"
+#include "StaticMeshEditorData.h"
 #endif
 
 #define ALLOW_CURVE_SHUFFLING 0

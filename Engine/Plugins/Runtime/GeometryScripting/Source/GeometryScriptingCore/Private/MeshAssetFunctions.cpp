@@ -9,8 +9,6 @@
 
 #include "Engine/EngineTypes.h"
 #include "Engine/StaticMesh.h"
-#include "Engine/StaticMeshSourceData.h"
-#include "StaticMeshEditorData.h"
 #include "Engine/SkinnedAssetCommon.h"
 #include "Engine/SkeletalMesh.h"
 #include "StaticMeshAttributes.h"
@@ -36,7 +34,9 @@
 
 #if WITH_EDITOR
 #include "Editor.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "ScopedTransaction.h"
+#include "StaticMeshEditorData.h"
 #endif
 
 using namespace UE::Geometry;

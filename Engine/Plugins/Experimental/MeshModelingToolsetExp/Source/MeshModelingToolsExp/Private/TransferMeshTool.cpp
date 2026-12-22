@@ -15,7 +15,10 @@
 #include "Physics/ComponentCollisionUtil.h"
 #include "ShapeApproximation/SimpleShapeSet3.h"
 #include "Engine/StaticMesh.h"
+
+#if WITH_EDITOR
 #include "StaticMeshEditorData.h"
+#endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(TransferMeshTool)
 

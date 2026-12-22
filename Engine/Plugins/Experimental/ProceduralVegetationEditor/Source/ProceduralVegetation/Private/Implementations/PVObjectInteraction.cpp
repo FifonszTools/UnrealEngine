@@ -19,7 +19,9 @@
 
 #include "Implementations/PVCarve.h"
 
+#if WITH_EDITORONLY_DATA
 #include "StaticMeshEditorData.h"
+#endif
 
 FVector FPVObjectInteraction::GetTriangleNormal(FMeshDescriptionTriangleMeshAdapter& Mesh, const int32 TID, TOptional<FVector> BaryCoords)
 {

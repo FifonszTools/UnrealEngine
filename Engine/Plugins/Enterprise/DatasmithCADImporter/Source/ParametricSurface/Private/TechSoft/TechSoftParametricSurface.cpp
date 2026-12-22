@@ -17,7 +17,10 @@
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "StaticMeshAttributes.h"
+
+#if WITH_EDITOR
 #include "StaticMeshEditorData.h"
+#endif
 
 bool UTechSoftParametricSurfaceData::Tessellate(UStaticMesh& StaticMesh, const FDatasmithRetessellationOptions& RetessellateOptions)
 {

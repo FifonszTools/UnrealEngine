@@ -90,7 +90,6 @@
 #include "Bounded.h"
 #include "Components/ComponentInterfaces.h"
 #include "Engine/StaticMesh.h"
-#include "Engine/StaticMeshSourceData.h"
 #include "Engine/World.h"
 #include "Entity.h"
 #include "EntityTestUtils.h"
@@ -119,13 +118,14 @@
 #include "PrimitiveSceneProxyDesc.h"
 #include "StaticMeshBuild/StaticMeshBuildEvents.h"
 #include "StaticMeshCompiler.h"
-#include "StaticMeshEditorData.h"
 #include "StaticMeshResources.h"
 #include "UObject/Package.h"
 #include "UObject/UObjectGlobals.h"
 
 #if WITH_EDITOR
+#include "Engine/StaticMeshSourceData.h"
 #include "Materials/MaterialInstanceConstantBuildData.h"
+#include "StaticMeshEditorData.h"
 #endif
 
 #if WITH_AUTOMATION_WORKER && WITH_EDITOR

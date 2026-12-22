@@ -37,7 +37,6 @@
 #include "Engine/CollisionProfile.h"
 #include "Engine/EngineTypes.h"
 #include "Engine/StaticMesh.h"
-#include "Engine/StaticMeshSourceData.h"
 #include "Engine/World.h"
 #include "EntityTestUtils.h"
 #include "EntityTypes.h"
@@ -68,6 +67,7 @@
 // must stay below the guard to keep this file compiling for non-editor targets.
 #include "Editor.h"
 #include "Editor/EditorEngine.h"
+#include "Engine/StaticMeshSourceData.h"
 #include "ScopedTransaction.h"
 #include "StaticMeshEditorData.h"
 

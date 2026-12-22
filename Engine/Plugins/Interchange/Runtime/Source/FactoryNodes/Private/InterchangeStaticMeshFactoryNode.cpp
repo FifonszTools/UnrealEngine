@@ -5,8 +5,11 @@
 #include "Nodes/InterchangeBaseNodeContainer.h"
 
 #include "Engine/StaticMesh.h"
+
+#if WITH_EDITOR
 #include "Engine/StaticMeshSourceData.h"
 #include "StaticMeshEditorData.h"
+#endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(InterchangeStaticMeshFactoryNode)
 

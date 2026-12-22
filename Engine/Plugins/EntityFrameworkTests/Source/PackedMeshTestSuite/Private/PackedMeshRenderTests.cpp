@@ -100,7 +100,6 @@
 #include "Engine/HitResult.h"
 #include "Engine/InstancedStaticMesh.h"
 #include "Engine/StaticMesh.h"
-#include "Engine/StaticMeshSourceData.h"
 #include "Engine/World.h"
 #include "Entity.h"
 #include "EntityTestUtils.h"
@@ -147,7 +146,6 @@
 #include "SceneTypes.h"
 #include "StateStream/StateStreamGameInterface.h"
 #include "StaticMeshCompiler.h"
-#include "StaticMeshEditorData.h"
 #include "TransformEntityComponent.h"
 #include "UObject/Class.h"
 #include "UObject/UnrealType.h"
@@ -159,7 +157,9 @@
 #include <limits>
 
 #if WITH_EDITOR
+#include "Engine/StaticMeshSourceData.h"
 #include "Materials/MaterialExpression.h"
+#include "StaticMeshEditorData.h"
 #endif
 
 #if WITH_AUTOMATION_WORKER && WITH_EDITOR

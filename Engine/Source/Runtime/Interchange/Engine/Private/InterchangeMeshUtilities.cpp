@@ -11,7 +11,6 @@
 #include "Engine/SkeletalMesh.h"
 #include "Engine/SkinnedAssetAsyncCompileUtils.h"
 #include "Engine/StaticMesh.h"
-#include "Engine/StaticMeshSourceData.h"
 #include "Framework/Notifications/NotificationManager.h"
 #include "InterchangeAssetImportData.h"
 #include "InterchangeFactoryBase.h"
@@ -36,6 +35,7 @@
 #include "Widgets/Notifications/SNotificationList.h"
 
 #if WITH_EDITOR
+#include "Engine/StaticMeshSourceData.h"
 #include "LODUtilities.h"
 #include "StaticMeshEditorData.h"
 #endif

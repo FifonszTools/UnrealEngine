@@ -95,7 +95,6 @@
 #include "Engine/EngineTypes.h"
 #include "Engine/HitResult.h"
 #include "Engine/StaticMesh.h"
-#include "Engine/StaticMeshSourceData.h"
 #include "Engine/World.h"
 #include "Entity.h"
 #include "EntityTestUtils.h"
@@ -127,7 +126,6 @@
 #include "ProfilingDebugging/ResourceSize.h"
 #include "RigidBodyComponent.h"
 #include "StaticMeshCompiler.h"
-#include "StaticMeshEditorData.h"
 #include "StaticMeshEngineData.h"
 #include "String/Find.h"
 #include "Templates/Function.h"
@@ -138,6 +136,11 @@
 #include "UObject/WeakObjectPtrTemplates.h"
 
 #include <atomic>
+
+#if WITH_EDITOR
+#include "Engine/StaticMeshSourceData.h"
+#include "StaticMeshEditorData.h"
+#endif
 
 #if WITH_AUTOMATION_WORKER && WITH_EDITOR
 

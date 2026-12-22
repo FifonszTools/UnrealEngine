@@ -30,7 +30,6 @@
 #include "Engine/CollisionProfile.h"
 #include "Engine/Level.h"
 #include "Engine/StaticMesh.h"
-#include "Engine/StaticMeshSourceData.h"
 #include "Engine/World.h"
 #include "HAL/IConsoleManager.h"
 #include "Interfaces/ITargetPlatform.h"
@@ -45,7 +44,6 @@
 #include "PhysicsEngine/BodySetup.h"
 #include "Rendering/NaniteResources.h"
 #include "StaticMeshAttributes.h"
-#include "StaticMeshEditorData.h"
 #include "StaticMeshEngineData.h"
 #include "StaticMeshOperations.h"
 #include "StaticMeshResources.h"
@@ -57,6 +55,11 @@
 #include "MeshBudgetProjectSettings.h"
 #include "StaticMeshBuild/StaticMeshBuildEvents.h"
 #endif	  // WITH_EDITOR
+
+#if WITH_EDITORONLY_DATA
+#include "Engine/StaticMeshSourceData.h"
+#include "StaticMeshEditorData.h"
+#endif
 
 #include "USDIncludesStart.h"
 #include "pxr/usd/usd/prim.h"

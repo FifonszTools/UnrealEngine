@@ -4,7 +4,6 @@
 #include "Utility/DatasmithMeshHelper.h"
 
 #include "StaticMeshAttributes.h"
-#include "StaticMeshEditorData.h"
 #include "Engine/StaticMesh.h"
 #include "StaticMeshOperations.h"
 #include "DatasmithMesh.h"
@@ -13,6 +12,10 @@
 #include "DatasmithMeshUObject.h"
 #include "Misc/SecureHash.h"
 #include "UVMapSettings.h"
+
+#if WITH_EDITOR
+#include "StaticMeshEditorData.h"
+#endif
 
 
 namespace DatasmithMeshHelper

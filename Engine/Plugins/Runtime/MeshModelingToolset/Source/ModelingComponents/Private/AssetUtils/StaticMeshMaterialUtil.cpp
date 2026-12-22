@@ -7,7 +7,10 @@
 #include "Materials/MaterialInterface.h"
 #include "MeshDescription.h"
 #include "StaticMeshAttributes.h"
+
+#if WITH_EDITOR
 #include "StaticMeshEditorData.h"
+#endif
 
 using namespace UE::AssetUtils;
 

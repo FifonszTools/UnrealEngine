@@ -27,12 +27,12 @@
 #include "Engine/StaticMesh.h"
 #include "MeshAttributes.h"
 #include "StaticMeshAttributes.h"
-#include "StaticMeshEditorData.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "StaticMeshOperations.h"
 #include "TextureResource.h"
 
 #if WITH_EDITOR
+#include "StaticMeshEditorData.h"
 
 #if defined(_MSC_VER) && USING_CODE_ANALYSIS
 #pragma warning(push)

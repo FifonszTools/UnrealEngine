@@ -42,12 +42,12 @@
 #include "SkeletalMeshAttributes.h"
 #include "SkeletalRenderPublic.h"
 #include "StaticMeshAttributes.h"
-#include "StaticMeshEditorData.h"
 #include "StaticMeshOperations.h"
 #include "StaticMeshResources.h"
 
 #if WITH_EDITOR
 #include "MaterialEditingLibrary.h"
+#include "StaticMeshEditorData.h"
 #endif	  // WITH_EDITOR
 
 #include "USDIncludesStart.h"

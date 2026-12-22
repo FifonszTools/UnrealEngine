@@ -20,7 +20,6 @@
 #include "Components/ComponentInterfaces.h"
 #include "Components/PrimitiveComponent.h"
 #include "Engine/StaticMesh.h"
-#include "Engine/StaticMeshSourceData.h"
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
 #include "MeshBudgetProjectSettings.h"
@@ -31,12 +30,15 @@
 #include "PhysicsEngine/SphereElem.h"
 #include "PhysicsEngine/SphylElem.h"
 #include "StaticMeshAttributes.h"
-#include "StaticMeshEditorData.h"
 #include "StaticMeshEngineData.h"
 #include "StaticMeshOperations.h"
 #include "StaticMeshResources.h"
 #if WITH_EDITOR
 #include "Editor/UnrealEd/Private/GeomFitUtils.h"
+#endif
+#if WITH_EDITORONLY_DATA
+#include "Engine/StaticMeshSourceData.h"
+#include "StaticMeshEditorData.h"
 #endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(InterchangeStaticMeshFactory)

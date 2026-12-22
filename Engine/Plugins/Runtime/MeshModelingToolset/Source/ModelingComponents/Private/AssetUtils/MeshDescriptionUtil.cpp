@@ -4,11 +4,15 @@
 #include "AssetUtils/MeshDescriptionUtil.h"
 
 #include "Components/StaticMeshComponent.h"
+#include "Engine/EngineTypes.h"
 #include "Engine/StaticMesh.h"
-#include "Engine/StaticMeshSourceData.h"
 #include "StaticMeshAttributes.h"
-#include "StaticMeshEditorData.h"
 #include "StaticMeshOperations.h"
+
+#if WITH_EDITOR
+#include "Engine/StaticMeshSourceData.h"
+#include "StaticMeshEditorData.h"
+#endif
 
 
 

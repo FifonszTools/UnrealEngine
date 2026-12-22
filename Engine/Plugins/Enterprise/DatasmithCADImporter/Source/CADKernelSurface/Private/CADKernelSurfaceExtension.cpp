@@ -12,7 +12,6 @@
 #include "CADMeshDescriptionHelper.h"
 #include "Misc/FileHelper.h"
 #include "StaticMeshAttributes.h"
-#include "StaticMeshEditorData.h"
 #include "UObject/EnterpriseObjectVersion.h"
 
 #include "Core/CADKernelArchive.h"
@@ -22,6 +21,10 @@
 #include "Mesh/Structure/ModelMesh.h"
 #include "Topo/Model.h"
 #include "Topo/Body.h"
+
+#if WITH_EDITOR
+#include "StaticMeshEditorData.h"
+#endif
 
 void UCADKernelParametricSurfaceData::Serialize(FArchive& Ar)
 {

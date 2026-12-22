@@ -19,7 +19,6 @@
 #include "DynamicMeshToMeshDescription.h"
 #include "MeshDescriptionToDynamicMesh.h"
 #include "StaticMeshAttributes.h"
-#include "StaticMeshEditorData.h"
 #include "DynamicMeshEditor.h"
 #include "Operations/MeshBoolean.h"
 
@@ -42,6 +41,10 @@
 #include "MeshDescriptionToDynamicMesh.h"
 #include "StaticMeshAttributes.h"
 #include "Dataflow/DataflowSimpleDebugDrawMesh.h"
+
+#if WITH_EDITORONLY_DATA
+#include "StaticMeshEditorData.h"
+#endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(GeometryCollectionFracturingNodes)
 
