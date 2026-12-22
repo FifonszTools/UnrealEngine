@@ -10,7 +10,7 @@
 	"DocsURL": "https://docs.unity.com/ugs/en-us/manual/devops/manual/vcs-plugins/unreal-plugin",
 	"MarketplaceURL": "",
 	"SupportURL": "https://support.unity.com/hc/en-us/requests/new?ticket_form_id=360001051792",
-	"EnabledByDefault": true,
+	"EnabledByDefault": false,
 	"CanContainContent": false,
 	"IsBetaVersion": false,
 	"Installed": false,

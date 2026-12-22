@@ -12,7 +12,7 @@
 	"SupportURL": "",
 	"CanContainContent": false,
 	"IsBetaVersion": false,
-	"EnabledByDefault": true,
+	"EnabledByDefault": false,
 	"Installed": false,
 	"Modules": [
 		{
