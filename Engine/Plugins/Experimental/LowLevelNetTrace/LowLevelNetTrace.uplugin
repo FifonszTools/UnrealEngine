@@ -8,7 +8,7 @@
 	"CreatedBy": "Epic Games, Inc.",
 	"CreatedByURL": "https://epicgames.com",
 	"DocsURL": "",
-	"EnabledByDefault": true,
+	"EnabledByDefault": false,
 	"IsBetaVersion": true,
 	"SupportedTargetPlatforms": [],
 	"HasExplicitPlatforms": true,

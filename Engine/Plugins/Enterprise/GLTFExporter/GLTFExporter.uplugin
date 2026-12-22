@@ -9,7 +9,7 @@
 	"CreatedByURL": "https://epicgames.com",
 	"DocsURL": "",
 	"SupportURL": "",
-	"EnabledByDefault": true,
+	"EnabledByDefault": false,
 	"CanContainContent": true,
 	"Modules": [
 		{
