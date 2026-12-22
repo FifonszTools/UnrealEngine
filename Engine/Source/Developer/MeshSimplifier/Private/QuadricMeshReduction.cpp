@@ -13,7 +13,7 @@
 #include "StaticMeshAttributes.h"
 #include "StaticMeshOperations.h"
 #include "RenderUtils.h"
-#include "Engine/StaticMesh.h"
+#include "Components.h"
 #include "Misc/ConfigCacheIni.h"
 #include "RenderMath.h"
 #include "HAL/IConsoleManager.h"

@@ -1105,7 +1105,7 @@ public:
 		}
 		else
 		{
-			static const FText WarningText = LOCTEXT("VoxelsDisabledWarning", "WARNING!! Voxels are not enabled for the project and "
+			const FText WarningText = LOCTEXT("VoxelsDisabledWarning", "WARNING!! Voxels are not enabled for the project and "
 				"therefore this mesh will not render as voxels. Enable Nanite Foliage in the project settings to enable support.");
 			NaniteSettingsCategory.AddCustomRow(LOCTEXT("WarningWithIcon", "Warning"))
 			.Visibility(TAttribute<EVisibility>::Create(TAttribute<EVisibility>::FGetter::CreateLambda(
@@ -1166,7 +1166,7 @@ public:
 				return Count;
 			};
 
-			static const FName PathToParts = TEXT("NaniteSettings.NaniteAssemblyData.Parts");
+			const FName PathToParts = TEXT("NaniteSettings.NaniteAssemblyData.Parts");
 			TSharedPtr<IPropertyHandle> PartsProperty = DetailBuilder.GetProperty(PathToParts, TMeshType::StaticClass());
 			check(PartsProperty.IsValid());
 

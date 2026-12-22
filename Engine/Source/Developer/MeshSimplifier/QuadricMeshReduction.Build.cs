@@ -14,6 +14,7 @@ public class QuadricMeshReduction : ModuleRules
 				"Core",
 				"CoreUObject",
 				"Engine",
+				"RenderAssets", // MAX_STATIC_TEXCOORDS (Components.h)
 				"RenderCore",
 				"NaniteUtilities",
 				"MeshUtilitiesCommon",
