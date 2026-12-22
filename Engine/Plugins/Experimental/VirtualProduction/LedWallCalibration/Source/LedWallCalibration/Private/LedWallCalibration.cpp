@@ -10,6 +10,7 @@
 #include "LedWallArucoGenerationOptions.h"
 #include "LedWallCalibrationLog.h"
 #include "StaticMeshAttributes.h"
+#include "StaticMeshEditorData.h"
 
 
 #if WITH_OPENCV
@@ -476,7 +477,7 @@ bool FLedWallCalibration::GenerateArucosForCalibrationPoint(
 		return false;
 	}
 
-	FMeshDescription* MeshDescription = StaticMesh->GetMeshDescription(0);
+	FMeshDescription* MeshDescription = StaticMesh->GetPartial<FStaticMeshEditorData>().GetMeshDescription(0);
 
 	if (!MeshDescription)
 	{

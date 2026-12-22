@@ -18,6 +18,7 @@
 #include "Misc/ScopedCVar.h"
 #include "SceneGraphMassCVarNames.h"
 #include "StaticMeshCompiler.h"
+#include "StaticMeshEditorData.h"
 #include "TransformEntityComponent.h"
 #include "UObject/UObjectGlobals.h"
 
@@ -53,7 +54,7 @@ namespace FMeshComponentBoundsTests
 		/** Starts the rebuild a build-setting edit triggers, without waiting for it. */
 		static void StartRebuild(UStaticMesh* InMesh, const FVector& BuildScale)
 		{
-			InMesh->GetSourceModel(0).BuildSettings.BuildScale3D = BuildScale;
+			InMesh->GetPartial<FStaticMeshEditorData>().GetSourceModel(0).BuildSettings.BuildScale3D = BuildScale;
 			InMesh->PostEditChange();
 		}
 
@@ -167,7 +168,7 @@ namespace FMeshComponentBoundsTests
 				TickWorld(1);
 				const FBox OriginalBox = GetLocalBox();
 
-				Mesh->GetSourceModel(0).BuildSettings.BuildScale3D = FVector(2.0, 2.0, 2.0);
+				Mesh->GetPartial<FStaticMeshEditorData>().GetSourceModel(0).BuildSettings.BuildScale3D = FVector(2.0, 2.0, 2.0);
 				FinishBuild(Mesh);
 				TickWorld(2);
 				const FBox InWorldBox = GetLocalBox();
@@ -187,7 +188,7 @@ namespace FMeshComponentBoundsTests
 				TickWorld(1);
 				const FBox OriginalBox = GetLocalBox();
 
-				Mesh->GetSourceModel(0).BuildSettings.BuildScale3D = FVector(2.0, 2.0, 2.0);
+				Mesh->GetPartial<FStaticMeshEditorData>().GetSourceModel(0).BuildSettings.BuildScale3D = FVector(2.0, 2.0, 2.0);
 				FinishBuild(Mesh);
 				TickWorld(2);
 				const FBox InWorldBox = GetLocalBox();
@@ -205,7 +206,7 @@ namespace FMeshComponentBoundsTests
 				TickWorld(1);
 				const FBox OriginalBox = GetLocalBox();
 
-				Mesh->GetSourceModel(0).BuildSettings.BuildScale3D = FVector(2.0, 2.0, 2.0);
+				Mesh->GetPartial<FStaticMeshEditorData>().GetSourceModel(0).BuildSettings.BuildScale3D = FVector(2.0, 2.0, 2.0);
 				FinishBuild(Mesh);
 				TickWorld(2);
 				const FBox InWorldBox = GetLocalBox();
@@ -272,7 +273,7 @@ namespace FMeshComponentBoundsTests
 				const FBox OriginalBox = GetLocalBox();
 
 				// The first rebuild completes while the component is in the world.
-				Mesh->GetSourceModel(0).BuildSettings.BuildScale3D = FVector(2.0, 2.0, 2.0);
+				Mesh->GetPartial<FStaticMeshEditorData>().GetSourceModel(0).BuildSettings.BuildScale3D = FVector(2.0, 2.0, 2.0);
 				FinishBuild(Mesh);
 				TickWorld(2);
 				const FBox GrownBox = GetLocalBox();

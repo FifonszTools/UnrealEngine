@@ -147,6 +147,7 @@
 #include "SceneTypes.h"
 #include "StateStream/StateStreamGameInterface.h"
 #include "StaticMeshCompiler.h"
+#include "StaticMeshEditorData.h"
 #include "TransformEntityComponent.h"
 #include "UObject/Class.h"
 #include "UObject/UnrealType.h"
@@ -1668,7 +1669,7 @@ namespace FPackedMeshRenderTests
 
 				// A batch render state that never entered the scene never registered as a dependent of its part, so no compile
 				// completion reaches it, and nothing would create bodies deferred until then.
-				Mesh->GetSourceModel(0).BuildSettings.BuildScale3D = FVector(1.5, 1.5, 1.5);
+				Mesh->GetPartial<FStaticMeshEditorData>().GetSourceModel(0).BuildSettings.BuildScale3D = FVector(1.5, 1.5, 1.5);
 				Mesh->PostEditChange();
 				ENTITY_TEST_TRUE(TEXT("The part is compiling when the entity registers"), Mesh->IsCompiling());
 				AddToScene();
@@ -1700,7 +1701,7 @@ namespace FPackedMeshRenderTests
 				// Nothing else touches collision settings or the physics scene here, so the body can only pick up the
 				// resize if the batch render state fanned the compile completion out through the object cache: a
 				// render state that never registers as a dependent of its part would miss the compile completion.
-				Mesh->GetSourceModel(0).BuildSettings.BuildScale3D = FVector(2.0, 2.0, 2.0);
+				Mesh->GetPartial<FStaticMeshEditorData>().GetSourceModel(0).BuildSettings.BuildScale3D = FVector(2.0, 2.0, 2.0);
 				Mesh->PostEditChange();
 				FStaticMeshCompilingManager::Get().FinishCompilation({ Mesh });
 				UE::PackedMeshTests::TickWorld(*World, 2);

@@ -42,6 +42,7 @@
 #include "SkeletalMeshAttributes.h"
 #include "SkeletalRenderPublic.h"
 #include "StaticMeshAttributes.h"
+#include "StaticMeshEditorData.h"
 #include "StaticMeshOperations.h"
 #include "StaticMeshResources.h"
 
@@ -4774,7 +4775,7 @@ bool UnrealToUsd::ConvertStaticMesh(
 
 #if WITH_EDITOR
 	const bool bExportNaniteDataAsSourceData = GExportNaniteSourceMeshData && StaticMesh->IsNaniteEnabled()
-											   && StaticMesh->IsHiResMeshDescriptionValid();
+											   && StaticMesh->GetPartial<FStaticMeshEditorData>().IsHiResMeshDescriptionValid();
 #endif
 
 	bool bExported = false;
@@ -4842,8 +4843,8 @@ bool UnrealToUsd::ConvertStaticMesh(
 		// Try exporting source data
 		//  - Reference: FFbxExporter::ExportStaticMeshToFBX
 		const bool bUseNaniteData = LODIndex == 0 && bExportNaniteDataAsSourceData && StaticMesh->IsNaniteEnabled()
-									&& StaticMesh->IsHiResMeshDescriptionValid();
-		const bool bHasSourceData = StaticMesh->IsMeshDescriptionValid(LODIndex);
+									&& StaticMesh->GetPartial<FStaticMeshEditorData>().IsHiResMeshDescriptionValid();
+		const bool bHasSourceData = StaticMesh->GetPartial<FStaticMeshEditorData>().IsMeshDescriptionValid(LODIndex);
 		bool bExportSourceForLOD = bExportStaticMeshSourceData && (bUseNaniteData || bHasSourceData);
 
 		if (bExportSourceForLOD)
@@ -4851,7 +4852,7 @@ bool UnrealToUsd::ConvertStaticMesh(
 			FMatrix AdditionalTransform = FTransform::Identity.ToMatrixWithScale();
 			if (bUseNaniteData)
 			{
-				if (const FMeshDescription* MeshDescription = StaticMesh->GetHiResMeshDescription())
+				if (const FMeshDescription* MeshDescription = StaticMesh->GetPartial<FStaticMeshEditorData>().GetHiResMeshDescription())
 				{
 					bExported = UsdGeomMeshImpl::ConvertMeshDescription(
 						*MeshDescription,
@@ -4866,7 +4867,7 @@ bool UnrealToUsd::ConvertStaticMesh(
 			}
 			else
 			{
-				if (const FMeshDescription* MeshDescription = StaticMesh->GetMeshDescription(LODIndex))
+				if (const FMeshDescription* MeshDescription = StaticMesh->GetPartial<FStaticMeshEditorData>().GetMeshDescription(LODIndex))
 				{
 					bExported = UsdGeomMeshImpl::ConvertMeshDescription(
 						*MeshDescription,

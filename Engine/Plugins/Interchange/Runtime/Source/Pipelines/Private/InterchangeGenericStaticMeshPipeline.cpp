@@ -16,6 +16,7 @@
 #include "Nodes/InterchangeBaseNode.h"
 #include "Nodes/InterchangeBaseNodeContainer.h"
 #include "Nodes/InterchangeSourceNode.h"
+#include "StaticMeshEditorData.h"
 #include "InterchangeLODDataParser.h"
 
 #include "Async/Async.h"
@@ -221,7 +222,7 @@ namespace UE::InterchangeStaticMeshFactory::Private
 		}
 
 		const int32 LodIndex = 0;
-		FMeshDescription* MeshDescription = StaticMesh->GetMeshDescription(LodIndex);
+		FMeshDescription* MeshDescription = StaticMesh->GetPartial<FStaticMeshEditorData>().GetMeshDescription(LodIndex);
 		if (!MeshDescription)
 		{
 			return;

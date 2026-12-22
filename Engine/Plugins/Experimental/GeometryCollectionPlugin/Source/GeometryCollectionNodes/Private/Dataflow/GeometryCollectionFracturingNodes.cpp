@@ -19,6 +19,7 @@
 #include "DynamicMeshToMeshDescription.h"
 #include "MeshDescriptionToDynamicMesh.h"
 #include "StaticMeshAttributes.h"
+#include "StaticMeshEditorData.h"
 #include "DynamicMeshEditor.h"
 #include "Operations/MeshBoolean.h"
 
@@ -1117,12 +1118,12 @@ void FMeshCutterDataflowNode::Evaluate(UE::Dataflow::FContext& Context, const FD
 			if (TObjectPtr<UStaticMesh> InCuttingMesh = GetValue(Context, &CuttingStaticMesh))
 			{
 #if WITH_EDITORONLY_DATA
-				if (FMeshDescription* MeshDescription = bUseHiRes ? InCuttingMesh->GetHiResMeshDescription() : InCuttingMesh->GetMeshDescription(LODLevel))
+				if (FMeshDescription* MeshDescription = bUseHiRes ? InCuttingMesh->GetPartial<FStaticMeshEditorData>().GetHiResMeshDescription() : InCuttingMesh->GetPartial<FStaticMeshEditorData>().GetMeshDescription(LODLevel))
 				{
 					// If HiRes is empty then use LoRes
 					if (bUseHiRes && MeshDescription->Vertices().Num() == 0)
 					{
-						MeshDescription = InCuttingMesh->GetMeshDescription(LODLevel);
+						MeshDescription = InCuttingMesh->GetPartial<FStaticMeshEditorData>().GetMeshDescription(LODLevel);
 					}
 
 					if (MeshDescription->Vertices().Num() > 0)

@@ -20,6 +20,7 @@
 #include "DynamicMeshToMeshDescription.h"
 #include "MeshDescriptionToDynamicMesh.h"
 #include "StaticMeshAttributes.h"
+#include "StaticMeshEditorData.h"
 #include "DynamicMeshEditor.h"
 #include "VertexConnectedComponents.h"
 
@@ -496,7 +497,7 @@ void FStaticMeshToMeshDataflowNode::Evaluate(UE::Dataflow::FContext& Context, co
 	{
 		if (const UStaticMesh* const InStaticMesh = GetValue(Context, &StaticMesh))
 		{
-			if (const FMeshDescription* const MeshDescription = bUseHiRes ? InStaticMesh->GetHiResMeshDescription() : InStaticMesh->GetMeshDescription(LODLevel))
+			if (const FMeshDescription* const MeshDescription = bUseHiRes ? InStaticMesh->GetPartial<FStaticMeshEditorData>().GetHiResMeshDescription() : InStaticMesh->GetPartial<FStaticMeshEditorData>().GetMeshDescription(LODLevel))
 			{
 				TObjectPtr<UDynamicMesh> NewMesh = NewObject<UDynamicMesh>();
 				NewMesh->Reset();
@@ -521,7 +522,7 @@ void FStaticMeshToMeshDataflowNode::Evaluate(UE::Dataflow::FContext& Context, co
 		if (const UStaticMesh* const InStaticMesh = GetValue(Context, &StaticMesh))
 		{
 			const TArray<FStaticMaterial>& StaticMaterials = InStaticMesh->GetStaticMaterials();
-			if (const FMeshDescription* const MeshDescription = bUseHiRes ? InStaticMesh->GetHiResMeshDescription() : InStaticMesh->GetMeshDescription(LODLevel))
+			if (const FMeshDescription* const MeshDescription = bUseHiRes ? InStaticMesh->GetPartial<FStaticMeshEditorData>().GetHiResMeshDescription() : InStaticMesh->GetPartial<FStaticMeshEditorData>().GetMeshDescription(LODLevel))
 			{
 				if (bUseHiRes)
 				{
@@ -567,7 +568,7 @@ void FStaticMeshToMeshDataflowNode_v2::Evaluate(UE::Dataflow::FContext& Context,
 	{
 		if (const UStaticMesh* const InStaticMesh = GetValue(Context, &StaticMesh))
 		{
-			if (const FMeshDescription* const MeshDescription = bUseHiRes ? InStaticMesh->GetHiResMeshDescription() : InStaticMesh->GetMeshDescription(LODLevel))
+			if (const FMeshDescription* const MeshDescription = bUseHiRes ? InStaticMesh->GetPartial<FStaticMeshEditorData>().GetHiResMeshDescription() : InStaticMesh->GetPartial<FStaticMeshEditorData>().GetMeshDescription(LODLevel))
 			{
 				TObjectPtr<UDynamicMesh> NewMesh = NewObject<UDynamicMesh>();
 				NewMesh->Reset();

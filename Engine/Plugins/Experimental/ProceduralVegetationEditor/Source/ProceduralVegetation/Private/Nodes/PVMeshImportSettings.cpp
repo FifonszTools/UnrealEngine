@@ -14,6 +14,7 @@
 #include "Graph/IPCGGraphCache.h"
 #include "Engine/StaticMesh.h"
 #include "StaticMeshBuild/StaticMeshBuildEvents.h"
+#include "StaticMeshEditorData.h"
 #include "StaticMeshResources.h"
 
 #define LOCTEXT_NAMESPACE "PVMeshImportSettings"
@@ -64,7 +65,7 @@ namespace PVMeshImportSettings::Private
 	int32 GetNumImportableLODs(const UStaticMesh* InStaticMesh)
 	{
 #if WITH_EDITOR
-		return InStaticMesh->GetNumSourceModels();
+		return InStaticMesh->GetPartial<FStaticMeshEditorData>().GetNumSourceModels();
 #else
 		return InStaticMesh->GetNumLODs();
 #endif

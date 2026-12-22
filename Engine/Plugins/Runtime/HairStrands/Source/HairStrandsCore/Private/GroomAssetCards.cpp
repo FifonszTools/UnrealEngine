@@ -6,6 +6,7 @@
 #include "Engine/StaticMeshSourceData.h"
 #include "MeshDescription.h"
 #include "GroomAsset.h" // for EHairAtlasTextureType
+#include "StaticMeshEditorData.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(GroomAssetCards)
 
@@ -47,7 +48,7 @@ FString FHairGroupsCardsSourceDescription::GetMeshKey() const
 	if (UStaticMesh* Mesh = GetMesh())
 	{
 		Mesh->ConditionalPostLoad();
-		FStaticMeshSourceModel& SourceModel = Mesh->GetSourceModel(0);
+		FStaticMeshSourceModel& SourceModel = Mesh->GetPartial<FStaticMeshEditorData>().GetSourceModel(0);
 		if (SourceModel.GetMeshDescriptionBulkData())
 		{
 			return SourceModel.GetMeshDescriptionBulkData()->GetUnversionedIdString();

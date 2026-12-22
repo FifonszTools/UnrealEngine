@@ -127,6 +127,7 @@
 #include "ProfilingDebugging/ResourceSize.h"
 #include "RigidBodyComponent.h"
 #include "StaticMeshCompiler.h"
+#include "StaticMeshEditorData.h"
 #include "StaticMeshEngineData.h"
 #include "String/Find.h"
 #include "Templates/Function.h"
@@ -1780,7 +1781,7 @@ namespace FPackedMeshCollisionTests
 
 				// A compiling part's properties are locked and only the game thread may wait for them, so the navigation
 				// generator must not export the batch from a worker until the compile lands.
-				Part->GetSourceModel(0).BuildSettings.BuildScale3D = FVector(1.5, 1.5, 1.5);
+				Part->GetPartial<FStaticMeshEditorData>().GetSourceModel(0).BuildSettings.BuildScale3D = FVector(1.5, 1.5, 1.5);
 				Part->PostEditChange();
 				ENTITY_TEST_TRUE(TEXT("The part is compiling"), Part->IsCompiling());
 				ENTITY_TEST_EQUAL(TEXT("Unregistered while the part compiles"), 0, CountSubjectNavigationElements());

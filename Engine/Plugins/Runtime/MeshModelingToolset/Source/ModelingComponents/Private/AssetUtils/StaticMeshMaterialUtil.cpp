@@ -7,6 +7,7 @@
 #include "Materials/MaterialInterface.h"
 #include "MeshDescription.h"
 #include "StaticMeshAttributes.h"
+#include "StaticMeshEditorData.h"
 
 using namespace UE::AssetUtils;
 
@@ -23,14 +24,14 @@ bool UE::AssetUtils::GetStaticMeshLODAssetMaterials(
 
 #if WITH_EDITOR
 
-	if (StaticMeshAsset->IsSourceModelValid(LODIndex) == false)
+	if (StaticMeshAsset->GetPartial<FStaticMeshEditorData>().IsSourceModelValid(LODIndex) == false)
 	{
 		return false;
 	}
 
 	// Need to access the mesh here because # Sections == # PolygonGroups and this info doesn't seem to be anywhere else.
 	// Otherwise do not use the mesh in this function (would be nice to avoid this call if possible)
-	const FMeshDescription* SourceMesh = StaticMeshAsset->GetMeshDescription(LODIndex);
+	const FMeshDescription* SourceMesh = StaticMeshAsset->GetPartial<FStaticMeshEditorData>().GetMeshDescription(LODIndex);
 	int32 NumSections = SourceMesh->PolygonGroups().Num();
 
 
@@ -106,7 +107,7 @@ bool UE::AssetUtils::GetStaticMeshLODMaterialListBySection(
 {
 #if WITH_EDITOR
 	// need valid MeshDescription in Editor path
-	if (StaticMeshAsset->IsMeshDescriptionValid(LODIndex) == false)
+	if (StaticMeshAsset->GetPartial<FStaticMeshEditorData>().IsMeshDescriptionValid(LODIndex) == false)
 	{
 		return false;
 	}
@@ -120,7 +121,7 @@ bool UE::AssetUtils::GetStaticMeshLODMaterialListBySection(
 
 #if WITH_EDITOR
 
-	const FMeshDescription* SourceMesh = StaticMeshAsset->GetMeshDescription(LODIndex);
+	const FMeshDescription* SourceMesh = StaticMeshAsset->GetPartial<FStaticMeshEditorData>().GetMeshDescription(LODIndex);
 
 	// # Sections == # PolygonGroups
 	int32 NumPolygonGroups = SourceMesh->PolygonGroups().Num();
