@@ -12,7 +12,7 @@
 struct FPropertyChangedEvent;
 
 /** A named location on a static mesh. FStaticMeshSocketFunctions places it on a component that renders the mesh. */
-UCLASS(hidecategories=Object, hidecategories=Actor, MinimalAPI)
+UCLASS(hidecategories=Object, hidecategories=Actor, MinimalAPI, ScriptPackage=Engine)
 class UStaticMeshSocket : public UObject
 {
 	GENERATED_UCLASS_BODY()

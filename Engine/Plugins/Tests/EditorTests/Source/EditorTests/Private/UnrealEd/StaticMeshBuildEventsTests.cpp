@@ -260,14 +260,14 @@ bool FStaticMeshDerivedDataKeyIsStableTest::RunTest(const FString& Parameters)
 
 	// The diagnostic salt goes into the key while set, and clearing it brings the pinned key back.
 	{
-		ON_SCOPE_EXIT { UStaticMesh::SetDiagnosticDDCKeySalt(FStringView()); };
-		UStaticMesh::SetDiagnosticDDCKeySalt(TEXT("StaticMeshDerivedDataKeyIsStableTest"));
-		UTEST_EQUAL(TEXT("The salt reads back"), UStaticMesh::GetDiagnosticDDCKeySalt(), FString(TEXT("StaticMeshDerivedDataKeyIsStableTest")));
+		ON_SCOPE_EXIT { UE::StaticMesh::SetDiagnosticDDCKeySalt(FStringView()); };
+		UE::StaticMesh::SetDiagnosticDDCKeySalt(TEXT("StaticMeshDerivedDataKeyIsStableTest"));
+		UTEST_EQUAL(TEXT("The salt reads back"), UE::StaticMesh::GetDiagnosticDDCKeySalt(), FString(TEXT("StaticMeshDerivedDataKeyIsStableTest")));
 		StaticMesh->Build(/*bInSilent*/ true, &Errors);
 		UTEST_TRUE(TEXT("Salted: render data was built"), HasBuiltRenderData(StaticMesh));
 		UTEST_NOT_EQUAL(TEXT("Salted: the key differs"), GetRenderDataKey(StaticMesh), ExpectedKey);
 	}
-	UTEST_TRUE(TEXT("The salt is cleared"), UStaticMesh::GetDiagnosticDDCKeySalt().IsEmpty());
+	UTEST_TRUE(TEXT("The salt is cleared"), UE::StaticMesh::GetDiagnosticDDCKeySalt().IsEmpty());
 	StaticMesh->Build(/*bInSilent*/ true, &Errors);
 	UTEST_EQUAL(TEXT("Unsalted again: the pinned key"), GetRenderDataKey(StaticMesh), ExpectedKey);
 #endif // PLATFORM_WINDOWS

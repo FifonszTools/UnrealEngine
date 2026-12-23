@@ -5,6 +5,9 @@
 
 #include "Engine/DepthFieldGlowInfo.h"
 #include "Engine/StaticMaterial.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshBuildEditorEvents.h"
+#include "Engine/StaticMeshSocket.h"
 #include "Engine/Texture.h"
 #include "ScriptPackageLowLevelTestTypes.h"
 #include "TestHarness.h"
@@ -99,6 +102,59 @@ TEST_CASE("RenderAssets::ScriptPackage::DepthFieldGlowInfo", "[RenderAssets][Scr
 	CHECK(A == B);
 	B.GlowInnerRadius = FVector2D(0.25, 0.5);
 	CHECK(A != B);
+}
+
+// Saved static meshes, the components and Blueprints that refer to them, and cooked packages name the static mesh types by their Engine paths
+TEST_CASE("RenderAssets::ScriptPackage::StaticMesh", "[RenderAssets][ScriptPackage]")
+{
+	const auto CheckEnginePath = [](const UField* Type, const TCHAR* Name)
+	{
+		REQUIRE(Type);
+		INFO(Name);
+		CHECK(Type->GetPathName() == FString::Printf(TEXT("/Script/Engine.%s"), Name));
+		CHECK(Type->GetOutermost()->GetFName() == FName(TEXT("/Script/Engine")));
+		CHECK(FindObject<UField>(nullptr, *FString::Printf(TEXT("/Script/Engine.%s"), Name)) == Type);
+		CHECK(FindObject<UField>(nullptr, *FString::Printf(TEXT("/Script/RenderAssets.%s"), Name)) == nullptr);
+	};
+
+	CheckEnginePath(UStaticMesh::StaticClass(), TEXT("StaticMesh"));
+	CheckEnginePath(UStaticMeshSocket::StaticClass(), TEXT("StaticMeshSocket"));
+#if WITH_EDITOR
+	CheckEnginePath(UStaticMeshBuildEditorEvents::StaticClass(), TEXT("StaticMeshBuildEditorEvents"));
+#endif
+
+	CheckEnginePath(FMeshSectionInfo::StaticStruct(), TEXT("MeshSectionInfo"));
+	CheckEnginePath(FMeshSectionInfoMap::StaticStruct(), TEXT("MeshSectionInfoMap"));
+	CheckEnginePath(FStaticMeshOptimizationSettings::StaticStruct(), TEXT("StaticMeshOptimizationSettings"));
+	CheckEnginePath(FAssetEditorOrbitCameraPosition::StaticStruct(), TEXT("AssetEditorOrbitCameraPosition"));
+	CheckEnginePath(FStaticMaterialMinimalInfo::StaticStruct(), TEXT("StaticMaterialMinimalInfo"));
+	CheckEnginePath(FMaterialRemapIndex::StaticStruct(), TEXT("MaterialRemapIndex"));
+
+	CheckEnginePath(StaticEnum<ENormalMode>(), TEXT("ENormalMode"));
+	CheckEnginePath(StaticEnum<EImportanceLevel>(), TEXT("EImportanceLevel"));
+	CheckEnginePath(StaticEnum<EOptimizationType>(), TEXT("EOptimizationType"));
+	CheckEnginePath(StaticEnum<EStaticMeshPaintSupport>(), TEXT("EStaticMeshPaintSupport"));
+	CheckEnginePath(StaticEnum<EStaticMeshLODStreaming>(), TEXT("EStaticMeshLODStreaming"));
+
+	// Properties are bound to the types at the Engine path
+	UClass* Class = UStaticMesh::StaticClass();
+	const FArrayProperty* SocketsProperty = CastField<FArrayProperty>(Class->FindPropertyByName(TEXT("Sockets")));
+	REQUIRE(SocketsProperty);
+	const FObjectPropertyBase* SocketProperty = CastField<FObjectPropertyBase>(SocketsProperty->Inner);
+	REQUIRE(SocketProperty);
+	CHECK(SocketProperty->PropertyClass == UStaticMeshSocket::StaticClass());
+	const FEnumProperty* PaintSupportProperty = CastField<FEnumProperty>(Class->FindPropertyByName(TEXT("StaticMeshPaintSupport")));
+	REQUIRE(PaintSupportProperty);
+	CHECK(PaintSupportProperty->GetEnum() == StaticEnum<EStaticMeshPaintSupport>());
+#if WITH_EDITORONLY_DATA
+	const FStructProperty* SectionInfoMapProperty = CastField<FStructProperty>(Class->FindPropertyByName(UStaticMesh::GetSectionInfoMapName()));
+	REQUIRE(SectionInfoMapProperty);
+	CHECK(SectionInfoMapProperty->Struct == FMeshSectionInfoMap::StaticStruct());
+#endif
+
+	// Loading by path finds the class without an Engine module to load
+	CHECK(LoadObject<UClass>(nullptr, TEXT("/Script/Engine.StaticMesh")) == Class);
+	CHECK(StaticLoadClass(UObject::StaticClass(), nullptr, TEXT("/Script/Engine.StaticMeshSocket")) == UStaticMeshSocket::StaticClass());
 }
 
 } // namespace UE::RenderAssets::Tests

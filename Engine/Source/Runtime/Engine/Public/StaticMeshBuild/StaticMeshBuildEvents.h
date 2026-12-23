@@ -17,6 +17,8 @@
 #define UE_API ENGINE_API
 
 class FStaticMeshBuildContext;
+class FStaticMeshLODGroup;
+class FStaticMeshLODSettings;
 class FStaticMeshNaniteBuildData;
 class FStaticMeshPostLoadContext;
 class IStaticMeshComponent;
@@ -179,6 +181,10 @@ struct FStaticMeshBuildEvents : public IStaticMeshBuildEditorEvents
 	virtual void OnNaniteAssemblyReferenceBuilt() override;
 	virtual void ResolveSectionInfo(FStaticMeshRenderData& RenderData) override;
 	virtual bool HasNaniteFallbackMesh(const FStaticMeshRenderData& RenderData, EShaderPlatform ShaderPlatform) const override;
+	virtual void GetLODSerializeParams(FArchive& Ar, int32 LODIndex, FStaticMeshLODSerializeParams& InOutParams) override;
+	virtual bool GetCookedMobileMinLODIdx(const ITargetPlatform* TargetPlatform, int32& OutMinMobileLODIdx) const override;
+	virtual void BlockUntilCardRepresentationBuilt() override;
+	virtual void BlockUntilDistanceFieldBuilt() override;
 
 	/**
 	 * First step of the owner's post load, on the game thread: locks the async properties, applies the legacy build setting fixes, caches
@@ -237,6 +243,41 @@ private:
 	/** The render data cached for cook platforms other than the running one, the most recently cached first. */
 	TArray<FStaticMeshPlatformRenderData> CachedPlatformRenderData;
 };
+
+namespace UE::StaticMesh
+{
+	/**
+	 * Caches the render data of a static mesh for the target platform through the derived data cache, building it
+	 * when the cache has no usable entry, then starts the owner's distance field and mesh card builds for it.
+	 * RenderData is filled in place and is expected to be empty. Nothing is started when the caching is cancelled
+	 * or fails, or when the owner is a Nanite landscape. To cache the owner's running render data and keep its build
+	 * data on the owner, use FStaticMeshBuildEvents::CacheRunningRenderData instead.
+	 *
+	 * @param RenderData The render data to fill; it is either the owner's own render data or the render data of a cook platform.
+	 * @param BuildData The build data of RenderData: receives the key it was cached under, the attempt count and the estimated size.
+	 * @param TargetPlatform The platform to build the render data for.
+	 * @param Owner The static mesh the render data belongs to.
+	 * @param LODSettings The LOD settings of the platform, used to resolve the owner's LOD group.
+	 */
+	UE_API void CacheRenderData(FStaticMeshRenderData& RenderData, FStaticMeshRenderDataBuildData& BuildData, const ITargetPlatform* TargetPlatform, UStaticMesh* Owner, const FStaticMeshLODSettings& LODSettings);
+
+	/**
+	 * Sets a per-process salt that is appended to every static mesh derived data key, so otherwise identical builds get
+	 * different keys. Determinism investigation tools use it so each iteration reruns the builder instead of returning
+	 * cached data. Pass an empty salt to clear it. Diagnostic use only: the salted entries are never read again, so pair
+	 * it with -DDC=Cold to keep the local cache clean.
+	 */
+	UE_API void SetDiagnosticDDCKeySalt(FStringView Salt);
+
+	/** Returns the salt set by SetDiagnosticDDCKeySalt, or an empty string when none is set. */
+	UE_API FString GetDiagnosticDDCKeySalt();
+}
+
+namespace UE::Private::StaticMesh
+{
+	/** Returns the derived data cache key of the static mesh render data that the mesh builds for the target platform and LOD group. */
+	UE_API FString BuildStaticMeshDerivedDataKey(const ITargetPlatform* TargetPlatform, UStaticMesh* Mesh, const FStaticMeshLODGroup& LODGroup);
+}
 #endif // WITH_EDITOR
 
 #undef UE_API

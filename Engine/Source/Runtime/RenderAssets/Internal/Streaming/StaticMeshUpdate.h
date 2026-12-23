@@ -15,6 +15,9 @@ StaticMeshUpdate.h: Helpers to stream in and out static mesh LODs.
 #include "RenderAssetUpdate.h"
 #include "RayTracingGeometry.h"
 
+/** Number of times mesh streaming waits for references to be released before it forces a stream out (r.Streaming.MaxReferenceChecksBeforeStreamOut). */
+extern RENDERASSETS_API int32 GStreamingMaxReferenceChecks;
+
 /**
 * A context used to update or proceed with the next update step.
 * The mesh and render data references could be stored in the update object

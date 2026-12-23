@@ -18,8 +18,12 @@
 
 #define UE_API RENDERASSETS_API
 
+class FArchive;
 class FStaticMeshNaniteData;
 class FStaticMeshRenderData;
+class ITargetPlatform;
+class UObject;
+class UStaticMesh;
 struct FResourceSizeEx;
 struct FStaticMaterial;
 struct FStaticMeshVertexFactories;
@@ -86,7 +90,7 @@ struct FStaticMeshRayTracingProxyLOD : public FRayTracingStreamableAsset
 
 	/**
 	 * Owner is the static mesh, for the bulk data. bAdoptFallbackMesh: the LOD uses the Nanite fallback mesh, which the cook strips,
-	 * so it is saved as owning its buffers and geometry. Only Engine knows (FRenderDataEngine computes it for the cook target).
+	 * so it is saved as owning its buffers and geometry. FStaticMeshRenderData::Serialize computes it for the cook target.
 	 */
 	UE_API void Serialize(FArchive& Ar, UObject* Owner, int32 Index, bool bAdoptFallbackMesh);
 
@@ -140,8 +144,9 @@ struct FStaticMeshRayTracingProxy
 /**
  * FStaticMeshRenderData - All data needed to render a static mesh.
  *
- * The functions that need Engine (serialize, init and release of the render resources, the section info and UV densities) are
- * in UE::StaticMesh::FRenderDataEngine.
+ * It serializes itself and initializes and releases its resources. The vertex factories and Nanite resources are the renderer's: the
+ * mesh's IStaticMeshRenderResources makes and releases them. The editor work that needs Engine (the section info, the UV densities
+ * and the per-LOD cook settings) is in UE::StaticMesh::FRenderDataEngine, reached through IStaticMeshBuildEditorEvents.
  */
 class FStaticMeshRenderData
 {
@@ -268,6 +273,27 @@ public:
 		return LODResources.IsValidIndex(LODIdx) ? &LODResources[LODIdx] : nullptr;
 	}
 
+	/**
+	 * Serializes the render data of Owner: the LODs, the ray tracing proxy, and for cooked data the Nanite resources and the inlined
+	 * distance field and card data. bCooked: the archive holds cooked data. The editor's cook decisions come from the mesh's build
+	 * partial (IStaticMeshBuildEditorEvents); without it the render data serializes as in a cooked game.
+	 */
+	UE_API void Serialize(FArchive& Ar, UStaticMesh* Owner, bool bCooked);
+
+	/** Initializes the render resources of the LODs and the ray tracing proxy, then the mesh's vertex factories and Nanite resources. */
+	UE_API void InitResources(UStaticMesh* Owner);
+
+	/**
+	 * Releases the render resources of the render data, which Owner initialized. The vertex factories are released, not freed:
+	 * Owner's render resources partial frees them once the release has completed.
+	 */
+	UE_API void ReleaseResources(UStaticMesh* Owner);
+
+#if WITH_EDITOR
+	/** Whether cooked data for this platform keeps the card representation data. */
+	UE_API static bool KeepsCardRepresentationData(const ITargetPlatform* TargetPlatform);
+#endif
+
 private:
 	friend struct UE::StaticMesh::FRenderDataEngine;
 #if WITH_EDITOR
@@ -276,6 +302,12 @@ private:
 
 	/** Frees the LOD resources. Engine frees the vertex factories first (FRenderDataEngine::FreeVertexFactories). */
 	UE_API void FreeLODResources();
+
+	void SerializeRayTracingProxy(FArchive& Ar, UObject* Owner, bool bCooked);
+	void SerializeInlineDataRepresentations(FArchive& Ar, UStaticMesh* Owner);
+	void InitRayTracingProxyResources(UStaticMesh* Owner);
+	void InitRayTracingProxyLOD(FStaticMeshRayTracingProxyLOD& RayTracingLOD, UStaticMesh* Owner, int32 LODIndex);
+	void ReleaseRayTracingProxyResources();
 
 #if WITH_EDITORONLY_DATA
 	/** Allow the editor to explicitly update section information. */

@@ -34,7 +34,9 @@ public class RenderAssets : ModuleRules
 		PrivateDependencyModuleNames.AddRange([
 			"Json",
 			"MainLoop",
+			"MeshDescription",
 			"ShaderCompiling",
+			"StaticMeshDescription",
 			"TraceLog",
 		]);
 

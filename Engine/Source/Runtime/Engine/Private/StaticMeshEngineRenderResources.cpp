@@ -109,19 +109,27 @@ FStaticMeshRenderResources::~FStaticMeshRenderResources()
 	}
 }
 
-void FStaticMeshRenderResources::SerializeRenderData(FStaticMeshRenderData& RenderData, FArchive& Ar, bool bCooked)
+void FStaticMeshRenderResources::InitLODRenderResources(FStaticMeshRenderData& RenderData)
 {
-	UE::StaticMesh::FRenderDataEngine::Serialize(RenderData, Ar, &GetOwner(), bCooked);
+	InitVertexFactoriesAndNanite(RenderData, &GetOwner());
 }
 
-void FStaticMeshRenderResources::InitRenderResources(FStaticMeshRenderData& RenderData)
+void FStaticMeshRenderResources::InitRayTracingProxyRenderResources(FStaticMeshRenderData& RenderData)
 {
-	UE::StaticMesh::FRenderDataEngine::InitResources(RenderData, &GetOwner());
+	if (RenderData.RayTracingProxy != nullptr)
+	{
+		InitVertexFactories(*RenderData.RayTracingProxy, &GetOwner());
+	}
 }
 
-void FStaticMeshRenderResources::ReleaseRenderResources(FStaticMeshRenderData& RenderData)
+void FStaticMeshRenderResources::ReleaseVertexFactoryResources(FStaticMeshRenderData& RenderData)
 {
-	UE::StaticMesh::FRenderDataEngine::ReleaseResources(RenderData);
+	ReleaseVertexFactories(RenderData);
+}
+
+void FStaticMeshRenderResources::ReleaseNaniteRenderResources(FStaticMeshRenderData& RenderData)
+{
+	ReleaseNaniteResources(RenderData);
 }
 
 void FStaticMeshRenderResources::FreeVertexFactories(FStaticMeshRenderData& RenderData)

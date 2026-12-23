@@ -100,6 +100,40 @@ namespace UE::StaticMesh::Private
 		return bBadTangents;
 	}
 
+	/** Returns whether the mesh can be built: it isn't a template and it has between one and the maximum number of source models. */
+	static bool CanBuild(const UStaticMesh& Mesh)
+	{
+		if (Mesh.IsTemplate())
+		{
+			return false;
+		}
+
+		const FStaticMeshEditorData& EditorData = Mesh.GetPartial<FStaticMeshEditorData>();
+
+		if (EditorData.GetNumSourceModels() <= 0)
+		{
+			UE_LOGF(LogStaticMesh, Warning, "Static mesh has no source models: %ls", *Mesh.GetPathName());
+			return false;
+		}
+
+		if (EditorData.GetNumSourceModels() > MAX_STATIC_MESH_LODS)
+		{
+			UE_LOGF(LogStaticMesh, Warning, "Cannot build LOD %d.  The maximum allowed is %d.  Skipping.", EditorData.GetNumSourceModels(), MAX_STATIC_MESH_LODS);
+			return false;
+		}
+
+		// Mesh descriptions are unlikely at runtime but UStaticMesh::Build can still be called
+		if (FApp::IsGame())
+		{
+			if (!EditorData.IsMeshDescriptionValid(0))
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
 	static TAutoConsoleVariable<int32> CVarStaticMeshDisableThreadedBuild(
 		TEXT("r.StaticMesh.DisableThreadedBuild"),
 		0,
@@ -120,7 +154,7 @@ void FStaticMeshBuildEvents::BatchBuild(const TArray<UStaticMesh*>& InStaticMesh
 	bool bIsFinishCompilationRequired = false;
 	for (UStaticMesh* StaticMesh : InStaticMeshes)
 	{
-		if (StaticMesh && StaticMesh->CanBuild())
+		if (StaticMesh && UE::StaticMesh::Private::CanBuild(*StaticMesh))
 		{
 			bIsFinishCompilationRequired |= StaticMesh->IsCompiling();
 			StaticMeshesToProcess.Add(StaticMesh);
@@ -663,6 +697,26 @@ void FStaticMeshBuildEvents::ResolveSectionInfo(FStaticMeshRenderData& RenderDat
 bool FStaticMeshBuildEvents::HasNaniteFallbackMesh(const FStaticMeshRenderData& RenderData, EShaderPlatform ShaderPlatform) const
 {
 	return UE::StaticMesh::FRenderDataEngine::HasNaniteFallbackMesh(RenderData, ShaderPlatform, FindBuildData(RenderData));
+}
+
+void FStaticMeshBuildEvents::GetLODSerializeParams(FArchive& Ar, int32 LODIndex, FStaticMeshLODSerializeParams& InOutParams)
+{
+	UE::StaticMesh::FRenderDataEngine::GetLODSerializeParams(Ar, &GetOwner(), LODIndex, InOutParams);
+}
+
+bool FStaticMeshBuildEvents::GetCookedMobileMinLODIdx(const ITargetPlatform* TargetPlatform, int32& OutMinMobileLODIdx) const
+{
+	return UE::StaticMesh::FRenderDataEngine::GetCookedMobileMinLODIdx(&GetOwner(), TargetPlatform, OutMinMobileLODIdx);
+}
+
+void FStaticMeshBuildEvents::BlockUntilCardRepresentationBuilt()
+{
+	GCardRepresentationAsyncQueue->BlockUntilBuildComplete(&GetOwner(), false);
+}
+
+void FStaticMeshBuildEvents::BlockUntilDistanceFieldBuilt()
+{
+	GDistanceFieldAsyncQueue->BlockUntilBuildComplete(&GetOwner(), false);
 }
 
 void FStaticMeshBuildEvents::OnNaniteAssemblyReferenceBuilt()

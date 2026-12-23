@@ -11,6 +11,7 @@
 
 class FArchive;
 class FAssetRegistryTagsContext;
+class ITargetPlatform;
 struct FStaticMeshBuildMeshDescriptionsParams;
 
 /** The points of a static mesh's stream where IStaticMeshExtension::SerializeExtension reads or writes its data. */
@@ -77,6 +78,11 @@ public:
 	 * describes the render data.
 	 */
 	virtual void OnRenderDataReplaced() = 0;
+#endif
+
+#if WITH_EDITOR
+	/** Whether cooked Nanite data for this platform puts its streamable pages in optional bulk data. Without an extension, it doesn't. */
+	virtual bool ShouldCookStreamablePagesAsOptional(const ITargetPlatform* TargetPlatform) const { return false; }
 #endif
 
 	// The mesh's light map settings, which the extension keeps. They wait for the mesh's async build to release them, as UStaticMesh's

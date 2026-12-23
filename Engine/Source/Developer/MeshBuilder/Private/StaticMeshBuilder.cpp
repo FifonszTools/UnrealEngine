@@ -1866,7 +1866,7 @@ bool FStaticMeshBuilder::Build(FStaticMeshRenderData& StaticMeshRenderData, cons
 	}
 
 	// Hand the accumulated asset-facing outputs to the caller; UE::StaticMesh::CacheRenderData
-	// commits them via UStaticMesh::ApplyBuildOutputs before serializing to the derived data cache.
+	// commits them to the mesh before serializing to the derived data cache.
 	if (BuildParameters.BuildOutputs)
 	{
 		*BuildParameters.BuildOutputs = MoveTemp(BuildOutputs);

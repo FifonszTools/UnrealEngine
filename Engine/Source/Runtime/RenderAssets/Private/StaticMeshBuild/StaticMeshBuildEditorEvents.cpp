@@ -5,7 +5,7 @@
 
 #if WITH_EDITOR
 #include "Engine/StaticMesh.h"
-#include "EngineLogs.h"
+#include "RenderAssetsLogs.h"
 #include "RenderUtils.h"
 #include "StaticMeshNaniteData.h"
 #include "StaticMeshRenderData.h"
@@ -21,6 +21,8 @@ IStaticMeshBuildEditorEvents& IStaticMeshBuildEditorEvents::Get(UStaticMesh* Mes
 	{
 		return *Events;
 	}
+	// The interface defaults are how a mesh behaves without an Engine build partial, as in a game target without Engine.
+	// They are valid states rather than errors, and the build paths already warn, so they don't assert.
 	static struct FNoBuildEvents final : IStaticMeshBuildEditorEvents {} Defaults;
 	return Defaults;
 }

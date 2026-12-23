@@ -9,8 +9,8 @@
 #include "StaticMeshEngineRenderResources.generated.h"
 
 /**
- * The static mesh's IStaticMeshRenderResources (Cast<IStaticMeshRenderResources>(Mesh) returns this partial): does the work on the
- * mesh's render data with UE::StaticMesh::FRenderDataEngine, for the mesh it belongs to. It has no data.
+ * The static mesh's IStaticMeshRenderResources (Cast<IStaticMeshRenderResources>(Mesh) returns this partial): the vertex factories and
+ * Nanite resources of the mesh's render data, for the mesh it belongs to. It has no data.
  */
 UPARTIAL(UStaticMesh)
 struct FStaticMeshRenderResources : public IStaticMeshRenderResources
@@ -27,14 +27,18 @@ struct FStaticMeshRenderResources : public IStaticMeshRenderResources
 	void PostLoad();
 
 	//~ Begin IStaticMeshRenderResources Interface
-	virtual void SerializeRenderData(FStaticMeshRenderData& RenderData, FArchive& Ar, bool bCooked) override;
-	virtual void InitRenderResources(FStaticMeshRenderData& RenderData) override;
-	virtual void ReleaseRenderResources(FStaticMeshRenderData& RenderData) override;
+	virtual void InitLODRenderResources(FStaticMeshRenderData& RenderData) override;
+	virtual void InitRayTracingProxyRenderResources(FStaticMeshRenderData& RenderData) override;
+	virtual void ReleaseVertexFactoryResources(FStaticMeshRenderData& RenderData) override;
+	virtual void ReleaseNaniteRenderResources(FStaticMeshRenderData& RenderData) override;
 	virtual void FreeVertexFactories(FStaticMeshRenderData& RenderData) override;
 	virtual void FreeVertexFactories(FStaticMeshRayTracingProxy& RayTracingProxy) override;
 	//~ End IStaticMeshRenderResources Interface
 
-	/** Called after the corresponding LOD buffers are initialized. */
+	/**
+	 * Called after the corresponding LOD buffers are initialized. Static, so StaticMeshLODStreamingTests can drive the
+	 * vertex factories of a render data the mesh doesn't hold.
+	 */
 	static void InitVertexFactoriesAndNanite(FStaticMeshRenderData& RenderData, UStaticMesh* Owner);
 	static void InitVertexFactories(FStaticMeshRayTracingProxy& RayTracingProxy, UStaticMesh* Owner);
 

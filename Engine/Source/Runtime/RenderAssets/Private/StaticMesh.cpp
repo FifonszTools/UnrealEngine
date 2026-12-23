@@ -8,14 +8,12 @@
 #include "Engine/StaticMesh.h"
 #include "Serialization/LargeMemoryWriter.h"
 #include "Serialization/MemoryHasher.h"
-#include "Engine/StaticMeshSourceData.h"
-#include "StaticMeshEditorData.h"
 #include "Misc/ConfigCacheIni.h"
 #include "RenderingAvailable.h"
 #include "Misc/EnumClassFlags.h"
 #include "Misc/PackageAccessTracking.h"
 #include "Misc/PackageAccessTrackingOps.h"
-#include "EngineLogs.h"
+#include "RenderAssetsLogs.h"
 #include "Misc/ScopedSlowTask.h"
 #include "Math/ScaleRotationTranslationMatrix.h"
 #include "Serialization/MemoryReader.h"
@@ -24,7 +22,6 @@
 #include "UObject/FrameworkObjectVersion.h"
 #include "RenderUtils.h"
 #include "UObject/Package.h"
-#include "SceneInterface.h"
 #include "UObject/DevObjectVersion.h"
 #include "UObject/DebugSerializationFlags.h"
 #include "UObject/UE5ReleaseStreamObjectVersion.h"
@@ -32,25 +29,23 @@
 #include "UObject/UObjectAnnotation.h"
 #include "UObject/UObjectPartials.h"
 #include "UObject/ICookInfo.h"
-#include "EngineUtils.h"
 #include "Engine/AssetUserData.h"
 #include "Engine/StaticMeshEditorExtension.h"
 #include "Engine/StaticMeshExtension.h"
+#include "Engine/StaticMeshInternal.h"
 #include "Engine/StaticMeshMinLODSettings.h"
 #include "Engine/StaticMeshRenderResources.h"
+#include "StaticMeshLODResources.h"
+#include "StaticMeshPrivateConstants.h"
+#include "StaticMeshRenderData.h"
+#include "Streaming/TextureStreamingLimits.h"
+#include "StripDataFlags.h"
 #include "StaticMeshDescription.h"
 #include "StaticMeshOperations.h"
-#include "Rendering/NaniteResources.h"
 #include "RayTracingGeometryManagerInterface.h"
 #include "SpeedTreeWind.h"
-#include "DistanceFieldAtlas.h"
-#include "MeshCardBuild.h"
 #include "MeshCardRepresentation.h"
-#include "Engine/Engine.h"
-#include "DynamicMeshBuilder.h"
-#include "Model.h"
 #include "Async/Async.h"
-#include "SplineMeshSceneProxy.h"
 #include "UObject/UObjectIterator.h"
 #include "IO/IoStatus.h"
 
@@ -62,32 +57,19 @@
 #endif
 
 #if WITH_EDITOR
-#include "RawMesh.h"
-#include "MeshBudgetProjectSettings.h"
-#include "MeshUtilitiesCommon.h"
-#include "PlatformInfo.h"
 #include "Cooker/CookEvents.h"
 #include "Interfaces/ITargetPlatform.h"
-#include "Interfaces/ITargetPlatformManagerModule.h"
 #include "Misc/ConfigAccessTracking.h"
-#include "ObjectCacheContext.h"
 #include "Misc/DataValidation.h"
 #include "Engine/Texture2D.h"
 #include "Hash/xxhash.h"
-
-#include "StaticMeshLODCache.h"
-#include "StaticMeshNaniteDataCache.h"
 #include "DataDrivenShaderPlatformInfo.h"
-
-#include "Framework/Docking/TabManager.h"
 #else
 #include "Interfaces/ITargetPlatform.h"
 #endif // #if WITH_EDITOR
 
 #include "MaterialCachedData.h"
 #include "StaticMeshNaniteData.h"
-#include "StaticMeshEngineData.h"
-#include "StaticMeshPrivateConstants.h"
 #include "Engine/StaticMeshBuildEditorEvents.h"
 #include "Engine/StaticMeshSocket.h"
 #include "MaterialDomain.h"
@@ -97,20 +79,15 @@
 #include "Misc/AxisDisplayInfo.h"
 #include "Misc/UObjectToken.h"
 #include "Streaming/StaticMeshUpdate.h"
-#include "Streaming/StreamingManagerTexture.h"
-#include "Streaming/TextureStreamingHelpers.h"
 #include "ProfilingDebugging/IoStoreTrace.h"
 #include "Materials/MaterialInstance.h"
-#include "StaticMeshBuild/StaticMeshDerivedDataKey.h"
 
 #if WITH_EDITOR
 #include "StaticMeshBuild/IStaticMeshBuildHost.h"
-#include "StaticMeshEngineRenderData.h"
 #endif
 
 #if WITH_EDITORONLY_DATA
 #include "Materials/Material.h"
-#include "StaticMeshNaniteBuildData.h"
 #endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(StaticMesh)
@@ -204,6 +181,23 @@ void FStaticMeshAsyncBuildWorker::MarkAsCanceled()
 	{
 		IStaticMeshBuildHost::Get().MarkAsCanceled(BuildContext->CancellationToken);
 	}
+}
+
+FStaticMeshAsyncBuildScope::FStaticMeshAsyncBuildScope(const UStaticMesh* StaticMesh)
+{
+	PreviousScope = StaticMeshBeingAsyncCompiled;
+	StaticMeshBeingAsyncCompiled = StaticMesh;
+}
+
+FStaticMeshAsyncBuildScope::~FStaticMeshAsyncBuildScope()
+{
+	check(StaticMeshBeingAsyncCompiled);
+	StaticMeshBeingAsyncCompiled = PreviousScope;
+}
+
+bool FStaticMeshAsyncBuildScope::ShouldWaitOnLockedProperties(const UStaticMesh* StaticMesh)
+{
+	return StaticMeshBeingAsyncCompiled != StaticMesh;
 }
 
 #endif // #if WITH_EDITOR
@@ -396,8 +390,16 @@ void UStaticMesh::SetRenderDataInternal(TUniquePtr<class FStaticMeshRenderData>&
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	if (RenderData && RenderData.Get() != InRenderData.Get())
 	{
-		// The old render data dies with the assignment: free the vertex factories it and its ray tracing proxy point to
-		GetRenderResources().FreeVertexFactories(*RenderData);
+		// The old render data dies with the assignment: free the vertex factories it and its ray tracing proxy point to.
+		// A mesh without the render resources partial never made any, so there is nothing to free.
+		if (IStaticMeshRenderResources* RenderResources = Cast<IStaticMeshRenderResources>(this))
+		{
+			RenderResources->FreeVertexFactories(*RenderData);
+		}
+		else
+		{
+			checkf(RenderData->LODVertexFactories == nullptr, TEXT("'%s' has vertex factories but no render resources partial to free them."), *GetPathName());
+		}
 	}
 #if WITH_EDITORONLY_DATA
 	const bool bReplaced = RenderData.Get() != InRenderData.Get();
@@ -482,7 +484,7 @@ void UStaticMesh::InitResources()
 		// TODO : Update RenderData->CurrentFirstLODIdx based on whether IStreamingManager::Get().IsRenderAssetStreamingEnabled(EStreamableRenderAssetType::StaticMesh).
 		// TODO : This will require to refactor code in FStaticMeshLODResources::Serialize() and UE::StaticMesh::CacheRenderData() around bBuffersInlined (in cooked).
 
-		GetRenderResources().InitRenderResources(*RenderDataLocal);
+		RenderDataLocal->InitResources(this);
 		CachedSRRState.bHasPendingInitHint = true;
 	}
 
@@ -805,7 +807,7 @@ void UStaticMesh::ReleaseResources()
 
 	if (GetRenderData())
 	{
-		GetRenderResources().ReleaseRenderResources(*GetRenderData());
+		GetRenderData()->ReleaseResources(this);
 
 		// insert a fence to signal when these commands completed
 		ReleaseResourcesFence.BeginFence();
@@ -1006,7 +1008,7 @@ bool UStaticMesh::IsReadyForFinishDestroy()
 
 int32 UStaticMesh::GetNumSectionsWithCollision() const
 {
-#if WITH_EDITORONLY_DATA
+#if WITH_EDITOR
 	int32 NumSectionsWithCollision = 0;
 
 	if (GetRenderData() && GetRenderData()->LODResources.Num() > 0)
@@ -1457,16 +1459,6 @@ void UStaticMesh::SerializeExtension(FArchive& Ar, EStaticMeshSerializePoint Poi
 	Extension->SerializeExtension(Ar, Point);
 }
 
-IStaticMeshRenderResources& UStaticMesh::GetRenderResources() const
-{
-	IStaticMeshRenderResources* RenderResources = Cast<IStaticMeshRenderResources>(const_cast<UStaticMesh*>(this));
-	if (!RenderResources)
-	{
-		UE_LOGF(LogStaticMesh, Fatal, "%ls has no IStaticMeshRenderResources to serialize, initialize or release its render data.", *GetPathName());
-	}
-	return *RenderResources;
-}
-
 void UStaticMesh::SerializeAssetMembers(FArchive& Ar, const FStripDataFlags& StripFlags)
 {
 	SerializeExtension(Ar, EStaticMeshSerializePoint::Asset);
@@ -1599,7 +1591,7 @@ void UStaticMesh::Serialize(FArchive& Ar)
 		{
 			SCOPE_MS_ACCUMULATOR(STAT_StaticMesh_RenderData);
 			TUniquePtr<class FStaticMeshRenderData> LocalRenderData = MakeUnique<FStaticMeshRenderData>();
-			GetRenderResources().SerializeRenderData(*LocalRenderData, Ar, bCooked);
+			LocalRenderData->Serialize(Ar, this, bCooked);
 #if WITH_EDITOR
 			bLoadedCookedRenderData = true;
 #endif
@@ -1613,7 +1605,7 @@ void UStaticMesh::Serialize(FArchive& Ar)
 		else if (Ar.IsSaving())
 		{
 			FStaticMeshRenderData& PlatformRenderData = GetPlatformStaticMeshRenderData(this, Ar.CookingTarget());
-			GetRenderResources().SerializeRenderData(PlatformRenderData, Ar, bCooked);
+			PlatformRenderData.Serialize(Ar, this, bCooked);
 		}
 #endif
 	}
@@ -1817,6 +1809,12 @@ void UStaticMesh::BeginPostLoadInternal(FStaticMeshPostLoadContext& Context)
 }
 
 #if WITH_EDITOR
+bool UStaticMesh::IsLoadedFromCookedPackage() const
+{
+	const UPackage* Package = GetOutermost();
+	return bLoadedCookedRenderData || Package->bIsCookedForEditor || Package->HasAnyPackageFlags(PKG_Cooked);
+}
+
 void UStaticMesh::RebuildSectionInfoMap()
 {
 	// The material assignment is sourced from data that does NOT depend on the (possibly
@@ -2698,10 +2696,15 @@ const TArray<UAssetUserData*>* UStaticMesh::GetAssetUserDataArray() const
 
 void UStaticMesh::EnforceLightmapRestrictions(bool bUseRenderData)
 {
-	FStaticMeshEngineData& EngineData = GetPartial<FStaticMeshEngineData>();
+	// The extension keeps the light map settings; a mesh without one has none to restrict.
+	IStaticMeshExtension* Extension = Cast<IStaticMeshExtension>(this);
+	if (!Extension)
+	{
+		return;
+	}
 
 	// Legacy content may contain a lightmap resolution of 0, which was valid when vertex lightmaps were supported, but not anymore with only texture lightmaps
-	EngineData.SetLightMapResolution(FMath::Max(EngineData.GetLightMapResolution(), 4));
+	Extension->SetLightMapResolution(FMath::Max(Extension->GetLightMapResolution(), 4));
 
 	// Lightmass only supports 4 UVs from Lightmass::MAX_TEXCOORDS
 	int32 NumUVs = 4;
@@ -2749,7 +2752,7 @@ void UStaticMesh::EnforceLightmapRestrictions(bool bUseRenderData)
 	}
 
 	// Clamp LightMapCoordinateIndex to be valid for all lightmap uvs
-	EngineData.SetLightMapCoordinateIndex(FMath::Clamp(EngineData.GetLightMapCoordinateIndex(), 0, NumUVs - 1));
+	Extension->SetLightMapCoordinateIndex(FMath::Clamp(Extension->GetLightMapCoordinateIndex(), 0, NumUVs - 1));
 }
 
 UMaterialInterface* UStaticMesh::GetMaterial(int32 MaterialIndex) const
@@ -3014,7 +3017,7 @@ TArray<UStaticMeshSocket*> UStaticMesh::GetSocketsByTag(const FString& InSocketT
 	return FoundSockets;
 }
 
-ENGINE_API int32 UStaticMesh::GetDefaultMinLOD() const
+int32 UStaticMesh::GetDefaultMinLOD() const
 {
 	if (IsMinLodQualityLevelEnable())
 	{
@@ -3026,7 +3029,7 @@ ENGINE_API int32 UStaticMesh::GetDefaultMinLOD() const
 	}
 }
 
-ENGINE_API int32 UStaticMesh::GetMinLODIdx(bool bForceLowestLODIdx) const
+int32 UStaticMesh::GetMinLODIdx(bool bForceLowestLODIdx) const
 {
 	if (IsMinLodQualityLevelEnable())
 	{
@@ -3045,7 +3048,7 @@ ENGINE_API int32 UStaticMesh::GetMinLODIdx(bool bForceLowestLODIdx) const
 	}
 }
 
-ENGINE_API void UStaticMesh::SetMinLODIdx(int32 InMinLOD)
+void UStaticMesh::SetMinLODIdx(int32 InMinLOD)
 {
 	if (IsMinLodQualityLevelEnable())
 	{

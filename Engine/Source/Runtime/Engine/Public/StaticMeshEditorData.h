@@ -188,21 +188,22 @@ struct FStaticMeshEditorData
 	 * @return the number of UV channels.
 	 */
 	UE_API int32 GetNumUVChannels(int32 LODIndex) const;
+
+	/** Converts legacy LODDistance in the source models to Display Factor. The post load calls it for packages saved before screen sizes. */
+	void ConvertLegacyLODDistance();
+
+	/** Converts legacy LOD screen area in the source models to resolution-independent screen size. The post load calls it for older packages. */
+	void ConvertLegacyLODScreenArea();
+
+	/**
+	 * Converts legacy RawMesh to MeshDescription. Only the derived data caching of the render data calls it: it is the one place
+	 * that may normalize the asset before its derived data key is computed.
+	 */
+	void ConvertLegacySourceData();
 #endif // WITH_EDITOR
 
 private:
-	friend class UStaticMesh;
-
 #if WITH_EDITOR
-	/** Converts legacy LODDistance in the source models to Display Factor. */
-	void ConvertLegacyLODDistance();
-
-	/** Converts legacy LOD screen area in the source models to resolution-independent screen size. */
-	void ConvertLegacyLODScreenArea();
-
-	/** Converts legacy RawMesh to MeshDescription. */
-	void ConvertLegacySourceData();
-
 	/** Deserialize MeshDescription for the specified LodIndex from BulkData, DDC or RawMesh. */
 	bool LoadMeshDescription(int32 LodIndex, FMeshDescription& OutMeshDescription) const;
 #endif

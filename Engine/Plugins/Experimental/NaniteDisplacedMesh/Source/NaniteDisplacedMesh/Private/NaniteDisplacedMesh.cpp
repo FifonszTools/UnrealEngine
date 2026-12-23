@@ -37,6 +37,7 @@
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "StaticMeshAttributes.h"
+#include "StaticMeshBuild/StaticMeshBuildEvents.h"
 #include "StaticMeshBuilder.h"
 #include "StaticMeshCompiler.h"
 #include "StaticMeshEditorData.h"

@@ -491,7 +491,7 @@ namespace UE::NaniteDisplacedMesh::Private::DumpFingerprint
 	{
 		TArray64<uint8> Buffer;
 		FMemoryWriter64 Ar(Buffer, /*bIsPersistent=*/ true);
-		UE::StaticMesh::FRenderDataEngine::Serialize(RenderData, Ar, StaticMesh, /*bCooked=*/ false);
+		RenderData.Serialize(Ar, StaticMesh, /*bCooked=*/ false);
 		OutBytes = Buffer.Num();
 		OutCrc = OutBytes > 0 ? FCrc::MemCrc32(Buffer.GetData(), static_cast<int32>(Buffer.Num())) : 0;
 	}
@@ -534,7 +534,7 @@ namespace UE::NaniteDisplacedMesh::Private::DumpFingerprint
 		// strip them when salt is active so fingerprints stay comparable. This is a
 		// text-only concern: the fields are read directly from the editor data here, but they
 		// are not serialized, so the payload CRCs above stay salt-invariant either way.
-		const bool bDiagnosticSaltActive = !UStaticMesh::GetDiagnosticDDCKeySalt().IsEmpty()
+		const bool bDiagnosticSaltActive = !UE::StaticMesh::GetDiagnosticDDCKeySalt().IsEmpty()
 			|| !UNaniteDisplacedMesh::GetDiagnosticDDCKeySalt().IsEmpty();
 
 		const bool bStreamingInDDC = (Res.ResourceFlags & NANITE_RESOURCE_FLAG_STREAMING_DATA_IN_DDC) != 0;
@@ -1794,7 +1794,7 @@ namespace UE::NaniteDisplacedMesh::Private::DumpFingerprint
 		ON_SCOPE_EXIT
 		{
 			UNaniteDisplacedMesh::SetDiagnosticDDCKeySalt(FStringView());
-			UStaticMesh::SetDiagnosticDDCKeySalt(FStringView());
+			UE::StaticMesh::SetDiagnosticDDCKeySalt(FStringView());
 		};
 
 		for (int32 i = 1; i <= Args.Iterations; ++i)
@@ -1807,7 +1807,7 @@ namespace UE::NaniteDisplacedMesh::Private::DumpFingerprint
 			// strips it back out so per-iteration fingerprints remain comparable.
 			const FString Salt = FString::Printf(TEXT("iter%d_%lld"), i, (long long)FDateTime::Now().GetTicks());
 			UNaniteDisplacedMesh::SetDiagnosticDDCKeySalt(Salt);
-			UStaticMesh::SetDiagnosticDDCKeySalt(Salt);
+			UE::StaticMesh::SetDiagnosticDDCKeySalt(Salt);
 
 			const double IterStart = FPlatformTime::Seconds();
 			FString Fingerprint;

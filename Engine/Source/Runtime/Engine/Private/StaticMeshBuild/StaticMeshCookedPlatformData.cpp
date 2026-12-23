@@ -210,8 +210,8 @@ void FStaticMeshBuildEvents::CacheDerivedData()
 	// must be deterministic. The build itself (FStaticMeshBuilder::Build) must treat the asset
 	// as read-only so that repeated builds from identical source data produce identical keys
 	// and payloads.
-	Mesh.ConvertLegacySourceData();
 	FStaticMeshEditorData& EditorData = Mesh.GetPartial<FStaticMeshEditorData>();
+	EditorData.ConvertLegacySourceData();
 
 	// Populate the triangle/vertex count caches consumed by IsReductionActive() here, with the
 	// canonical computation, so reduction decisions don't depend on which code path populated
@@ -269,7 +269,7 @@ void FStaticMeshBuildEvents::CacheDerivedData()
 	{
 		// on the game thread, this might use batching but on any other thread
 		// it will send render commands to release the resource
-		UE::StaticMesh::FRenderDataEngine::ReleaseResources(*OldMeshRenderData);
+		OldMeshRenderData->ReleaseResources(&Mesh);
 
 		if (IsInGameThread())
 		{
@@ -393,7 +393,7 @@ void HashStaticMeshCardRepresentationForCook(FCbFieldViewIterator Args, UE::Cook
 		Context.LogError(FString::Printf(TEXT("Target platform %s is not available."), *PlatformName));
 		return;
 	}
-	const bool bKeepsCards = FRenderDataEngine::KeepsCardRepresentationData(TargetPlatform);
+	const bool bKeepsCards = FStaticMeshRenderData::KeepsCardRepresentationData(TargetPlatform);
 	Context.Update(&bKeepsCards, sizeof(bKeepsCards));
 }
 

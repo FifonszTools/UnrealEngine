@@ -201,20 +201,15 @@ UE_TRACE_EVENT_BEGIN(Cpu, StaticMeshCache, NoSync)
 UE_TRACE_EVENT_FIELD(UE::Trace::WideString, KeySuffix)
 UE_TRACE_EVENT_END()
 
-bool UStaticMesh::IsLoadedFromCookedPackage() const
-{
-	const UPackage* Package = GetOutermost();
-	return bLoadedCookedRenderData || Package->bIsCookedForEditor || Package->HasAnyPackageFlags(PKG_Cooked);
-}
-
-void UStaticMesh::ApplyBuildOutputs(const FStaticMeshBuildOutputs& BuildOutputs)
+/** Commits the section info maps a render data build produced back onto the mesh. */
+static void ApplyBuildOutputs(UStaticMesh& Mesh, const FStaticMeshBuildOutputs& BuildOutputs)
 {
 	if (BuildOutputs.bSectionInfoMapModified)
 	{
 		// The build's working maps are seeded from the live maps and only gain entries, so merging
 		// them in commits the section info the build produced for generated/reduced LODs.
-		GetSectionInfoMap().CopyFrom(BuildOutputs.SectionInfoMap);
-		GetOriginalSectionInfoMap().CopyFrom(BuildOutputs.OriginalSectionInfoMap);
+		Mesh.GetSectionInfoMap().CopyFrom(BuildOutputs.SectionInfoMap);
+		Mesh.GetOriginalSectionInfoMap().CopyFrom(BuildOutputs.OriginalSectionInfoMap);
 	}
 }
 
@@ -398,7 +393,7 @@ bool UE::StaticMesh::Private::CacheRenderDataBuild(FStaticMeshRenderData& Render
 		if (!MeshDataBuffer.IsNull() && bNaniteRecordComplete)
 		{
 			FMemoryReaderView Ar(MeshDataBuffer.GetView(), /*bIsPersistent=*/ true);
-			UE::StaticMesh::FRenderDataEngine::Serialize(RenderData, Ar, Owner, /*bCooked=*/ false);
+			RenderData.Serialize(Ar, Owner, /*bCooked=*/ false);
 
 			if (bUsesNaniteBuild)
 			{
@@ -602,7 +597,7 @@ bool UE::StaticMesh::Private::CacheRenderDataBuild(FStaticMeshRenderData& Render
 				// Commit asset-facing build outputs before anything observes the asset again: the
 				// DDC put below serializes through ResolveSectionInfo(Owner), which reads the live
 				// section info map, and any subsequent key computation must see the same state.
-				Owner->ApplyBuildOutputs(BuildOutputs);
+				ApplyBuildOutputs(*Owner, BuildOutputs);
 
 				UE::StaticMesh::FRenderDataEngine::ComputeUVDensities(RenderData, Owner);
 
@@ -650,7 +645,7 @@ bool UE::StaticMesh::Private::CacheRenderDataBuild(FStaticMeshRenderData& Render
 
 			RenderData.bLODsShareStaticLighting = EditorData.CanLODsShareStaticLighting();
 			FLargeMemoryWriter Ar(0, /*bIsPersistent=*/ true);
-			UE::StaticMesh::FRenderDataEngine::Serialize(RenderData, Ar, Owner, /*bCooked=*/ false);
+			RenderData.Serialize(Ar, Owner, /*bCooked=*/ false);
 
 			// In per-LOD-record framing each non-inlined LOD's buffers are stored in their own
 			// record (keyed by the per-LOD derived data key, which the framing token folds into
@@ -783,13 +778,13 @@ bool UE::StaticMesh::Private::CacheRenderDataBuild(FStaticMeshRenderData& Render
 							UE::FAssetLog(Owner), CacheKey);
 
 						FMemoryReaderView ReadAr(MeshDataBuffer.GetView(), /*bIsPersistent=*/ true);
-						UE::StaticMesh::FRenderDataEngine::Serialize(RenderData, ReadAr, Owner, /*bCooked=*/ false);
+						RenderData.Serialize(ReadAr, Owner, /*bCooked=*/ false);
 
 						if (RenderData.NaniteData->HasValidNaniteData() && (RenderData.LODResources.IsEmpty() || RenderData.LODResources[0].Sections.IsEmpty()))
 						{
 							UE_LOGFMT(LogStaticMesh, Warning, "Cached render data has an empty Nanite fallback LOD0, keeping the freshly built data instead. Asset: {Asset}. Cache Key: {CacheKey}", UE::FAssetLog(Owner), CacheKey);
 							FMemoryReaderView FreshAr(MakeMemoryView(Ar.GetData(), Ar.TotalSize()), /*bIsPersistent=*/ true);
-							UE::StaticMesh::FRenderDataEngine::Serialize(RenderData, FreshAr, Owner, /*bCooked=*/ false);
+							RenderData.Serialize(FreshAr, Owner, /*bCooked=*/ false);
 						}
 					}
 				}

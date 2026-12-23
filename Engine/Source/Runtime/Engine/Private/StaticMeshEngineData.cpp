@@ -20,6 +20,7 @@
 #include "UObject/UObjectIterator.h"
 
 #if WITH_EDITOR
+#include "Rendering/NaniteResources.h"
 #include "StaticMeshBuild/StaticMeshBuildEvents.h"
 #include "UObject/UnrealType.h"
 #endif
@@ -739,6 +740,13 @@ void FStaticMeshEngineData::OnBuiltFromMeshDescriptions(const FStaticMeshBuildMe
 void FStaticMeshEngineData::OnRenderDataReplaced()
 {
 	CollisionDataForCookedCooker.Reset();
+}
+#endif
+
+#if WITH_EDITOR
+bool FStaticMeshEngineData::ShouldCookStreamablePagesAsOptional(const ITargetPlatform* TargetPlatform) const
+{
+	return Nanite::ShouldCookStreamablePagesAsOptional(TargetPlatform);
 }
 #endif
 

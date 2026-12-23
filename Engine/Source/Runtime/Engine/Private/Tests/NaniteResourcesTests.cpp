@@ -354,7 +354,7 @@ bool FNaniteResourcesStreamingManagerEditorInfoTest::RunTest(const FString& Para
 		EditorData.DDCKey = UE::DerivedData::FCacheKeyProxy(Key);
 		EditorData.DDCRawHash = RawHash;
 
-		UE::StaticMesh::FRenderDataEngine::InitResources(RenderData, Owner);
+		RenderData.InitResources(Owner);
 		FlushRenderingCommands();
 		ON_SCOPE_EXIT { ReleaseIfRegistered(NaniteData.Resources); };
 		const uint32 RuntimeResourceID = NaniteData.Resources.RuntimeResourceID;
@@ -371,7 +371,7 @@ bool FNaniteResourcesStreamingManagerEditorInfoTest::RunTest(const FString& Para
 		const FEditorInfoSnapshot Readded = ReadEditorInfo(RuntimeResourceID);
 		UTEST_TRUE(TEXT("A second add keeps the editor info"), Readded.bFound && Readded.Key == Key && Readded.RawHash == RawHash);
 
-		UE::StaticMesh::FRenderDataEngine::ReleaseResources(RenderData);
+		RenderData.ReleaseResources(Owner);
 		FlushRenderingCommands();
 		UTEST_EQUAL(TEXT("The resources are unregistered"), NaniteData.Resources.RuntimeResourceID, uint32(INDEX_NONE));
 		UTEST_FALSE(TEXT("Removing the resources drops their editor info"), ReadEditorInfo(RuntimeResourceID).bFound);
@@ -380,7 +380,7 @@ bool FNaniteResourcesStreamingManagerEditorInfoTest::RunTest(const FString& Para
 		const UE::DerivedData::FCacheKey RebuiltKey = MakeTestCacheKey();
 		EditorData.DDCKey = UE::DerivedData::FCacheKeyProxy(RebuiltKey);
 		EditorData.DDCRawHash = RebuiltKey.Hash;
-		UE::StaticMesh::FRenderDataEngine::InitResources(RenderData, Owner);
+		RenderData.InitResources(Owner);
 		FlushRenderingCommands();
 		const FEditorInfoSnapshot Reregistered = ReadEditorInfo(NaniteData.Resources.RuntimeResourceID);
 		UTEST_TRUE(TEXT("Registering again uses the current cache state"), Reregistered.bFound && Reregistered.Key == RebuiltKey && Reregistered.RawHash == RebuiltKey.Hash);
@@ -392,7 +392,7 @@ bool FNaniteResourcesStreamingManagerEditorInfoTest::RunTest(const FString& Para
 		FStaticMeshNaniteData& NaniteData = *RenderData.NaniteData;
 		FillTestResources(NaniteData.Resources);
 
-		UE::StaticMesh::FRenderDataEngine::InitResources(RenderData, Owner);
+		RenderData.InitResources(Owner);
 		FlushRenderingCommands();
 		ON_SCOPE_EXIT { ReleaseIfRegistered(NaniteData.Resources); };
 		const FEditorInfoSnapshot Added = ReadEditorInfo(NaniteData.Resources.RuntimeResourceID);
@@ -400,7 +400,7 @@ bool FNaniteResourcesStreamingManagerEditorInfoTest::RunTest(const FString& Para
 		UTEST_TRUE(TEXT("An unowned render data has an empty cache key"), Added.Key.Hash.IsZero());
 		UTEST_TRUE(TEXT("An unowned render data has an empty raw hash"), Added.RawHash.IsZero());
 
-		UE::StaticMesh::FRenderDataEngine::ReleaseResources(RenderData);
+		RenderData.ReleaseResources(Owner);
 		FlushRenderingCommands();
 		// The stack local dies here: free the vertex factories InitResources made, now that the release has completed
 		UE::StaticMesh::FRenderDataEngine::FreeVertexFactories(RenderData);
