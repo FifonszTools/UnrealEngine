@@ -285,3 +285,6 @@ Engine/Extras/ThirdPartyNotUE/SDKs/HostLinux/**
 
 # Ignore agents
 /.agents
+
+# Ignore generated AndroidFileServer config (contains a SecurityToken)
+/Engine/Config/DefaultEngine.ini

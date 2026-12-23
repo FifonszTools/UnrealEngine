@@ -5,6 +5,9 @@ Unreal&reg; Engine, Copyright 1998 - 2026, Epic Games, Inc. All rights reserved.
 
 Welcome to the Unreal Engine source code!
 
+> [!NOTE]
+> This is an independently maintained fork of Unreal Engine. It is not an official Epic Games release. The original repository is [UnrealEngine/UnrealEngine](https://github.com/UnrealEngine/UnrealEngine).
+
 > [!IMPORTANT]
 > UE 5.9 introduced a new EULA that will govern this and subsequent releases. Depending on how you use Unreal Engine, you may be obligated to pay Epic either royalty payments, or seat subscription fees, or a combination. Please review the [EULA here](https://www.unrealengine.com/eula), or in [LICENSE.txt](LICENSE.txt) in the root of this repository, and make sure you understand how it applies to you. By downloading or using UE 5.9 or later, or by otherwise indicating your acceptance of the EULA, you are agreeing to be bound by its terms. If you do not or cannot agree to the terms of the EULA, please do not download or use Unreal Engine 5.9 or later. 
 
