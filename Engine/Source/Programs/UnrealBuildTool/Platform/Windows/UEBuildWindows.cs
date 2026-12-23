@@ -1331,6 +1331,11 @@ namespace UnrealBuildTool
 				target.bUsePCHFiles = false;
 			}
 
+			if (target.bEnableCppModules && target.WindowsPlatform.Compiler.IsClang() && !target.bGenerateProjectFiles && target.IntermediateEnvironment != UnrealIntermediateEnvironment.GenerateClangDatabase)
+			{
+				throw new BuildLogEventException("{Target} sets bEnableCppModules, which requires MSVC, but its compiler for {Platform} is {Compiler}. In its .Target.cs file, set that compiler to WindowsCompiler.VisualStudio (WindowsPlatform.Compiler for Win64, or the compiler setting of the platform's own target rules), and turn off bUseAutoRTFMCompiler, WindowsPlatform.bEnableAutoRTFMSanitizer, WindowsPlatform.bEnableInstrumentation and WindowsPlatform.bEnableUndefinedBehaviorSanitizer, and do not use StaticAnalyzer.Clang, because these settings switch the compiler to a Clang compiler.", target.Name, Platform, target.WindowsPlatform.Compiler);
+			}
+
 			// VS2022 IDE is supported but compiler is not
 			if (target.WindowsPlatform.Compiler == WindowsCompiler.VisualStudio2022)
 			{
