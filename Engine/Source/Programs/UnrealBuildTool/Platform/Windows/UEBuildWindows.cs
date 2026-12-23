@@ -1362,6 +1362,11 @@ namespace UnrealBuildTool
 			// Disable chaining PCH files
 			target.bChainPCHs = false;
 
+			if (DisableEditAndContinueForClang(target) && Interlocked.Exchange(ref s_clangEditAndContinueWarningLogged, 1) == 0)
+			{
+				Logger.LogWarning("Edit and Continue is not supported by {Compiler}. bSupportEditAndContinue and bAdaptiveUnityEnablesEditAndContinue are ignored and regular debug info is used. Use -Compiler=VisualStudio for Edit and Continue, or use Live Coding.", target.WindowsPlatform.Compiler);
+			}
+
 			// E&C support.
 			if (target.bSupportEditAndContinue || target.bAdaptiveUnityEnablesEditAndContinue)
 			{
@@ -1518,6 +1523,28 @@ namespace UnrealBuildTool
 				}
 				target.WindowsPlatform.ManifestFile = FileReference.Combine(Unreal.EngineDirectory, "Build", "Windows", "Resources", String.Format("Default-{0}.manifest", suffix)).FullName;
 			}
+		}
+
+		/// <summary>
+		/// Nonzero once the warning that a Clang compiler ignores Edit and Continue has been logged
+		/// </summary>
+		private static int s_clangEditAndContinueWarningLogged;
+
+		/// <summary>
+		/// Turns off Edit and Continue when the compiler of the target is a Clang compiler
+		/// </summary>
+		/// <param name="target">The target rules</param>
+		/// <returns>True if bSupportEditAndContinue or bAdaptiveUnityEnablesEditAndContinue was turned off; false otherwise</returns>
+		internal static bool DisableEditAndContinueForClang(TargetRules target)
+		{
+			if (!target.WindowsPlatform.Compiler.IsClang() || (!target.bSupportEditAndContinue && !target.bAdaptiveUnityEnablesEditAndContinue))
+			{
+				return false;
+			}
+
+			target.bSupportEditAndContinue = false;
+			target.bAdaptiveUnityEnablesEditAndContinue = false;
+			return true;
 		}
 
 		/// <summary>
