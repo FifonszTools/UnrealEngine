@@ -282,3 +282,6 @@ Engine/Extras/ThirdPartyNotUE/SDKs/HostLinux/**
 
 # Ignore Plugins
 /SharedPlugins
+
+# Ignore agents
+/.agents
