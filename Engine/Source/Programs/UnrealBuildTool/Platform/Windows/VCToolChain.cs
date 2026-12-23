@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.Versioning;
 using System.Text;
@@ -307,6 +308,10 @@ namespace UnrealBuildTool
 			if (EnvVars.Compiler != EnvVars.ToolChain)
 			{
 				externalDependencies.Add(FileItem.GetItemByFileReference(EnvVars.ToolchainCompilerPath));
+			}
+			if (Target.WindowsPlatform.bStripPrivateSymbols && UsesLldLink(Target.WindowsPlatform.Compiler, Target.WindowsPlatform.bAllowRadLinker) && OperatingSystem.IsWindows() && WindowsExports.TryGetPdbCopyLocation(out FileReference? pdbCopyLocation))
+			{
+				externalDependencies.Add(FileItem.GetItemByFileReference(pdbCopyLocation));
 			}
 		}
 
@@ -3008,6 +3013,85 @@ namespace UnrealBuildTool
 			}
 		}
 
+		/// <inheritdoc/>
+		public override ICollection<FileItem> PostBuild(ReadOnlyTargetRules target, FileItem executable, LinkEnvironment binaryLinkEnvironment, IActionGraphBuilder graph)
+		{
+			List<FileItem> outputFiles = [.. base.PostBuild(target, executable, binaryLinkEnvironment, graph)];
+
+			if (NeedsPdbStripAction(binaryLinkEnvironment, UseDwarf(binaryLinkEnvironment), Target.WindowsPlatform.bStripPrivateSymbols, Target.WindowsPlatform.Compiler, Target.WindowsPlatform.bAllowRadLinker))
+			{
+				DirectoryReference outputDirectory = binaryLinkEnvironment.OutputDirectory ?? executable.Location.Directory;
+				FileItem fullPdbFile = FileItem.GetItemByFileReference(FileReference.Combine(outputDirectory, executable.Location.GetFileNameWithoutExtension() + ".full.pdb"));
+				FileItem strippedPdbFile = FileItem.GetItemByFileReference(FileReference.Combine(outputDirectory, executable.Location.GetFileNameWithoutExtension() + ".pdb"));
+
+				FileReference? pdbCopyLocation;
+				if (!OperatingSystem.IsWindows() || !WindowsExports.TryGetPdbCopyLocation(out pdbCopyLocation))
+				{
+					throw new BuildLogEventException("Unable to find installation of pdbcopy.exe, which target {Target} requires to strip private symbols from {PdbFile} of {Binary} when linking with lld-link. This tool is included as part of the 'Windows Debugging Tools' component of the Windows 10 SDK (https://developer.microsoft.com/en-us/windows/downloads/windows-10-sdk). Alternatively, build with -Compiler=VisualStudio, or set WindowsPlatform.bStripPrivateSymbols = false or WindowsPlatform.Compiler = WindowsCompiler.VisualStudio in {TargetFile}.", target.Name, fullPdbFile.Location, executable.Location, $"{target.Name}.Target.cs");
+				}
+
+				CppRootPaths rootPaths = binaryLinkEnvironment.RootPaths;
+				Action stripAction = graph.CreateAction(ActionType.GenerateDebugInfo);
+				stripAction.RootPaths = rootPaths;
+				stripAction.WorkingDirectory = Unreal.EngineSourceDirectory;
+				stripAction.CommandPath = pdbCopyLocation;
+				stripAction.CommandVersion = GetPdbCopyVersion(pdbCopyLocation);
+				// pdbcopy does not read response files
+				stripAction.CommandArguments = $"\"{NormalizeCommandLinePath(fullPdbFile, rootPaths)}\" \"{NormalizeCommandLinePath(strippedPdbFile, rootPaths)}\" -p";
+				stripAction.PrerequisiteItems.Add(fullPdbFile);
+				stripAction.ProducedItems.Add(strippedPdbFile);
+				stripAction.DeleteItems.Add(strippedPdbFile);
+				stripAction.DeleteProducedItemsOnError = true;
+				stripAction.StatusDescription = strippedPdbFile.Name;
+				stripAction.CanExecuteRemotely = false;
+
+				outputFiles.Add(strippedPdbFile);
+			}
+
+			return outputFiles;
+		}
+
+		/// <summary>
+		/// File version of each pdbcopy.exe that a strip action runs
+		/// </summary>
+		private static readonly ConcurrentDictionary<FileReference, string> s_pdbCopyVersions = [];
+
+		/// <summary>
+		/// Gets the file version of a pdbcopy.exe, so that a different pdbcopy outdates the strip actions that run it
+		/// </summary>
+		/// <param name="pdbCopyLocation">Location of pdbcopy.exe</param>
+		/// <returns>The file version of pdbcopy.exe</returns>
+		private static string GetPdbCopyVersion(FileReference pdbCopyLocation) => s_pdbCopyVersions.GetOrAdd(pdbCopyLocation, x =>
+		{
+			FileVersionInfo versionInfo = FileVersionInfo.GetVersionInfo(x.FullName);
+			return new VersionNumber(versionInfo.FileMajorPart, versionInfo.FileMinorPart, versionInfo.FileBuildPart, versionInfo.FilePrivatePart).ToString();
+		});
+
+		/// <summary>
+		/// Determines whether a target links with lld-link
+		/// </summary>
+		/// <param name="compiler">Compiler of the target</param>
+		/// <param name="allowRadLinker">Whether the target links with radlink</param>
+		/// <returns>True if the target links with lld-link</returns>
+		internal static bool UsesLldLink(WindowsCompiler compiler, bool allowRadLinker)
+		{
+			return compiler.IsClang() && !allowRadLinker;
+		}
+
+		/// <summary>
+		/// Determines whether a binary needs a post-link action that writes its stripped pdb from its full pdb
+		/// </summary>
+		/// <param name="binaryLinkEnvironment">Link environment of the binary</param>
+		/// <param name="useDwarf">Whether the link writes DWARF instead of a pdb</param>
+		/// <param name="stripPrivateSymbols">Whether the target strips private symbols</param>
+		/// <param name="compiler">Compiler of the target</param>
+		/// <param name="allowRadLinker">Whether the target links with radlink</param>
+		/// <returns>True if the binary needs the action</returns>
+		internal static bool NeedsPdbStripAction(LinkEnvironment binaryLinkEnvironment, bool useDwarf, bool stripPrivateSymbols, WindowsCompiler compiler, bool allowRadLinker)
+		{
+			return !binaryLinkEnvironment.IsBuildingLibrary && binaryLinkEnvironment.CreateDebugInfo && !useDwarf && stripPrivateSymbols && UsesLldLink(compiler, allowRadLinker);
+		}
+
 		public virtual FileReference GetApplicationIcon(FileReference? projectFile)
 		{
 			if (Target.WindowsPlatform.ApplicationIcon != null)
@@ -3650,9 +3734,13 @@ namespace UnrealBuildTool
 						// If stripping private symbols, write the full pdb as .full.pdb
 						if (Target.WindowsPlatform.bStripPrivateSymbols)
 						{
-							FileItem strippedPDBFile = FileItem.GetItemByFileReference(pdbFilePath);
-							arguments.Add($"/PDBSTRIPPED:\"{NormalizeCommandLinePath(strippedPDBFile, rootPaths)}\"");
-							producedItems.Add(strippedPDBFile);
+							// lld-link ignores /PDBSTRIPPED, so PostBuild writes the stripped pdb with pdbcopy
+							if (!UsesLldLink(Target.WindowsPlatform.Compiler, Target.WindowsPlatform.bAllowRadLinker))
+							{
+								FileItem strippedPDBFile = FileItem.GetItemByFileReference(pdbFilePath);
+								arguments.Add($"/PDBSTRIPPED:\"{NormalizeCommandLinePath(strippedPDBFile, rootPaths)}\"");
+								producedItems.Add(strippedPDBFile);
+							}
 
 							pdbFilePath = FileReference.Combine(linkEnvironment.OutputDirectory!, Path.GetFileNameWithoutExtension(outputFile.AbsolutePath) + ".full.pdb");
 						}
