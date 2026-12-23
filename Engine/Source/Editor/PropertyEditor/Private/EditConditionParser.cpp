@@ -832,7 +832,11 @@ FEditConditionParser::FEditConditionParser()
 	CreateEnumOperators(OperatorJumpTable);
 }
 
+#if WITH_FS_EDIT_CONDITION
+TValueOrError<bool, FText> FEditConditionParser::Evaluate(const FEditConditionExpression& Expression, const IEditConditionContext& Context, bool bInLog) const
+#else
 TValueOrError<bool, FText> FEditConditionParser::Evaluate(const FEditConditionExpression& Expression, const IEditConditionContext& Context) const
+#endif
 {
 	using namespace EditConditionParserTokens;
 	
@@ -863,7 +867,11 @@ TValueOrError<bool, FText> FEditConditionParser::Evaluate(const FEditConditionEx
 			}
 		}
 	}
+#if WITH_FS_EDIT_CONDITION
+	else if (bInLog)
+#else
 	else
+#endif
 	{
 		LogEditConditionError(Result, &Context);
 	}

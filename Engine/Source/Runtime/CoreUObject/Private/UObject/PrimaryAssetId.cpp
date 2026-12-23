@@ -134,6 +134,16 @@ bool FPrimaryAssetId::SerializeFromMismatchedTag(struct FPropertyTag const& Tag,
 	return false;
 }
 
+#if WITH_FS_PRIMARY_ASSET_ID
+void FPrimaryAssetId::PostSerialize(const FArchive& Ar)
+{
+	if (Ar.IsSaving() && !Ar.IsSaveGame() && IsValid())
+	{
+		Ar.MarkSearchableName(FPrimaryAssetId::StaticStruct(), *ToString());
+	}
+}
+#endif
+
 FStringBuilderBase& operator<<(FStringBuilderBase& Builder, const FPrimaryAssetId& Id)
 {
 	return Builder << Id.PrimaryAssetType.GetName() << ":" << Id.PrimaryAssetName;

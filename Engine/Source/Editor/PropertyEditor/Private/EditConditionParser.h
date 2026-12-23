@@ -7,9 +7,14 @@
 #include "Containers/UnrealString.h"
 #include "CoreTypes.h"
 #include "Misc/ExpressionParserTypes.h"
+#include "Misc/FSEngineChanges.h"
 #include "Templates/SharedPointer.h"
 #include "Templates/UnrealTemplate.h"
 #include "Templates/ValueOrError.h"
+
+#ifndef WITH_FS_EDIT_CONDITION
+	#define WITH_FS_EDIT_CONDITION (WITH_FS_GLOBAL && 1)
+#endif
 
 class FText;
 
@@ -106,7 +111,11 @@ public:
 	TArray<FCompiledToken> Tokens;
 };
 
+#if WITH_FS_EDIT_CONDITION
+class PROPERTYEDITOR_API FEditConditionParser
+#else
 class FEditConditionParser
+#endif
 {
 public:
 	FEditConditionParser();
@@ -126,7 +135,11 @@ public:
 	 * Evaluate the given expression within the given context.
 	 * @returns The result of the evaluated expression if valid, invalid TOptional if the evaluation failed or produced a non-bool result.
 	 */
+#if WITH_FS_EDIT_CONDITION
+	TValueOrError<bool, FText> Evaluate(const FEditConditionExpression& Expression, const IEditConditionContext& Context, bool bInLog = true) const;
+#else
 	TValueOrError<bool, FText> Evaluate(const FEditConditionExpression& Expression, const IEditConditionContext& Context) const;
+#endif
 
 private:
 	FTokenDefinitions TokenDefinitions;

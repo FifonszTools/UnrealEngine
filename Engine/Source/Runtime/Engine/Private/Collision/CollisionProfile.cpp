@@ -17,6 +17,16 @@ constexpr uint32 MaxNumCollisionChannels = 64;
 // do not chnage this name. This value is serialize to other object, if you change, it will mess up serialization, you'll need to fix up name by versioning
 FName UCollisionProfile::CustomCollisionProfileName = FName("Custom");
 
+#if WITH_FS_COLLISION_PROFILE
+void FCollisionProfileName::PostSerialize(const FArchive& Ar)
+{
+	if (Ar.IsSaving() && !Ar.IsSaveGame() && Name != NAME_None)
+	{
+		Ar.MarkSearchableName(FCollisionProfileName::StaticStruct(), Name);
+	}
+}
+#endif
+
 //////////////////////////////////////////////////////////////////////////
 FCollisionResponseTemplate::FCollisionResponseTemplate()
 	: CollisionEnabled(ECollisionEnabled::NoCollision)

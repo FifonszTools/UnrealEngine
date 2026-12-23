@@ -7,6 +7,7 @@
 #include "UObject/ObjectMacros.h"
 #include "Engine/EngineTypes.h"
 #include "Engine/DeveloperSettings.h"
+#include "Misc/FSEngineChanges.h"
 
 /**
  *	This will hold all of our enums and types and such that we need to
@@ -14,6 +15,10 @@
  */
 
 #include "CollisionProfile.generated.h"
+
+#ifndef WITH_FS_COLLISION_PROFILE
+	#define WITH_FS_COLLISION_PROFILE (WITH_FS_GLOBAL && 1)
+#endif
 
 struct FBodyInstance;
 struct FCollisionResponseParams;
@@ -33,9 +38,24 @@ struct FCollisionProfileName
 		: Name(InName)
 	{}
 
+#if WITH_FS_COLLISION_PROFILE
+	void PostSerialize(const FArchive& Ar);
+#endif
+
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = Collision)
 	FName Name;
 };
+
+#if WITH_FS_COLLISION_PROFILE
+template<>
+struct TStructOpsTypeTraits<FCollisionProfileName> : public TStructOpsTypeTraitsBase2<FCollisionProfileName>
+{
+	enum
+	{
+		WithPostSerialize = true
+	};
+};
+#endif
 
 
 /**

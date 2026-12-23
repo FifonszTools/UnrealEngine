@@ -6,6 +6,7 @@
 #include "Containers/StringFwd.h"
 #include "Containers/UnrealString.h"
 #include "HAL/Platform.h"
+#include "Misc/FSEngineChanges.h"
 #include "Misc/StringBuilder.h"
 #include "Serialization/Archive.h"
 #include "Serialization/StructuredArchive.h"
@@ -15,6 +16,10 @@
 #include "UObject/UnrealNames.h"
 
 #include "PrimaryAssetId.generated.h"
+
+#ifndef WITH_FS_PRIMARY_ASSET_ID
+	#define WITH_FS_PRIMARY_ASSET_ID (WITH_FS_GLOBAL && 1)
+#endif
 
 class FCbWriter;
 class FOutputDevice;
@@ -224,6 +229,10 @@ struct FPrimaryAssetId
 	bool ImportTextItem(const TCHAR*& Buffer, int32 PortFlags, UObject* Parent, FOutputDevice* ErrorText);
 	bool SerializeFromMismatchedTag(struct FPropertyTag const& Tag, FStructuredArchive::FSlot Slot);
 
+#if WITH_FS_PRIMARY_ASSET_ID
+	void PostSerialize(const FArchive& Ar);
+#endif
+
 	[[nodiscard]] friend inline uint32 GetTypeHash(const FPrimaryAssetId& Key)
 	{
 		uint32 Hash = 0;
@@ -266,6 +275,9 @@ struct TStructOpsTypeTraits<FPrimaryAssetId> : public TStructOpsTypeTraitsBase2<
 		WithExportTextItem = true,
 		WithImportTextItem = true,
 		WithStructuredSerializeFromMismatchedTag = true,
+#if WITH_FS_PRIMARY_ASSET_ID
+		WithPostSerialize = true,
+#endif
 	};
 };
 
