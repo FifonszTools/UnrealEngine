@@ -305,7 +305,7 @@ void SThumbnailLarge::Construct(const SThumbnailLarge::FArguments& InArgs)
 					SNew(SImage)
 					.Image(this, &SThumbnailLarge::GetLoadedStateIcon)
 					.ColorAndOpacity(FCoreStyle::Get().GetWidgetStyle<FTextBlockStyle>("NormalText").ColorAndOpacity)
-					.Visibility_Lambda([IsVisible = InArgs._IsVisibleLoadedState, IsChecked = InArgs._IsChecked, IsLoaded = InArgs._IsLoaded]() { return IsVisible.Get() && (IsChecked.Get() || IsLoaded.Get()) ? EVisibility::Visible : EVisibility::Hidden; })
+					.Visibility_Lambda([IsVisible = InArgs._IsVisibleLoadedState, IsChecked = InArgs._IsChecked, IsLoaded = InArgs._IsLoaded]() { return (IsVisible.Get() && (IsChecked.Get() || IsLoaded.Get())) ? EVisibility::Visible : EVisibility::Hidden; })
 				]
 				+ SHorizontalBox::Slot()
 				.VAlign(VAlign_Center)
@@ -314,7 +314,7 @@ void SThumbnailLarge::Construct(const SThumbnailLarge::FArguments& InArgs)
 					SNew(STextBlock)
 					.Text(this, &SThumbnailLarge::GetLoadedStateText)
 					.Font(FCoreStyle::GetDefaultFontStyle("Regular", 8))
-					.Visibility_Lambda([IsVisible = InArgs._IsVisibleLoadedState, IsChecked = InArgs._IsChecked, IsLoaded = InArgs._IsLoaded]() { return IsVisible.Get() && (IsChecked.Get() || IsLoaded.Get()) ? EVisibility::Visible : EVisibility::Hidden; })
+					.Visibility_Lambda([IsVisible = InArgs._IsVisibleLoadedState, IsChecked = InArgs._IsChecked, IsLoaded = InArgs._IsLoaded]() { return (IsVisible.Get() && (IsChecked.Get() || IsLoaded.Get())) ? EVisibility::Visible : EVisibility::Hidden; })
 				]
 			]
 		]
