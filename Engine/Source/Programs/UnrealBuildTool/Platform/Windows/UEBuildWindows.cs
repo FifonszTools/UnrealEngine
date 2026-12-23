@@ -1264,15 +1264,6 @@ namespace UnrealBuildTool
 				}
 			}
 
-			if (target.WindowsPlatform.bEnableUndefinedBehaviorSanitizer)
-			{
-				// UBSan currently requires a clang toolchain
-				if (!target.WindowsPlatform.Compiler.IsClang())
-				{
-					target.WindowsPlatform.Compiler = WindowsCompiler.Clang;
-				}
-			}
-
 			if (target.WindowsPlatform.bEnableAutoRTFMSanitizer)
 			{
 				target.WindowsPlatform.Compiler = WindowsCompiler.EpicClang;
@@ -1290,6 +1281,15 @@ namespace UnrealBuildTool
 			if (target.WindowsPlatform.Compiler == WindowsCompiler.Default)
 			{
 				target.WindowsPlatform.Compiler = GetDefaultCompiler(target, target.WindowsPlatform.Architecture, Logger, !Platform.IsInGroup(UnrealPlatformGroup.Microsoft));
+			}
+
+			if (target.WindowsPlatform.bEnableUndefinedBehaviorSanitizer)
+			{
+				// UBSan currently requires a clang toolchain
+				if (!target.WindowsPlatform.Compiler.IsClang())
+				{
+					target.WindowsPlatform.Compiler = GetUndefinedBehaviorSanitizerCompiler(target.WindowsPlatform.Compiler, MicrosoftPlatformSDK.HasValidCompiler(WindowsCompiler.EpicClang, target.WindowsPlatform.Architecture, Logger));
+				}
 			}
 
 			// Set the toolchain version if necessary
@@ -1477,6 +1477,17 @@ namespace UnrealBuildTool
 					Logger.LogInformation("Compiler {Compiler} does not currently support combining header units and LTCG", target.WindowsPlatform.Compiler);
 					target.bUseHeaderUnitsForPch = false;
 				}
+
+				if (target.WindowsPlatform.Compiler.IsClang() && !target.bGenerateProjectFiles && !target.bDisableLinking)
+				{
+					ValidateClangRuntimes(target, target.WindowsPlatform._environment);
+				}
+			}
+
+			if (target.WindowsPlatform.bEnableAddressSanitizer && target.WindowsPlatform.Compiler.IsClang() && target.Configuration == UnrealTargetConfiguration.Debug && target.bDebugBuildsActuallyUseDebugCRT)
+			{
+				Logger.LogInformation("{Compiler} does not support AddressSanitizer with the debug CRT; bDebugBuildsActuallyUseDebugCRT is ignored.", target.WindowsPlatform.Compiler);
+				target.bDebugBuildsActuallyUseDebugCRT = false;
 			}
 
 			if (target.StaticAllocator == StaticAllocatorType.None)
@@ -1626,6 +1637,50 @@ namespace UnrealBuildTool
 					{
 						Logger.LogInformation("{Toolchain} toolchain version {Version} is newer than latest preferred version {PreferredVersion}. Please use caution as this toolchain has not been heavily tested", WindowsPlatform.GetCompilerName(target.WindowsPlatform.ToolChain), target.WindowsPlatform._environment.ToolChainVersion, preferred);
 					}
+				}
+			}
+		}
+
+		/// <summary>
+		/// Gets the compiler of a target that enables UndefinedBehaviorSanitizer
+		/// </summary>
+		/// <param name="compiler">The compiler of the target</param>
+		/// <param name="epicClangInstalled">Whether a valid EpicClang is installed for the target architecture</param>
+		/// <returns>The compiler if it is Clang based, else EpicClang when installed, else Clang</returns>
+		internal static WindowsCompiler GetUndefinedBehaviorSanitizerCompiler(WindowsCompiler compiler, bool epicClangInstalled)
+		{
+			if (compiler.IsClang())
+			{
+				return compiler;
+			}
+			return epicClangInstalled ? WindowsCompiler.EpicClang : WindowsCompiler.Clang;
+		}
+
+		/// <summary>
+		/// Checks that the Clang runtimes of the enabled sanitizers and code coverage exist for the architecture of the target
+		/// </summary>
+		/// <param name="target">The target</param>
+		/// <param name="environment">The VC environment of the target</param>
+		private static void ValidateClangRuntimes(TargetRules target, VCEnvironment environment)
+		{
+			(bool Enabled, string Feature, string Name)[] runtimes =
+			[
+				(target.WindowsPlatform.bEnableAddressSanitizer, "AddressSanitizer", "clang_rt.asan_dynamic"),
+				(target.WindowsPlatform.bEnableUndefinedBehaviorSanitizer, "UndefinedBehaviorSanitizer", "clang_rt.ubsan_standalone"),
+				(target.bCodeCoverage, "code coverage", "clang_rt.profile"),
+			];
+			foreach ((bool Enabled, string Feature, string Name) runtime in runtimes.Where(x => x.Enabled))
+			{
+				if (environment.Architecture == UnrealArch.Arm64ec)
+				{
+					throw new BuildLogEventException("{Target} cannot use {Feature} on {Architecture} because Clang has no runtime for it. Build with -Architecture=arm64 or -Architecture=x64.", target.Name, runtime.Feature, environment.Architecture);
+				}
+
+				FileReference runtimeFile = FileReference.Combine(environment.ClangWindowsRuntimeDir, $"{runtime.Name}{VCToolChain.GetClangRuntimeSuffix(environment.Compiler, environment.Architecture)}.lib");
+				if (!FileReference.Exists(runtimeFile))
+				{
+					string fix = environment.Architecture.bIsX64 ? "Build with a compiler that ships it." : "Build with -Architecture=x64 or with a compiler that ships it.";
+					throw new BuildLogEventException("{Target} {Architecture} requires {RuntimeFile} for {Feature}, but the file is missing. {Fix}", target.Name, environment.Architecture, runtimeFile, runtime.Feature, fix);
 				}
 			}
 		}

@@ -2062,25 +2062,13 @@ namespace UnrealBuildTool
 				// With clang we seemingly need to explicitly pass the .lib's to link against for ASan.
 				if (Target.WindowsPlatform.Compiler.IsClang())
 				{
-					DirectoryReference asanRuntimeDir;
-					string asanArchSuffix;
-					if (EnvVars.Architecture == UnrealArch.X64)
-					{
-						asanRuntimeDir = EnvVars.ClangWindowsRuntimeDir;
-						// EpicClang ships un-suffixed runtimes (per-target layout); upstream Clang keeps the -<arch> suffix.
-						asanArchSuffix = Target.WindowsPlatform.Compiler == WindowsCompiler.EpicClang ? "" : "-x86_64";
-					}
-					else
-					{
-						throw new BuildException("Unsupported build architecture for Address Sanitizer");
-					}
+					DirectoryReference asanRuntimeDir = EnvVars.ClangWindowsRuntimeDir;
+					string asanArchSuffix = GetClangRuntimeSuffix(Target.WindowsPlatform.Compiler, EnvVars.Architecture);
 
 					// Insert the ASan libraries explicitly at the start so that they lead the import table and initialize before other libs
-					string asanRuntimeLib = $"clang_rt.asan_dynamic{asanArchSuffix}.lib";
-					string asanDebugRuntimeLib = $"clang_rt.asan_dbg_dynamic{asanArchSuffix}.lib";
 					List<FileReference> asanLibraries =
 					[
-						FileReference.Combine(asanRuntimeDir, Target.bDebugBuildsActuallyUseDebugCRT ? asanDebugRuntimeLib : asanRuntimeLib),
+						FileReference.Combine(asanRuntimeDir, $"clang_rt.asan_dynamic{asanArchSuffix}.lib"),
 						FileReference.Combine(asanRuntimeDir, $"clang_rt.asan_dynamic_runtime_thunk{asanArchSuffix}.lib")
 					];
 					linkEnvironment.Libraries.InsertRange(0, asanLibraries);
@@ -2092,20 +2080,8 @@ namespace UnrealBuildTool
 				// With clang we seemingly need to explicitly pass the .lib's to link against for UBSan.
 				if (Target.WindowsPlatform.Compiler.IsClang())
 				{
-					DirectoryReference ubsanRuntimeDir;
-					string ubsanArchSuffix;
-					if (EnvVars.Architecture == UnrealArch.X64)
-					{
-						ubsanRuntimeDir = EnvVars.ClangWindowsRuntimeDir;
-						// EpicClang ships un-suffixed runtimes (per-target layout); upstream Clang keeps the -<arch> suffix.
-						ubsanArchSuffix = Target.WindowsPlatform.Compiler == WindowsCompiler.EpicClang ? "" : "-x86_64";
-					}
-					else
-					{
-						throw new BuildException("Unsupported build architecture for Undefined Behavior Sanitizer");
-					}
-					string ubsanRuntimeLib = $"clang_rt.ubsan_standalone{ubsanArchSuffix}.lib";
-					linkEnvironment.Libraries.Add(FileReference.Combine(ubsanRuntimeDir, ubsanRuntimeLib));
+					string ubsanRuntimeLib = $"clang_rt.ubsan_standalone{GetClangRuntimeSuffix(Target.WindowsPlatform.Compiler, EnvVars.Architecture)}.lib";
+					linkEnvironment.Libraries.Add(FileReference.Combine(EnvVars.ClangWindowsRuntimeDir, ubsanRuntimeLib));
 				}
 			}
 			
@@ -2114,22 +2090,12 @@ namespace UnrealBuildTool
 				// Link the clang profile runtime.
 				if (Target.WindowsPlatform.Compiler.IsClang())
 				{
-					DirectoryReference profileRuntimeDir;
-					string profileArchSuffix;
-					if (EnvVars.Architecture == UnrealArch.X64)
+					if (EnvVars.Architecture == UnrealArch.Arm64ec)
 					{
-						profileRuntimeDir = EnvVars.ClangWindowsRuntimeDir;
-						// EpicClang deploys the profile runtime without the -<arch> suffix (matching the
-						// bare clang_rt.profile.lib its coverage /DEFAULTLIB directive requests); other
-						// Clang layouts keep the suffix.
-						profileArchSuffix = Target.WindowsPlatform.Compiler == WindowsCompiler.EpicClang ? "" : "-x86_64";
+						throw new BuildLogEventException("{Target} cannot use code coverage on {Architecture} because Clang has no runtime for it. Build with -Architecture=arm64 or -Architecture=x64.", Target.Name, EnvVars.Architecture);
 					}
-					else
-					{
-						throw new BuildException("Unsupported build architecture for Code Coverage");
-					}
-					string profileRuntimeLib = $"clang_rt.profile{profileArchSuffix}.lib";
-					linkEnvironment.Libraries.Add(FileReference.Combine(profileRuntimeDir, profileRuntimeLib));
+					string profileRuntimeLib = $"clang_rt.profile{GetClangRuntimeSuffix(Target.WindowsPlatform.Compiler, EnvVars.Architecture)}.lib";
+					linkEnvironment.Libraries.Add(FileReference.Combine(EnvVars.ClangWindowsRuntimeDir, profileRuntimeLib));
 
 					// Export the LLVM profile entry points so the exe can flush each DLL's profile.
 					if (linkEnvironment.IsBuildingDLL)
@@ -2142,6 +2108,21 @@ namespace UnrealBuildTool
 					}
 				}
 			}
+		}
+
+		/// <summary>
+		/// Gets the architecture suffix of the Clang compiler-rt runtime file names
+		/// </summary>
+		/// <param name="compiler">The Clang compiler</param>
+		/// <param name="architecture">The target architecture</param>
+		/// <returns>An empty suffix for EpicClang, else -x86_64 for x64 and -aarch64 for the other architectures</returns>
+		internal static string GetClangRuntimeSuffix(WindowsCompiler compiler, UnrealArch architecture)
+		{
+			if (compiler == WindowsCompiler.EpicClang)
+			{
+				return "";
+			}
+			return architecture.bIsX64 ? "-x86_64" : "-aarch64";
 		}
 
 		protected virtual void AppendLibArguments(LinkEnvironment linkEnvironment, List<string> arguments)
@@ -2949,18 +2930,15 @@ namespace UnrealBuildTool
 			{
 				DirectoryReference asanRuntimeDir;
 				string asanArchSuffix;
-				if (EnvVars.Architecture == UnrealArch.X64)
+				if (Target.WindowsPlatform.Compiler.IsClang())
 				{
-					if (Target.WindowsPlatform.Compiler.IsClang())
-					{
-						asanRuntimeDir = EnvVars.ClangWindowsRuntimeDir;
-					}
-					else
-					{
-						asanRuntimeDir = DirectoryReference.Combine(EnvVars.ToolChainDir, "bin", "Hostx64", "x64");
-					}
-					// EpicClang ships un-suffixed runtimes (per-target layout); upstream Clang and MSVC keep the -<arch> suffix.
-					asanArchSuffix = Target.WindowsPlatform.Compiler == WindowsCompiler.EpicClang ? "" : "-x86_64";
+					asanRuntimeDir = EnvVars.ClangWindowsRuntimeDir;
+					asanArchSuffix = GetClangRuntimeSuffix(Target.WindowsPlatform.Compiler, EnvVars.Architecture);
+				}
+				else if (EnvVars.Architecture == UnrealArch.X64)
+				{
+					asanRuntimeDir = DirectoryReference.Combine(EnvVars.ToolChainDir, "bin", "Hostx64", "x64");
+					asanArchSuffix = "-x86_64";
 				}
 				else
 				{
@@ -2972,7 +2950,7 @@ namespace UnrealBuildTool
 
 				runtimeDependencies.Add(new RuntimeDependency(FileReference.Combine(exeDir, asanRuntimeDLL), StagedFileType.NonUFS));
 				targetFileToSourceFile[FileReference.Combine(exeDir, asanRuntimeDLL)] = FileReference.Combine(asanRuntimeDir, asanRuntimeDLL);
-				if (Target.bDebugBuildsActuallyUseDebugCRT)
+				if (Target.Configuration == UnrealTargetConfiguration.Debug && Target.bDebugBuildsActuallyUseDebugCRT)
 				{
 					runtimeDependencies.Add(new RuntimeDependency(FileReference.Combine(exeDir, asanDebugRuntimeDLL), StagedFileType.NonUFS));
 					targetFileToSourceFile[FileReference.Combine(exeDir, asanDebugRuntimeDLL)] = FileReference.Combine(asanRuntimeDir, asanDebugRuntimeDLL);
