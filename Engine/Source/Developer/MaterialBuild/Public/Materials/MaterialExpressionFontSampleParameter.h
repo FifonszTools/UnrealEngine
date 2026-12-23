@@ -11,11 +11,13 @@
 #include "Materials/MaterialExpressionFontSample.h"
 #include "MaterialExpressionFontSampleParameter.generated.h"
 
+#define UE_API MATERIALBUILD_API
+
 class UFont;
 struct FMaterialParameterInfo;
 
 #if WITH_EDITOR
-UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
+UCLASS(collapsecategories, hidecategories=Object, MinimalAPI, Partial, ScriptPackage=Engine)
 class UMaterialExpressionFontSampleParameter : public UMaterialExpressionFontSample
 {
 	GENERATED_UCLASS_BODY()
@@ -38,7 +40,6 @@ class UMaterialExpressionFontSampleParameter : public UMaterialExpressionFontSam
 
 	//~ Begin UMaterialExpression Interface
 	virtual void Build(FMaterialEmitter& Emitter) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual bool MatchesSearchQuery( const TCHAR* SearchQuery ) override;
 	virtual bool CanRenameNode() const override { return true; }
@@ -76,19 +77,16 @@ class UMaterialExpressionFontSampleParameter : public UMaterialExpressionFontSam
 	}
 	//~ End UMaterialExpression Interface
 	
-	bool SetParameterValue(FName InParameterName, UFont* InFontValue, int32 InFontPage, EMaterialExpressionSetParameterValueFlags Flags = EMaterialExpressionSetParameterValueFlags::None);
+	UE_API bool SetParameterValue(FName InParameterName, UFont* InFontValue, int32 InFontPage, EMaterialExpressionSetParameterValueFlags Flags = EMaterialExpressionSetParameterValueFlags::None);
 
-	/**
-	*	Sets the default Font if none is set
-	*/
-	virtual void SetDefaultFont();
-	
 	virtual FGuid& GetParameterExpressionId() override
 	{
 		return ExpressionGUID;
 	}
 };
 #endif // WITH_EDITOR
+
+#undef UE_API
 
 
 

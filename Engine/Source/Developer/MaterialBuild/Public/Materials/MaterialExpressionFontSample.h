@@ -5,9 +5,6 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Engine/EngineTypes.h"
-#include "RHIShaderPlatform.h"
-#include "Templates/Tuple.h"
 #include "UObject/ObjectMacros.h"
 
 #if WITH_EDITOR
@@ -15,19 +12,8 @@
 #endif
 #include "MaterialExpressionFontSample.generated.h"
 
-class UTexture;
-class ITargetPlatform;
-
-namespace UE
-{
-namespace Shader
-{
-struct FTextureValue;
-}
-}
-
 #if WITH_EDITOR
-UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
+UCLASS(collapsecategories, hidecategories=Object, MinimalAPI, Partial, ScriptPackage=Engine)
 class UMaterialExpressionFontSample : public UMaterialExpression
 {
 	GENERATED_UCLASS_BODY()
@@ -43,7 +29,6 @@ class UMaterialExpressionFontSample : public UMaterialExpression
 
 	//~ Begin UMaterialExpression Interface
 	virtual void Build(FMaterialEmitter& Emitter) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual bool MatchesSearchQuery(const TCHAR* SearchQuery) override;
 	virtual int32 GetWidth() const override;
@@ -58,9 +43,6 @@ class UMaterialExpressionFontSample : public UMaterialExpression
 
 	virtual bool CanReferenceTexture() const override { return true; }
 	//~ End UMaterialExpression Interface
-
-protected:
-	TTuple<bool, UTexture*, EMaterialSamplerType, FString> ValidateAndGetTextureSampler(EShaderPlatform ShaderPlatform, const ITargetPlatform* TargetPlatform);
 };
 #endif // WITH_EDITOR
 

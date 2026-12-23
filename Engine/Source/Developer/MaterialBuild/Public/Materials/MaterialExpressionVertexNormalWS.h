@@ -12,7 +12,7 @@
 #include "MaterialExpressionVertexNormalWS.generated.h"
 
 #if WITH_EDITOR
-UCLASS(MinimalAPI, collapsecategories, hidecategories=Object)
+UCLASS(MinimalAPI, collapsecategories, hidecategories=Object, Partial, ScriptPackage=Engine)
 class UMaterialExpressionVertexNormalWS : public UMaterialExpressionExternalCodeBase
 {
 	GENERATED_BODY()
@@ -20,7 +20,6 @@ class UMaterialExpressionVertexNormalWS : public UMaterialExpressionExternalCode
 public:
 
 	//~ Begin UMaterialExpression Interface
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	//~ End UMaterialExpression Interface
 };

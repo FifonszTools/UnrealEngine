@@ -10,7 +10,7 @@
 #include "MaterialExpressionFontSignedDistance.generated.h"
 
 #if WITH_EDITOR
-UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
+UCLASS(collapsecategories, hidecategories=Object, MinimalAPI, ScriptPackage=Engine)
 class UMaterialExpressionFontSignedDistance : public UMaterialExpressionExternalCodeBase
 {
 	GENERATED_UCLASS_BODY()

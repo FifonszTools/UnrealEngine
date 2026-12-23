@@ -5,6 +5,8 @@
 
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 
+#include "Engine/Font.h"
+#include "Engine/Texture2D.h"
 #include "HAL/IConsoleManager.h"
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
@@ -36,6 +38,10 @@
 #include "Materials/MaterialExpressionDistanceToNearestSurface.h"
 #include "Materials/MaterialExpressionEyeAdaptation.h"
 #include "Materials/MaterialExpressionEyeAdaptationInverse.h"
+#include "Materials/MaterialExpressionFontSample.h"
+#include "Materials/MaterialExpressionFontSampleParameter.h"
+#include "Materials/MaterialExpressionHairAttributes.h"
+#include "Materials/MaterialExpressionHairColor.h"
 #include "Materials/MaterialExpressionLightVector.h"
 #include "Materials/MaterialExpressionLightmapUVs.h"
 #include "Materials/MaterialExpressionLocalPosition.h"
@@ -91,6 +97,9 @@
 #include "Materials/MaterialExpressionTwoSidedSign.h"
 #include "Materials/MaterialExpressionUserSceneTexture.h"
 #include "Materials/MaterialExpressionVectorNoise.h"
+#include "Materials/MaterialExpressionVertexColor.h"
+#include "Materials/MaterialExpressionVertexNormalWS.h"
+#include "Materials/MaterialExpressionVertexTangentWS.h"
 #include "Materials/MaterialExpressionViewProperty.h"
 #include "Materials/MaterialExpressionViewSize.h"
 #include "Materials/MaterialExpressionVolumetricAdvancedMaterialInput.h"
@@ -150,8 +159,8 @@ namespace MaterialTranslationLegacyBatch3Tests
 
 	// Translates the material with the legacy translator, which runs the Compile of each expression through FHLSLMaterialTranslator,
 	// and returns the generated Material.ush, or an empty string when the translation fails. The compile errors go to OutErrors, or
-	// to the test when OutErrors is null.
-	static FString TranslateLegacy(FAutomationTestBase& Test, UMaterial& Material, TArray<FString>* OutErrors = nullptr)
+	// to the test when OutErrors is null. A successful translation's output, such as its uniform expressions, goes to OutCompilationOutput.
+	static FString TranslateLegacy(FAutomationTestBase& Test, UMaterial& Material, TArray<FString>* OutErrors = nullptr, FMaterialCompilationOutput* OutCompilationOutput = nullptr)
 	{
 		Material.UpdateCachedExpressionData();
 
@@ -202,6 +211,10 @@ namespace MaterialTranslationLegacyBatch3Tests
 				Test.AddError(TEXT("The legacy translation of the test material failed."));
 			}
 			return FString();
+		}
+		if (OutCompilationOutput)
+		{
+			*OutCompilationOutput = CompilationOutput;
 		}
 
 		const FString* Source = Environment->IncludeVirtualPathToContentsMap.Find(TEXT("/Engine/Generated/Material.ush"));
@@ -1262,6 +1275,179 @@ bool FMaterialTranslationLegacyBatch4DistanceNoiseTest::RunTest(const FString& P
 		const FString Source = TranslateLegacy(*this, *Material);
 		const bool bYes = IsMobilePlatform(GMaxRHIShaderPlatform) ? IsMobileDistanceFieldEnabled(GMaxRHIShaderPlatform) : IsUsingDistanceFields(GMaxRHIShaderPlatform);
 		UTEST_TRUE(TEXT("The switch takes the input the shader platform selects"), Source.Contains(bYes ? TEXT("PixelMaterialInputs.Roughness = 1.00000000f;") : TEXT("PixelMaterialInputs.Roughness = 0.25000000f;")));
+	}
+
+	return true;
+}
+
+// The legacy translator runs the Compile of the hair, font and vertex attribute expressions through their FMaterialExpressionTranslation partials.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialTranslationLegacyHairFontVertexTest,
+	"System.Engine.Materials.Translation.Legacy.HairFontVertexExpressions",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FMaterialTranslationLegacyHairFontVertexTest::RunTest(const FString& Parameters)
+{
+	using namespace MaterialTranslationLegacyBatch3Tests;
+
+	const auto HasError = [](const TArray<FString>& Errors, const TCHAR* Text)
+	{
+		return Errors.ContainsByPredicate([Text](const FString& Error) { return Error.Contains(Text); });
+	};
+
+	// The source of a material whose roughness reads a component of output OutputIndex of the expression.
+	const auto RoughnessSource = [this](UMaterial& Material, UMaterialExpression* Expression, int32 OutputIndex)
+	{
+		Material.GetEditorOnlyData()->Roughness.Connect(0, AddComponent(Material, Expression, 0, OutputIndex));
+		return TranslateLegacy(*this, Material);
+	};
+
+	const auto CountOf = [](const FString& Source, const TCHAR* Text)
+	{
+		int32 Count = 0;
+		for (int32 Index = Source.Find(Text, ESearchCase::CaseSensitive); Index != INDEX_NONE; Index = Source.Find(Text, ESearchCase::CaseSensitive, ESearchDir::FromStart, Index + 1))
+		{
+			++Count;
+		}
+		return Count;
+	};
+
+	// The generated source reads some shader inputs on its own, so each expression is pinned by what it adds to a material
+	// whose roughness is a constant.
+	FString BaselineSource;
+	{
+		const TStrongObjectPtr<UMaterial> Material = NewLegacyMaterial();
+		Material->GetEditorOnlyData()->Roughness.Connect(0, AddExpression<UMaterialExpressionConstant>(*Material));
+		BaselineSource = TranslateLegacy(*this, *Material);
+		TestFalse(TEXT("The constant roughness material translates"), BaselineSource.IsEmpty());
+	}
+	const auto TestAddsRead = [&](const TCHAR* What, UMaterialExpression* Expression, UMaterial& Material, const TCHAR* Text)
+	{
+		const FString Source = RoughnessSource(Material, Expression, 0);
+		TestTrue(What, CountOf(Source, Text) > CountOf(BaselineSource, Text));
+	};
+
+	// The vertex expressions read their shader inputs.
+	{
+		const TStrongObjectPtr<UMaterial> Material = NewLegacyMaterial();
+		TestAddsRead(TEXT("Vertex color reads the vertex color"), AddExpression<UMaterialExpressionVertexColor>(*Material), *Material, TEXT("Parameters.VertexColor"));
+	}
+	{
+		const TStrongObjectPtr<UMaterial> Material = NewLegacyMaterial();
+		TestAddsRead(TEXT("Vertex normal reads the normal of the tangent basis"), AddExpression<UMaterialExpressionVertexNormalWS>(*Material), *Material, TEXT("TangentToWorld[2]"));
+	}
+	{
+		const TStrongObjectPtr<UMaterial> Material = NewLegacyMaterial();
+		TestAddsRead(TEXT("Vertex tangent reads the tangent of the tangent basis"), AddExpression<UMaterialExpressionVertexTangentWS>(*Material), *Material, TEXT("TangentToWorld[0]"));
+	}
+
+	// The hair color without inputs reads the default melanin, redness and dye color.
+	{
+		const TStrongObjectPtr<UMaterial> Material = NewLegacyMaterial();
+		TestAddsRead(TEXT("Hair color reads the color from the melanin"), AddExpression<UMaterialExpressionHairColor>(*Material), *Material, TEXT("MaterialExpressionGetHairColorFromMelanin("));
+		TestTrue(TEXT("Hair color passes the default melanin, redness and dye color"), TranslateLegacy(*this, *Material).Contains(TEXT("MaterialExpressionGetHairColorFromMelanin(0.50000000f, 0.00000000f, MaterialFloat3(1.00000000f,1.00000000f,1.00000000f))")));
+	}
+
+	// Each hair attribute output reads its own hair value, in tangent and in world space; the tangent passes the space on.
+	const TCHAR* const HairReads[16] =
+	{
+		TEXT("MaterialExpressionGetHairUV(Parameters)"), TEXT("MaterialExpressionGetHairUV(Parameters)"),
+		TEXT("MaterialExpressionGetHairDimensions(Parameters)"), TEXT("MaterialExpressionGetHairDimensions(Parameters)"),
+		TEXT("MaterialExpressionGetHairSeed(Parameters)"), nullptr,
+		TEXT("MaterialExpressionGetHairRootUV(Parameters)"), TEXT("MaterialExpressionGetHairBaseColor(Parameters)"),
+		TEXT("MaterialExpressionGetHairRoughness(Parameters)"), TEXT("MaterialExpressionGetHairDepth(Parameters)"),
+		TEXT("MaterialExpressionGetHairCoverage(Parameters)"), TEXT("MaterialExpressionGetHairAuxilaryData(Parameters)"),
+		TEXT("MaterialExpressionGetAtlasUVs(Parameters)"), TEXT("MaterialExpressionGetHairGroupIndex(Parameters)"),
+		TEXT("MaterialExpressionGetHairAO(Parameters)"), TEXT("MaterialExpressionGetHairClumpID(Parameters)"),
+	};
+	for (const bool bUseTangentSpace : { true, false })
+	{
+		FString OutputSources[16];
+		for (int32 OutputIndex = 0; OutputIndex < 16; ++OutputIndex)
+		{
+			const TStrongObjectPtr<UMaterial> Material = NewLegacyMaterial();
+			UMaterialExpressionHairAttributes* Attributes = AddExpression<UMaterialExpressionHairAttributes>(*Material);
+			Attributes->bUseTangentSpace = bUseTangentSpace;
+			const FString Read = HairReads[OutputIndex] ? FString(HairReads[OutputIndex])
+				: FString::Printf(TEXT("MaterialExpressionGetHairTangent(Parameters, %s)"), bUseTangentSpace ? TEXT("true") : TEXT("false"));
+			OutputSources[OutputIndex] = RoughnessSource(*Material, Attributes, OutputIndex);
+			TestTrue(*FString::Printf(TEXT("Hair attribute output %d, tangent space %d reads %s"), OutputIndex, bUseTangentSpace, *Read), CountOf(OutputSources[OutputIndex], *Read) > CountOf(BaselineSource, *Read));
+		}
+		// The outputs that share a hair value read different components of it.
+		TestNotEqual(TEXT("U and V read different components of the hair UV"), OutputSources[0], OutputSources[1]);
+		TestNotEqual(TEXT("Length and Radius read different components of the hair dimensions"), OutputSources[2], OutputSources[3]);
+	}
+
+	// Without a font, the sample and the parameter report it.
+	{
+		const TStrongObjectPtr<UMaterial> Material = NewLegacyMaterial();
+		Material->GetEditorOnlyData()->Roughness.Connect(0, AddComponent(*Material, AddExpression<UMaterialExpressionFontSample>(*Material), 0));
+		TArray<FString> Errors;
+		TranslateLegacy(*this, *Material, &Errors);
+		TestTrue(TEXT("A font sample without a font reports it"), HasError(Errors, TEXT("Missing input Font")));
+	}
+	{
+		const TStrongObjectPtr<UMaterial> Material = NewLegacyMaterial();
+		UMaterialExpressionFontSampleParameter* Parameter = AddExpression<UMaterialExpressionFontSampleParameter>(*Material);
+		Parameter->ParameterName = TEXT("Glyphs");
+		Material->GetEditorOnlyData()->Roughness.Connect(0, AddComponent(*Material, Parameter, 0));
+		TArray<FString> Errors;
+		TranslateLegacy(*this, *Material, &Errors);
+		TestTrue(TEXT("A font parameter without a font falls back to the sample, which reports it"), HasError(Errors, TEXT("Missing input Font")));
+	}
+
+	// A page out of range is reported with the number of pages.
+	const TStrongObjectPtr<UTexture2D> Page(NewObject<UTexture2D>(GetTransientPackage(), NAME_None, RF_Transient));
+	const TStrongObjectPtr<UFont> Font(NewObject<UFont>(GetTransientPackage(), NAME_None, RF_Transient));
+	Font->FontCacheType = EFontCacheType::Offline;
+	Font->Textures.Add(Page.Get());
+	{
+		const TStrongObjectPtr<UMaterial> Material = NewLegacyMaterial();
+		UMaterialExpressionFontSample* Sample = AddExpression<UMaterialExpressionFontSample>(*Material);
+		Sample->Font = Font.Get();
+		Sample->FontTexturePage = 3;
+		Material->GetEditorOnlyData()->Roughness.Connect(0, AddComponent(*Material, Sample, 0));
+		TArray<FString> Errors;
+		TranslateLegacy(*this, *Material, &Errors);
+		TestTrue(TEXT("A font page out of range reports it"), HasError(Errors, TEXT("Invalid font page 3. Max allowed is 1")));
+	}
+
+	// A runtime cached font can't be sampled.
+	{
+		const TStrongObjectPtr<UMaterial> Material = NewLegacyMaterial();
+		UMaterialExpressionFontSample* Sample = AddExpression<UMaterialExpressionFontSample>(*Material);
+		Font->FontCacheType = EFontCacheType::Runtime;
+		Sample->Font = Font.Get();
+		Material->GetEditorOnlyData()->Roughness.Connect(0, AddComponent(*Material, Sample, 0));
+		TArray<FString> Errors;
+		TranslateLegacy(*this, *Material, &Errors);
+		Font->FontCacheType = EFontCacheType::Offline;
+		TestTrue(TEXT("A runtime cached font reports it"), HasError(Errors, TEXT("only offline cached fonts can be sampled")));
+	}
+
+	// A valid page is sampled, by the sample and by a named parameter.
+	{
+		const TStrongObjectPtr<UMaterial> Material = NewLegacyMaterial();
+		UMaterialExpressionFontSample* Sample = AddExpression<UMaterialExpressionFontSample>(*Material);
+		Sample->Font = Font.Get();
+		Material->GetEditorOnlyData()->Roughness.Connect(0, AddComponent(*Material, Sample, 0));
+		const FString Source = TranslateLegacy(*this, *Material);
+		TestTrue(TEXT("A font sample samples its page"), CountOf(Source, TEXT("Texture2DSample")) > CountOf(BaselineSource, TEXT("Texture2DSample")));
+	}
+	{
+		const TStrongObjectPtr<UMaterial> Material = NewLegacyMaterial();
+		UMaterialExpressionFontSampleParameter* Parameter = AddExpression<UMaterialExpressionFontSampleParameter>(*Material);
+		Parameter->ParameterName = TEXT("Glyphs");
+		Parameter->Font = Font.Get();
+		Material->GetEditorOnlyData()->Roughness.Connect(0, AddComponent(*Material, Parameter, 0));
+		FMaterialCompilationOutput CompilationOutput;
+		const FString Source = TranslateLegacy(*this, *Material, nullptr, &CompilationOutput);
+		TestTrue(TEXT("A font parameter samples its page"), CountOf(Source, TEXT("Texture2DSample")) > CountOf(BaselineSource, TEXT("Texture2DSample")));
+		const FUniformExpressionSet& Uniforms = CompilationOutput.UniformExpressionSet;
+		bool bNamedParameter = false;
+		for (int32 Index = 0; Index < Uniforms.GetNumTextures(EMaterialTextureParameterType::Standard2D); ++Index)
+		{
+			bNamedParameter |= Uniforms.GetTextureParameter(EMaterialTextureParameterType::Standard2D, Index).ParameterInfo.GetName() == FName(TEXT("Glyphs"));
+		}
+		TestTrue(TEXT("A font parameter samples its page through a texture parameter of its name"), bNamedParameter);
 	}
 
 	return true;

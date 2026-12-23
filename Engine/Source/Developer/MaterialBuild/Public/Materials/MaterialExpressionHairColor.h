@@ -13,7 +13,7 @@
 #include "MaterialExpressionHairColor.generated.h"
 
 #if WITH_EDITOR
-UCLASS(MinimalAPI)
+UCLASS(MinimalAPI, Partial, ScriptPackage=Engine)
 class UMaterialExpressionHairColor : public UMaterialExpression
 {
 	GENERATED_UCLASS_BODY()
@@ -32,7 +32,6 @@ class UMaterialExpressionHairColor : public UMaterialExpression
 
 	//~ Begin UMaterialExpression Interface
 	virtual void Build(FMaterialEmitter& Emitter) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	//~ End UMaterialExpression Interface
 };

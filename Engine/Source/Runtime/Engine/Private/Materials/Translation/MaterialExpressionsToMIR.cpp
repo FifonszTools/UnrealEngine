@@ -6,7 +6,6 @@
 #include "ColorManagement/ColorSpace.h"
 #include "Curves/CurveLinearColorAtlas.h"
 #include "Engine/Engine.h"
-#include "Engine/Font.h"
 #include "Engine/SpecularProfile.h"
 #include "Engine/SubsurfaceProfile.h"
 #include "Engine/ToonProfile.h"
@@ -75,16 +74,12 @@
 #include "Materials/MaterialExpressionDoubleVectorParameter.h"
 #include "Materials/MaterialExpressionDynamicParameter.h"
 #include "Materials/MaterialExpressionFloor.h"
-#include "Materials/MaterialExpressionFontSample.h"
-#include "Materials/MaterialExpressionFontSampleParameter.h"
 #include "Materials/MaterialExpressionFrac.h"
 #include "Materials/MaterialExpressionFresnel.h"
 #include "Materials/MaterialExpressionFunctionInput.h"
 #include "Materials/MaterialExpressionFunctionOutput.h"
 #include "Materials/MaterialExpressionGenericConstant.h"
 #include "Materials/MaterialExpressionGetMaterialAttributes.h"
-#include "Materials/MaterialExpressionHairAttributes.h"
-#include "Materials/MaterialExpressionHairColor.h"
 #include "Materials/MaterialExpressionHsvToRgb.h"
 #include "Materials/MaterialExpressionIf.h"
 #include "Materials/MaterialExpressionIfThenElse.h"
@@ -149,10 +144,7 @@
 #include "Materials/MaterialExpressionTwoSidedSign.h"
 #include "Materials/MaterialExpressionUtils.h"
 #include "Materials/MaterialExpressionVectorNoise.h"
-#include "Materials/MaterialExpressionVertexColor.h"
 #include "Materials/MaterialExpressionVertexInterpolator.h"
-#include "Materials/MaterialExpressionVertexNormalWS.h"
-#include "Materials/MaterialExpressionVertexTangentWS.h"
 #include "Materials/MaterialExpressionWorldPosition.h"
 #include "Materials/MaterialExpressionFloatToUInt.h"
 #include "Materials/MaterialExternalCodeRegistry.h"
@@ -574,34 +566,6 @@ void UMaterialExpressionTextureProperty::Build(FMaterialEmitter& Em)
 		: Em.TextureSize(TextureValue);
 	UE_MIR_CHECK(Em, Value);
 	Em.Output(0, Value);
-}
-
-void UMaterialExpressionFontSample::Build(FMaterialEmitter& Em)
-{
-	// Nameless uniform so material instance overrides don't bind to it.
-	const FValueRef Texture = Em.FontTextureUniform(NAME_None, Font, FontTexturePage);
-	UE_MIR_CHECK(Em, Texture);
-
-	Em.OutputsWithComponentMask(Em.TextureSample(Texture, Em.TexCoord(0), false, { MIR::EPrecisionFlags::None, SSM_FromTextureAsset }));
-}
-
-void UMaterialExpressionFontSampleParameter::Build(FMaterialEmitter& Em)
-{
-	// Without a name, font or page, fall back to Font Sample, which reports what's missing.
-	if (!ParameterName.IsValid() || ParameterName.IsNone() || !Font || !Font->Textures.IsValidIndex(FontTexturePage))
-	{
-		UMaterialExpressionFontSample::Build(Em);
-		return;
-	}
-
-	const FValueRef Texture = BuildParameterValue(Em, this);
-	UE_MIR_CHECK(Em, Texture);
-	if (!Texture->Type.IsTexture())
-	{
-		UE_MIR_ERROR(Em, TEXT("Parameter is not a texture"));
-	}
-
-	Em.OutputsWithComponentMask(Em.TextureSample(Texture, Em.TexCoord(0), false, { MIR::EPrecisionFlags::None, SSM_FromTextureAsset }));
 }
 
 void UMaterialExpressionCurveAtlasRowParameter::Build(FMaterialEmitter& Em)
@@ -2089,23 +2053,6 @@ void UMaterialExpressionDynamicParameter::Build(FMaterialEmitter& Em)
 	Em.Output(3, Em.Subscript(Result, 3));
 	Em.Output(4, Em.Swizzle(Result, MIR::FSwizzleMask::XYZ()));		// RGB
 	Em.Output(5, Result);											// RGBA
-}
-
-void UMaterialExpressionHairAttributes::Build(FMaterialEmitter& Em)
-{
-	const FValueRef Attributes = Em.HairAttributes(bUseTangentSpace);
-	for (int32 Index = 0; Index < MaterialTranslation::GetHairAttributesAggregate()->Attributes.Num(); ++Index)
-	{
-		Em.Output(Index, Em.Subscript(Attributes, Index));
-	}
-}
-
-void UMaterialExpressionHairColor::Build(FMaterialEmitter& Em)
-{
-	const FValueRef MelaninValue = Em.InputDefaultFloat(&Melanin, 0.5f);
-	const FValueRef RednessValue = Em.InputDefaultFloat(&Redness, 0.0f);
-	const FValueRef DyeColorValue = Em.InputDefaultFloat3(&DyeColor, FVector3f(1.f, 1.f, 1.f));
-	Em.Output(0, Em.HairColor(MelaninValue, RednessValue, DyeColorValue));
 }
 
 // Reads the physics field Target, of the type OutputType (see MaterialTranslation::EmitPhysicsField).

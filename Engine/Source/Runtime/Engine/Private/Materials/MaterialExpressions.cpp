@@ -130,12 +130,17 @@
 #include "Materials/MaterialExpressionEyeAdaptationInverse.h"
 #include "Materials/MaterialExpressionFloor.h"
 #include "Materials/MaterialExpressionFmod.h"
+#include "Materials/MaterialExpressionFontSample.h"
+#include "Materials/MaterialExpressionFontSampleParameter.h"
+#include "Materials/MaterialExpressionFontSignedDistance.h"
 #include "Materials/MaterialExpressionFrac.h"
 #include "Materials/MaterialExpressionFresnel.h"
 #include "Materials/MaterialExpressionFunctionInput.h"
 #include "Materials/MaterialExpressionFunctionOutput.h"
 #include "Materials/MaterialExpressionGIReplace.h"
 #include "Materials/MaterialExpressionGenericConstant.h"
+#include "Materials/MaterialExpressionHairAttributes.h"
+#include "Materials/MaterialExpressionHairColor.h"
 #include "Materials/MaterialExpressionIf.h"
 #include "Materials/MaterialExpressionIfThenElse.h"
 #include "Materials/MaterialExpressionInverseLinearInterpolate.h"
@@ -239,6 +244,9 @@
 #include "Materials/MaterialExpressionTruncateLWC.h"
 #include "Materials/MaterialExpressionUtils.h"
 #include "Materials/MaterialExpressionVectorParameter.h"
+#include "Materials/MaterialExpressionVertexColor.h"
+#include "Materials/MaterialExpressionVertexNormalWS.h"
+#include "Materials/MaterialExpressionVertexTangentWS.h"
 #include "Materials/MaterialExpressionViewProperty.h"
 #include "Materials/MaterialExpressionViewSize.h"
 #include "Materials/MaterialExpressionVolumetricAdvancedMaterialInput.h"
@@ -256,12 +264,7 @@
 #include "Materials/MaterialExpressionCustom.h"
 #include "Materials/MaterialExpressionDistanceFieldsRenderingSwitch.h"
 #include "Materials/MaterialExpressionDynamicParameter.h"
-#include "Materials/MaterialExpressionFontSignedDistance.h"
-#include "Materials/MaterialExpressionFontSample.h"
-#include "Materials/MaterialExpressionFontSampleParameter.h"
 #include "Materials/MaterialExpressionGetMaterialAttributes.h"
-#include "Materials/MaterialExpressionHairAttributes.h"
-#include "Materials/MaterialExpressionHairColor.h"
 #include "Materials/MaterialExpressionMeshPaintTextureCoordinateIndex.h"
 #include "Materials/MaterialExpressionMeshPaintTextureObject.h"
 #include "Materials/MaterialExpressionMeshPaintTextureReplace.h"
@@ -275,9 +278,6 @@
 #include "Materials/MaterialExpressionRuntimeVirtualTextureSample.h"
 #include "Materials/MaterialExpressionRuntimeVirtualTextureSampleParameter.h"
 #include "Materials/MaterialExpressionSpeedTree.h"
-#include "Materials/MaterialExpressionVertexColor.h"
-#include "Materials/MaterialExpressionVertexNormalWS.h"
-#include "Materials/MaterialExpressionVertexTangentWS.h"
 #include "Materials/MaterialExpressionCurveAtlasRowParameter.h"
 #include "Materials/MaterialExpressionSubstrate.h"
 #include "Materials/MaterialExpressionSamplePhysicsField.h"
@@ -5442,72 +5442,9 @@ int32 FMaterialExpressionTruncateLWCTranslation::Compile(class FMaterialCompiler
 	return Compiler->TruncateLWC(CodeIndex);
 }
 
-UMaterialExpressionVertexColor::UMaterialExpressionVertexColor(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
-{
-#if WITH_EDITORONLY_DATA
-	Outputs.Reset();
-	Outputs.Add(FExpressionOutput(TEXT(""), 1, 1, 1, 1, 0));
-	Outputs.Add(FExpressionOutput(TEXT(""), 1, 1, 0, 0, 0));
-	Outputs.Add(FExpressionOutput(TEXT(""), 1, 0, 1, 0, 0));
-	Outputs.Add(FExpressionOutput(TEXT(""), 1, 0, 0, 1, 0));
-	Outputs.Add(FExpressionOutput(TEXT(""), 1, 0, 0, 0, 1));
-
-	bShowOutputNameOnPin = true;
-
-	ApplyChannelNames();
-#endif
-}
-
-void UMaterialExpressionVertexColor::ApplyChannelNames()
-{
-	Outputs[1].OutputName = !ChannelNames.R.IsEmpty() ? FName(*ChannelNames.R.ToString()) : NAME_None;
-	Outputs[2].OutputName = !ChannelNames.G.IsEmpty() ? FName(*ChannelNames.G.ToString()) : NAME_None;
-	Outputs[3].OutputName = !ChannelNames.B.IsEmpty() ? FName(*ChannelNames.B.ToString()) : NAME_None;
-	Outputs[4].OutputName = !ChannelNames.A.IsEmpty() ? FName(*ChannelNames.A.ToString()) : NAME_None;
-}
-
-void UMaterialExpressionVertexColor::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
-{
-	if (PropertyChangedEvent.GetMemberPropertyName() == GET_MEMBER_NAME_STRING_CHECKED(UMaterialExpressionVertexColor, ChannelNames))
-	{
-		ApplyChannelNames();
-
-		if (UEdGraphNode* GraphNode = GetPartial<FMaterialExpressionGraphData>().GraphNode)
-		{
-			GraphNode->ReconstructNode();
-		}
-	}
-
-	Super::PostEditChangeProperty(PropertyChangedEvent);
-}
-
-int32 UMaterialExpressionVertexColor::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionVertexColorTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	return Compiler->VertexColor();
-}
-
-void UMaterialExpressionVertexColor::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Vertex Color"));
-}
-
-UMaterialExpressionFontSignedDistance::UMaterialExpressionFontSignedDistance(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
-{
-	Outputs.Reset();
-	Outputs.Add(FExpressionOutput(TEXT("Signed Distance"), 1, 1, 0, 0, 0));
-	Outputs.Add(FExpressionOutput(TEXT("Smooth Signed Distance"), 1, 0, 1, 0, 0));
-	Outputs.Add(FExpressionOutput(TEXT("Pixel Distance Factor"), 1, 0, 0, 1, 0));
-	Outputs.Add(FExpressionOutput(TEXT("Implicit Opacity"), 1, 0, 0, 0, 1));
-
-	bShowOutputNameOnPin = true;
-	bShowMaskColorsOnPin = false;
-}
-
-void UMaterialExpressionFontSignedDistance::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Font Signed Distance"));
 }
 
 int32 FMaterialExpressionParticleColorTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
@@ -6694,39 +6631,31 @@ int32 FMaterialExpressionFresnelTranslation::Compile(class FMaterialCompiler* Co
 UMaterialExpressionFontSample
 -----------------------------------------------------------------------------*/
 #if WITH_EDITOR
-UMaterialExpressionFontSample::UMaterialExpressionFontSample(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
+// The texture of the font page the sample reads, or the engine's default texture for a page without one.
+static TTuple<bool, UTexture*, EMaterialSamplerType, FString> GetFontSampleTexture(const UMaterialExpressionFontSample& Sample, FMaterialCompiler* Compiler)
 {
-#if WITH_EDITORONLY_DATA
-	Outputs.Reset();
-	Outputs.Add(FExpressionOutput(TEXT(""), 1, 1, 1, 1, 0));
-	Outputs.Add(FExpressionOutput(TEXT(""), 1, 1, 0, 0, 0));
-	Outputs.Add(FExpressionOutput(TEXT(""), 1, 0, 1, 0, 0));
-	Outputs.Add(FExpressionOutput(TEXT(""), 1, 0, 0, 1, 0));
-	Outputs.Add(FExpressionOutput(TEXT(""), 1, 0, 0, 0, 1));
-
-	bCollapsed = false;
-#endif
+	return MaterialExpressionUtils::GetFontPageTexture(Sample.Font, Sample.FontTexturePage, GEngine ? GEngine->DefaultTexture.Get() : nullptr, Compiler->GetShaderPlatform(), Compiler->GetTargetPlatform());
 }
 
-int32 UMaterialExpressionFontSample::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionFontSampleTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
+	UMaterialExpressionFontSample& Sample = GetOwner();
 	int32 Result = -1;
-	if( !Font )
+	if( !Sample.Font )
 	{
-		Result = UE::Materials::CompilerError(*this, Compiler, TEXT("Missing input Font"));
+		Result = UE::Materials::CompilerError(Sample, Compiler, TEXT("Missing input Font"));
 	}
-	else if( Font->FontCacheType == EFontCacheType::Runtime )
+	else if( Sample.Font->FontCacheType == EFontCacheType::Runtime )
 	{
-		Result = UE::Materials::CompilerError(*this, Compiler, *FString::Printf(TEXT("Font '%s' is runtime cached, but only offline cached fonts can be sampled"), *Font->GetName()));
+		Result = UE::Materials::CompilerError(Sample, Compiler, *FString::Printf(TEXT("Font '%s' is runtime cached, but only offline cached fonts can be sampled"), *Sample.Font->GetName()));
 	}
-	else if( !Font->Textures.IsValidIndex(FontTexturePage) )
+	else if( !Sample.Font->Textures.IsValidIndex(Sample.FontTexturePage) )
 	{
-		Result = UE::Materials::CompilerError(*this, Compiler, *FString::Printf(TEXT("Invalid font page %d. Max allowed is %d"), FontTexturePage, Font->Textures.Num()));
+		Result = UE::Materials::CompilerError(Sample, Compiler, *FString::Printf(TEXT("Invalid font page %d. Max allowed is %d"), Sample.FontTexturePage, Sample.Font->Textures.Num()));
 	}
 	else
 	{
-		auto [bSuccess, Texture, ExpectedSamplerType, ErrorOutput] = ValidateAndGetTextureSampler(Compiler->GetShaderPlatform(), Compiler->GetTargetPlatform());
+		auto [bSuccess, Texture, ExpectedSamplerType, ErrorOutput] = GetFontSampleTexture(Sample, Compiler);
 		if (!bSuccess)
 		{
 			return Compiler->Error(*ErrorOutput);
@@ -6741,73 +6670,32 @@ int32 UMaterialExpressionFontSample::Compile(class FMaterialCompiler* Compiler, 
 	}
 	return Result;
 }
-
-TTuple<bool, UTexture*, EMaterialSamplerType, FString> UMaterialExpressionFontSample::ValidateAndGetTextureSampler(EShaderPlatform ShaderPlatform, const ITargetPlatform* TargetPlatform)
-{
-	return MaterialExpressionUtils::GetFontPageTexture(Font, FontTexturePage, GEngine ? GEngine->DefaultTexture.Get() : nullptr, ShaderPlatform, TargetPlatform);
-}
-
-int32 UMaterialExpressionFontSample::GetWidth() const
-{
-	return ME_STD_THUMBNAIL_SZ+(ME_STD_BORDER*2);
-}
-
-void UMaterialExpressionFontSample::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Font Sample"));
-}
-
-bool UMaterialExpressionFontSample::MatchesSearchQuery( const TCHAR* SearchQuery )
-{
-	if( Font != nullptr && Font->GetName().Contains(SearchQuery) )
-	{
-		return true;
-	}
-
-	return Super::MatchesSearchQuery(SearchQuery);
-}
-
-UObject* UMaterialExpressionFontSample::GetReferencedTexture() const
-{
-	if (Font && Font->Textures.IsValidIndex(FontTexturePage))
-	{
-		UTexture* Texture = Font->Textures[FontTexturePage];
-		return Texture;
-	}
-
-	return nullptr;
-}
 #endif // WITH_EDITOR
 
 /*-----------------------------------------------------------------------------
 UMaterialExpressionFontSampleParameter
 -----------------------------------------------------------------------------*/
 #if WITH_EDITOR
-UMaterialExpressionFontSampleParameter::UMaterialExpressionFontSampleParameter(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
+int32 FMaterialExpressionFontSampleParameterTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	bIsParameterExpression = true;
-}
-
-int32 UMaterialExpressionFontSampleParameter::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
-{
+	UMaterialExpressionFontSampleParameter& Parameter = GetOwner();
 	int32 Result = -1;
-	if( !ParameterName.IsValid() || 
-		ParameterName.IsNone() || 
-		!Font ||
-		!Font->Textures.IsValidIndex(FontTexturePage) )
+	if( !Parameter.ParameterName.IsValid() ||
+		Parameter.ParameterName.IsNone() ||
+		!Parameter.Font ||
+		!Parameter.Font->Textures.IsValidIndex(Parameter.FontTexturePage) )
 	{
-		Result = UMaterialExpressionFontSample::Compile(Compiler, OutputIndex);
+		Result = FMaterialExpressionFontSampleTranslation::Compile(Compiler, OutputIndex);
 	}
-	else 
+	else
 	{
-		auto [bSuccess, Texture, ExpectedSamplerType, ErrorOutput] = ValidateAndGetTextureSampler(Compiler->GetShaderPlatform(), Compiler->GetTargetPlatform());
+		auto [bSuccess, Texture, ExpectedSamplerType, ErrorOutput] = GetFontSampleTexture(Parameter, Compiler);
 		if (!bSuccess)
 		{
 			return Compiler->Error(*ErrorOutput);
 		}
 
-		int32 TextureCodeIndex = Compiler->TextureParameter(ParameterName, Texture, ExpectedSamplerType);
+		int32 TextureCodeIndex = Compiler->TextureParameter(Parameter.ParameterName, Texture, ExpectedSamplerType);
 		Result = Compiler->TextureSample(
 			TextureCodeIndex,
 			Compiler->TextureCoordinate(0, false, false),
@@ -6815,71 +6703,6 @@ int32 UMaterialExpressionFontSampleParameter::Compile(class FMaterialCompiler* C
 		);
 	}
 	return Result;
-}
-
-void UMaterialExpressionFontSampleParameter::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Font Param")); 
-	OutCaptions.Add(FString::Printf(TEXT("'%s'"), *ParameterName.ToString()));
-}
-
-void UMaterialExpressionFontSampleParameter::ValidateParameterName(const bool bAllowDuplicateName)
-{
-	ValidateParameterNameInternal(this, Material, bAllowDuplicateName);
-}
-
-bool UMaterialExpressionFontSampleParameter::SetParameterValue(FName InParameterName, UFont* InFontValue, int32 InFontPage, EMaterialExpressionSetParameterValueFlags Flags)
-{
-	if (InParameterName == ParameterName)
-	{
-		const bool bFontValueChanged = (Font != InFontValue);
-		const bool bFontPageChanged = (FontTexturePage != InFontPage);
-		if (bFontValueChanged || bFontPageChanged)
-		{
-			Font = InFontValue;
-			FontTexturePage = InFontPage;
-			if (EnumHasAnyFlags(Flags, EMaterialExpressionSetParameterValueFlags::SendPostEditChangeProperty))
-			{
-				if (bFontValueChanged)
-				{
-					SendPostEditChangeProperty(this, GET_MEMBER_NAME_STRING_CHECKED(ThisClass, Font));
-				}
-				if (bFontPageChanged)
-				{
-					SendPostEditChangeProperty(this, GET_MEMBER_NAME_STRING_CHECKED(ThisClass, FontTexturePage));
-				}
-			}
-		}
-		return true;
-	}
-
-	return false;
-}
-
-void UMaterialExpressionFontSampleParameter::SetDefaultFont()
-{
-	GEngine->GetMediumFont();
-}
-
-
-bool UMaterialExpressionFontSampleParameter::MatchesSearchQuery( const TCHAR* SearchQuery )
-{
-	if( ParameterName.ToString().Contains(SearchQuery) )
-	{
-		return true;
-	}
-
-	return Super::MatchesSearchQuery(SearchQuery);
-}
-
-FString UMaterialExpressionFontSampleParameter::GetEditableName() const
-{
-	return ParameterName.ToString();
-}
-
-void UMaterialExpressionFontSampleParameter::SetEditableName(const FString& NewName)
-{
-	ParameterName = *NewName;
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -10612,26 +10435,14 @@ int32 FMaterialExpressionDistanceTranslation::Compile(class FMaterialCompiler* C
 #endif // WITH_EDITOR
 
 #if WITH_EDITOR
-int32 UMaterialExpressionVertexNormalWS::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionVertexNormalWSTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	return Compiler->VertexNormal();
 }
 
-void UMaterialExpressionVertexNormalWS::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("VertexNormalWS"));
-}
-#endif // WITH_EDITOR
-
-#if WITH_EDITOR
-int32 UMaterialExpressionVertexTangentWS::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionVertexTangentWSTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	return Compiler->VertexTangent();
-}
-
-void UMaterialExpressionVertexTangentWS::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("VertexTangentWS"));
 }
 #endif // WITH_EDITOR
 
@@ -11623,34 +11434,10 @@ void UMaterialExpressionCurveAtlasRowParameter::PostEditChangeProperty(FProperty
 //
 
 #if WITH_EDITOR
-UMaterialExpressionHairAttributes::UMaterialExpressionHairAttributes(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
+int32 FMaterialExpressionHairAttributesTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-#if WITH_EDITORONLY_DATA
-	bShowOutputNameOnPin = true;
+	const bool bUseTangentSpace = GetOwner().bUseTangentSpace;
 
-	Outputs.Reset();
-	Outputs.Add(FExpressionOutput(TEXT("U"), 1, 1, 0, 0, 0));
-	Outputs.Add(FExpressionOutput(TEXT("V"), 1, 0, 1, 0, 0));
-	Outputs.Add(FExpressionOutput(TEXT("Length"), 1, 1, 0, 0, 0));
-	Outputs.Add(FExpressionOutput(TEXT("Radius"), 1, 0, 1, 0, 0));
-	Outputs.Add(FExpressionOutput(TEXT("Seed"), 1, 1, 0, 0, 0));
-	Outputs.Add(FExpressionOutput(TEXT("Tangent"), 1, 1, 1, 1, 0));
-	Outputs.Add(FExpressionOutput(TEXT("Root UV"), 1, 1, 1, 0, 0));
-	Outputs.Add(FExpressionOutput(TEXT("BaseColor"), 1, 1, 1, 1, 0));
-	Outputs.Add(FExpressionOutput(TEXT("Roughness"), 1, 1, 0, 0, 0));
-	Outputs.Add(FExpressionOutput(TEXT("Depth"), 1, 1, 0, 0, 0));
-	Outputs.Add(FExpressionOutput(TEXT("Coverage"), 1, 1, 0, 0, 0));
-	Outputs.Add(FExpressionOutput(TEXT("AuxilaryData"), 1, 1, 1, 1, 1));
-	Outputs.Add(FExpressionOutput(TEXT("AtlasUVs"), 1, 1, 1, 0, 0));
-	Outputs.Add(FExpressionOutput(TEXT("Group Index"), 1, 1, 0, 0, 0));
-	Outputs.Add(FExpressionOutput(TEXT("AO"), 1, 1, 0, 0, 0));
-	Outputs.Add(FExpressionOutput(TEXT("Clump ID"), 1, 1, 0, 0, 0));
-#endif
-}
-
-int32 UMaterialExpressionHairAttributes::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
-{
 	if (OutputIndex == 0 || OutputIndex == 1)
 	{
 		return Compiler->GetHairUV();
@@ -11710,97 +11497,6 @@ int32 UMaterialExpressionHairAttributes::Compile(class FMaterialCompiler* Compil
 
 	return Compiler->Errorf(TEXT("Invalid input parameter"));
 }
-
-void UMaterialExpressionHairAttributes::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Hair Attributes"));
-}
-
-void UMaterialExpressionHairAttributes::GetConnectorToolTip(int32 InputIndex, int32 OutputIndex, TArray<FString>& OutToolTip)
-{
-	if (OutputIndex == 0)
-	{
-		OutToolTip.Add(TEXT("The U coordinates of hair. Coordinate along the hair, with 0 being the root and 1 the tip."));
-		return;
-	}
-	else if (OutputIndex == 1)
-	{
-		OutToolTip.Add(TEXT("The V coordinates of hair. Coordinate across the hair, with 0 being the left and 1 the right."));
-		return;
-	}
-	else if (OutputIndex == 2)
-	{
-		OutToolTip.Add(TEXT("The length of the current curve. Length from the root to the shading point, in cm."));
-		return;
-	}
-	else if (OutputIndex == 3)
-	{
-		OutToolTip.Add(TEXT("Radius of the curve at the current position."));
-		return;
-	}
-	else if (OutputIndex == 4)
-	{
-		OutToolTip.Add(TEXT("Random value in 0 to 1, and uniform along the curve."));
-		return;
-	}
-	else if (OutputIndex == 5)
-	{
-		OutToolTip.Add(TEXT("Tangent vector aligned in the direction of the curve."));
-		return;
-	}
-	else if (OutputIndex == 6)
-	{
-		OutToolTip.Add(TEXT("UV of the underlying mesh at the curve's root position."));
-		return;
-	}
-	else if (OutputIndex == 7)
-	{
-		OutToolTip.Add(TEXT("Per curve's point color."));
-		return;
-	}
-	else if (OutputIndex == 8)
-	{
-		OutToolTip.Add(TEXT("Per curve's point roughness."));
-		return;
-	}
-	else if (OutputIndex == 9)
-	{
-		OutToolTip.Add(TEXT("Depth offset. Only used for cards and mesh geometry."));
-		return;
-	}
-	else if (OutputIndex == 10)
-	{
-		OutToolTip.Add(TEXT("Coverage mask value. Only used for cards and mesh geometry."));
-		return;
-	}
-	else if (OutputIndex == 11)
-	{
-		OutToolTip.Add(TEXT("Auxiliary data that is only used for cards and mesh geometry."));
-		return;
-	}
-	else if (OutputIndex == 12)
-	{
-		OutToolTip.Add(TEXT("Cards UVs that are only used for cards and mesh geometry."));
-		return;
-	}
-	else if (OutputIndex == 13)
-	{
-		OutToolTip.Add(TEXT("The group index of the curve."));
-		return;
-	}
-	else if (OutputIndex == 14)
-	{
-		OutToolTip.Add(TEXT("Per curve's ambient occlusion."));
-		return;
-	}
-	else if (OutputIndex == 15)
-	{
-		OutToolTip.Add(TEXT("The clump ID of the curve."));
-		return;
-	}
-
-	Super::GetConnectorToolTip(InputIndex, INDEX_NONE, OutToolTip);
-}
 #endif // WITH_EDITOR
 
 //
@@ -11808,31 +11504,17 @@ void UMaterialExpressionHairAttributes::GetConnectorToolTip(int32 InputIndex, in
 //
 
 #if WITH_EDITOR
-UMaterialExpressionHairColor::UMaterialExpressionHairColor(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
+int32 FMaterialExpressionHairColorTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-#if WITH_EDITORONLY_DATA
-	bShowOutputNameOnPin = true;
-	Outputs.Reset();
-	Outputs.Add(FExpressionOutput(TEXT("Color"), 1, 1, 1, 1, 0));
-#endif
-}
-
-int32 UMaterialExpressionHairColor::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
-{
-	int32 MelaninInput = Melanin.GetTracedInput().Expression ? Melanin.Compile(Compiler) : Compiler->Constant(0.5f);
-	int32 RednessInput = Redness.GetTracedInput().Expression ? Redness.Compile(Compiler) : Compiler->Constant(0.0f);
-	int32 DyeColorInput = DyeColor.GetTracedInput().Expression ? DyeColor.Compile(Compiler) : Compiler->Constant3(1.f,1.f, 1.f);
+	UMaterialExpressionHairColor& HairColor = GetOwner();
+	int32 MelaninInput = HairColor.Melanin.GetTracedInput().Expression ? HairColor.Melanin.Compile(Compiler) : Compiler->Constant(0.5f);
+	int32 RednessInput = HairColor.Redness.GetTracedInput().Expression ? HairColor.Redness.Compile(Compiler) : Compiler->Constant(0.0f);
+	int32 DyeColorInput = HairColor.DyeColor.GetTracedInput().Expression ? HairColor.DyeColor.Compile(Compiler) : Compiler->Constant3(1.f,1.f, 1.f);
 
 	return Compiler->GetHairColorFromMelanin(
 		MelaninInput,
 		RednessInput,
 		DyeColorInput);
-}
-
-void UMaterialExpressionHairColor::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Hair Color"));
 }
 #endif // WITH_EDITOR
 
