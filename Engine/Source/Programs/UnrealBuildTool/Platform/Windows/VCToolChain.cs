@@ -3079,6 +3079,28 @@ namespace UnrealBuildTool
 		}
 
 		/// <summary>
+		/// Gets the linker argument that prints link timing information
+		/// </summary>
+		/// <param name="compiler">Compiler of the target</param>
+		/// <param name="allowRadLinker">Whether the target links with radlink</param>
+		/// <param name="allowRadObj">Whether the target writes rad object files</param>
+		/// <param name="isLibrary">Whether the link builds a static library or an import library</param>
+		/// <returns>The argument, or null if the link has none</returns>
+		internal static string? GetLinkTimingArgument(WindowsCompiler compiler, bool allowRadLinker, bool allowRadObj, bool isLibrary)
+		{
+			// Library links under Clang or with rad object files run UbaObjTool, which takes neither timing argument
+			if (isLibrary && (compiler.IsClang() || allowRadObj))
+			{
+				return null;
+			}
+			if (UsesLldLink(compiler, allowRadLinker))
+			{
+				return "/time";
+			}
+			return compiler.IsClang() || compiler.IsMSVC() ? "/time+" : null;
+		}
+
+		/// <summary>
 		/// Determines whether a binary needs a post-link action that writes its stripped pdb from its full pdb
 		/// </summary>
 		/// <param name="binaryLinkEnvironment">Link environment of the binary</param>
@@ -3509,9 +3531,9 @@ namespace UnrealBuildTool
 				AppendLinkArguments(linkEnvironment, arguments);
 			}
 
-			if (Target.WindowsPlatform.Compiler.IsMSVC() && linkEnvironment.PrintTimingInfo)
+			if (linkEnvironment.PrintTimingInfo && GetLinkTimingArgument(Target.WindowsPlatform.Compiler, Target.WindowsPlatform.bAllowRadLinker, Target.WindowsPlatform.bAllowRadObj, isBuildingLibraryOrImportLibrary) is string timingArgument)
 			{
-				arguments.Add("/time+");
+				arguments.Add(timingArgument);
 			}
 
 			if (IsDynamicDebuggingEnabled)
