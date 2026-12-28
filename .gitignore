@@ -290,5 +290,8 @@ Engine/Extras/ThirdPartyNotUE/SDKs/HostLinux/**
 # Horde
 /Engine/Build/Horde*
 
+# Restricted
+/Engine/Restricted*
+
 # Ignore generated AndroidFileServer config
 /Engine/Config/DefaultEngine.ini
