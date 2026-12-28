@@ -286,6 +286,9 @@ Engine/Extras/ThirdPartyNotUE/SDKs/HostLinux/**
 # AI
 *.claude/*
 *.agents/*
+*.mcp.json
+*AGENTS.md
+*CLAUDE.md
 
 # Horde
 /Engine/Build/Horde*
