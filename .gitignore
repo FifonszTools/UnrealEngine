@@ -283,8 +283,12 @@ Engine/Extras/ThirdPartyNotUE/SDKs/HostLinux/**
 # Ignore Plugins
 /SharedPlugins
 
-# Ignore agents
-/.agents
+# AI
+*.claude/*
+*.agents/*
 
-# Ignore generated AndroidFileServer config (contains a SecurityToken)
+# Horde
+/Engine/Build/Horde*
+
+# Ignore generated AndroidFileServer config
 /Engine/Config/DefaultEngine.ini
