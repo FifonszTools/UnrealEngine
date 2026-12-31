@@ -298,3 +298,6 @@ Engine/Extras/ThirdPartyNotUE/SDKs/HostLinux/**
 
 # Ignore generated AndroidFileServer config
 /Engine/Config/DefaultEngine.ini
+
+# EpicClang 
+/Engine/Binaries/Win64/EpicClang/
